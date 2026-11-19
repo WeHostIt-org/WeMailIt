@@ -1,13 +1,18 @@
 //! Engine tests against the in-process fake IMAP server ([`crate::imap::fake`]).
 
+use std::time::Duration;
+
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineLimits};
 use crate::error::Error;
 use crate::imap::conn::{parse_response, MAX_NESTING};
-use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, SearchStyle, Spec, TestCert};
+use crate::imap::fake::{
+    FakeConfig, FakeMailbox, FakeServer, FakeTls, Hold, SearchStyle, Spec, TestCert,
+};
 use crate::imap::session::{Connector, Unsolicited, MAX_VANISHED_RANGES};
-use crate::model::{Account, Folder, FolderRole, Paging, SyncStrategy};
-use crate::secret::Secret;
+use crate::model::{Account, AccountId, Folder, FolderRole, MessageSummary, Paging, SyncStrategy};
+use crate::secret::{Secret, SecretKey};
+use crate::smtp::client::SmtpConnector;
 use crate::tls::{config_with_roots, TlsSource};
 
 struct Fixture {
@@ -910,4 +915,478 @@ async fn plaintext_is_refused_without_the_test_switch() {
         .unwrap_err();
     assert!(matches!(err, Error::Insecure(_)), "{err:?}");
     assert!(server.with(|s| s.commands.is_empty()));
+}
+
+// ------------------------------------------------- second security review fixes
+
+fn engine_with_limits(limits: EngineLimits) -> Engine {
+    Engine::with_limits(
+        Connector::for_tests(TlsSource::Platform, true),
+        SmtpConnector::default(),
+        limits,
+    )
+}
+
+async fn setup_with_limits(limits: EngineLimits) -> Fixture {
+    let config = FakeConfig::default();
+    let password = config.password.clone();
+    let server = FakeServer::start(config).await;
+    let engine = engine_with_limits(limits);
+    let account = engine
+        .add_account(
+            account_config(server.port, TransportSecurity::None, "127.0.0.1"),
+            Secret::from(password.as_str()),
+        )
+        .await
+        .unwrap();
+    Fixture {
+        server,
+        engine,
+        account,
+    }
+}
+
+impl Fixture {
+    async fn message_at(&self, name: &str, uid: u32) -> MessageSummary {
+        let folder = self.folder(name).await.id;
+        let page = self
+            .engine
+            .list_conversations(folder, Paging::first(100))
+            .await
+            .unwrap();
+        for c in page.items {
+            let conversation = self.engine.conversation(c.id).await.unwrap();
+            if let Some(m) = conversation
+                .messages
+                .into_iter()
+                .find(|m| m.folder_id == folder && m.uid == uid)
+            {
+                return m;
+            }
+        }
+        panic!("no message {uid} in {name}");
+    }
+
+    async fn highestmodseq(&self, name: &str) -> Option<u64> {
+        let folder = self.folder(name).await.id;
+        self.engine
+            .db_for_tests()
+            .call(move |s| s.sync_state(folder))
+            .await
+            .unwrap()
+            .highestmodseq
+    }
+
+    fn fetch_commands(&self, part: &str) -> usize {
+        self.commands()
+            .iter()
+            .filter(|c| c.starts_with("UID FETCH") && c.contains(part))
+            .count()
+    }
+}
+
+/// Finding 1 (Critical): a sync stalled by a hostile server outlived the removal
+/// of its account; the next account got the same id, so the queued sync logged in
+/// to the attacker's server with the new account's password, and the stalled one
+/// wrote the attacker's folders into the new account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_account_cannot_leak_into_a_new_account_with_its_id() {
+    let mallory = FakeServer::start(FakeConfig {
+        user: "mallory@example.org".into(),
+        password: "mallory-Pa55".into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    mallory.with(|s| s.mailboxes.push(FakeMailbox::new("Evil", None)));
+    let victim_password = "victim-Secret-Pa55";
+    let victim_server = FakeServer::start(FakeConfig {
+        password: victim_password.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let engine = Engine::with_connector(Connector::for_tests(TlsSource::Platform, true));
+
+    let mut attacker_config = account_config(mallory.port, TransportSecurity::None, "127.0.0.1");
+    attacker_config.email = "mallory@example.org".into();
+    let attacker = engine
+        .add_account(attacker_config, Secret::from("mallory-Pa55"))
+        .await
+        .unwrap();
+
+    // The attacker's server stalls the folder list of the next sync.
+    let hold = Hold::new("LIST");
+    mallory.with(|s| s.hold = Some(hold.clone()));
+    let stalled = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.sync_account(attacker.id).await }
+    });
+    hold.reached.notified().await;
+    // A second sync queues behind it.
+    let queued = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.sync_account(attacker.id).await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    tokio::time::timeout(Duration::from_secs(30), engine.remove_account(attacker.id))
+        .await
+        .expect("removal is not blocked by the stalled sync")
+        .unwrap();
+    let victim = engine
+        .add_account(
+            account_config(victim_server.port, TransportSecurity::None, "127.0.0.1"),
+            Secret::from(victim_password),
+        )
+        .await
+        .unwrap();
+    hold.release.notify_one();
+
+    let stalled = tokio::time::timeout(Duration::from_secs(30), stalled)
+        .await
+        .unwrap()
+        .unwrap();
+    let queued = tokio::time::timeout(Duration::from_secs(30), queued)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_ne!(victim.id, attacker.id, "ids are not reused");
+    assert!(
+        !mallory.with(|s| s.passwords.iter().any(|p| p == victim_password)),
+        "the victim's password reached the attacker's server"
+    );
+    let folders = engine.list_folders(victim.id).await.unwrap();
+    assert!(!folders.iter().any(|f| f.name == "Evil"), "{folders:?}");
+    assert_eq!(folders.len(), 6, "{folders:?}");
+    assert!(
+        matches!(
+            stalled,
+            Err(Error::NotFound {
+                what: "account",
+                ..
+            })
+        ),
+        "{stalled:?}"
+    );
+    assert!(
+        matches!(
+            queued,
+            Err(Error::NotFound {
+                what: "account",
+                ..
+            })
+        ),
+        "{queued:?}"
+    );
+    // The victim's account works, and nothing of the attacker's is left.
+    engine.sync_account(victim.id).await.unwrap();
+    assert!(!engine
+        .list_folders(victim.id)
+        .await
+        .unwrap()
+        .iter()
+        .any(|f| f.name == "Evil"));
+    assert!(matches!(
+        engine.list_folders(attacker.id).await,
+        Err(Error::NotFound { .. })
+    ));
+    assert_eq!(
+        engine.gate_count_for_tests(),
+        0,
+        "lock entries are cleaned up"
+    );
+}
+
+/// Finding 1: removing an account deletes every secret of it (the SMTP password
+/// too), and a new account never picks up secrets left under its id.
+#[tokio::test]
+async fn account_secrets_are_removed_and_never_inherited() {
+    let f = setup(FakeConfig::default()).await;
+    f.engine
+        .set_smtp_password(f.account.id, Some(Secret::from("smtp-Pa55")))
+        .await
+        .unwrap();
+    f.engine.remove_account(f.account.id).await.unwrap();
+    let secrets = f.engine.secrets_for_tests().clone();
+    assert!(secrets
+        .get(&SecretKey::imap_password(f.account.id))
+        .unwrap()
+        .is_none());
+    assert!(secrets
+        .get(&SecretKey::smtp_password(f.account.id))
+        .unwrap()
+        .is_none());
+
+    // A secret store that outlived its database still holds a secret for the id the
+    // next account gets.
+    let next = AccountId(f.account.id.0 + 1);
+    secrets
+        .set(&SecretKey::smtp_password(next), Secret::from("stale-Pa55"))
+        .unwrap();
+    let account = f
+        .engine
+        .add_account(
+            account_config(f.server.port, TransportSecurity::None, "127.0.0.1"),
+            Secret::from(FakeConfig::default().password.as_str()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(account.id, next);
+    assert!(secrets
+        .get(&SecretKey::smtp_password(account.id))
+        .unwrap()
+        .is_none());
+    assert!(secrets
+        .get(&SecretKey::imap_password(account.id))
+        .unwrap()
+        .is_some());
+    // Operations on the removed account fail; nothing reaches the new one.
+    assert!(matches!(
+        f.engine.sync_account(f.account.id).await,
+        Err(Error::NotFound { .. })
+    ));
+    assert!(matches!(
+        f.engine.set_password(f.account.id, Secret::from("x")).await,
+        Err(Error::NotFound { .. })
+    ));
+    assert_eq!(f.engine.gate_count_for_tests(), 0);
+}
+
+/// Finding 3: more folders than the cap fail the sync clearly and leave the local
+/// folders alone.
+#[tokio::test]
+async fn too_many_folders_fail_the_sync() {
+    let f = setup(FakeConfig::default()).await;
+    let before = f.folders().await;
+    f.server.with(|s| {
+        for i in 0..crate::store::MAX_FOLDERS {
+            s.mailboxes.push(FakeMailbox::new(&format!("F{i}"), None));
+        }
+    });
+    let err = f.engine.sync_account(f.account.id).await.unwrap_err();
+    assert!(err.to_string().contains("folders"), "{err}");
+    assert_eq!(f.folders().await, before);
+}
+
+/// Finding 9: a folder list without INBOX (here: empty) is refused instead of
+/// deleting all local folders and mail.
+#[tokio::test]
+async fn folder_list_without_inbox_is_refused() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let before = f.folders().await;
+    f.server.with(|s| s.mailboxes.clear());
+    let err = f.engine.sync_account(f.account.id).await.unwrap_err();
+    assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    assert!(err.to_string().contains("INBOX"), "{err}");
+    assert_eq!(f.folders().await, before);
+    assert_eq!(f.uids("INBOX").await, [1, 2, 3]);
+}
+
+/// Finding 2: unsolicited `FETCH` flag data is bounded (here: too many keywords);
+/// dropped data forces a full flag resync instead of being silently lost.
+#[tokio::test]
+async fn unsolicited_keyword_flood_is_dropped_and_forces_a_flag_resync() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(f.highestmodseq("INBOX").await.is_some());
+    let keywords: Vec<String> = (0..1000).map(|i| format!("k{i}")).collect();
+    f.server.add("INBOX", &Spec::new("e@example.org", "New"));
+    f.server.with(|s| {
+        s.inject.push((
+            "UID SEARCH".into(),
+            format!("* 1 FETCH (UID 1 FLAGS (\\Seen {}))", keywords.join(" ")),
+        ));
+    });
+    let inbox = f.folder("INBOX").await;
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.new_messages, 1);
+    let m = f.message_at("INBOX", 1).await;
+    assert!(m.flags.keywords.is_empty(), "{}", m.flags.keywords.len());
+    assert!(!m.flags.seen);
+    assert_eq!(
+        f.highestmodseq("INBOX").await,
+        None,
+        "flags resync next time"
+    );
+    // The next sync fetches all flags and records the mod-sequence again.
+    f.clear_commands();
+    f.engine.sync_folder(inbox.id).await.unwrap();
+    assert!(f
+        .commands()
+        .iter()
+        .any(|c| c.starts_with("UID FETCH 1:") && !c.contains("CHANGEDSINCE")));
+    assert!(f.highestmodseq("INBOX").await.is_some());
+}
+
+/// Finding 2: a server that answers a batch with none of the requested messages
+/// is not asked for every further batch in the same sync.
+#[tokio::test]
+async fn fetch_new_stops_when_a_batch_returns_nothing() {
+    let f = setup(FakeConfig::default()).await;
+    for i in 0..450 {
+        f.server
+            .add("INBOX", &Spec::new(&format!("m{i}@example.org"), "Bulk"));
+    }
+    f.server.with(|s| s.omit_fetch_envelopes = true);
+    f.clear_commands();
+    let inbox = f.folder("INBOX").await;
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.new_messages, 0);
+    assert!(report.partial);
+    assert_eq!(f.fetch_commands("ENVELOPE"), 1);
+    assert_eq!(f.uidnext("INBOX").await, Some(1));
+    f.server.with(|s| s.omit_fetch_envelopes = false);
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.new_messages, 450);
+    assert!(!report.partial);
+}
+
+/// Finding 7: a `FETCH` response with two `UID` items (one to pass the filter, one
+/// to be stored) fails the command instead of being interpreted either way.
+#[tokio::test]
+async fn fetch_response_with_two_uids_fails_the_folder() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    f.server.add("INBOX", &Spec::new("e@example.org", "New"));
+    f.server.with(|s| {
+        s.inject.push((
+            "UID FETCH".into(),
+            "* 9 FETCH (UID 4 UID 4294967295 FLAGS () ENVELOPE (NIL \"Forged\" NIL NIL NIL \
+             NIL NIL NIL NIL \"<forged@x>\"))"
+                .into(),
+        ));
+    });
+    let inbox = f.folder("INBOX").await;
+    let err = f.engine.sync_folder(inbox.id).await.unwrap_err();
+    assert!(err.to_string().contains("more than one UID"), "{err}");
+    assert_eq!(f.uids("INBOX").await, [1, 2, 3]);
+    assert_eq!(f.uidnext("INBOX").await, Some(4));
+}
+
+/// Finding 5: with the time budget used up, a sync stores one batch per folder,
+/// reports the rest as partial or deferred, and the next sync continues.
+#[tokio::test]
+async fn sync_budget_defers_work_to_the_next_sync() {
+    let f = setup_with_limits(EngineLimits {
+        sync_budget: Duration::ZERO,
+        ..EngineLimits::default()
+    })
+    .await;
+    for i in 0..250 {
+        f.server
+            .add("INBOX", &Spec::new(&format!("m{i}@example.org"), "Bulk"));
+    }
+    f.server
+        .add("Sent", &Spec::new("s@example.org", "Sent one"));
+    let report = f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    assert_eq!(report.folders.len(), 1);
+    assert_eq!(report.folders[0].folder_id, inbox.id);
+    assert!(report.folders[0].partial);
+    assert_eq!(report.folders[0].new_messages, 200);
+    let sent = f.folder("Sent").await;
+    assert!(report.deferred.contains(&sent.id), "{:?}", report.deferred);
+    assert_eq!(f.uidnext("INBOX").await, Some(201));
+
+    let report = f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(report.folders[0].new_messages, 50);
+    assert!(!report.folders[0].partial);
+    assert_eq!(f.uids("INBOX").await.len(), 250);
+}
+
+/// Finding 5: a sync is aborted after the hard time limit, releasing the account.
+#[tokio::test]
+async fn sync_has_a_hard_time_limit() {
+    let f = setup_with_limits(EngineLimits {
+        sync_budget: Duration::ZERO,
+        sync_timeout: Duration::from_millis(300),
+        ..EngineLimits::default()
+    })
+    .await;
+    let hold = Hold::new("SELECT");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let err = tokio::time::timeout(Duration::from_secs(30), f.engine.sync_account(f.account.id))
+        .await
+        .expect("the sync time limit applies")
+        .unwrap_err();
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    hold.release.notify_one();
+    f.engine.sync_account(f.account.id).await.unwrap();
+}
+
+/// Finding 6: bodies above the size limit are not downloaded, and downloads per
+/// account are limited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_downloads_are_bounded() {
+    let f = setup_with_limits(EngineLimits {
+        max_body_size: 1000,
+        max_body_fetches_per_account: 1,
+        ..EngineLimits::default()
+    })
+    .await;
+    seed(&f.server);
+    f.server.add(
+        "INBOX",
+        &Spec {
+            body: "x".repeat(5000),
+            ..Spec::new("big@example.org", "Big")
+        },
+    );
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let logins = f.server.with(|s| s.logins);
+    let big = f.message_at("INBOX", 4).await;
+    let err = f.engine.fetch_body(big.id).await.unwrap_err();
+    assert!(
+        matches!(err, Error::BodyTooLarge { limit: 1000, .. }),
+        "{err:?}"
+    );
+    assert_eq!(f.server.with(|s| s.logins), logins, "nothing downloaded");
+
+    // One download at a time for this account.
+    let first = f.message_at("INBOX", 1).await;
+    let second = f.message_at("INBOX", 2).await;
+    let hold = Hold::new("EXAMINE");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let a = tokio::spawn({
+        let engine = f.engine.clone();
+        async move { engine.fetch_body(first.id).await }
+    });
+    hold.reached.notified().await;
+    let b = tokio::spawn({
+        let engine = f.engine.clone();
+        async move { engine.fetch_body(second.id).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        f.server.with(|s| s.logins),
+        logins + 1,
+        "the second download waits"
+    );
+    hold.release.notify_one();
+    a.await.unwrap().unwrap();
+    b.await.unwrap().unwrap();
+    assert_eq!(f.server.with(|s| s.logins), logins + 2);
+}
+
+/// Finding 8: an unmarked `Spam` folder on a SPECIAL-USE server is still treated
+/// as Junk, so its messages cannot join Inbox threads.
+#[tokio::test]
+async fn unmarked_spam_folder_is_junk() {
+    let f = setup(FakeConfig::default()).await;
+    f.server
+        .with(|s| s.mailboxes.push(FakeMailbox::new("Spam", None)));
+    seed(&f.server);
+    f.server.add(
+        "Spam",
+        &Spec::new("evil@example.org", "Re: Plan").reply_to("a@example.org", &["a@example.org"]),
+    );
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.folder("Spam").await.role, Some(FolderRole::Junk));
+    let spam = f.message_at("Spam", 1).await;
+    let inbox = f.message_at("INBOX", 1).await;
+    assert_ne!(spam.conversation_id, inbox.conversation_id);
 }

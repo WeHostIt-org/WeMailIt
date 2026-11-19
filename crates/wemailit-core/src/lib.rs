@@ -49,7 +49,9 @@ mod tls;
 
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
-pub use engine::{Engine, EngineInfo, EngineOptions, StoreLocation};
+pub use engine::{
+    Engine, EngineInfo, EngineLimits, EngineOptions, SendOutcome, SentCopyHandle, StoreLocation,
+};
 pub use error::{Error, Result};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, Conversation, ConversationId,

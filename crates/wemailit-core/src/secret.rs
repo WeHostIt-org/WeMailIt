@@ -91,6 +91,17 @@ impl SecretKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The prefix shared by every key of `account` (`account/<id>/`), for
+    /// [`SecretStore::delete_account`] implementations.
+    pub fn account_prefix(account: AccountId) -> String {
+        format!("account/{}/", account.0)
+    }
+
+    /// Whether this key belongs to `account`.
+    pub fn belongs_to(&self, account: AccountId) -> bool {
+        self.0.starts_with(&Self::account_prefix(account))
+    }
 }
 
 /// Storage for secrets, kept apart from the mail store.
@@ -118,6 +129,17 @@ pub trait SecretStore: Send + Sync + fmt::Debug {
     ///
     /// Returns [`Error::SecretStore`] if the backing store cannot be written.
     fn delete(&self, key: &SecretKey) -> Result<()>;
+
+    /// Removes **every** secret of `account` (every key for which
+    /// [`SecretKey::belongs_to`] holds: the IMAP and SMTP passwords and any key
+    /// added later), as one operation: afterwards none of them may be readable,
+    /// and on error none should have been removed. Removing an account without
+    /// secrets is not an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::SecretStore`] if the backing store cannot be written.
+    fn delete_account(&self, account: AccountId) -> Result<()>;
 }
 
 /// A [`SecretStore`] that keeps secrets in process memory only.
@@ -165,6 +187,12 @@ impl SecretStore for MemorySecretStore {
         self.lock()?.remove(key);
         Ok(())
     }
+
+    fn delete_account(&self, account: AccountId) -> Result<()> {
+        // One lock: no reader sees a half-removed account.
+        self.lock()?.retain(|key, _| !key.belongs_to(account));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -193,5 +221,35 @@ mod tests {
         store.delete(&key).unwrap();
         assert!(store.get(&key).unwrap().is_none());
         store.delete(&key).unwrap();
+    }
+
+    #[test]
+    fn delete_account_removes_every_key_of_that_account_only() {
+        let store = MemorySecretStore::new();
+        for id in [1, 10, 11] {
+            store
+                .set(&SecretKey::imap_password(AccountId(id)), Secret::from("i"))
+                .unwrap();
+            store
+                .set(&SecretKey::smtp_password(AccountId(id)), Secret::from("s"))
+                .unwrap();
+        }
+        store.delete_account(AccountId(1)).unwrap();
+        assert!(store
+            .get(&SecretKey::imap_password(AccountId(1)))
+            .unwrap()
+            .is_none());
+        assert!(store
+            .get(&SecretKey::smtp_password(AccountId(1)))
+            .unwrap()
+            .is_none());
+        // `account/1/` is not a prefix of `account/10/`.
+        for id in [10, 11] {
+            assert!(store
+                .get(&SecretKey::smtp_password(AccountId(id)))
+                .unwrap()
+                .is_some());
+        }
+        store.delete_account(AccountId(1)).unwrap();
     }
 }

@@ -132,6 +132,16 @@ pub enum Error {
     #[error("not supported by the server: {0}")]
     Unsupported(String),
 
+    /// A message body is larger than the engine downloads
+    /// ([`EngineLimits::max_body_size`](crate::EngineLimits::max_body_size)).
+    #[error("message of {size} bytes exceeds the download limit of {limit} bytes")]
+    BodyTooLarge {
+        /// Size of the message in bytes (as reported by the server).
+        size: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
+
     /// The message was handed to the SMTP server completely, but the connection
     /// failed before the server confirmed it. It may or may not have been sent:
     /// **do not resend automatically.**

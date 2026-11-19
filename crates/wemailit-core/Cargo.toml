@@ -24,7 +24,7 @@ tracing.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "sync", "time", "rt", "macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "sync", "time", "rt", "macros", "rt-multi-thread", "test-util"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [lints]

@@ -17,8 +17,8 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use super::conn::{
-    capability_strings, exceeds_nesting, parse_response, top_level_uid, Command, Connection,
-    Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
+    capability_strings, duplicate_uid, exceeds_nesting, parse_response, top_level_uid, Command,
+    Connection, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
 };
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -227,8 +227,6 @@ pub(crate) struct Fetched {
     pub header: Option<Vec<u8>>,
     /// `BODY[TEXT]` (possibly partial).
     pub text: Option<Vec<u8>>,
-    /// `BODY[]`.
-    pub full: Option<Vec<u8>>,
 }
 
 /// Mailbox changes the server reported on its own while commands ran.
@@ -242,8 +240,16 @@ pub(crate) struct Unsolicited {
     pub expunged: bool,
     /// Flag changes reported in unsolicited `FETCH` responses that carried a UID
     /// (only UID, flags and mod-sequence are kept). At most
-    /// [`MAX_UNSOLICITED_FLAG_UPDATES`].
+    /// [`MAX_UNSOLICITED_FLAG_UPDATES`] entries and [`MAX_UNSOLICITED_FLAG_BYTES`]
+    /// of flag text.
     pub flag_updates: Vec<Fetched>,
+    /// Flag text bytes held in `flag_updates`.
+    pub flag_bytes: usize,
+    /// Unsolicited flag data was dropped (over a budget, or a flag list over
+    /// [`MAX_KEYWORDS`] / [`MAX_KEYWORD_LEN`]): local flags may be stale, so the
+    /// sync must not record the server's mod-sequence and the next sync fetches all
+    /// flags again.
+    pub flags_dropped: bool,
     /// Latest `EXISTS` count.
     pub exists: Option<u32>,
 }
@@ -270,8 +276,20 @@ impl std::fmt::Debug for Session {
 
 /// Most `VANISHED` ranges kept per sync step (see [`Unsolicited::vanished`]).
 pub(crate) const MAX_VANISHED_RANGES: usize = 100_000;
-/// Most unsolicited flag updates kept per sync step; later ones are dropped.
+/// Most unsolicited flag updates kept per sync step; later ones are dropped (and
+/// force a full flag resync, see [`Unsolicited::flags_dropped`]).
 pub(crate) const MAX_UNSOLICITED_FLAG_UPDATES: usize = 100_000;
+/// Most bytes of flag text kept from unsolicited flag updates per sync step. The
+/// per-command byte limit resets with every command, so this bounds what a server
+/// can make the session accumulate across many commands.
+pub(crate) const MAX_UNSOLICITED_FLAG_BYTES: usize = 4 * 1024 * 1024;
+/// Most flags (system flags and keywords) kept per message. A solicited response
+/// with more is truncated; an unsolicited one is dropped.
+pub(crate) const MAX_KEYWORDS: usize = 100;
+/// Longest flag or keyword kept, in bytes. Longer ones are dropped.
+pub(crate) const MAX_KEYWORD_LEN: usize = 256;
+/// Most folders one `LIST` may return.
+pub(crate) const MAX_FOLDERS: usize = crate::store::MAX_FOLDERS;
 /// Most UIDs one `UID SEARCH` may return.
 pub(crate) const MAX_SEARCH_RESULTS: usize = 5_000_000;
 
@@ -417,17 +435,43 @@ impl Session {
                 }
             }
             Response::MailboxData(MailboxDatum::Exists(n)) => unsolicited.exists = Some(*n),
-            Response::Fetch(_, attrs) => {
-                let f = flags_from_attrs(attrs);
-                if f.uid != 0
-                    && f.flags.is_some()
-                    && unsolicited.flag_updates.len() < MAX_UNSOLICITED_FLAG_UPDATES
-                {
-                    unsolicited.flag_updates.push(f);
-                }
-            }
+            Response::Fetch(_, attrs) => Self::record_unsolicited_flags(unsolicited, attrs),
             _ => {}
         }
+    }
+
+    /// Keeps the flags of an unsolicited `FETCH`, within the budgets. Anything that
+    /// does not fit is dropped and marks the flags for a full resync.
+    fn record_unsolicited_flags(unsolicited: &mut Unsolicited, attrs: &[AttributeValue<'_>]) {
+        // A response with several UIDs is ambiguous: ignore it entirely.
+        let Ok(Some(uid)) = single_uid(attrs) else {
+            return;
+        };
+        let Some(flags) = attrs.iter().find_map(|a| match a {
+            AttributeValue::Flags(flags) => Some(flags),
+            _ => None,
+        }) else {
+            return;
+        };
+        let cost = flags.iter().map(|f| f.len() + 1).sum::<usize>() + 16;
+        if flags.len() > MAX_KEYWORDS
+            || flags.iter().any(|f| f.len() > MAX_KEYWORD_LEN)
+            || unsolicited.flag_updates.len() >= MAX_UNSOLICITED_FLAG_UPDATES
+            || unsolicited.flag_bytes.saturating_add(cost) > MAX_UNSOLICITED_FLAG_BYTES
+        {
+            unsolicited.flags_dropped = true;
+            return;
+        }
+        unsolicited.flag_bytes += cost;
+        unsolicited.flag_updates.push(Fetched {
+            uid,
+            flags: Some(flags.iter().map(std::string::ToString::to_string).collect()),
+            modseq: attrs.iter().find_map(|a| match a {
+                AttributeValue::ModSeq(m) => Some(*m),
+                _ => None,
+            }),
+            ..Fetched::default()
+        });
     }
 
     /// Runs a command, routing unsolicited mailbox changes to [`Self::take_unsolicited`]
@@ -546,8 +590,13 @@ impl Session {
             Command::new("LIST \"\" \"*\"")
         };
         let mut folders = Vec::new();
+        let mut too_many = false;
         self.run(&cmd, |u| {
             if let Untagged::Parsed(Response::MailboxData(MailboxDatum::List(list))) = u {
+                if folders.len() >= MAX_FOLDERS {
+                    too_many = true;
+                    return;
+                }
                 folders.push(remote_folder(
                     &list.name,
                     list.delimiter.as_deref(),
@@ -557,12 +606,65 @@ impl Session {
         })
         .await?
         .ok_or_fail("LIST")?;
-        // Guess roles from names only for servers without SPECIAL-USE; when the server
-        // announces it, its attributes are authoritative.
-        if !self.has("SPECIAL-USE") {
-            assign_fallback_roles(&mut folders);
+        if too_many {
+            return Err(too_many_folders());
         }
+        assign_fallback_roles(&mut folders, self.has("SPECIAL-USE"));
         Ok(folders)
+    }
+
+    /// `UID FETCH <uid> (UID BODY.PEEK[])`: the complete message, at most
+    /// `max_size` bytes (a larger one fails the command). `None` if the server
+    /// returned no body for that UID.
+    ///
+    /// The response is kept whole and the body is cut out of it in place, so the
+    /// message is held in memory once, not twice.
+    pub async fn fetch_full_body(&mut self, uid: u32, max_size: usize) -> Result<Option<Vec<u8>>> {
+        let cmd = Command::new("UID FETCH ")
+            .text(&uid.to_string())
+            .text(" (UID BODY.PEEK[])");
+        let literal_plus = self.literal_plus();
+        let selected = self.selected;
+        let unsolicited = &mut self.unsolicited;
+        let mut ambiguous = false;
+        self.conn.set_limits(Limits::full_body(max_size));
+        let result = self
+            .conn
+            .run_keeping(
+                &cmd,
+                literal_plus,
+                |raw| {
+                    if !is_fetch_response(raw) {
+                        return false;
+                    }
+                    if let Ok(found) = top_level_uid(raw) {
+                        found == Some(uid)
+                    } else {
+                        ambiguous = true;
+                        false
+                    }
+                },
+                |u| {
+                    if let Untagged::Parsed(r) = &u {
+                        Self::record_unsolicited(selected, unsolicited, r);
+                    }
+                },
+            )
+            .await;
+        self.conn.set_limits(Limits::DEFAULT);
+        let (done, kept) = result?;
+        done.ok_or_fail("UID FETCH")?;
+        if ambiguous {
+            return Err(duplicate_uid());
+        }
+        let mut kept = kept.into_iter();
+        let Some(raw) = kept.next() else {
+            return Ok(None);
+        };
+        if kept.next().is_some() {
+            return Err(Error::protocol("the server sent the message body twice"));
+        }
+        body_from_response(raw, uid)
     }
 
     /// Selects a mailbox (read-write), with `CONDSTORE` when available.
@@ -691,50 +793,48 @@ impl Session {
             cmd = cmd.text(" (").text(m).text(")");
         }
         let requested = parse_uid_set(set);
-        // Only a full body may be large; everything else gets the tight limits.
-        let full_body = items
-            .split_whitespace()
-            .any(|i| i.eq_ignore_ascii_case("BODY.PEEK[]") || i.eq_ignore_ascii_case("BODY[]"));
         let mut out = Vec::new();
         let mut too_deep = Vec::new();
         let mut unparsed = 0usize;
+        let mut ambiguous = false;
         let literal_plus = self.literal_plus();
         let selected = self.selected;
         let unsolicited = &mut self.unsolicited;
-        self.conn.set_limits(if full_body {
-            Limits::FULL_BODY
-        } else {
-            Limits::DEFAULT
-        });
-        let done = self
-            .conn
+        // A full body is fetched with `fetch_full_body`; everything else gets the
+        // tight limits.
+        self.conn.set_limits(Limits::DEFAULT);
+        self.conn
             .run(&cmd, literal_plus, &[], |u| match &u {
-                Untagged::Parsed(r @ Response::Fetch(_, attrs)) => {
-                    let uid = fetch_uid(attrs);
-                    if uid != 0 && in_ranges(&requested, uid) {
-                        out.push(fetched_from_attrs(attrs));
-                    } else {
-                        Self::record_unsolicited(selected, unsolicited, r);
+                Untagged::Parsed(r @ Response::Fetch(_, attrs)) => match single_uid(attrs) {
+                    Ok(Some(uid)) if in_ranges(&requested, uid) => {
+                        out.push(fetched_from_attrs(attrs, uid));
                     }
-                }
+                    Ok(_) => Self::record_unsolicited(selected, unsolicited, r),
+                    Err(_) => ambiguous = true,
+                },
                 Untagged::Parsed(r) => Self::record_unsolicited(selected, unsolicited, r),
                 Untagged::Raw(raw) => {
                     if is_fetch_response(raw) {
                         match top_level_uid(raw) {
-                            Some(uid)
+                            Ok(Some(uid))
                                 if in_ranges(&requested, uid)
                                     && exceeds_nesting(raw, MAX_NESTING) =>
                             {
                                 too_deep.push(uid);
                             }
+                            Err(_) => ambiguous = true,
                             _ => unparsed += 1,
                         }
                     }
                 }
             })
-            .await;
-        self.conn.set_limits(Limits::DEFAULT);
-        done?.ok_or_fail("UID FETCH")?;
+            .await?
+            .ok_or_fail("UID FETCH")?;
+        // One forged response could otherwise pass the filter under one UID and be
+        // stored under another.
+        if ambiguous {
+            return Err(duplicate_uid());
+        }
         // Never drop messages silently: the sync must not advance past them.
         if unparsed > 0 {
             return Err(Error::protocol(format!(
@@ -810,9 +910,15 @@ fn remote_folder(
     }
 }
 
-/// For servers without SPECIAL-USE: guesses roles from common folder names, only for
-/// roles no folder has yet.
-fn assign_fallback_roles(folders: &mut [RemoteFolder]) {
+/// Guesses roles from common folder names, only for roles no folder has yet.
+///
+/// Without SPECIAL-USE every role is guessed. With SPECIAL-USE the server's
+/// attributes are authoritative, **except** for Junk and Trash: threading keeps
+/// those folders apart from all others ([`crate::thread::ThreadScope`]), and an
+/// unmarked `Spam` folder without a role would let its messages join Inbox
+/// threads. So those two are guessed whenever no folder carries them (failing
+/// closed).
+fn assign_fallback_roles(folders: &mut [RemoteFolder], special_use: bool) {
     const NAMES: &[(FolderRole, &[&str])] = &[
         (
             FolderRole::Sent,
@@ -844,6 +950,9 @@ fn assign_fallback_roles(folders: &mut [RemoteFolder]) {
         (FolderRole::Archive, &["archive", "archiv"]),
     ];
     for (role, names) in NAMES {
+        if special_use && !matches!(role, FolderRole::Junk | FolderRole::Trash) {
+            continue;
+        }
         if folders.iter().any(|f| f.role == Some(*role)) {
             continue;
         }
@@ -942,41 +1051,91 @@ pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
     }
 }
 
-/// The `UID` of a parsed `FETCH` response (0 if absent).
-fn fetch_uid(attrs: &[AttributeValue<'_>]) -> u32 {
-    attrs
-        .iter()
-        .find_map(|a| match a {
-            AttributeValue::Uid(uid) => Some(*uid),
-            _ => None,
-        })
-        .unwrap_or(0)
-}
-
-/// Only UID, flags and mod-sequence of a `FETCH` response (for unsolicited ones).
-fn flags_from_attrs(attrs: &[AttributeValue<'_>]) -> Fetched {
-    let mut f = Fetched::default();
-    for attr in attrs {
-        match attr {
-            AttributeValue::Uid(uid) => f.uid = *uid,
-            AttributeValue::Flags(flags) => {
-                f.flags = Some(flags.iter().map(std::string::ToString::to_string).collect());
-            }
-            AttributeValue::ModSeq(m) => f.modseq = Some(*m),
-            _ => {}
-        }
+/// The one `UID` of a parsed `FETCH` response: `None` if absent (or 0), `Err` if the
+/// response carries more than one. Every use of a response's UID goes through
+/// this, so the UID that passes a filter is the UID that is stored.
+fn single_uid(attrs: &[AttributeValue<'_>]) -> Result<Option<u32>> {
+    let mut uids = attrs.iter().filter_map(|a| match a {
+        AttributeValue::Uid(uid) => Some(*uid),
+        _ => None,
+    });
+    let first = uids.next();
+    if uids.next().is_some() {
+        return Err(duplicate_uid());
     }
-    f
+    Ok(first.filter(|&uid| uid != 0))
 }
 
-fn fetched_from_attrs(attrs: &[AttributeValue<'_>]) -> Fetched {
-    let mut f = Fetched::default();
+/// Flags of a solicited response, within [`MAX_KEYWORDS`] and [`MAX_KEYWORD_LEN`]
+/// (over-long flags are dropped, extra ones cut off), so a server cannot make the
+/// store keep megabytes of keywords per message.
+fn capped_flags(flags: &[std::borrow::Cow<'_, str>]) -> Vec<String> {
+    flags
+        .iter()
+        .filter(|f| f.len() <= MAX_KEYWORD_LEN)
+        .take(MAX_KEYWORDS)
+        .map(std::string::ToString::to_string)
+        .collect()
+}
+
+/// The error for a `LIST` with more than [`MAX_FOLDERS`] folders.
+pub(crate) fn too_many_folders() -> Error {
+    Error::protocol(format!(
+        "the server lists more than {MAX_FOLDERS} folders; the folder list was not updated"
+    ))
+}
+
+/// Cuts the `BODY[]` literal out of a complete `FETCH` response for `uid`, reusing
+/// the response's buffer.
+fn body_from_response(mut raw: Vec<u8>, uid: u32) -> Result<Option<Vec<u8>>> {
+    let span = {
+        let Some(Response::Fetch(_, attrs)) = parse_response(&raw) else {
+            return Err(Error::protocol(
+                "could not parse the FETCH response with the message body",
+            ));
+        };
+        if single_uid(&attrs)? != Some(uid) {
+            return Ok(None);
+        }
+        let data = attrs.iter().find_map(|a| match a {
+            AttributeValue::BodySection {
+                section: None,
+                data: Some(data),
+                ..
+            }
+            | AttributeValue::Rfc822(Some(data)) => Some(data),
+            _ => None,
+        });
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        let base = raw.as_ptr() as usize;
+        let start = (data.as_ptr() as usize).wrapping_sub(base);
+        if start <= raw.len() && data.len() <= raw.len() - start {
+            Ok((start, data.len()))
+        } else {
+            // Not a view into the response (the parser copied it).
+            Err(data.to_vec())
+        }
+    };
+    match span {
+        Ok((start, len)) => {
+            raw.truncate(start + len);
+            raw.drain(..start);
+            Ok(Some(raw))
+        }
+        Err(copy) => Ok(Some(copy)),
+    }
+}
+
+fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
+    let mut f = Fetched {
+        uid,
+        ..Fetched::default()
+    };
     for attr in attrs {
         match attr {
-            AttributeValue::Uid(uid) => f.uid = *uid,
-            AttributeValue::Flags(flags) => {
-                f.flags = Some(flags.iter().map(std::string::ToString::to_string).collect());
-            }
+            AttributeValue::Flags(flags) => f.flags = Some(capped_flags(flags)),
             AttributeValue::ModSeq(m) => f.modseq = Some(*m),
             AttributeValue::Rfc822Size(s) => f.size = Some(*s),
             AttributeValue::InternalDate(d) => f.internal_date = Some(d.to_string()),
@@ -985,13 +1144,11 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>]) -> Fetched {
             AttributeValue::BodySection { section, data, .. } => {
                 let data = data.as_deref().map(<[u8]>::to_vec);
                 match section {
-                    None => f.full = data,
                     Some(SectionPath::Full(MessageSection::Header)) => f.header = data,
                     Some(SectionPath::Full(MessageSection::Text)) => f.text = data,
-                    Some(_) => {}
+                    _ => {}
                 }
             }
-            AttributeValue::Rfc822(data) => f.full = data.as_deref().map(<[u8]>::to_vec),
             _ => {}
         }
     }
@@ -1081,7 +1238,7 @@ mod tests {
             rf("Trash", "."),
             rf("Spam", "."),
         ];
-        assign_fallback_roles(&mut folders);
+        assign_fallback_roles(&mut folders, false);
         let roles: Vec<_> = folders.iter().map(|f| f.role).collect();
         assert_eq!(
             roles,
@@ -1102,11 +1259,120 @@ mod tests {
             remote_folder("Gesendet", Some("/"), &[NameAttribute::Sent]),
             remote_folder("Entw&APw-rfe", Some("/"), &[NameAttribute::Drafts]),
         ];
-        assign_fallback_roles(&mut folders);
+        assign_fallback_roles(&mut folders, false);
         assert_eq!(folders[0].role, None);
         assert_eq!(folders[1].role, Some(FolderRole::Sent));
         assert_eq!(folders[2].name, "Entwürfe");
         assert_eq!(folders[2].path, "Entw&APw-rfe");
+    }
+
+    /// Finding 8 (second review): with SPECIAL-USE, an unmarked `Spam` or `Trash`
+    /// folder used to get no role, so its messages joined Inbox threads. Junk and
+    /// Trash are guessed by name whenever no folder carries them; other roles stay
+    /// as the server marks them.
+    #[test]
+    fn junk_and_trash_fall_back_to_names_under_special_use() {
+        let mut folders = vec![
+            remote_folder("INBOX", Some("/"), &[]),
+            remote_folder("Sent", Some("/"), &[]),
+            remote_folder("Spam", Some("/"), &[]),
+            remote_folder("Trash", Some("/"), &[]),
+        ];
+        assign_fallback_roles(&mut folders, true);
+        let roles: Vec<_> = folders.iter().map(|f| f.role).collect();
+        assert_eq!(
+            roles,
+            [
+                Some(FolderRole::Inbox),
+                None,
+                Some(FolderRole::Junk),
+                Some(FolderRole::Trash)
+            ]
+        );
+        // A marked folder wins; the name is not used then.
+        let mut folders = vec![
+            remote_folder("Spam", Some("/"), &[]),
+            remote_folder("Bulk", Some("/"), &[NameAttribute::Junk]),
+        ];
+        assign_fallback_roles(&mut folders, true);
+        assert_eq!(folders[0].role, None);
+        assert_eq!(folders[1].role, Some(FolderRole::Junk));
+    }
+
+    fn fetch_attrs(raw: &[u8]) -> Vec<AttributeValue<'_>> {
+        match Response::parse(raw).unwrap().1 {
+            Response::Fetch(_, attrs) => attrs,
+            other => panic!("not a fetch: {other:?}"),
+        }
+    }
+
+    /// Finding 7 (second review): the filter used the first `UID`, the store the
+    /// last. There is one extraction now, and two UIDs are an error.
+    #[test]
+    fn fetch_responses_have_exactly_one_uid() {
+        let raw = b"* 1 FETCH (UID 5 FLAGS () UID 4000000000)\r\n";
+        assert_eq!(single_uid(&fetch_attrs(raw)), Err(duplicate_uid()));
+        assert_eq!(
+            single_uid(&fetch_attrs(b"* 1 FETCH (UID 5 FLAGS ())\r\n")),
+            Ok(Some(5))
+        );
+        assert_eq!(
+            single_uid(&fetch_attrs(b"* 1 FETCH (FLAGS ())\r\n")),
+            Ok(None)
+        );
+        // Ignored as unsolicited data too.
+        let mut unsolicited = Unsolicited::default();
+        Session::record_unsolicited_flags(&mut unsolicited, &fetch_attrs(raw));
+        assert_eq!(unsolicited.flag_updates.len(), 0);
+    }
+
+    /// Finding 2 (second review): unsolicited flag data was capped by count only,
+    /// so a few huge keyword lists could hold gigabytes. Oversized lists and data
+    /// over the byte budget are dropped and mark the flags for a full resync.
+    #[test]
+    fn unsolicited_flags_are_bounded_in_bytes() {
+        let keywords: Vec<String> = (0..=MAX_KEYWORDS).map(|i| format!("k{i}")).collect();
+        let many = format!("* 1 FETCH (UID 1 FLAGS ({}))\r\n", keywords.join(" "));
+        let mut unsolicited = Unsolicited::default();
+        Session::record_unsolicited_flags(&mut unsolicited, &fetch_attrs(many.as_bytes()));
+        assert_eq!(unsolicited.flag_updates.len(), 0);
+        assert!(unsolicited.flags_dropped);
+
+        let long = format!(
+            "* 1 FETCH (UID 1 FLAGS ({}))\r\n",
+            "x".repeat(MAX_KEYWORD_LEN + 1)
+        );
+        let mut unsolicited = Unsolicited::default();
+        Session::record_unsolicited_flags(&mut unsolicited, &fetch_attrs(long.as_bytes()));
+        assert!(unsolicited.flag_updates.is_empty() && unsolicited.flags_dropped);
+
+        // Within the per-message caps, but over the byte budget in total.
+        let line = format!(
+            "* 1 FETCH (UID 7 FLAGS ({}))\r\n",
+            vec!["y".repeat(MAX_KEYWORD_LEN); MAX_KEYWORDS].join(" ")
+        );
+        let attrs = fetch_attrs(line.as_bytes());
+        let mut unsolicited = Unsolicited::default();
+        for _ in 0..MAX_UNSOLICITED_FLAG_BYTES / (MAX_KEYWORD_LEN * MAX_KEYWORDS) + 2 {
+            Session::record_unsolicited_flags(&mut unsolicited, &attrs);
+        }
+        assert!(unsolicited.flags_dropped);
+        assert!(unsolicited.flag_bytes <= MAX_UNSOLICITED_FLAG_BYTES);
+        assert_ne!(unsolicited.flag_updates.len(), 0);
+
+        // Solicited flags are cut to the caps instead.
+        let fetched = fetched_from_attrs(&fetch_attrs(many.as_bytes()), 1);
+        assert_eq!(fetched.flags.unwrap().len(), MAX_KEYWORDS);
+    }
+
+    #[test]
+    fn body_is_cut_out_of_the_response() {
+        let raw = b"* 3 FETCH (UID 9 BODY[] {5}\r\nhello)\r\n".to_vec();
+        assert_eq!(
+            body_from_response(raw.clone(), 9).unwrap().as_deref(),
+            Some(&b"hello"[..])
+        );
+        assert_eq!(body_from_response(raw, 8).unwrap(), None);
     }
 
     #[test]
@@ -1126,7 +1392,7 @@ BODY[TEXT]<0> {5}\r\nHello)\r\n";
         let Response::Fetch(_, attrs) = resp else {
             panic!("not a fetch")
         };
-        let f = fetched_from_attrs(&attrs);
+        let f = fetched_from_attrs(&attrs, single_uid(&attrs).unwrap().unwrap());
         assert_eq!(f.uid, 42);
         assert_eq!(f.modseq, Some(12345));
         assert_eq!(f.size, Some(2048));

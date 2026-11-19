@@ -309,23 +309,39 @@ mail operation is `async` and returns plain `Serialize` types from `model.rs`.
 
 Engine API (all `async` except construction):
 
-- `Engine::new()` (ephemeral: in-memory store and secrets) or
-  `Engine::open(EngineOptions { store, secrets })` (SQLite file + a `SecretStore`).
+- `Engine::new()` (ephemeral: in-memory store and secrets, default limits) or
+  `Engine::open(EngineOptions::new(store, secrets))` (SQLite file + a `SecretStore`).
+  `EngineOptions::limits` is an `EngineLimits` (see [Resource Limits](#resource-limits));
+  both structs are `#[non_exhaustive]`: start from `new` / `default` and set fields.
 - `add_account(config, password)` (logs in to verify, stores account and folder list),
-  `accounts()`, `set_password(..)`, `remove_account(..)` (local data only).
+  `accounts()`, `set_password(..)`, `remove_account(..)` (local data and all secrets of
+  the account; nothing on the server).
 - `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
 - `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
   `fetch_body(message)`.
-- `send_message(account, Draft) -> SendReport`: compose, submit over SMTP, `APPEND`
-  to the Sent folder with `\Seen`, sync that folder. `set_smtp_password(account,
-  Option<Secret>)` sets a separate SMTP password (default: the IMAP password).
+- `send_message(account, Draft) -> SendOutcome { report, sent_copy }`: compose, submit
+  over SMTP and return; then, in the background, `APPEND` to the Sent folder with
+  `\Seen` and sync that folder. `sent_copy.outcome().await` resolves to the `SentCopy`.
+  `set_smtp_password(account, Option<Secret>)` sets a separate SMTP password (default:
+  the IMAP password).
+
+Account lifecycle: ids (accounts, folders, messages, conversations) are never reused
+(`AUTOINCREMENT`, store migration 2). Every operation on an account holds the
+account's lifecycle lock shared and re-reads the account under it; syncs and the Sent
+copy also hold its sync lock. `remove_account` first signals removal, which ends the
+account's running and queued operations (`NotFound`), takes the lock exclusively,
+deletes the secrets (`SecretStore::delete_account`, one operation) and then the data.
+`add_account` deletes any secrets left under the new id before storing the password.
+A downloaded body is only stored if the message still has the same folder, UID and
+`UIDVALIDITY`. An SMTP submission in progress is not interrupted; removal waits for
+it.
 
 `send_message` outcomes:
 
 | Result | Meaning |
 |---|---|
-| `Ok(SendReport)` | Accepted for at least one recipient. `rejected` lists refused recipients (code + server text); `message_id` is the new `Message-ID`; `sent_copy` is `Saved { folder_id, message_id }`, `NoSentFolder` or `Failed { reason }`. A failed Sent copy is **not** an error: the message went out and must not be resent. |
-| `Err(InvalidDraft)`, `Err(Insecure)`, `Err(AuthenticationFailed)`, `Err(MessageTooLarge)`, `Err(Unsupported)`, `Err(RecipientsRejected)`, `Err(SmtpRejected)`, connection/TLS errors | Nothing was sent. |
+| `Ok(SendOutcome)` | Accepted for at least one recipient. `report.rejected` lists refused recipients (code + server text); `report.message_id` is the new `Message-ID`. The `SendOutcome` is returned without waiting for the account's sync lock (a stalled sync cannot delay it). `sent_copy.outcome()` later gives `Saved { folder_id, message_id }`, `NoSentFolder` or `Failed { reason }`; dropping the handle does not cancel the save. A failed Sent copy is **not** an error: the message went out and must not be resent. |
+| `Err(InvalidDraft)` (also for drafts over the `EngineLimits`, checked before anything is contacted), `Err(Insecure)`, `Err(AuthenticationFailed)`, `Err(MessageTooLarge)`, `Err(Unsupported)`, `Err(RecipientsRejected)`, `Err(SmtpRejected)`, connection/TLS errors | Nothing was sent. |
 | `Err(SendOutcomeUnknown)` | The connection failed after the complete message was transmitted, before the server confirmed it. It may have been sent; do not resend automatically. |
 
 Security rules the engine follows, and reviews should check:
@@ -368,13 +384,30 @@ Security rules the engine follows, and reviews should check:
 | Parenthesis nesting parsed (`imap-proto` recurses per level) | 64 in release, 24 in debug builds (`MAX_NESTING`) | `imap/conn.rs` |
 | Idle read timeout | 60 s (`Connector`) | `imap/session.rs` |
 | Deadline per command | 5 min plus literal allowance (`COMMAND_TIMEOUT`) | `imap/conn.rs` |
-| Minimum literal transfer rate | 32 KiB/s: a literal of n bytes (received, or sent with `APPEND`) gets the idle timeout + n / rate, added to the command deadline (`MIN_LITERAL_RATE`) | `imap/conn.rs` |
+| Minimum literal transfer rate | 32 KiB/s: every chunk of a literal actually received extends the command deadline by its size / rate (the announced size buys no time); `APPEND` gets n / rate for the n bytes it sends (`MIN_LITERAL_RATE`) | `imap/conn.rs` |
 | SMTP reply | complete within the timeout (60 s; 600 s after the message data), 8 KiB per line, 256 lines | `smtp/client.rs` |
 | `VANISHED` ranges kept per sync step (more: UID lists are compared) | 100 000 (`MAX_VANISHED_RANGES`) | `imap/session.rs` |
-| Unsolicited flag updates kept per sync step | 100 000 (`MAX_UNSOLICITED_FLAG_UPDATES`) | `imap/session.rs` |
+| Unsolicited flag updates kept per sync step | 100 000 updates and 4 MiB of flag text (`MAX_UNSOLICITED_FLAG_UPDATES`, `MAX_UNSOLICITED_FLAG_BYTES`); more is dropped and the folder's flags are fully resynced next time | `imap/session.rs` |
+| Flags per message / flag length | 100 / 256 bytes (`MAX_KEYWORDS`, `MAX_KEYWORD_LEN`); longer flags are dropped | `imap/session.rs` |
+| `UID` items per `FETCH` response | exactly one; a second fails the command | `imap/session.rs` |
+| Folders per account | 10 000 (`MAX_FOLDERS`); more fails the sync, the local list is kept | `store/mod.rs` |
 | UIDs per `UID SEARCH` | 5 000 000 (`MAX_SEARCH_RESULTS`) | `imap/session.rs` |
 | Header-field bytes parsed per new message | 256 KiB (`MAX_HEADER_FIELDS_BYTES`) | `sync.rs` |
-| `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10 | `thread.rs` |
+| `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10; Message-ID header input parsed: 64 KiB (`MAX_MESSAGE_ID_INPUT`) | `thread.rs` |
+
+Configurable limits (`EngineLimits`, checked by `Engine::open`):
+
+| Field | Default | Effect |
+|---|---|---|
+| `max_body_size` | 64 MiB (at most 256 MiB) | Larger messages are not downloaded (`BodyTooLarge`); also the response limit of the body fetch. |
+| `max_body_fetches` / `max_body_fetches_per_account` | 16 / 2 | Concurrent `fetch_body` downloads; further calls wait. |
+| `body_cache_per_account` | 512 MiB | Cached bodies per account; least recently used are evicted, larger bodies are not cached. |
+| `sync_budget` | 10 min | Soft: a sync stops between fetch batches and folders (`FolderSyncReport::partial`, `AccountSyncReport::deferred`); the next sync continues. At least one batch is always fetched. |
+| `sync_timeout` | 20 min | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`. |
+| `max_draft_size` | 25 MiB | Text + HTML + attachment data of a draft. |
+| `max_recipients` / `max_attachments` / `max_attachment_size` | 100 / 50 / 20 MiB | Per message. |
+
+Envelope and body parsing runs on Tokio's blocking pool, not on the async workers.
 
 The connection is closed for further commands after a timeout or an oversized
 response, because its position in the stream is unknown. A `FETCH` response for a
@@ -397,7 +430,10 @@ with switchable CONDSTORE, QRESYNC, SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and 
 (certificates generated with `rcgen`). They cover initial sync, incremental sync,
 flag changes, expunges, UIDVALIDITY reset, servers without CONDSTORE, unsolicited
 `EXPUNGE`, unparseable responses, threading, TLS verification, STARTTLS refusal, login
-with literals, and that passwords stay out of the store and `Debug` output.
+with literals, and that passwords stay out of the store and `Debug` output. The fake
+can stall a command (`FakeState::hold`) and records offered passwords
+(`FakeState::passwords`), which the account-removal race test uses. Timing tests on
+in-memory streams use Tokio's paused clock (`start_paused`).
 
 Sending is tested with `smtp/fake.rs`, an in-process SMTP submission server with
 switchable implicit TLS / STARTTLS (offering `AUTH` only after TLS, like Postfix on
