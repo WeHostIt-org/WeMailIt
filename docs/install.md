@@ -13,8 +13,9 @@ cd wemailit
 docker compose up -d --build
 ```
 
-Open <http://localhost:8080>. The page shows the engine version when the server is
-healthy. You can also check from the command line:
+Open <http://localhost:8080>. A new server shows the setup wizard (see
+[First Start](#first-start)). You can check that the server is healthy from the command
+line:
 
 ```sh
 curl http://localhost:8080/api/v1/health
@@ -35,9 +36,14 @@ On first start the server prints a setup code to its log:
 docker compose logs wemailit | grep "Setup Code"
 ```
 
-Use it to set up the server: see [First-Time Setup](first-time-setup.md). The setup
-pages are not built yet; that page explains how to finish setup through the API in the
-meantime.
+Open the server in a browser and enter it in the setup wizard: see
+[First Time Setup](first-time-setup.md). Setup creates the first administrator and signs
+you in; after that, people sign in on the sign-in page (see [Signing In](signing-in.md)).
+
+Chromium-based browsers (Chrome, Edge) and Firefox accept the server's `Secure` sign-in
+cookies on `http://localhost` and `http://127.0.0.1`; Safari does not, and no browser
+does on another host name over plain `http://`. For anything but a quick local try, use
+a reverse proxy with TLS.
 
 ### Configuration
 

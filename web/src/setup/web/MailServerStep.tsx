@@ -1,23 +1,11 @@
 import { useSetupClient } from "../../api/clientsContext.ts";
-import type { DetectedEndpoint, DetectResult } from "../../api/types.ts";
+import type { CheckResult } from "../../api/types.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { describedBy } from "../aria.ts";
 import { Choice, FieldError, Result, SecretInput } from "../controls.tsx";
 import { PanelHead } from "../PanelHead.tsx";
 import { FIELD, normaliseHost, SECURITY_OPTIONS, type WebSetupState } from "./model.ts";
 import type { StepProps } from "./stepProps.ts";
-
-const SERVICE_LABEL: Record<DetectedEndpoint["service"], string> = {
-  imap: "IMAP",
-  smtp: "SMTP",
-  sieve: "Sieve",
-  dav: "CalDAV And CardDAV",
-};
-const SECURITY_LABEL: Record<DetectedEndpoint["security"], string> = {
-  tls: "TLS",
-  starttls: "STARTTLS",
-  https: "HTTPS",
-};
 
 function DetectStatus({ state }: { state: WebSetupState["mail"] }) {
   const { detect, detectedHost } = state;
@@ -32,55 +20,20 @@ function DetectStatus({ state }: { state: WebSetupState["mail"] }) {
   return <DetectOutcome host={detectedHost} result={detect.result} />;
 }
 
-function DetectOutcome({ host, result }: { host: string; result: DetectResult }) {
+function DetectOutcome({ host, result }: { host: string; result: CheckResult }) {
   switch (result.kind) {
     case "notAvailable":
       return (
         <Result tone="info">
           <strong>Detection Is Not Available Yet.</strong> This server cannot look up mail settings
-          yet. The host name is saved as you entered it; WeMailIt does not check it now.
+          yet. The host name {host} is saved as you entered it; WeMailIt does not check it now.
         </Result>
       );
-    case "notFound":
+    case "invalid":
       return (
         <Result tone="bad">
-          <strong>No Mailcow Server Found At {host}.</strong>{" "}
-          {result.message || "Check the host name, or choose Use A Different Mail Server."}
+          <strong>Check The Host Name.</strong> {result.message}
         </Result>
-      );
-    case "detected":
-      return (
-        <div className="detected">
-          <div className="detected-head">
-            <Icon name="checkCircle" />
-            <strong>Mailcow Detected At {host}</strong>
-            <span className="detected-head__spacer" />
-            {result.source && (
-              <span className="detected-head__src">Found with {result.source}</span>
-            )}
-          </div>
-          <table className="endpoints">
-            <thead>
-              <tr>
-                <th scope="col">Service</th>
-                <th scope="col">Address</th>
-                <th scope="col">Security</th>
-              </tr>
-            </thead>
-            <tbody>
-              {result.endpoints.map((e) => (
-                <tr key={e.service}>
-                  <td className="svc">
-                    <span className="ok-dot" aria-hidden="true" />
-                    {SERVICE_LABEL[e.service]}
-                  </td>
-                  <td className="addr">{e.address}</td>
-                  <td className="sec">{SECURITY_LABEL[e.security]}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       );
   }
 }
@@ -130,8 +83,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
     <section className="panel" aria-labelledby="h-web-mail">
       <PanelHead eyebrow="Step 3 Of 5 · Optional" id="h-web-mail" title="Connect Your Mail Server">
         WeMailIt works best with Mailcow. Enter its host name and WeMailIt finds the rest. You can
-        skip this and add it later in Administration; Mailbox Login on the next step then needs a
-        server of its own.
+        skip this and add it later; Mailbox Login on the next step then needs a server of its own.
       </PanelHead>
 
       <fieldset className="section">
@@ -214,17 +166,22 @@ export function MailServerStep({ state, update, errors }: StepProps) {
               </label>
               <div className="field-max">
                 <SecretInput
-                  id="mailcow-key"
+                  id={FIELD.mailcowKey}
                   label="Mailcow API Key"
                   autoComplete="off"
                   mono
                   value={mail.apiKey}
-                  describedBy="mailcow-key-help"
+                  invalid={Boolean(fieldError(FIELD.mailcowKey))}
+                  describedBy={describedBy(
+                    fieldError(FIELD.mailcowKey) && "mailcow-key-err",
+                    "mailcow-key-help",
+                  )}
                   onChange={(apiKey) => {
                     set({ apiKey });
                   }}
                 />
               </div>
+              <FieldError id="mailcow-key-err" message={fieldError(FIELD.mailcowKey)} />
               <p className="help" id="mailcow-key-help">
                 Create one in Mailcow under System → Configuration → Access → API, and allow this
                 server's IP address there. A read-only key shows Quarantine and spam scores; a
@@ -317,17 +274,22 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                   </label>
                   <input
                     className="input mono"
-                    id="other-sieve"
+                    id={FIELD.otherSieve}
                     type="text"
                     placeholder="imap.example.org"
                     spellCheck={false}
                     autoComplete="off"
                     value={mail.sieveHost}
-                    aria-describedby="other-sieve-help"
+                    aria-invalid={Boolean(fieldError(FIELD.otherSieve))}
+                    aria-describedby={describedBy(
+                      fieldError(FIELD.otherSieve) && "other-sieve-err",
+                      "other-sieve-help",
+                    )}
                     onChange={(e) => {
                       set({ sieveHost: e.target.value });
                     }}
                   />
+                  <FieldError id="other-sieve-err" message={fieldError(FIELD.otherSieve)} />
                   <p className="help" id="other-sieve-help">
                     For server-side filters and vacation replies. Port 4190.
                   </p>

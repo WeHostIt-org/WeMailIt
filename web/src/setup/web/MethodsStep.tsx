@@ -10,6 +10,7 @@ import {
   methodsOn,
   newProvider,
   parseDomain,
+  SECURITY_OPTIONS,
   type TwoStepRule,
   type WebSetupState,
 } from "./model.ts";
@@ -97,7 +98,7 @@ function MethodCard({
 }
 
 const TWO_STEP: readonly [TwoStepRule, string][] = [
-  ["administrators", "Administrators Only"],
+  ["administrators_only", "Administrators Only"],
   ["everyone", "Everyone With A Local Account"],
   ["optional", "Optional For Everyone"],
 ];
@@ -180,6 +181,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
 
   const adminEmail = state.admin.email.trim() || "the administrator";
   const sameError = errors[FIELD.mailboxSame];
+  const domainMessage = domainError ?? errors[FIELD.domainInput];
   const hostError = errors[FIELD.mailboxHost];
 
   return (
@@ -233,8 +235,8 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
             />
             <label htmlFor="self-reg">Allow Self-Registration</label>
             <p className="help" id="self-reg-help">
-              Off: only administrators create accounts, in Administration → People. On: anyone who
-              can reach this server can create an account.
+              Off: only administrators create accounts. On: anyone who can reach this server can
+              create an account. Saved now; self-registration is not available yet in this version.
             </p>
           </div>
           {state.local.selfRegistration && (
@@ -244,17 +246,22 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
               </label>
               <input
                 className="input mono"
-                id="self-reg-domains"
+                id={FIELD.selfRegDomains}
                 type="text"
                 spellCheck={false}
                 autoComplete="off"
                 placeholder="example.com, example.org"
                 value={state.local.selfRegDomains}
-                aria-describedby="self-reg-domains-help"
+                aria-invalid={Boolean(errors[FIELD.selfRegDomains])}
+                aria-describedby={describedBy(
+                  errors[FIELD.selfRegDomains] && "self-reg-domains-err",
+                  "self-reg-domains-help",
+                )}
                 onChange={(e) => {
                   setLocal({ selfRegDomains: e.target.value });
                 }}
               />
+              <FieldError id="self-reg-domains-err" message={errors[FIELD.selfRegDomains]} />
               <p className="help" id="self-reg-domains-help">
                 New accounts must confirm an address at one of these domains. Leave empty to allow
                 any address.
@@ -264,6 +271,9 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
         </div>
         <fieldset className="group">
           <legend className="sub-head">Require Two-Step Verification</legend>
+          <p className="help help--spaced">
+            Saved now; two-step verification is not available yet in this version.
+          </p>
           <div className="radios">
             {TWO_STEP.map(([value, label]) => (
               <div className="check" key={value}>
@@ -286,7 +296,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
       <MethodCard
         id="mailbox"
         title="Mailbox Login"
-        description="People sign in with their email address and mailbox password. WeMailIt checks it against the mail server; nobody needs a separate WeMailIt password."
+        description="People sign in with their email address and mailbox password. WeMailIt checks it against the mail server; nobody needs a separate WeMailIt password. Saved now; not available for signing in yet in this version."
         icon="mail"
         on={state.mailbox.on}
         expanded={state.mailbox.expanded}
@@ -368,6 +378,26 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
               </p>
             </div>
           )}
+          {state.mailbox.hostMode === "other" && (
+            <div className="field narrow nested nested--tight">
+              <label htmlFor="mailbox-host-sec">IMAP Port And Security</label>
+              <select
+                className="select"
+                id="mailbox-host-sec"
+                value={state.mailbox.otherSecurity}
+                onChange={(e) => {
+                  const v = SECURITY_OPTIONS.imap.find((o) => o.value === e.target.value);
+                  if (v) setMailbox({ otherSecurity: v.value });
+                }}
+              >
+                {SECURITY_OPTIONS.imap.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </fieldset>
         <div className="group">
           <h3 className="sub-head" id="domains-label">
@@ -407,8 +437,8 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
               autoComplete="off"
               placeholder="example.net"
               value={domainInput}
-              aria-invalid={Boolean(domainError)}
-              aria-describedby={describedBy(domainError && "domain-err", "domain-help")}
+              aria-invalid={Boolean(domainMessage)}
+              aria-describedby={describedBy(domainMessage && "domain-err", "domain-help")}
               onChange={(e) => {
                 setDomainInput(e.target.value);
                 setDomainError(null);
@@ -425,7 +455,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
               Add Domain
             </button>
           </div>
-          <FieldError id="domain-err" message={domainError ?? undefined} />
+          <FieldError id="domain-err" message={domainMessage} />
           <p className="help help--spaced" id="domain-help">
             Only addresses at these domains can use Mailbox Login. With no domains listed, every
             mailbox on the mail server can sign in.
@@ -454,7 +484,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
       <MethodCard
         id="sso"
         title="Single Sign-On"
-        description="People sign in through your identity provider. Works with any OpenID Connect provider."
+        description="People sign in through your identity provider. Works with any OpenID Connect provider. Saved now; not available for signing in yet in this version."
         icon="key"
         on={state.sso.on}
         expanded={state.sso.expanded}

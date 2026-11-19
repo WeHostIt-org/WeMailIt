@@ -14,6 +14,7 @@ interface SignInCardProps {
   /** "preview": a picture of the page inside setup, not operable. */
   mode: "preview" | "live";
   onSignIn?: (kind: LoginKind, email: string, password: string) => Promise<LoginResult>;
+  /** Starts single sign-on. Without it, provider buttons are not operable. */
   onSso?: (providerId: string) => void;
 }
 
@@ -34,8 +35,12 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso }: SignInCardP
   const hasMailbox = methods.mailbox !== "off";
   const hasForm = hasLocal || hasMailbox;
   const both = hasLocal && hasMailbox;
+  /** Guess the account type from the address only when both types can sign in. */
+  const guess = both && methods.local === "on" && methods.mailbox === "on";
 
-  const [kind, setKind] = useState<LoginKind>(hasMailbox ? "mailbox" : "local");
+  const [kind, setKind] = useState<LoginKind>(
+    methods.mailbox === "on" || !hasLocal ? "mailbox" : "local",
+  );
   const [manual, setManual] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -75,12 +80,12 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso }: SignInCardP
   const shownPasswordError = attempted ? passwordError : undefined;
 
   const domain = email.includes("@") ? (email.split("@")[1] ?? "").toLowerCase() : "";
-  const hint = kindHint(activeKind, domain, both && !manual && Boolean(domain));
+  const hint = kindHint(activeKind, domain, guess && !manual && Boolean(domain));
 
   const onEmail = (value: string) => {
     setEmail(value);
     setFormError(null);
-    if (both && !manual) {
+    if (guess && !manual) {
       const d = value.includes("@") ? (value.split("@")[1] ?? "").toLowerCase() : "";
       if (d) setKind(kindForEmail(d, methods.mailboxDomains));
     }
@@ -256,7 +261,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso }: SignInCardP
           {hasForm && <div className="or">Or</div>}
           <div className="sso-list">
             {methods.sso.map((p) =>
-              p.available ? (
+              p.available && (onSso || !live) ? (
                 <button
                   key={p.id}
                   type="button"

@@ -150,10 +150,10 @@ The UI is the main mail window from the approved mockup
 | `ui/` | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`) |
 | `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
 | `styles/forms.css` | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in |
-| `api/` | The only code that talks to the server for setup and sign-in: `types.ts` (`SetupClient`, `AuthClient`, request and result types), `http.ts` (`/api/v1` over `fetch`, cookie session, CSRF header), `fake.ts` (in-memory `FakeServer` for tests and development), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
+| `api/` | The only code that talks to the server for setup and sign-in: `types.ts` (`SetupClient`, `AuthClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
 | `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
 | `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
-| `signin/` | Sign-in page and the sign-in card that Review also shows as a preview |
+| `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
 | `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
 | `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
 
@@ -171,8 +171,10 @@ sample data.
 pressed, and show a shared "Not Available Yet" tooltip on hover and focus. Do not wire a
 control to fake behaviour; make it inert until the feature exists.
 
-**CSP.** The desktop app's Content Security Policy is `style-src 'self'` with no
-`unsafe-inline`. Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
+**CSP.** The desktop app's Content Security Policy, and the one `wemailit-server`
+sends with the web UI, are `script-src 'self'; style-src 'self'` with no
+`unsafe-inline` (the server's also has `connect-src 'self'` and `frame-ancestors
+'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
 scripts. The only runtime styles are two genuinely dynamic values set through the CSSOM
 (the storage meter width and the tooltip position), which the policy allows.
 
@@ -181,9 +183,19 @@ when the window changes.
 
 **Start-up.** In a browser the app first asks `GET /api/v1/setup/status`, then
 `GET /api/v1/auth/session`, then `GET /api/v1/auth/methods`, and shows setup, the mail
-window or the sign-in page. Any failure, including a 404 because the server does not
-offer setup yet, shows **Cannot Reach The Server** with Try Again; the app never falls
-through to the mail window. The desktop app (Tauri) skips the server and shows its first
+window, the sign-in page, or (signed out at `/recovery`) the recovery page. Any failure
+shows **Cannot Reach The Server** with Try Again; the app never falls through to the mail
+window.
+
+**Talking to the server.** `http.ts` follows `api/openapi.json`: errors are
+`ApiError` bodies (`code`, `message`, `fields`, `retryAfterSeconds`). The CSRF
+tokens come in response bodies (`csrfToken` from the setup session, sign-in, setup
+completion and `GET /auth/session`) and are kept in memory only, one for the setup
+session and one for the sign-in session; every POST with a session sends the matching
+one as `X-CSRF-Token`. A reload gets the session token again from
+`GET /auth/session`. A `422` from `/setup/complete` lists field paths such as
+`administrator.password` or `signInMethods.singleSignOn.providers[0].issuer`;
+`serverProblems()` in `setup/web/model.ts` maps them back to wizard steps and fields. The desktop app (Tauri) skips the server and shows its first
 run until a local flag (`wemailit.firstRunDone` in localStorage) is set.
 
 **Secrets.** Setup and sign-in passwords, client secrets, the Mailcow API key and the
@@ -192,8 +204,8 @@ sessionStorage, URLs or logs. Tests check this.
 
 ### Trying Setup And Sign-In Without A Server
 
-The server does not implement the setup and sign-in endpoints yet. To work on those
-screens, run Vite against the in-memory fake server:
+To work on those screens without running `wemailit-server`, run Vite against the
+in-memory fake server:
 
 ```sh
 cd web
@@ -204,13 +216,23 @@ VITE_WEMAILIT_FAKE_API=setup pnpm dev
 |---|---|
 | `VITE_WEMAILIT_FAKE_API` | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run) |
 | `VITE_WEMAILIT_FAKE_LATENCY` | Milliseconds per fake request, default `600` |
-| `VITE_WEMAILIT_FAKE_DETECT` | `detected`, `notFound` or `notAvailable` (default) for Detect Settings |
-| `VITE_WEMAILIT_FAKE_SSO_TEST` | `ok`, `failed` or `notAvailable` (default) for Test Connection |
 
 With the fake on, `?fake=signed-out` (or any value above) in the address switches the
 start state on reload. The fake's Setup Code and test accounts are the constants at the
 top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is
 true, so `pnpm build` never contains it, whatever the variables say.
+
+The fake answers HTTP like the real server (same paths, status codes, bodies, cookies,
+CSRF check, lockouts and the `422` field list), and the UI reaches it through the real
+`http.ts`, so the UI tests exercise the HTTP client too. `src/api/contract.test.ts`
+drives the client against the fake through setup, sign-in, throttling, recovery and
+sign-out, and checks every request and answer against `api/openapi.json` (paths,
+methods, listed status codes, and request and response schemas, with unknown fields
+failing). After the server's API changes and `api/openapi.json` is regenerated, that
+test fails until `types.ts`, `http.ts` and `fake.ts` are updated.
+
+To try the real thing, build the UI and run `wemailit-server` (see
+[Web UI And Server](#web-ui-and-server)): the server prints the Setup Code to its log.
 
 ### Design Tokens
 
@@ -537,7 +559,9 @@ scripts/gen-openapi.sh
 ```
 
 On Windows, run it from Git Bash. `cargo test` fails while the committed file is out of
-date. The running server also serves it at `/api/v1/openapi.json`.
+date, and `pnpm test` in `web/` fails while the web client does not match it (see
+[Trying Setup And Sign-In Without A Server](#trying-setup-and-sign-in-without-a-server)).
+The running server also serves it at `/api/v1/openapi.json`.
 
 ## Container Image
 

@@ -34,9 +34,6 @@ export function SignInPage({ methods, onSignedIn }: SignInPageProps) {
             if (result.kind === "ok") onSignedIn(result.user);
             return result;
           }}
-          onSso={(id) => {
-            auth.beginSso(id);
-          }}
         />
       )}
     </main>

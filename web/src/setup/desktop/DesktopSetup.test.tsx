@@ -91,7 +91,7 @@ describe("desktop first run", () => {
     expect(await screen.findByRole("listbox", { name: "Conversations" })).toBeInTheDocument();
     expect(firstRun.isDone()).toBe(true);
     // The desktop flow never calls the server, and never stores the password.
-    expect(fake.calls.sessions).toEqual([]);
+    expect(fake.exchanges).toEqual([]);
     for (const call of setItem.mock.calls) expect(call.join("=")).not.toContain(PASSWORD);
   });
 });

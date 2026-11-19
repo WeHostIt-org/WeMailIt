@@ -21,10 +21,13 @@ export function kindHint(kind: LoginKind, domain: string, guessed: boolean): str
   return text;
 }
 
+/** "30 seconds", "2 minutes". */
+export function formatWait(seconds: number): string {
+  if (seconds < 60) return `${String(seconds)} ${seconds === 1 ? "second" : "seconds"}`;
+  const minutes = Math.ceil(seconds / 60);
+  return `${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
 export function throttleMessage(seconds: number): string {
-  const wait =
-    seconds < 60
-      ? `${String(seconds)} ${seconds === 1 ? "second" : "seconds"}`
-      : `${String(Math.ceil(seconds / 60))} ${Math.ceil(seconds / 60) === 1 ? "minute" : "minutes"}`;
-  return `Too many sign-in attempts. Wait ${wait}, then try again.`;
+  return `Too many sign-in attempts. Wait ${formatWait(seconds)}, then try again.`;
 }

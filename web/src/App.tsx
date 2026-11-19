@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
-import type { ApiClients } from "./api/types.ts";
+import type { ApiClients, SessionUser } from "./api/types.ts";
 import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
 import { MailSourceContext } from "./mail/mailSourceContext.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
@@ -12,10 +12,16 @@ import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { WebSetup } from "./setup/web/WebSetup.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
+import { RecoveryPage } from "./signin/RecoveryPage.tsx";
 import { SignInPage } from "./signin/SignInPage.tsx";
 import { InertTooltip, NotAvailableDescription } from "./ui/Inert.tsx";
 import { localFirstRunStore, type FirstRunStore } from "./start/firstRun.ts";
-import { resolveStart, type Runtime, type StartState } from "./start/resolveStart.ts";
+import {
+  RECOVERY_PATH,
+  resolveStart,
+  type Runtime,
+  type StartState,
+} from "./start/resolveStart.ts";
 import { StartChecking, StartUnreachable } from "./start/StartMessage.tsx";
 import "./App.css";
 import "./mail/mail.css";
@@ -38,6 +44,8 @@ export interface AppProps {
   runtime?: Runtime;
   /** Desktop first-run marker. Defaults to localStorage. */
   firstRun?: FirstRunStore;
+  /** The address path at start (`/recovery` opens the recovery sign-in). Defaults to the page's. */
+  path?: string;
 }
 
 /**
@@ -51,10 +59,12 @@ export function App({
   clients: clientsProp,
   runtime: runtimeProp,
   firstRun = localFirstRunStore,
+  path: pathProp,
 }: AppProps) {
   const prefs = usePreferences();
   const [clients] = useState<ApiClients>(() => clientsProp ?? createHttpClients());
   const [runtime] = useState<Runtime>(() => runtimeProp ?? (isTauri() ? "desktop" : "web"));
+  const [path, setPath] = useState(() => pathProp ?? window.location.pathname);
   const [engine, setEngine] = useState<EngineStatus>({ kind: "loading" });
   // Bumped by "Check Again" to re-run the lookup effect.
   const [attempt, setAttempt] = useState(0);
@@ -81,13 +91,13 @@ export function App({
 
   useEffect(() => {
     let cancelled = false;
-    void resolveStart(runtime, clients, firstRun).then((next) => {
+    void resolveStart(runtime, clients, firstRun, path).then((next) => {
       if (!cancelled) setStart(next);
     });
     return () => {
       cancelled = true;
     };
-  }, [runtime, clients, firstRun, startAttempt]);
+  }, [runtime, clients, firstRun, path, startAttempt]);
 
   const retryEngine = useCallback(() => {
     setEngine({ kind: "loading" });
@@ -98,6 +108,17 @@ export function App({
     setStart({ kind: "checking" });
     setStartAttempt((n) => n + 1);
   }, []);
+
+  /** Opens the mail window; leaves `/recovery` so a reload does not show it again. */
+  const openMail = useCallback(
+    (user: SessionUser) => {
+      if (runtime === "web" && window.location.pathname === RECOVERY_PATH)
+        window.history.replaceState(null, "", "/");
+      setPath("/");
+      setStart({ kind: "mail", user });
+    },
+    [runtime],
+  );
 
   const signOut = useCallback(async () => {
     await clients.auth.logout();
@@ -120,7 +141,7 @@ export function App({
           prefs={prefs}
           host={window.location.host}
           chip={`${window.location.host}${version}`}
-          onGoToSignIn={recheck}
+          onContinue={openMail}
         />
       );
       break;
@@ -137,14 +158,10 @@ export function App({
       );
       break;
     case "signIn":
-      screen = (
-        <SignInPage
-          methods={start.methods}
-          onSignedIn={(user) => {
-            setStart({ kind: "mail", user });
-          }}
-        />
-      );
+      screen = <SignInPage methods={start.methods} onSignedIn={openMail} />;
+      break;
+    case "recovery":
+      screen = <RecoveryPage onSignedIn={openMail} />;
       break;
     case "mail":
       screen = (

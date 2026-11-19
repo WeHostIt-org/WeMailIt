@@ -1,4 +1,6 @@
-import type { SsoPreset } from "../../api/types.ts";
+import type { SsoProviderType } from "../../api/types.ts";
+
+type SsoPreset = SsoProviderType;
 
 export interface PresetInfo {
   label: string;
@@ -24,7 +26,7 @@ export const PRESETS: Record<SsoPreset, PresetInfo> = {
     help: "Your realm address: https://host/realms/realm-name.",
     emailClaim: "email",
   },
-  entra: {
+  entra_id: {
     label: "Microsoft Entra ID",
     placeholder: "https://…/tenant-id/v2.0",
     help: "In Entra ID, open App Registrations → Endpoints and copy the OpenID Connect metadata address without the /.well-known part.",
@@ -48,16 +50,28 @@ export const PRESETS: Record<SsoPreset, PresetInfo> = {
 export const PRESET_ORDER: readonly SsoPreset[] = [
   "authentik",
   "keycloak",
-  "entra",
+  "entra_id",
   "google",
   "generic",
 ];
 
-/** The redirect URL path segment for a button name: "Example SSO" → "example-sso". */
+/**
+ * The redirect URL path segment for a button name: "Example SSO" → "example-sso". The same
+ * rule as the server's `slugify` (settings.rs): ASCII letters and digits lowercased, other
+ * runs replaced by "-", at most 48 characters.
+ */
 export function slugify(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+  let out = "";
+  let dash = false;
+  for (const c of name) {
+    if (/^[A-Za-z0-9]$/.test(c)) {
+      out += c.toLowerCase();
+      dash = false;
+    } else if (!dash && out) {
+      out += "-";
+      dash = true;
+    }
+  }
+  const slug = out.replace(/-+$/, "").slice(0, 48).replace(/-+$/, "");
   return slug || "provider";
 }

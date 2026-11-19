@@ -8,6 +8,7 @@ import {
   parseDomain,
   passwordStrength,
   reviewProblems,
+  serverProblems,
   validateAdmin,
   validateMail,
   validateMethods,
@@ -68,6 +69,12 @@ describe("step validation", () => {
     expect(with_({ confirm: "different value" })[FIELD.adminConfirm]).toBe(
       "The passwords do not match.",
     );
+    expect(
+      with_({ password: "ADA@example.test", confirm: "ADA@example.test" })[FIELD.adminPassword],
+    ).toBe("The password cannot be the email address.");
+    expect(
+      with_({ password: "x".repeat(257), confirm: "x".repeat(257) })[FIELD.adminPassword],
+    ).toBe("Use at most 256 characters.");
     expect(validateAdmin(s)).toEqual({});
   });
 
@@ -162,44 +169,49 @@ describe("review problems", () => {
 });
 
 describe("Finish payload", () => {
-  it("has the agreed shape", () => {
+  it("is the server's SetupCompleteRequest", () => {
     const s = complete();
     const state: WebSetupState = {
       ...s,
       local: { ...s.local, selfRegistration: true, selfRegDomains: "Example.test, @two.test" },
       mailbox: { ...s.mailbox, domains: ["example.test"] },
     };
-    expect(buildCompleteRequest(state)).toEqual({
+    expect(buildCompleteRequest(state, "dark")).toEqual({
+      general: { language: "en-US", theme: "dark" },
       administrator: {
         name: "Ada Admin",
         email: "ada@example.test",
         password: "correct horse battery",
-        setUpTwoStepAtFirstSignIn: true,
+        twoStepAtFirstSignIn: true,
       },
       mailServer: { kind: "mailcow", host: "mail.example.test", apiKey: "key-1" },
-      signIn: {
-        local: {
-          selfRegistration: { allowed: true, domains: ["example.test", "two.test"] },
-          requireTwoStep: "administrators",
+      signInMethods: {
+        localAccounts: {
+          enabled: true,
+          selfRegistration: true,
+          selfRegistrationDomains: ["example.test", "two.test"],
+          twoStepPolicy: "administrators_only",
         },
-        mailbox: {
-          server: { source: "mailServer" },
-          domains: ["example.test"],
-          addMailboxOnFirstSignIn: true,
+        mailboxLogin: {
+          enabled: true,
+          server: "mail_server",
+          customImap: null,
+          allowedDomains: ["example.test"],
+          autoAddMailbox: true,
         },
-        sso: {
+        singleSignOn: {
+          enabled: true,
           providers: [
             {
-              preset: "authentik",
-              name: "Example SSO",
-              slug: "example-sso",
+              type: "authentik",
+              buttonName: "Example SSO",
               issuer: "https://sso.example.test/application/o/wemailit/",
               clientId: "wemailit",
               clientSecret: "secret-1",
               scopes: ["openid", "email", "profile"],
               emailClaim: "email",
               adminGroup: null,
-              newPeople: "automatic",
+              newPeople: "create_automatically",
               requireVerifiedEmail: true,
             },
           ],
@@ -208,33 +220,74 @@ describe("Finish payload", () => {
     });
   });
 
-  it("sends null for a skipped mail server and methods that are off", () => {
+  it("sends null for a skipped mail server and defaults for methods that are off", () => {
     const s = complete();
-    const request = buildCompleteRequest({
-      ...s,
-      mail: { ...s.mail, skipped: true },
-      mailbox: { ...s.mailbox, on: false },
-      sso: { ...s.sso, on: false },
-    });
+    const request = buildCompleteRequest(
+      {
+        ...s,
+        mail: { ...s.mail, skipped: true },
+        mailbox: { ...s.mailbox, on: false, hostMode: "other", domains: ["x.test"] },
+        sso: { ...s.sso, on: false },
+      },
+      "system",
+    );
     expect(request.mailServer).toBeNull();
-    expect(request.signIn.mailbox).toBeNull();
-    expect(request.signIn.sso).toBeNull();
-    expect(request.signIn.local).not.toBeNull();
+    expect(request.signInMethods.mailboxLogin).toEqual({
+      enabled: false,
+      server: "mail_server",
+      customImap: null,
+      allowedDomains: [],
+      autoAddMailbox: true,
+    });
+    expect(request.signInMethods.singleSignOn).toEqual({ enabled: false, providers: [] });
+    expect(request.signInMethods.localAccounts.enabled).toBe(true);
+  });
+
+  it("omits Google's fixed issuer and sends a custom Mailbox Login server", () => {
+    const s = complete();
+    const google = {
+      ...newProvider(1, "google"),
+      name: "Google",
+      clientId: "c",
+      clientSecret: "x",
+    };
+    const request = buildCompleteRequest(
+      {
+        ...s,
+        mailbox: {
+          ...s.mailbox,
+          hostMode: "other",
+          otherHost: "imap.example.test",
+          otherSecurity: "143-starttls",
+        },
+        sso: { ...s.sso, providers: [google] },
+      },
+      "system",
+    );
+    expect(request.signInMethods.mailboxLogin).toMatchObject({
+      server: "custom",
+      customImap: { host: "imap.example.test", port: 143, security: "starttls" },
+    });
+    expect(request.signInMethods.singleSignOn.providers[0]).not.toHaveProperty("issuer");
+    expect(request.signInMethods.singleSignOn.providers[0]?.emailClaim).toBe("email");
   });
 
   it("maps a different mail server with ports", () => {
     const s = complete();
-    const request = buildCompleteRequest({
-      ...s,
-      mail: {
-        ...s.mail,
-        kind: "other",
-        imapHost: "imap.example.test",
-        imapSecurity: "143-starttls",
-        smtpHost: "smtp.example.test",
-        smtpSecurity: "587-starttls",
+    const request = buildCompleteRequest(
+      {
+        ...s,
+        mail: {
+          ...s.mail,
+          kind: "other",
+          imapHost: "imap.example.test",
+          imapSecurity: "143-starttls",
+          smtpHost: "smtp.example.test",
+          smtpSecurity: "587-starttls",
+        },
       },
-    });
+      "system",
+    );
     expect(request.mailServer).toEqual({
       kind: "other",
       imap: { host: "imap.example.test", port: 143, security: "starttls" },
@@ -242,5 +295,33 @@ describe("Finish payload", () => {
       sieveHost: null,
       davUrl: null,
     });
+  });
+});
+
+describe("server field errors", () => {
+  it("are placed on the step and field that fix them", () => {
+    const s = complete();
+    const second = { ...newProvider(7), name: "Second" };
+    const state = { ...s, sso: { ...s.sso, providers: [...s.sso.providers, second] } };
+    const problem = (field: string) => ({ field, code: "invalid", message: `Bad ${field}` });
+    expect(
+      serverProblems(state, [
+        problem("administrator.password"),
+        problem("mailServer.imap.host"),
+        problem("signInMethods.singleSignOn.providers[1].issuer"),
+        problem("signInMethods.singleSignOn.providers[0].clientSecret"),
+        problem("signInMethods.mailboxLogin.server"),
+        problem("signInMethods"),
+        problem("somethingElse"),
+      ]).map((p) => [p.step, p.field]),
+    ).toEqual([
+      ["admin", FIELD.adminPassword],
+      ["mail", FIELD.otherImap],
+      ["methods", FIELD.providerIssuer(7)],
+      ["methods", FIELD.providerSecret(1)],
+      ["methods", FIELD.mailboxSame],
+      ["methods", null],
+      ["review", null],
+    ]);
   });
 });

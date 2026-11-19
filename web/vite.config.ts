@@ -14,6 +14,9 @@ export default defineConfig({
     proxy: {
       "/api": apiTarget,
     },
+    // The web root, plus ../api for the contract test (src/api/contract.test.ts), which
+    // reads the server's api/openapi.json.
+    fs: { allow: [".", "../api"] },
   },
   build: {
     outDir: "dist",

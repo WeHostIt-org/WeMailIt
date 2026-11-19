@@ -1,27 +1,28 @@
 /**
- * In-memory setup and sign-in server, for tests and for UI development without a
- * WeMailIt server (see "Running the UI Without a Server" in docs/development.md).
+ * In-memory WeMailIt server, for tests and for UI development without a server (see
+ * "Running the UI Without a Server" in docs/development.md).
  *
- * Every value here is fictional test data. It never talks to the network and is not
- * part of a production build: `main.tsx` only imports it in Vite dev mode.
+ * It answers HTTP like the real `wemailit-server` does: the same paths, status codes,
+ * JSON bodies (`api/openapi.json`), error bodies (`ApiError` with `code`, `fields` and
+ * `retryAfterSeconds`), cookie sessions, and the `X-CSRF-Token` check on POSTs with a
+ * session or setup session. The UI talks to it through the real HTTP client
+ * (`createHttpClients` with this object's `fetch`), so every UI test also exercises
+ * `http.ts`. `contract.test.ts` validates the recorded traffic against `api/openapi.json`.
+ *
+ * Every value here is fictional test data. It never talks to the network and is not part
+ * of a production build: `main.tsx` only imports it in Vite dev mode.
  */
 
-import {
-  ApiError,
-  type ApiClients,
-  type AuthClient,
-  type CompleteSetupRequest,
-  type CompleteSetupResult,
-  type DetectResult,
-  type LoginKind,
-  type LoginResult,
-  type SessionUser,
-  type SetupClient,
-  type SetupSessionResult,
-  type SetupStatus,
-  type SignInMethods,
-  type SsoTestRequest,
-  type SsoTestResult,
+import { charCount } from "../setup/web/model.ts";
+import { slugify } from "../setup/web/presets.ts";
+import { createHttpClients } from "./http.ts";
+import type {
+  ApiClients,
+  AuthClient,
+  FieldProblem,
+  SetupClient,
+  SetupCompleteRequest,
+  SsoTestRequest,
 } from "./types.ts";
 
 /** Test values of the fake server (not real accounts). */
@@ -31,214 +32,540 @@ export const FAKE_ADMIN = {
   email: "admin@example.test",
   password: "fake-admin-password",
 } as const;
-export const FAKE_MAILBOX = {
+export const FAKE_USER = {
   name: "Test Person",
   email: "person@example.test",
-  password: "fake-mailbox-password",
+  password: "fake-person-password",
 } as const;
 
 export type FakeStart = "setupRequired" | "signedOut" | "signedIn" | "unreachable";
 
-export interface FakeOptions {
-  start?: FakeStart;
-  /** Delay of every call, so busy states are visible in development. */
-  latencyMs?: number;
-  detect?: "detected" | "notFound" | "notAvailable";
-  ssoTest?: "ok" | "failed" | "notAvailable";
-  complete?: "ok" | "sessionExpired" | "rejected";
-  methods?: SignInMethods;
+/** The sign-in settings the fake starts with when it is already set up. */
+export interface FakeSignIn {
+  local: boolean;
+  mailbox: boolean;
+  mailboxDomains: string[];
+  sso: { slug: string; buttonName: string }[];
 }
 
-const DEFAULT_METHODS: SignInMethods = {
-  local: "on",
-  mailbox: "on",
+export interface FakeOptions {
+  start?: FakeStart;
+  /** Delay of every request, so busy states are visible in development. */
+  latencyMs?: number;
+  signIn?: FakeSignIn;
+  /** Answer `POST /setup/complete` with these field errors (422) instead of saving. */
+  rejectComplete?: FieldProblem[];
+  /** Forget the setup session before `POST /setup/complete`, as if it expired. */
+  expireSetupSession?: boolean;
+}
+
+const DEFAULT_SIGN_IN: FakeSignIn = {
+  local: true,
+  mailbox: true,
   mailboxDomains: ["example.test"],
-  sso: [{ id: "example-sso", name: "Example SSO", available: true }],
+  sso: [{ slug: "example-sso", buttonName: "Example SSO" }],
 };
 
-const MAX_ATTEMPTS = 5;
+/** The real server's numbers (src/throttle.rs). */
+const MAX_CODE_FAILURES = 5;
+const SETUP_ATTEMPTS_PER_WINDOW = 10;
+const LOGIN = { free: 5, base: 30 };
+const RECOVERY = { free: 3, base: 60 };
+const STANDARD_LIFETIME = 7 * 24 * 3600;
+const RECOVERY_LIFETIME = 3600;
 
-function normaliseCode(code: string): string {
-  return code.replace(/[\s-]/g, "").toUpperCase();
+interface Account {
+  id: string;
+  name: string;
+  email: string;
+  password: string;
+  role: "administrator" | "user";
+}
+
+interface Session {
+  email: string;
+  kind: "standard" | "recovery";
+}
+
+/** One request and its answer, as seen on the wire. */
+export interface Exchange {
+  method: string;
+  /** Path below /api/v1. */
+  path: string;
+  request: unknown;
+  status: number;
+  response: unknown;
+}
+
+type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
+
+const err = (
+  status: number,
+  code: string,
+  message: string,
+  extra: { fields?: FieldProblem[]; retryAfterSeconds?: number } = {},
+): Answer => ({
+  status,
+  body: { code, message, ...extra },
+  ...(extra.retryAfterSeconds === undefined
+    ? {}
+    : { headers: { "Retry-After": String(extra.retryAfterSeconds) } }),
+});
+
+const ok = (body: unknown): Answer => ({ status: 200, body });
+
+const normaliseCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
+const normaliseEmail = (email: string) => email.trim().toLowerCase();
+const isEmail = (email: string) => /^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(email.trim());
+const isHost = (host: string) => /^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(host.trim());
+const isHttps = (url: string) => /^https:\/\/[^/\s?#]+/i.test(url.trim());
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+class Lockout {
+  private readonly failures = new Map<string, { count: number; until: number }>();
+  constructor(private readonly policy: { free: number; base: number }) {}
+
+  retryAfter(key: string, now: number): number | null {
+    const entry = this.failures.get(key);
+    return entry && entry.until > now ? entry.until - now : null;
+  }
+  fail(key: string, now: number): void {
+    const entry = this.failures.get(key) ?? { count: 0, until: 0 };
+    entry.count += 1;
+    if (entry.count >= this.policy.free)
+      entry.until = now + this.policy.base * 2 ** (entry.count - this.policy.free);
+    this.failures.set(key, entry);
+  }
+  succeed(key: string): void {
+    this.failures.delete(key);
+  }
 }
 
 export class FakeServer implements ApiClients {
   readonly setup: SetupClient;
   readonly auth: AuthClient;
 
-  /** What the UI sent, for tests. Secrets included: this never leaves the test. */
-  readonly calls = {
-    sessions: [] as string[],
-    detect: [] as string[],
-    ssoTests: [] as SsoTestRequest[],
-    complete: [] as CompleteSetupRequest[],
-    logins: [] as { kind: LoginKind; email: string }[],
-    logouts: 0,
-    ssoStarted: [] as string[],
-  };
+  /** Every request and answer, for tests (secrets included: this never leaves the test). */
+  readonly exchanges: Exchange[] = [];
 
   unreachable: boolean;
   setupRequired: boolean;
-  session: SessionUser | null;
-  methods: SignInMethods;
-  private setupSession = false;
-  private codeAttempts = 0;
-  private loginFailures = 0;
-  private readonly accounts: { kind: LoginKind; name: string; email: string; password: string }[] =
-    [
-      { kind: "local", ...FAKE_ADMIN },
-      { kind: "mailbox", ...FAKE_MAILBOX },
-    ];
+  signIn: FakeSignIn;
+  /** Fake clock in seconds; tests may move it forward. */
+  now = 1_800_000_000;
 
-  constructor(private readonly options: FakeOptions = {}) {
+  private readonly options: FakeOptions;
+  private readonly accounts: Account[];
+  private readonly sessions = new Map<string, Session>();
+  private readonly setupSessions = new Set<string>();
+  /** The browser's cookie jar for this origin. */
+  private readonly jar: { session: string | null; setup: string | null } = {
+    session: null,
+    setup: null,
+  };
+  private codeFailures = 0;
+  private setupAttempts = 0;
+  private readonly loginLockout = new Lockout(LOGIN);
+  private readonly recoveryLockout = new Lockout(RECOVERY);
+  private nextToken = 1;
+
+  constructor(options: FakeOptions = {}) {
+    this.options = options;
     const start = options.start ?? "signedOut";
     this.unreachable = start === "unreachable";
     this.setupRequired = start === "setupRequired";
-    this.session =
-      start === "signedIn"
-        ? { name: FAKE_ADMIN.name, email: FAKE_ADMIN.email, administrator: true }
-        : null;
-    this.methods = options.methods ?? DEFAULT_METHODS;
-    this.setup = this.makeSetupClient();
-    this.auth = this.makeAuthClient();
+    this.signIn = options.signIn ?? DEFAULT_SIGN_IN;
+    this.accounts = this.setupRequired
+      ? []
+      : [
+          { id: "u1", role: "administrator", ...FAKE_ADMIN },
+          { id: "u2", role: "user", ...FAKE_USER },
+        ];
+    if (start === "signedIn") this.jar.session = this.newSession(FAKE_ADMIN.email, "standard");
+    const clients = createHttpClients({
+      fetch: this.fetch,
+      origin: "https://webmail.example.test",
+    });
+    this.setup = clients.setup;
+    this.auth = clients.auth;
   }
 
-  private async wait(): Promise<void> {
+  /** Who the browser is signed in as, or null. */
+  get session(): Session | null {
+    return this.jar.session ? (this.sessions.get(this.jar.session) ?? null) : null;
+  }
+
+  /** Request bodies sent to `path`, for tests. */
+  sent(path: string): unknown[] {
+    return this.exchanges.filter((e) => e.path === path).map((e) => e.request);
+  }
+
+  /** A `fetch` that answers like `wemailit-server` under /api/v1. */
+  readonly fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const ms = this.options.latencyMs ?? 0;
     if (ms > 0)
       await new Promise((resolve) => {
         setTimeout(resolve, ms);
       });
-    if (this.unreachable) throw new ApiError("Cannot reach the server", 0);
-  }
+    if (this.unreachable) throw new TypeError("Failed to fetch");
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^.*?\/api\/v1/, "");
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    let request: unknown = undefined;
+    let answer: Answer;
+    if (typeof init.body === "string") {
+      try {
+        request = JSON.parse(init.body);
+      } catch {
+        request = init.body;
+      }
+    }
+    if (init.body !== undefined && headers.get("Content-Type") !== "application/json") {
+      answer = err(415, "unsupported_media_type", "Send the body as application/json.");
+    } else {
+      answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);
+    }
+    this.exchanges.push({ method, path, request, status: answer.status, response: answer.body });
+    return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
+      status: answer.status,
+      headers: {
+        ...(answer.body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...answer.headers,
+      },
+    });
+  };
 
-  private makeSetupClient(): SetupClient {
-    return {
-      getStatus: async (): Promise<SetupStatus> => {
-        await this.wait();
-        return { setupRequired: this.setupRequired };
-      },
-      startSession: async (setupCode: string): Promise<SetupSessionResult> => {
-        await this.wait();
-        this.calls.sessions.push(setupCode);
-        if (!this.setupRequired) return { kind: "alreadyComplete" };
-        if (this.codeAttempts >= MAX_ATTEMPTS) return { kind: "tooManyAttempts" };
-        if (normaliseCode(setupCode) !== normaliseCode(FAKE_SETUP_CODE)) {
-          this.codeAttempts += 1;
-          return this.codeAttempts >= MAX_ATTEMPTS
-            ? { kind: "tooManyAttempts" }
-            : { kind: "invalid" };
-        }
-        this.setupSession = true;
-        return { kind: "ok" };
-      },
-      detectMailServer: async (host: string): Promise<DetectResult> => {
-        await this.wait();
-        this.calls.detect.push(host);
-        const mode = this.options.detect ?? "notAvailable";
-        if (mode === "notAvailable") return { kind: "notAvailable" };
-        if (mode === "notFound")
-          return { kind: "notFound", message: `No Mailcow autodiscover answer from ${host}.` };
-        const domain = host.replace(/^[^.]+\./, "");
-        return {
-          kind: "detected",
-          source: `Mailcow autodiscover on autoconfig.${domain}`,
-          endpoints: [
-            { service: "imap", address: `${host}:993`, security: "tls" },
-            { service: "smtp", address: `${host}:465`, security: "tls" },
-            { service: "sieve", address: `${host}:4190`, security: "starttls" },
-            { service: "dav", address: `https://${host}/SOGo/dav/`, security: "https" },
-          ],
-        };
-      },
-      testSso: async (request: SsoTestRequest): Promise<SsoTestResult> => {
-        await this.wait();
-        this.calls.ssoTests.push(request);
-        const mode = this.options.ssoTest ?? "notAvailable";
-        if (mode === "notAvailable") return { kind: "notAvailable" };
-        if (mode === "failed")
-          return { kind: "failed", message: "No discovery document at that address." };
-        const host =
-          request.preset === "google"
-            ? "accounts.google.com"
-            : (request.issuer.replace(/^https?:\/\//, "").split("/")[0] ?? "");
-        return { kind: "ok", host, signingKeys: 2, pkce: true };
-      },
-      complete: async (request: CompleteSetupRequest): Promise<CompleteSetupResult> => {
-        await this.wait();
-        this.calls.complete.push(request);
-        const mode = this.options.complete ?? "ok";
-        if (mode === "sessionExpired" || !this.setupSession) return { kind: "sessionExpired" };
-        if (mode === "rejected")
-          return { kind: "rejected", message: "The administrator email address is not valid." };
-        this.setupRequired = false;
-        this.setupSession = false;
-        const { administrator, signIn } = request;
-        this.accounts.push({
-          kind: "local",
-          name: administrator.name,
-          email: administrator.email,
-          password: administrator.password,
-        });
-        this.methods = {
-          local: signIn.local ? "on" : "off",
-          mailbox: signIn.mailbox ? "on" : "off",
-          mailboxDomains: signIn.mailbox?.domains ?? [],
-          sso: (signIn.sso?.providers ?? []).map((p) => ({
-            id: p.slug,
-            name: p.name,
-            available: true,
-          })),
-        };
-        return { kind: "ok" };
-      },
-      ssoRedirectUrl: (slug: string) => `https://webmail.example.test/auth/oidc/${slug}/callback`,
-    };
-  }
+  // ------------------------------------------------------------ routing
 
-  private makeAuthClient(): AuthClient {
-    return {
-      getMethods: async () => {
-        await this.wait();
-        return this.methods;
-      },
-      getSession: async () => {
-        await this.wait();
-        return this.session;
-      },
-      login: async (kind: LoginKind, email: string, password: string): Promise<LoginResult> => {
-        await this.wait();
-        this.calls.logins.push({ kind, email });
-        if (this.methods[kind] === "notAvailable") return { kind: "notAvailable" };
-        if (this.loginFailures >= MAX_ATTEMPTS) return { kind: "throttled", retryAfterSeconds: 30 };
-        const account = this.accounts.find(
-          (a) =>
-            a.kind === kind &&
-            a.email.toLowerCase() === email.trim().toLowerCase() &&
-            a.password === password,
+  private handle(method: string, path: string, csrf: string | null, body: unknown): Answer {
+    const route = `${method} ${path}`;
+    switch (route) {
+      case "GET /setup/status":
+        return ok({ setupRequired: this.setupRequired });
+      case "POST /setup/session":
+        return this.startSetup(body);
+      case "GET /setup/session":
+        return this.withSetup(csrf, false, (token) =>
+          ok({ csrfToken: this.csrfFor("setup", token), expiresAt: this.now + 3600 }),
         );
-        if (!account) {
-          this.loginFailures += 1;
-          return this.loginFailures >= MAX_ATTEMPTS
-            ? { kind: "throttled", retryAfterSeconds: 30 }
-            : { kind: "invalid" };
-        }
-        this.loginFailures = 0;
-        this.session = {
-          name: account.name,
-          email: account.email,
-          administrator: account.kind === "local",
-        };
-        return { kind: "ok", user: this.session };
+      case "POST /setup/mail-server/detect":
+        return this.withSetup(csrf, true, () => this.detect(body));
+      case "POST /setup/sso/test":
+        return this.withSetup(csrf, true, () => this.testSso(body));
+      case "POST /setup/complete":
+        if (this.options.expireSetupSession) this.setupSessions.clear();
+        return this.withSetup(csrf, true, () => this.complete(body));
+      case "GET /auth/methods":
+        return ok(this.methods());
+      case "POST /auth/login":
+        return this.signInWith(body, "standard");
+      case "POST /auth/recovery":
+        return this.signInWith(body, "recovery");
+      case "GET /auth/session":
+        return this.withSession(csrf, false, (token, s) => ok(this.sessionBody(token, s)));
+      case "POST /auth/logout":
+        return this.withSession(csrf, true, (token) => {
+          this.sessions.delete(token);
+          this.jar.session = null;
+          return { status: 204 };
+        });
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  private token(): string {
+    const token = `token-${String(this.nextToken)}`;
+    this.nextToken += 1;
+    return token;
+  }
+
+  private csrfFor(purpose: "setup" | "session", token: string): string {
+    return `csrf-${purpose}-${token}`;
+  }
+
+  private withSetup(csrf: string | null, unsafe: boolean, then: (token: string) => Answer): Answer {
+    if (!this.setupRequired) return err(409, "setup_completed", "This server is already set up.");
+    const token = this.jar.setup;
+    if (!token || !this.setupSessions.has(token)) {
+      this.jar.setup = null;
+      return err(401, "setup_session_required", "Enter the setup code to continue.");
+    }
+    if (unsafe && csrf !== this.csrfFor("setup", token)) return this.csrfRejected();
+    return then(token);
+  }
+
+  private withSession(
+    csrf: string | null,
+    unsafe: boolean,
+    then: (token: string, session: Session) => Answer,
+  ): Answer {
+    const token = this.jar.session;
+    const session = token ? this.sessions.get(token) : undefined;
+    if (!token || !session) {
+      this.jar.session = null;
+      return err(401, "unauthenticated", "Sign in to continue.");
+    }
+    if (unsafe && csrf !== this.csrfFor("session", token)) return this.csrfRejected();
+    return then(token, session);
+  }
+
+  private csrfRejected(): Answer {
+    return err(
+      403,
+      "csrf_rejected",
+      "The request was refused because it did not come from this site. Reload the page and try again.",
+    );
+  }
+
+  // ------------------------------------------------------------ setup
+
+  private startSetup(body: unknown): Answer {
+    if (!isObject(body) || typeof body.setupCode !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    this.setupAttempts += 1;
+    if (this.setupAttempts > SETUP_ATTEMPTS_PER_WINDOW)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: 900,
+      });
+    if (!this.setupRequired) return err(409, "setup_completed", "This server is already set up.");
+    if (normaliseCode(body.setupCode) !== normaliseCode(FAKE_SETUP_CODE)) {
+      this.codeFailures += 1;
+      if (this.codeFailures >= MAX_CODE_FAILURES) {
+        // The real server prints a new code; the fake keeps the same one.
+        this.codeFailures = 0;
+        return err(
+          401,
+          "setup_code_replaced",
+          "Too many wrong setup codes. A new setup code has been printed in the server log.",
+        );
+      }
+      return err(401, "invalid_setup_code", "That setup code is not correct.");
+    }
+    this.codeFailures = 0;
+    const token = this.token();
+    this.setupSessions.add(token);
+    this.jar.setup = token;
+    return ok({ csrfToken: this.csrfFor("setup", token), expiresAt: this.now + 3600 });
+  }
+
+  private detect(body: unknown): Answer {
+    const host = isObject(body) && typeof body.host === "string" ? body.host : "";
+    if (!isHost(host))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "host",
+            code: "invalid",
+            message: "Enter a host name such as mail.example.com, without https:// or a path.",
+          },
+        ],
+      });
+    return err(
+      501,
+      "not_available_yet",
+      "Detecting mail server settings is not available yet in this version of WeMailIt. Your settings can still be saved.",
+    );
+  }
+
+  private testSso(body: unknown): Answer {
+    const request = body as Partial<SsoTestRequest>;
+    if (request.type !== "google" && !isHttps(request.issuer ?? ""))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "issuer",
+            code: "invalid",
+            message: "Enter the issuer's full https:// address.",
+          },
+        ],
+      });
+    return err(
+      501,
+      "not_available_yet",
+      "Testing the identity provider connection is not available yet in this version of WeMailIt. Your settings can still be saved.",
+    );
+  }
+
+  /** A subset of the server's validation, with the same field paths and codes. */
+  private validate(request: SetupCompleteRequest): FieldProblem[] {
+    const problems: FieldProblem[] = [];
+    const add = (field: string, code: string, message: string) => {
+      problems.push({ field, code, message });
+    };
+    const { administrator: admin, mailServer, signInMethods: methods } = request;
+    if (!admin.name.trim()) add("administrator.name", "required", "Enter a value.");
+    if (!isEmail(admin.email))
+      add("administrator.email", "invalid", "Enter a valid email address.");
+    const length = charCount(admin.password);
+    if (length < 12) add("administrator.password", "policy", "Use at least 12 characters.");
+    else if (length > 256) add("administrator.password", "policy", "Use at most 256 characters.");
+    else if (admin.password.trim().toLowerCase() === admin.email.trim().toLowerCase())
+      add("administrator.password", "policy", "The password cannot be your email address.");
+    if (mailServer?.kind === "mailcow" && !isHost(mailServer.host))
+      add("mailServer.host", "invalid", "Enter a host name.");
+    const { localAccounts, mailboxLogin, singleSignOn } = methods;
+    if (mailboxLogin.enabled && mailboxLogin.server === "mail_server" && !mailServer)
+      add(
+        "signInMethods.mailboxLogin.server",
+        "mail_server_required",
+        "Mailbox Login needs a mail server. Set one on the Mail Server step, or choose a different server.",
+      );
+    if (mailboxLogin.server === "custom" && !mailboxLogin.customImap)
+      add(
+        "signInMethods.mailboxLogin.customImap",
+        "required",
+        "Enter the IMAP server Mailbox Login should use.",
+      );
+    if (singleSignOn.enabled && singleSignOn.providers.length === 0)
+      add(
+        "signInMethods.singleSignOn.providers",
+        "required",
+        "Add at least one provider, or turn Single Sign-On off.",
+      );
+    singleSignOn.providers.forEach((p, i) => {
+      const pf = `signInMethods.singleSignOn.providers[${String(i)}]`;
+      if (!p.buttonName.trim()) add(`${pf}.buttonName`, "required", "Enter a value.");
+      if (p.type !== "google" && !isHttps(p.issuer ?? ""))
+        add(`${pf}.issuer`, "invalid", "Enter a full https:// address.");
+      if (!p.clientId.trim()) add(`${pf}.clientId`, "required", "Enter the client id.");
+      if (!p.clientSecret.trim())
+        add(`${pf}.clientSecret`, "required", "Paste the client secret from your provider.");
+      if (!p.scopes.includes("openid"))
+        add(`${pf}.scopes`, "openid_required", "The scopes must include openid.");
+    });
+    if (!localAccounts.enabled && !mailboxLogin.enabled && !singleSignOn.enabled)
+      add("signInMethods", "no_method_enabled", "At least one sign-in method must stay on.");
+    return problems;
+  }
+
+  private complete(body: unknown): Answer {
+    const request = body as SetupCompleteRequest;
+    const problems = this.options.rejectComplete ?? this.validate(request);
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const { administrator: admin, signInMethods: methods } = request;
+    this.setupRequired = false;
+    this.setupSessions.clear();
+    this.jar.setup = null;
+    this.accounts.push({
+      id: "u-admin",
+      role: "administrator",
+      name: admin.name.trim(),
+      email: normaliseEmail(admin.email),
+      password: admin.password,
+    });
+    this.signIn = {
+      local: methods.localAccounts.enabled,
+      mailbox: methods.mailboxLogin.enabled,
+      mailboxDomains: methods.mailboxLogin.allowedDomains,
+      sso: methods.singleSignOn.providers.map((p) => ({
+        slug: slugify(p.buttonName),
+        buttonName: p.buttonName.trim(),
+      })),
+    };
+    if (!methods.singleSignOn.enabled) this.signIn.sso = [];
+    const token = this.newSession(admin.email, "standard");
+    this.jar.session = token;
+    const session = this.sessions.get(token);
+    return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
+  }
+
+  // ------------------------------------------------------------ sign-in
+
+  private methods(): unknown {
+    const s = this.signIn;
+    const set = !this.setupRequired;
+    return {
+      setupRequired: this.setupRequired,
+      localAccounts: {
+        enabled: set && s.local,
+        available: set && s.local,
+        selfRegistration: { enabled: false, available: false },
       },
-      logout: async () => {
-        await this.wait();
-        this.calls.logouts += 1;
-        this.session = null;
+      // Mailbox Login and single sign-on are stored but not implemented yet.
+      mailboxLogin: {
+        enabled: set && s.mailbox,
+        available: false,
+        allowedDomains: set && s.mailbox ? s.mailboxDomains : [],
       },
-      beginSso: (providerId: string) => {
-        this.calls.ssoStarted.push(providerId);
+      singleSignOn: {
+        enabled: set && s.sso.length > 0,
+        providers: set
+          ? s.sso.map((p) => ({
+              slug: p.slug,
+              buttonName: p.buttonName,
+              type: "generic",
+              available: false,
+            }))
+          : [],
       },
     };
+  }
+
+  private newSession(email: string, kind: Session["kind"]): string {
+    const token = this.token();
+    this.sessions.set(token, { email: normaliseEmail(email), kind });
+    return token;
+  }
+
+  private sessionBody(token: string, session: Session): unknown {
+    const account = this.accounts.find((a) => a.email === session.email);
+    const lifetime = session.kind === "recovery" ? RECOVERY_LIFETIME : STANDARD_LIFETIME;
+    return {
+      user: {
+        id: account?.id ?? "u0",
+        name: account?.name ?? session.email,
+        email: session.email,
+        role: account?.role ?? "user",
+        twoStepSetupRequired: false,
+      },
+      session: {
+        kind: session.kind,
+        expiresAt: this.now + lifetime,
+        idleExpiresAt: this.now + (session.kind === "recovery" ? 900 : 12 * 3600),
+      },
+      csrfToken: this.csrfFor("session", token),
+    };
+  }
+
+  private signInWith(body: unknown, kind: Session["kind"]): Answer {
+    if (!isObject(body) || typeof body.email !== "string" || typeof body.password !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (this.setupRequired)
+      return err(409, "setup_required", "This server has not been set up yet.");
+    if (kind === "standard" && !this.signIn.local)
+      return err(
+        403,
+        "method_disabled",
+        "Signing in with a WeMailIt password is turned off on this server.",
+      );
+    const email = normaliseEmail(body.email);
+    const lockout = kind === "recovery" ? this.recoveryLockout : this.loginLockout;
+    const wait = lockout.retryAfter(email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const account = this.accounts.find(
+      (a) =>
+        a.email === email &&
+        a.password === body.password &&
+        (kind === "standard" || a.role === "administrator"),
+    );
+    if (!account) {
+      lockout.fail(email, this.now);
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
+    }
+    lockout.succeed(email);
+    if (this.jar.session) this.sessions.delete(this.jar.session);
+    const token = this.newSession(email, kind);
+    this.jar.session = token;
+    const session = this.sessions.get(token);
+    return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
   }
 }

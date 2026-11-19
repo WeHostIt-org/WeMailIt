@@ -2,13 +2,14 @@
 
 This page covers how people sign in to the WeMailIt web server, how the
 administrator gets back in when something breaks, and where the server keeps its data.
-For the first start, see [First-Time Setup](first-time-setup.md).
+For the first start, see [First Time Setup](first-time-setup.md); for what people see on
+the sign-in page, see [Signing In](signing-in.md).
 
-> **What works today.** The server side of sign-in is in place: local accounts with
-> passwords, sessions, the recovery sign-in and the administrator settings. The sign-in
-> and settings pages are not built yet, and signing in does not give access to mail
-> yet. Mailbox Login and Single Sign-On can be configured but **do not work yet**; see
-> [Not Available Yet](#not-available-yet).
+> **What works today.** Local accounts with passwords, sessions, the sign-in page, the
+> recovery sign-in page and the administrator settings API. There are no settings pages
+> in the web UI yet, and signing in does not give access to mail yet (the mail window
+> shows sample mail). Mailbox Login and Single Sign-On can be configured but **do not
+> work yet**; see [Not Available Yet](#not-available-yet).
 
 ## Sign-In Methods
 
@@ -83,20 +84,20 @@ the server restarts. Run one WeMailIt server per data directory.
 ## Recovery Sign-In
 
 If the administrator cannot sign in normally (for example Local Accounts was turned
-off and the single sign-on provider is down), use the recovery sign-in:
+off and the single sign-on provider is down), use the recovery sign-in: open `/recovery` on the server (for example `https://webmail.example.com/recovery`).
+The page asks for the administrator's email address and password. Without a browser,
+use the API; the request works like `POST /api/v1/auth/login` (see `api/openapi.json`):
 
 ```text
 POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
 ```
 
-The recovery sign-in page will be at `/recovery`; until it is built, use the API (the
-request works like `POST /api/v1/auth/login`, see `api/openapi.json`).
-
 - It works **only for administrators**, with their WeMailIt password, and **even when
   Local Accounts is off**.
-- It is not shown on the sign-in page.
+- It is not linked from the sign-in page; the last step of setup shows the address.
 - It gives a short recovery session (15 minutes idle, 1 hour at most), long enough to
-  fix the sign-in settings.
+  fix the sign-in settings through the administrator settings API (there are no
+  settings pages yet).
 - It is limited much more strictly: 10 attempts per 15 minutes per client address;
   after 3 failures for an email address, locked for 1 minute, doubling up to 1 hour.
 - Every failed attempt, every lockout and every recovery sign-in is recorded in the
@@ -131,8 +132,8 @@ Run WeMailIt behind a reverse proxy that terminates TLS. Then:
   from the proxy, so all clients share one set of per-address limits.
 
 The cookies are `Secure` and the server sends `Strict-Transport-Security`, so the site
-must be served over `https://`. Chrome and Firefox also accept these cookies on
-`http://localhost`; Safari does not.
+must be served over `https://`. Chrome, Edge and Firefox also accept these cookies on
+`http://localhost` and `http://127.0.0.1`; Safari does not.
 
 ## Configuration
 
@@ -199,7 +200,7 @@ filesystem is otherwise read-only.
 
 ## Not Available Yet
 
-- The setup, sign-in, recovery and settings pages in the web UI.
+- Settings pages in the web UI (use the administrator settings API).
 - Using mail after signing in (sessions exist, but the mail API is not built).
 - Mailbox Login and Single Sign-On sign-in (their settings are saved and validated;
   `GET /auth/methods` reports them with `available: false`).

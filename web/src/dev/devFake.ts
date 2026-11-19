@@ -14,10 +14,6 @@ const STARTS: Record<string, FakeStart> = {
   unreachable: "unreachable",
 };
 
-function pick<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {
-  return allowed.find((a) => a === value);
-}
-
 export function devFakeProps(env: ImportMetaEnv): AppProps {
   // `?fake=signed-out` in the address picks another start state without a restart.
   const mode =
@@ -27,10 +23,6 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
     start: STARTS[mode] ?? "setupRequired",
     latencyMs: Number.isFinite(latency) ? latency : 600,
   };
-  const detect = pick(env.VITE_WEMAILIT_FAKE_DETECT, ["detected", "notFound", "notAvailable"]);
-  const ssoTest = pick(env.VITE_WEMAILIT_FAKE_SSO_TEST, ["ok", "failed", "notAvailable"]);
-  if (detect) options.detect = detect;
-  if (ssoTest) options.ssoTest = ssoTest;
   const clients = new FakeServer(options);
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);
   return mode === "desktop"

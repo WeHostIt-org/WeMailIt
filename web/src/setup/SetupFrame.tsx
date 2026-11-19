@@ -22,6 +22,8 @@ interface SetupFrameProps {
   help: ReactNode;
   footer: ReactNode;
   onSubmit: () => void;
+  /** Called with the id of a form control whose value the person changed. */
+  onFieldChange?: (fieldId: string) => void;
   contentRef: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }
@@ -42,6 +44,7 @@ export function SetupFrame({
   help,
   footer,
   onSubmit,
+  onFieldChange,
   contentRef,
   children,
 }: SetupFrameProps) {
@@ -102,7 +105,16 @@ export function SetupFrame({
       </aside>
 
       <main className="setup-main" id="main">
-        <form className="setup-form" method="post" noValidate onSubmit={submit}>
+        <form
+          className="setup-form"
+          method="post"
+          noValidate
+          onSubmit={submit}
+          onChange={(e) => {
+            const target = e.target as Element;
+            if (target.id) onFieldChange?.(target.id);
+          }}
+        >
           <div className="setup-content" ref={contentRef}>
             {children}
           </div>

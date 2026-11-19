@@ -2,8 +2,12 @@
  * What the UI needs from the WeMailIt server for First Time Setup and sign-in.
  *
  * Components depend on these interfaces only. `http.ts` implements them over `/api/v1`
- * (the only module that knows URLs, JSON shapes and the CSRF header); `fake.ts` is an
- * in-memory implementation for tests and for UI development without a server.
+ * (the only module that knows URLs, status codes, error bodies and the CSRF header);
+ * `fake.ts` is an in-memory server for tests and for UI development without a server.
+ *
+ * The server's contract is `api/openapi.json`. The request types marked "wire" below are
+ * sent exactly as they are, so they mirror the contract's schemas field for field;
+ * `contract.test.ts` checks them (and the fake's answers) against `api/openapi.json`.
  *
  * Secrets (passwords, the client secret, the Mailcow API key, the Setup Code) are
  * passed through these calls and never kept anywhere else than in component state.
@@ -24,6 +28,16 @@ export class ApiError extends Error {
   }
 }
 
+/** One problem with one field of a request (wire: `FieldError`). */
+export interface FieldProblem {
+  /** Path in the request body, e.g. `signInMethods.singleSignOn.providers[0].issuer`. */
+  field: string;
+  /** Machine-readable reason, e.g. `required`, `policy`, `invalid`. */
+  code: string;
+  /** Human-readable explanation. */
+  message: string;
+}
+
 // ---------------------------------------------------------------- setup
 
 export interface SetupStatus {
@@ -35,121 +49,143 @@ export type SetupSessionResult =
   | { kind: "ok" }
   /** The code is wrong. */
   | { kind: "invalid" }
-  /** Too many wrong codes; the server has printed a new one. */
-  | { kind: "tooManyAttempts" }
+  /** That was the fifth wrong code; the server has printed a new one in its log. */
+  | { kind: "replaced" }
+  /** Too many attempts from this address; wait before trying again. */
+  | { kind: "throttled"; retryAfterSeconds: number }
   /** Setup was finished by someone else in the meantime. */
   | { kind: "alreadyComplete" };
 
+/** Answer of a check (detect settings, test a provider) the server cannot do yet. */
+export type CheckResult =
+  /** The server cannot do this yet; `message` is its explanation. */
+  | { kind: "notAvailable"; message: string }
+  /** The server refused the input; `message` says what is wrong. */
+  | { kind: "invalid"; message: string };
+
+/** Wire: `SsoProviderType`. */
+export type SsoProviderType = "authentik" | "keycloak" | "entra_id" | "google" | "generic";
+
+/** Wire: `TestSsoRequest`. */
+export interface SsoTestRequest {
+  type: SsoProviderType;
+  /** Omit for Google. */
+  issuer?: string;
+}
+
+/** Wire: `TransportSecurity`. */
 export type TransportSecurity = "tls" | "starttls";
 
-export interface DetectedEndpoint {
-  service: "imap" | "smtp" | "sieve" | "dav";
-  /** host:port for IMAP, SMTP and Sieve; a URL for CalDAV/CardDAV. */
-  address: string;
-  security: "tls" | "starttls" | "https";
-}
-
-export type DetectResult =
-  | { kind: "detected"; source: string; endpoints: DetectedEndpoint[] }
-  | { kind: "notFound"; message: string }
-  /** The server cannot detect settings yet. */
-  | { kind: "notAvailable" };
-
-export interface SsoTestRequest {
-  preset: SsoPreset;
-  issuer: string;
-  clientId: string;
-}
-
-export type SsoTestResult =
-  | { kind: "ok"; host: string; signingKeys: number; pkce: boolean }
-  | { kind: "failed"; message: string }
-  /** The server cannot test providers yet. */
-  | { kind: "notAvailable" };
-
-export type SsoPreset = "authentik" | "keycloak" | "entra" | "google" | "generic";
-
-export interface MailServerTarget {
+/** Wire: `Endpoint`. */
+export interface Endpoint {
   host: string;
   port: number;
   security: TransportSecurity;
 }
 
-export type MailServerConfig =
-  | { kind: "mailcow"; host: string; apiKey: string | null }
+/** Wire: `MailServerInput`. */
+export type MailServerInput =
+  | { kind: "mailcow"; host: string; apiKey?: string | null }
   | {
       kind: "other";
-      imap: MailServerTarget;
-      smtp: MailServerTarget;
-      sieveHost: string | null;
-      davUrl: string | null;
+      imap: Endpoint;
+      smtp: Endpoint;
+      sieveHost?: string | null;
+      davUrl?: string | null;
     };
 
-export interface SsoProviderConfig {
-  preset: SsoPreset;
-  /** Button name: "Sign In With <name>". */
-  name: string;
-  /** Path segment of the redirect URL, derived from the name. */
-  slug: string;
-  issuer: string;
+/** Wire: `TwoStepPolicy`. */
+export type TwoStepPolicy = "administrators_only" | "everyone" | "optional";
+
+/** Wire: `NewPeoplePolicy`. */
+export type NewPeoplePolicy = "create_automatically" | "administrator_added_only";
+
+/** Wire: `SsoProviderInput` (as sent during setup: no `id`). */
+export interface SsoProviderInput {
+  type: SsoProviderType;
+  buttonName: string;
+  /** Omit for Google. */
+  issuer?: string;
   clientId: string;
   clientSecret: string;
   scopes: string[];
-  emailClaim: string;
-  adminGroup: string | null;
-  newPeople: "automatic" | "invitedOnly";
+  emailClaim?: string;
+  adminGroup?: string | null;
+  newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
 }
 
-export interface CompleteSetupRequest {
+/** Wire: `SignInMethodsInput`. */
+export interface SignInMethodsInput {
+  localAccounts: {
+    enabled: boolean;
+    selfRegistration: boolean;
+    selfRegistrationDomains: string[];
+    twoStepPolicy: TwoStepPolicy;
+  };
+  mailboxLogin: {
+    enabled: boolean;
+    server: "mail_server" | "custom";
+    customImap?: Endpoint | null;
+    allowedDomains: string[];
+    autoAddMailbox: boolean;
+  };
+  singleSignOn: {
+    enabled: boolean;
+    providers: SsoProviderInput[];
+  };
+}
+
+/** Wire: `Language`. */
+export type Language = "en-US" | "en-GB" | "de" | "es" | "fr" | "nl";
+
+/** Wire: `Theme`. */
+export type Theme = "system" | "light" | "dark";
+
+/** Wire: `SetupCompleteRequest`, the body of `POST /setup/complete`. */
+export interface SetupCompleteRequest {
+  general: { language: Language; theme: Theme };
   administrator: {
     name: string;
     email: string;
     password: string;
-    setUpTwoStepAtFirstSignIn: boolean;
+    twoStepAtFirstSignIn: boolean;
   };
-  /** null: skipped, add it later in Administration. */
-  mailServer: MailServerConfig | null;
-  signIn: {
-    /** null: method off. */
-    local: {
-      selfRegistration: { allowed: boolean; domains: string[] };
-      requireTwoStep: "administrators" | "everyone" | "optional";
-    } | null;
-    mailbox: {
-      server: { source: "mailServer" } | { source: "other"; host: string };
-      domains: string[];
-      addMailboxOnFirstSignIn: boolean;
-    } | null;
-    sso: { providers: SsoProviderConfig[] } | null;
-  };
+  /** null: the step was skipped; add it later. */
+  mailServer: MailServerInput | null;
+  signInMethods: SignInMethodsInput;
 }
 
 export type CompleteSetupResult =
-  | { kind: "ok" }
-  /** The setup session expired or the Setup Code stopped working. */
+  /** Saved; the administrator is now signed in. */
+  | { kind: "ok"; user: SessionUser }
+  /** The setup session ended (or the page lost it): enter the Setup Code again. */
   | { kind: "sessionExpired" }
-  /** The server refused the settings; `message` says why. */
-  | { kind: "rejected"; message: string };
+  /** Someone else finished setup in the meantime. */
+  | { kind: "alreadyComplete" }
+  /** The server refused some values; `fields` says which (may be empty). */
+  | { kind: "invalid"; message: string; fields: FieldProblem[] };
 
 export interface SetupClient {
   getStatus(): Promise<SetupStatus>;
-  /** Exchanges the Setup Code for a setup session (a cookie). */
+  /** Exchanges the Setup Code for a setup session (a cookie plus a CSRF token in memory). */
   startSession(setupCode: string): Promise<SetupSessionResult>;
-  detectMailServer(host: string): Promise<DetectResult>;
-  testSso(request: SsoTestRequest): Promise<SsoTestResult>;
-  complete(request: CompleteSetupRequest): Promise<CompleteSetupResult>;
+  detectMailServer(host: string): Promise<CheckResult>;
+  testSso(request: SsoTestRequest): Promise<CheckResult>;
+  complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
   /** The redirect URL to register at an identity provider for a provider slug. */
   ssoRedirectUrl(slug: string): string;
 }
 
 // ---------------------------------------------------------------- auth
 
-/** "notAvailable": switched on, but this server cannot do it yet. */
+/** "notAvailable": turned on by the administrator, but this server cannot do it yet. */
 export type MethodAvailability = "on" | "off" | "notAvailable";
 
 export interface SsoButton {
+  /** The provider's slug. */
   id: string;
+  /** Shown as "Sign In With <name>". */
   name: string;
   available: boolean;
 }
@@ -166,6 +202,8 @@ export interface SessionUser {
   name: string;
   email: string;
   administrator: boolean;
+  /** Signed in with the administrator recovery sign-in (a short session). */
+  recovery: boolean;
 }
 
 export type LoginKind = "local" | "mailbox";
@@ -174,6 +212,7 @@ export type LoginResult =
   | { kind: "ok"; user: SessionUser }
   | { kind: "invalid" }
   | { kind: "throttled"; retryAfterSeconds: number }
+  /** The method is off, or this server cannot do it yet. */
   | { kind: "notAvailable" };
 
 export interface AuthClient {
@@ -181,9 +220,9 @@ export interface AuthClient {
   /** The signed-in person, or null when nobody is signed in. */
   getSession(): Promise<SessionUser | null>;
   login(kind: LoginKind, email: string, password: string): Promise<LoginResult>;
+  /** The administrator recovery sign-in (works even when Local Accounts is off). */
+  recover(email: string, password: string): Promise<LoginResult>;
   logout(): Promise<void>;
-  /** Leaves the app for the identity provider. */
-  beginSso(providerId: string): void;
 }
 
 export interface ApiClients {

@@ -1,0 +1,292 @@
+/**
+ * Contract check: the web client and the fake server against `api/openapi.json`, the
+ * contract the real server generates and tests (crates/wemailit-server/tests/openapi.rs).
+ *
+ * The test drives the real HTTP client (`http.ts`) against the fake server through every
+ * flow the UI uses, records each request and answer, and checks that
+ *
+ * - every request uses a path and method the contract has,
+ * - every request body matches the operation's schema (unknown fields fail, as on the
+ *   server, which rejects them),
+ * - every answer's status is listed for the operation and its body matches that
+ *   response's schema (strictly: no fields the server would not send).
+ *
+ * So when the server's API changes and `api/openapi.json` is regenerated, this fails until
+ * `http.ts`, `types.ts` and `fake.ts` are updated to match. A small JSON Schema subset is
+ * implemented here (the keywords utoipa emits), to avoid a dependency.
+ */
+
+import { describe, expect, it } from "vitest";
+
+import specText from "../../../api/openapi.json?raw";
+import {
+  buildCompleteRequest,
+  initialWebState,
+  newProvider,
+  type WebSetupState,
+} from "../setup/web/model.ts";
+import { FAKE_ADMIN, FAKE_SETUP_CODE, FAKE_USER, FakeServer, type Exchange } from "./fake.ts";
+
+type Schema = Record<string, unknown>;
+
+interface Spec {
+  paths: Record<string, Record<string, Operation>>;
+  components: { schemas: Record<string, Schema> };
+}
+
+interface Operation {
+  requestBody?: { content: Record<string, { schema: Schema }> };
+  responses: Record<string, { content?: Record<string, { schema: Schema }> }>;
+}
+
+const spec = JSON.parse(specText) as Spec;
+
+function resolve(schema: Schema): Schema {
+  const ref = schema.$ref;
+  if (typeof ref !== "string") return schema;
+  const name = ref.replace("#/components/schemas/", "");
+  const target = spec.components.schemas[name];
+  if (!target) throw new Error(`Unknown schema ${ref}`);
+  return resolve(target);
+}
+
+function typeOf(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value === "number") return Number.isInteger(value) ? "integer" : "number";
+  return typeof value;
+}
+
+/** Problems with `value` against `schema`; empty when it matches. */
+function check(value: unknown, schemaIn: Schema, path: string, strict: boolean): string[] {
+  const schema = resolve(schemaIn);
+  if (Array.isArray(schema.oneOf)) {
+    const matching = (schema.oneOf as Schema[]).filter(
+      (s) => check(value, s, path, strict).length === 0,
+    );
+    return matching.length === 1
+      ? []
+      : [`${path}: matches ${String(matching.length)} of the oneOf alternatives`];
+  }
+  const problems: string[] = [];
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type)
+      ? (schema.type as string[])
+      : [schema.type as string];
+    const actual = typeOf(value);
+    if (!allowed.includes(actual) && !(actual === "integer" && allowed.includes("number")))
+      return [`${path}: expected ${allowed.join("|")}, got ${actual}`];
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value))
+    problems.push(`${path}: ${JSON.stringify(value)} is not one of ${JSON.stringify(schema.enum)}`);
+  if (typeof value === "number") {
+    if (typeof schema.minimum === "number" && value < schema.minimum)
+      problems.push(`${path}: below minimum`);
+    if (typeof schema.maximum === "number" && value > schema.maximum)
+      problems.push(`${path}: above maximum`);
+  }
+  if (Array.isArray(value) && schema.items)
+    value.forEach((item, i) => {
+      problems.push(...check(item, schema.items as Schema, `${path}[${String(i)}]`, strict));
+    });
+  if (typeOf(value) === "object") {
+    const object = value as Record<string, unknown>;
+    const properties = (schema.properties ?? {}) as Record<string, Schema>;
+    for (const name of (schema.required ?? []) as string[])
+      if (!(name in object)) problems.push(`${path}.${name}: required`);
+    for (const [name, v] of Object.entries(object)) {
+      const property = properties[name];
+      if (property) problems.push(...check(v, property, `${path}.${name}`, strict));
+      else if (schema.properties && (strict || schema.additionalProperties === false))
+        problems.push(`${path}.${name}: not in the contract`);
+    }
+  }
+  return problems;
+}
+
+function operation(exchange: Exchange): Operation {
+  const op = spec.paths[exchange.path]?.[exchange.method.toLowerCase()];
+  if (!op) throw new Error(`${exchange.method} ${exchange.path} is not in api/openapi.json`);
+  return op;
+}
+
+/** Every problem with one recorded exchange. */
+function problemsWith(exchange: Exchange): string[] {
+  const op = operation(exchange);
+  const where = `${exchange.method} ${exchange.path}`;
+  const problems: string[] = [];
+  const requestSchema = op.requestBody?.content["application/json"]?.schema;
+  if (requestSchema)
+    problems.push(...check(exchange.request, requestSchema, `${where} request`, true));
+  else if (exchange.request !== undefined) problems.push(`${where}: sends a body it does not take`);
+  const response = op.responses[String(exchange.status)];
+  if (!response) return [...problems, `${where}: status ${String(exchange.status)} not listed`];
+  const responseSchema = response.content?.["application/json"]?.schema;
+  if (responseSchema)
+    problems.push(
+      ...check(exchange.response, responseSchema, `${where} ${String(exchange.status)}`, true),
+    );
+  else if (exchange.response !== undefined)
+    problems.push(`${where} ${String(exchange.status)}: has a body the contract does not list`);
+  return problems;
+}
+
+function expectContract(fake: FakeServer) {
+  expect(fake.exchanges.length).toBeGreaterThan(0);
+  expect(fake.exchanges.flatMap(problemsWith)).toEqual([]);
+}
+
+/** A wizard state with every section filled in. */
+function fullState(): WebSetupState {
+  const s = initialWebState();
+  return {
+    ...s,
+    setupCode: FAKE_SETUP_CODE,
+    codeVerified: true,
+    admin: {
+      name: "Ada Admin",
+      email: "ada@example.test",
+      password: "correct horse battery",
+      confirm: "correct horse battery",
+      twoStep: true,
+    },
+    mail: { ...s.mail, mailcowHost: "mail.example.test", apiKey: "key-1" },
+    local: { ...s.local, selfRegistration: true, selfRegDomains: "example.test" },
+    mailbox: { ...s.mailbox, domains: ["example.test"] },
+    sso: {
+      ...s.sso,
+      providers: [
+        {
+          ...newProvider(1, "authentik"),
+          name: "Example SSO",
+          issuer: "https://sso.example.test/application/o/wemailit/",
+          clientId: "wemailit",
+          clientSecret: "secret-1",
+          adminGroup: "admins",
+        },
+        { ...newProvider(2, "google"), name: "Google", clientId: "g", clientSecret: "s" },
+        {
+          ...newProvider(3, "entra_id"),
+          name: "Entra",
+          issuer: "https://login.example.test/tenant/v2.0",
+          clientId: "e",
+          clientSecret: "s",
+          newPeople: "administrator_added_only",
+        },
+      ],
+    },
+  };
+}
+
+describe("contract with api/openapi.json", () => {
+  it("has every path the client and the fake use", () => {
+    for (const path of [
+      "/setup/status",
+      "/setup/session",
+      "/setup/mail-server/detect",
+      "/setup/sso/test",
+      "/setup/complete",
+      "/auth/methods",
+      "/auth/login",
+      "/auth/recovery",
+      "/auth/session",
+      "/auth/logout",
+    ])
+      expect(spec.paths[path], path).toBeDefined();
+  });
+
+  it("first-time setup: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup, auth } = fake;
+    await setup.getStatus();
+    await auth.getMethods();
+    await setup.complete(buildCompleteRequest(fullState(), "system")); // 401, no session
+    await setup.startSession("WRONG-CODE-0000");
+    await setup.startSession(FAKE_SETUP_CODE);
+    await setup.detectMailServer("mail.example.test");
+    await setup.detectMailServer("not a host");
+    await setup.testSso({ type: "google" });
+    await setup.testSso({ type: "keycloak", issuer: "https://sso.example.test/realms/x" });
+    await setup.testSso({ type: "generic", issuer: "http://insecure.example.test" });
+    const bad = fullState();
+    await setup.complete(
+      buildCompleteRequest({ ...bad, admin: { ...bad.admin, password: "short" } }, "light"),
+    );
+    const result = await setup.complete(buildCompleteRequest(fullState(), "dark"));
+    expect(result.kind).toBe("ok");
+    await setup.startSession(FAKE_SETUP_CODE); // 409 after setup
+    await auth.getSession();
+    await auth.logout();
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      200, 200, 401, 401, 200, 501, 422, 501, 501, 422, 422, 200, 409, 200, 204,
+    ]);
+  });
+
+  it("other wizard shapes match the request schema", () => {
+    const s = fullState();
+    const shapes: WebSetupState[] = [
+      { ...s, mail: { ...s.mail, skipped: true }, mailbox: { ...s.mailbox, on: false } },
+      {
+        ...s,
+        mail: {
+          ...s.mail,
+          kind: "other",
+          imapHost: "imap.example.test",
+          smtpHost: "smtp.example.test",
+          sieveHost: "imap.example.test",
+          davUrl: "https://dav.example.test/",
+        },
+        mailbox: { ...s.mailbox, hostMode: "other", otherHost: "imap.example.test" },
+        sso: { ...s.sso, on: false },
+      },
+      { ...s, mail: { ...s.mail, apiKey: "" }, local: { ...s.local, on: false } },
+    ];
+    const schema = spec.paths["/setup/complete"]?.post?.requestBody?.content["application/json"]
+      ?.schema as Schema;
+    for (const shape of shapes)
+      expect(check(buildCompleteRequest(shape, "system"), schema, "request", true)).toEqual([]);
+  });
+
+  it("sign-in, throttling, recovery and sign-out: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, setup } = fake;
+    await setup.getStatus();
+    await auth.getSession(); // 401
+    await auth.getMethods();
+    await auth.logout(); // 401
+    for (let i = 0; i < 6; i++) await auth.login("local", FAKE_USER.email, "wrong password");
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await auth.getSession();
+    await auth.logout();
+    await auth.recover(FAKE_USER.email, FAKE_USER.password); // not an administrator
+    await auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await setup.startSession(FAKE_SETUP_CODE); // 409
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      200, 401, 200, 401, 401, 401, 401, 401, 401, 429, 200, 200, 204, 401, 200, 409,
+    ]);
+  });
+
+  it("a server with Local Accounts off answers method_disabled", async () => {
+    const fake = new FakeServer({
+      signIn: { local: false, mailbox: true, mailboxDomains: [], sso: [] },
+    });
+    await fake.auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await fake.auth.getMethods();
+    expectContract(fake);
+    expect(fake.exchanges[0]?.status).toBe(403);
+  });
+
+  it("the checker itself catches drift", () => {
+    const schema = spec.paths["/auth/login"]?.post?.requestBody?.content["application/json"]
+      ?.schema as Schema;
+    expect(check({ email: "a", password: "b" }, schema, "r", true)).toEqual([]);
+    expect(check({ email: "a", password: "b", method: "local" }, schema, "r", true)).toEqual([
+      "r.method: not in the contract",
+    ]);
+    expect(check({ email: "a" }, schema, "r", true)).toEqual(["r.password: required"]);
+    const error = spec.components.schemas.ApiError as Schema;
+    expect(check({ code: "too_many_attempts", message: "x" }, error, "e", true)).toHaveLength(1);
+  });
+});

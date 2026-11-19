@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
-import type { SsoPreset } from "../../api/types.ts";
+import type { SsoProviderType as SsoPreset } from "../../api/types.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { describedBy } from "../aria.ts";
 import { FieldError, Result, SecretInput } from "../controls.tsx";
@@ -36,21 +36,12 @@ function TestOutcome({ provider }: { provider: ProviderDraft }) {
         return (
           <Result tone="info">
             <strong>Testing Is Not Available Yet.</strong> This server cannot test providers yet.
-            The settings are saved as entered; try signing in with this provider after setup.
-          </Result>
-        );
-      if (r.kind === "failed")
-        return (
-          <Result tone="bad">
-            <strong>Could Not Connect.</strong> {r.message}
+            The settings are saved as entered.
           </Result>
         );
       return (
-        <Result tone="ok">
-          <strong>Connected.</strong> Found the discovery document at {r.host}, loaded{" "}
-          {r.signingKeys} signing {r.signingKeys === 1 ? "key" : "keys"}
-          {r.pkce ? ", and the provider supports the authorization code flow with PKCE" : ""}. The
-          client secret is checked the first time someone signs in.
+        <Result tone="bad">
+          <strong>Check The Issuer.</strong> {r.message}
         </Result>
       );
     }
@@ -77,9 +68,9 @@ export function ProviderCard({
     clientId: FIELD.providerClientId(key),
     secret: FIELD.providerSecret(key),
     redirect: `provider-${String(key)}-redirect`,
-    scopes: `provider-${String(key)}-scopes`,
-    claim: `provider-${String(key)}-claim`,
-    admins: `provider-${String(key)}-admins`,
+    scopes: FIELD.providerScopes(key),
+    claim: FIELD.providerClaim(key),
+    admins: FIELD.providerAdmins(key),
   };
 
   useEffect(() => {
@@ -121,11 +112,9 @@ export function ProviderCard({
     }
     set({ test: { kind: "busy" } });
     try {
-      const result = await setup.testSso({
-        preset: p.preset,
-        issuer: preset.fixedIssuer ?? p.issuer.trim(),
-        clientId: p.clientId.trim(),
-      });
+      const result = await setup.testSso(
+        preset.fixedIssuer ? { type: p.preset } : { type: p.preset, issuer: p.issuer.trim() },
+      );
       onChange((current) =>
         current.test.kind === "busy" ? { ...current, test: { kind: "done", result } } : current,
       );
@@ -310,7 +299,8 @@ export function ProviderCard({
               </button>
             </div>
             <p className="help" id={`${ids.redirect}-h`}>
-              Add this address to the allowed redirect URLs in your provider.
+              Add this address to the allowed redirect URLs in your provider. It is fixed when setup
+              is saved, so you can register it now, before single sign-on is available.
             </p>
           </div>
 
@@ -324,10 +314,13 @@ export function ProviderCard({
                 spellCheck={false}
                 autoComplete="off"
                 value={p.scopes}
+                aria-invalid={Boolean(errors[ids.scopes])}
+                aria-describedby={describedBy(errors[ids.scopes] && `${ids.scopes}-err`)}
                 onChange={(e) => {
                   set({ scopes: e.target.value });
                 }}
               />
+              <FieldError id={`${ids.scopes}-err`} message={errors[ids.scopes]} />
             </div>
             <div className="field">
               <label htmlFor={ids.claim}>Email Claim</label>
@@ -338,11 +331,16 @@ export function ProviderCard({
                 spellCheck={false}
                 autoComplete="off"
                 value={p.emailClaim}
-                aria-describedby={`${ids.claim}-h`}
+                aria-invalid={Boolean(errors[ids.claim])}
+                aria-describedby={describedBy(
+                  errors[ids.claim] && `${ids.claim}-err`,
+                  `${ids.claim}-h`,
+                )}
                 onChange={(e) => {
                   set({ emailClaim: e.target.value });
                 }}
               />
+              <FieldError id={`${ids.claim}-err`} message={errors[ids.claim]} />
               <p className="help" id={`${ids.claim}-h`}>
                 The claim that holds the person’s email address.
               </p>
@@ -359,11 +357,16 @@ export function ProviderCard({
                 autoComplete="off"
                 placeholder="wemailit-admins"
                 value={p.adminGroup}
-                aria-describedby={`${ids.admins}-h`}
+                aria-invalid={Boolean(errors[ids.admins])}
+                aria-describedby={describedBy(
+                  errors[ids.admins] && `${ids.admins}-err`,
+                  `${ids.admins}-h`,
+                )}
                 onChange={(e) => {
                   set({ adminGroup: e.target.value });
                 }}
               />
+              <FieldError id={`${ids.admins}-err`} message={errors[ids.admins]} />
               <p className="help" id={`${ids.admins}-h`}>
                 Members of this group in the groups claim become WeMailIt administrators.
               </p>
@@ -376,12 +379,12 @@ export function ProviderCard({
               {(
                 [
                   [
-                    "automatic",
+                    "create_automatically",
                     "Create An Account Automatically",
                     "Anyone your provider lets in gets a WeMailIt account on first sign-in.",
                   ],
                   [
-                    "invitedOnly",
+                    "administrator_added_only",
                     "Only People An Administrator Has Added",
                     "Others see “Ask your administrator for access”.",
                   ],
@@ -439,7 +442,7 @@ export function ProviderCard({
               Test Connection
             </button>
             <span className="help">
-              Checks discovery and signing keys. Does not sign anyone in.
+              Will check discovery and signing keys. Not available yet in this version.
             </span>
           </div>
           <div role="status" aria-live="polite">

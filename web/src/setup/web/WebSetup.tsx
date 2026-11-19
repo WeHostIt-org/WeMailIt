@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
+import type { SessionUser } from "../../api/types.ts";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
+import { formatWait } from "../../signin/signInText.ts";
 import { SetupFrame, WizardFooter } from "../SetupFrame.tsx";
 import { AdminStep } from "./AdminStep.tsx";
 import { CompleteStep } from "./CompleteStep.tsx";
@@ -13,10 +15,12 @@ import {
   initialWebState,
   methodsOn,
   reviewProblems,
+  serverProblems,
   stepIndex,
   validateStep,
   WEB_STEPS,
   type FieldErrors,
+  type ServerProblem,
   type WebSetupState,
   type WebStepId,
 } from "./model.ts";
@@ -29,7 +33,8 @@ interface WebSetupProps {
   /** "webmail.example.com · Version 0.1" */
   chip: string;
   host: string;
-  onGoToSignIn: () => void;
+  /** Setup is saved and the administrator is signed in: open the app. */
+  onContinue: (user: SessionUser) => void;
 }
 
 /** Forgets every secret once setup is saved. */
@@ -47,12 +52,15 @@ function withoutSecrets(state: WebSetupState): WebSetupState {
 }
 
 /** Sections that must be open so a field with an error can be shown and focused. */
-function expandFor(errors: FieldErrors, state: WebSetupState): WebSetupState {
-  const keys = Object.keys(errors);
-  const mailbox = keys.some((k) => k === FIELD.mailboxSame || k === FIELD.mailboxHost);
-  const sso = keys.some((k) => k.startsWith("provider-"));
+function expandFor(fields: readonly string[], state: WebSetupState): WebSetupState {
+  const local = fields.includes(FIELD.selfRegDomains);
+  const mailbox = fields.some(
+    (k) => k === FIELD.mailboxSame || k === FIELD.mailboxHost || k === FIELD.domainInput,
+  );
+  const sso = fields.some((k) => k.startsWith("provider-"));
   return {
     ...state,
+    local: local ? { ...state.local, expanded: true } : state.local,
     mailbox: mailbox ? { ...state.mailbox, expanded: true } : state.mailbox,
     sso: sso ? { ...state.sso, expanded: true } : state.sso,
   };
@@ -63,7 +71,7 @@ function expandFor(errors: FieldErrors, state: WebSetupState): WebSetupState {
  * Methods → Review, then the completion screen. All state, including secrets, stays in
  * this component's memory.
  */
-export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
+export function WebSetup({ prefs, chip, host, onContinue }: WebSetupProps) {
   const setup = useSetupClient();
   const [state, setState] = useState<WebSetupState>(initialWebState);
   const [current, setCurrent] = useState(0);
@@ -72,8 +80,10 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
   /** The server refused this code; shown until the code is edited. */
   const [codeError, setCodeError] = useState<{ code: string; message: string } | null>(null);
   const [finishError, setFinishError] = useState<string | null>(null);
+  /** Field errors from the server's last answer to Finish Setup, until the field changes. */
+  const [fromServer, setFromServer] = useState<ServerProblem[]>([]);
   const [busy, setBusy] = useState(false);
-  const [finished, setFinished] = useState(false);
+  const [signedIn, setSignedIn] = useState<SessionUser | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   /** Where focus goes after the next render: "heading" or a field id. */
   const focusNext = useRef<string | null>(null);
@@ -95,7 +105,14 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
   };
 
   const stepId: WebStepId = WEB_STEPS[current]?.id ?? "welcome";
-  const errors: FieldErrors = attempted.has(stepId) ? validateStep(stepId, state) : {};
+  const serverErrors: FieldErrors = {};
+  for (const p of fromServer)
+    if (p.step === stepId && p.field && !(p.field in serverErrors))
+      serverErrors[p.field] = p.message;
+  const errors: FieldErrors = {
+    ...serverErrors,
+    ...(attempted.has(stepId) ? validateStep(stepId, state) : {}),
+  };
   const problems = reviewProblems(state);
 
   const goTo = (index: number) => {
@@ -107,13 +124,16 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
 
   const fail = (step: WebStepId, found: FieldErrors) => {
     setAttempted((a) => new Set(a).add(step));
-    setState((s) => expandFor(found, s));
+    setState((s) => expandFor(Object.keys(found), s));
     focusNext.current = Object.keys(found)[0] ?? null;
   };
 
   const checkCode = async () => {
     setBusy(true);
     setCodeError(null);
+    const refuse = (message: string) => {
+      setCodeError({ code: state.setupCode, message });
+    };
     try {
       const result = await setup.startSession(state.setupCode.trim());
       switch (result.kind) {
@@ -122,30 +142,24 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
           goTo(current + 1);
           return;
         case "invalid":
-          setCodeError({
-            code: state.setupCode,
-            message: "That Setup Code is not right. Check the server log and enter it again.",
-          });
+          refuse("That Setup Code is not right. Check the server log and enter it again.");
           break;
-        case "tooManyAttempts":
-          setCodeError({
-            code: state.setupCode,
-            message:
-              "Too many wrong Setup Codes. The server has printed a new code in its log; enter that one.",
-          });
+        case "replaced":
+          refuse(
+            "Too many wrong Setup Codes. The server has printed a new code in its log; enter that one.",
+          );
+          break;
+        case "throttled":
+          refuse(
+            `Too many Setup Code attempts from this address. Wait ${formatWait(result.retryAfterSeconds)}, then try again.`,
+          );
           break;
         case "alreadyComplete":
-          setCodeError({
-            code: state.setupCode,
-            message: "This server has already been set up. Reload the page to sign in.",
-          });
+          refuse("This server has already been set up. Reload the page to sign in.");
           break;
       }
     } catch {
-      setCodeError({
-        code: state.setupCode,
-        message: "Cannot reach the server to check the Setup Code. Try again.",
-      });
+      refuse("Cannot reach the server to check the Setup Code. Try again.");
     } finally {
       setBusy(false);
     }
@@ -157,12 +171,13 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
     if (problems.length > 0) return;
     setBusy(true);
     setFinishError(null);
+    setFromServer([]);
     try {
-      const result = await setup.complete(buildCompleteRequest(state));
+      const result = await setup.complete(buildCompleteRequest(state, prefs.theme));
       switch (result.kind) {
         case "ok":
           setState(withoutSecrets);
-          setFinished(true);
+          setSignedIn(result.user);
           focusNext.current = "heading";
           return;
         case "sessionExpired":
@@ -171,11 +186,29 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
             "The setup session has ended. Go back to Welcome and enter the Setup Code again; your other choices are kept.",
           );
           break;
-        case "rejected":
+        case "alreadyComplete":
           setFinishError(
-            `The server did not accept these settings${result.message ? `: ${result.message}` : "."}`,
+            "This server has already been set up, so nothing was saved. Reload the page to sign in.",
           );
           break;
+        case "invalid": {
+          const placed = serverProblems(state, result.fields);
+          setFromServer(placed);
+          setFinishError(
+            placed.length > 0
+              ? "The server did not accept some values. They are marked on the steps listed below."
+              : `The server did not accept these settings${result.message ? `: ${result.message}` : "."}`,
+          );
+          // Open the first step with a field to fix, with that field focused.
+          const first = placed.find((p) => p.field && p.step !== "review");
+          if (first?.field) {
+            setState((s) => expandFor([first.field ?? ""], s));
+            goTo(stepIndex(first.step));
+            focusNext.current = first.field;
+            return;
+          }
+          break;
+        }
       }
     } catch {
       setFinishError("Cannot reach the server, so nothing was saved. Try again.");
@@ -210,6 +243,12 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
     goTo(current + 1);
   };
 
+  /** Editing a field the server refused hides the server's message for it. */
+  const onFieldChange = (fieldId: string) => {
+    if (fromServer.some((p) => p.field === fieldId))
+      setFromServer((all) => all.filter((p) => p.field !== fieldId));
+  };
+
   const mailSub = !state.mail.decided
     ? "Optional"
     : state.mail.skipped
@@ -226,6 +265,7 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
   };
   const steps = WEB_STEPS.map((s) => ({ name: s.name, sub: subs[s.id] }));
   const last = current === WEB_STEPS.length - 1;
+  const finished = signedIn !== null;
 
   const stepProps = { state, update, errors, host };
 
@@ -240,12 +280,13 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
       chip={chip}
       contentRef={contentRef}
       onSubmit={next}
+      onFieldChange={onFieldChange}
       help={
         finished ? null : (
           <section className="help-box" aria-labelledby="help-code-title">
             <h2 id="help-code-title">Where Is The Setup Code?</h2>
-            It is printed once in the server log when WeMailIt first starts. On the Docker host,
-            run:
+            It is printed in the server log each time WeMailIt starts until setup is finished. On
+            the Docker host, run:
             <code>docker compose logs wemailit | grep "Setup Code"</code>
           </section>
         )
@@ -269,8 +310,14 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
         )
       }
     >
-      {finished ? (
-        <CompleteStep state={state} host={host} onGoToSignIn={onGoToSignIn} />
+      {signedIn ? (
+        <CompleteStep
+          state={state}
+          host={host}
+          onContinue={() => {
+            onContinue(signedIn);
+          }}
+        />
       ) : stepId === "welcome" ? (
         <WelcomeStep
           {...stepProps}
@@ -288,6 +335,7 @@ export function WebSetup({ prefs, chip, host, onGoToSignIn }: WebSetupProps) {
         <ReviewStep
           state={state}
           problems={problems}
+          serverProblems={fromServer}
           host={host}
           theme={prefs.theme}
           finishError={finishError}

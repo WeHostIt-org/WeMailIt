@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-import type { DetectedEndpoint } from "../../api/types.ts";
 import type { ThemePreference } from "../../preferences/preferences.ts";
 import { SignInCard } from "../../signin/SignInCard.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -15,6 +14,7 @@ import {
   stepIndex,
   WEB_STEPS,
   type Problem,
+  type ServerProblem,
   type WebSetupState,
   type WebStepId,
 } from "./model.ts";
@@ -69,20 +69,8 @@ function Group({
   );
 }
 
-const SERVICE_NAMES: Record<DetectedEndpoint["service"], string> = {
-  imap: "IMAP",
-  smtp: "SMTP",
-  sieve: "Sieve",
-  dav: "CalDAV and CardDAV",
-};
-
-function listJoin(items: string[]): string {
-  if (items.length <= 1) return items.join("");
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1] ?? ""}`;
-}
-
 const TWO_STEP_LABEL = {
-  administrators: "Administrators Only",
+  administrators_only: "Administrators Only",
   everyone: "Everyone",
   optional: "Optional For Everyone",
 } as const;
@@ -90,19 +78,29 @@ const TWO_STEP_LABEL = {
 interface ReviewStepProps {
   state: WebSetupState;
   problems: Problem[];
+  /** Values the server refused at the last Finish Setup. */
+  serverProblems: ServerProblem[];
   host: string;
   theme: ThemePreference;
   finishError: string | null;
   onEdit: (step: WebStepId) => void;
 }
 
-export function ReviewStep({ state, problems, host, theme, finishError, onEdit }: ReviewStepProps) {
+export function ReviewStep({
+  state,
+  problems,
+  serverProblems,
+  host,
+  theme,
+  finishError,
+  onEdit,
+}: ReviewStepProps) {
   const { admin, mail, local, mailbox, sso } = state;
   const passwordOk = admin.password.length >= 12 && admin.password === admin.confirm;
   const imap = mailServerImap(state);
 
   const mailRows: [string, ReactNode][] = mail.skipped
-    ? [["Mail Server", "Skipped, add it later in Administration"]]
+    ? [["Mail Server", "Skipped, add it later"]]
     : mail.kind === "mailcow"
       ? [
           [
@@ -112,14 +110,6 @@ export function ReviewStep({ state, problems, host, theme, finishError, onEdit }
             ) : (
               <Warn>Not entered</Warn>
             ),
-          ],
-          [
-            "Settings",
-            mail.detect.kind === "done" &&
-            mail.detect.result.kind === "detected" &&
-            mail.detectedHost === normaliseHost(mail.mailcowHost)
-              ? `Detected: ${listJoin(mail.detect.result.endpoints.map((e) => SERVICE_NAMES[e.service]))}`
-              : "Not detected",
           ],
           ["Mailcow API Key", mail.apiKey.trim() ? "Added" : "Not added, Quarantine is hidden"],
         ]
@@ -159,7 +149,9 @@ export function ReviewStep({ state, problems, host, theme, finishError, onEdit }
   const mailboxHost =
     mailbox.hostMode === "same"
       ? (imap?.host ?? "Mail Server step (not set)")
-      : normaliseHost(mailbox.otherHost) || "not entered";
+      : normaliseHost(mailbox.otherHost)
+        ? `${normaliseHost(mailbox.otherHost)} · ${SECURITY_OPTIONS.imap.find((o) => o.value === mailbox.otherSecurity)?.label ?? ""}`
+        : "not entered";
 
   const methodRows: [string, ReactNode][] = [
     [
@@ -174,7 +166,7 @@ export function ReviewStep({ state, problems, host, theme, finishError, onEdit }
         <>
           On · <code>{mailboxHost}</code> ·{" "}
           {mailbox.domains.length ? `Domains: ${mailbox.domains.join(", ")}` : "All domains"}
-          {mailbox.autoAdd ? " · Mailbox added automatically" : ""}
+          {mailbox.autoAdd ? " · Mailbox added automatically" : ""} · Saved, not available yet
         </>
       ) : (
         "Off"
@@ -186,13 +178,10 @@ export function ReviewStep({ state, problems, host, theme, finishError, onEdit }
         ? sso.providers.map((p) => (
             <span className="review-line" key={p.key}>
               On · {providerLabel(p)} ({PRESETS[p.preset].label}) ·{" "}
-              {p.test.kind === "done" && p.test.result.kind === "ok"
-                ? "Connection tested"
-                : "Not tested"}{" "}
-              ·{" "}
-              {p.newPeople === "automatic"
+              {p.newPeople === "create_automatically"
                 ? "New people created automatically"
-                : "Added by administrators only"}
+                : "Added by administrators only"}{" "}
+              · Saved, not available yet
             </span>
           ))
         : "Off",
@@ -214,6 +203,27 @@ export function ReviewStep({ state, problems, host, theme, finishError, onEdit }
                 <p>
                   <strong>Setup Was Not Saved.</strong> {finishError}
                 </p>
+                {serverProblems.length > 0 && (
+                  <ul className="problem-list">
+                    {serverProblems.map((p, i) => (
+                      <li key={`${String(i)}-${p.message}`}>
+                        {WEB_STEPS[stepIndex(p.step)]?.name}: {p.message}{" "}
+                        {p.step !== "review" && (
+                          <button
+                            type="button"
+                            className="link-btn"
+                            aria-label={`Fix: ${p.message}`}
+                            onClick={() => {
+                              onEdit(p.step);
+                            }}
+                          >
+                            Fix
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           )}
@@ -270,7 +280,7 @@ export function ReviewStep({ state, problems, host, theme, finishError, onEdit }
                 ["Password", passwordOk ? "Set" : <Warn>Not set</Warn>],
                 [
                   "Two-Step Verification",
-                  admin.twoStep ? "Set up at first sign-in" : "Not required",
+                  admin.twoStep ? "Asked at first sign-in, once available" : "Not required",
                 ],
                 [
                   "Recovery Sign-In",

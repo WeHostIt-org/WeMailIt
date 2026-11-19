@@ -7,85 +7,131 @@ The web client and the desktop app ask different questions:
   everyone: the first administrator, the mail server, and how people sign in.
 - **Desktop app**: you add your own mail account and pick how the app looks.
 
-> **Early development.** The setup screens are built, but the WeMailIt server does not
-> offer setup yet, and the desktop app cannot connect to mail servers yet. See
-> [What Works Today](#what-works-today) before you try it.
+> **Early development.** Server setup works end to end, but of the sign-in methods only
+> Local Accounts can sign people in today, and the mail window still shows sample mail.
+> The desktop app cannot connect to mail servers yet. See
+> [What Works Today](#what-works-today).
 
 ## Web Client: Setting Up The Server
 
-When you open a WeMailIt server that has not been set up, every visitor sees the setup
-wizard instead of the sign-in page. It has five steps, listed on the left. A step you
-have not reached yet is locked; finished steps show a check mark and can be revisited.
-**Back** and **Continue** are at the bottom, and Continue first checks the current step:
-if something is missing, the first problem gets the focus and each field says what to
-fix.
+A new WeMailIt server is not usable until someone who can read the server log sets it
+up. Until then, every visitor sees the setup wizard instead of the sign-in page.
+
+### The Setup Code
+
+When the server starts and setup has not been completed, it prints a **Setup Code** to
+its log:
+
+```text
+WARN Setup Code: K7QM-3XPA-H9WD -- enter it on the setup page to set up this server. It stops working when setup is finished.
+```
+
+With Docker:
+
+```sh
+docker compose logs wemailit | grep "Setup Code"
+```
+
+This is the only place WeMailIt ever writes a secret-like value to its log, on purpose:
+whoever can read the server log is trusted to set up the server. The code:
+
+- is 12 capital letters and digits without look-alikes (no `0`, `O`, `1` or `I`), shown
+  as `XXXX-XXXX-XXXX`. Dashes, spaces and lower case are accepted;
+- is new on every start while setup is incomplete (the previous one stops working);
+- is replaced by a new one, printed to the log, after **5 wrong entries**;
+- is stored only as a keyed hash, never in plain text;
+- stops working for good once setup is complete.
+
+Entering the code is also limited to 10 attempts per 15 minutes per client address; the
+wizard says how long to wait.
+
+A correct code opens a **setup session** for one hour (an `HttpOnly`, `SameSite=Strict`
+cookie). Everything else in setup needs it. If it runs out before you finish, Finish
+Setup says so: go back to Welcome and enter the code again; your other answers are kept.
+
+### The Wizard
+
+The wizard has five steps, listed on the left. A step you have not reached yet is
+locked; finished steps show a check mark and can be revisited. **Back** and
+**Continue** are at the bottom, and Continue first checks the current step: if something
+is missing, the first problem gets the focus and each field says what to fix.
 
 Nothing is saved until you choose **Finish Setup** on the last step. If you close the
 browser before that, you start again.
 
-### 1. Welcome
+#### 1. Welcome
 
-- **Setup Code**: proves you run the server. The server prints it in its log when it
-  first starts. With Docker:
+- **Setup Code**: WeMailIt checks it with the server when you choose Continue.
+- **Language**: the default for everyone on this server. English (United States) is the
+  only language available yet; the others are listed but cannot be chosen.
+- **Theme**: Match System, Light or Dark. It changes how setup looks now and is saved as
+  the server's default theme.
 
-  ```sh
-  docker compose logs wemailit | grep "Setup Code"
-  ```
-
-  WeMailIt checks the code with the server when you choose Continue. After too many
-  wrong attempts the server stops accepting codes for a while.
-- **Language**: English (United States). Other languages are listed but not available
-  yet.
-- **Theme**: Match System, Light or Dark. This only changes how setup looks in this
-  browser; it is not a server setting.
-
-### 2. Administrator
+#### 2. Administrator
 
 The first administrator is a local WeMailIt account that can always sign in, even if
 single sign-on or the mail server stops working. Enter a name, an email address and a
-password of at least 12 characters (twice). The meter under the password shows how
-strong it is. **Set Up Two-Step Verification At First Sign-In** is on by default.
+password (twice) of 12 to 256 characters that is not the email address. The meter under
+the password shows how strong it is.
 
-### 3. Mail Server (Optional)
+**Set Up Two-Step Verification At First Sign-In** is on by default and is saved, but
+two-step verification itself is not available yet, so nothing is asked at sign-in.
 
-- **Mailcow**: enter the host name you use for the Mailcow admin page, without
-  `https://`. **Detect Settings** asks the server to look up the IMAP, SMTP, Sieve and
-  calendar addresses. The **Mailcow API Key** is optional; with it, WeMailIt can show
-  quarantined mail and spam scores.
-- **Use A Different Mail Server**: enter the IMAP and SMTP host names and pick the port
-  and security for each. Sieve and calendar/contacts addresses are optional.
+#### 3. Mail Server (Optional)
+
+- **Mailcow**: the host name you use for the Mailcow admin page, without `https://`,
+  and optionally a **Mailcow API Key**. **Detect Settings** is not available yet; the
+  wizard says so and saves the host name.
+- **Use A Different Mail Server**: the IMAP host (993 with TLS or 143 with STARTTLS) and
+  the SMTP host (465 with TLS or 587 with STARTTLS). A Sieve host and a calendar and
+  contacts (CalDAV/CardDAV) address are optional.
 - **Skip This Step**: add the mail server later. Mailbox Login (next step) then needs a
   server of its own, or has to be turned off.
 
-### 4. Sign-In Methods
+The mail server settings are saved, but WeMailIt does not connect to the mail server
+yet.
+
+#### 4. Sign-In Methods
 
 Turn on one or more ways for people to sign in. At least one has to stay on; the
-administrator from step 2 can always sign in with their local password.
+administrator from step 2 can always sign in with their password through
+[Recovery Sign-In](sign-in.md#recovery-sign-in).
 
-- **Local Accounts**: accounts with a WeMailIt password. Choose whether people can
-  register themselves (optionally only with addresses at listed domains) and who must
-  use two-step verification.
+- **Local Accounts**: accounts with a WeMailIt password. **This is the only method that
+  signs people in today.** The self-registration and two-step verification choices are
+  saved, but neither is available yet.
 - **Mailbox Login**: people sign in with their email address and mailbox password,
-  which WeMailIt checks against the mail server from step 3 or another IMAP server.
-  You can limit it to listed domains, and choose whether the mailbox is added to the
-  person's account at their first sign-in.
+  checked against the mail server from step 3 or another IMAP server. You can limit it
+  to listed domains. Saved now; not available for signing in yet.
 - **Single Sign-On**: one or more OpenID Connect providers. Pick a provider type
   (Authentik, Keycloak, Microsoft Entra ID, Google or Generic OIDC) to get sensible
   defaults, then enter the button name, issuer URL, client ID and client secret from
-  your provider. Copy the **Redirect URL** into the provider's allowed redirect URLs.
-  **Test Connection** asks the server to check the provider's discovery document.
-  **Add Another Provider** adds one more card; each card has a **Remove** button while
-  there is more than one.
+  your provider. The scopes must include `openid`. Copy the **Redirect URL**
+  (`https://<your server>/auth/oidc/<button name as a slug>/callback`) into the
+  provider's allowed redirect URLs. **Test Connection** is not available yet. Saved now;
+  not available for signing in yet: the sign-in page shows the button, but it cannot be
+  used.
 
-### 5. Review
+See [Sign-In](sign-in.md) for what each setting means.
+
+#### 5. Review
 
 Every choice, grouped by step, with an **Edit** link back to that step, and a preview
 of the sign-in page people will see. If anything is missing, **Things Need Attention**
 lists it with a **Fix** button that jumps to the right step, and **Finish Setup** stays
 disabled until the list is empty.
 
-After **Finish Setup** the server saves everything, the Setup Code stops working, and
-**Go To Sign-In** opens the sign-in page. See [Signing In](signing-in.md).
+When you choose **Finish Setup**, the server checks everything again (the wizard's
+checks are a convenience, not a safeguard). If it does not accept a value, the wizard
+lists each problem with a **Fix** button, opens the first step that needs a change and
+puts the focus on the field. Otherwise the server saves everything in one database
+transaction, creates the administrator, turns the Setup Code off, and signs you in as
+the administrator. **Open WeMailIt** then opens the mail window.
+
+Finishing works exactly once: if two people finish at the same time, one wins and the
+other is told setup is already done. After setup, every setup request is refused. There
+is no way to run setup again from the web; to start over, stop the server and delete its
+data directory (see [Data And Backups](sign-in.md#data-and-backups)).
 
 ### Passwords And Secrets During Setup
 
@@ -93,6 +139,52 @@ The administrator password, the client secrets, the Mailcow API key and the Setu
 stay in the page's memory until you choose Finish Setup. The browser never writes them
 to its storage, the address bar or logs, and they are cleared from the page once the
 server has accepted them.
+
+### Setting Up Without The Wizard
+
+You can also finish setup with `curl`, for example on a server without a browser. Over
+plain `http://` this only works if the server was started with
+`WEMAILIT_INSECURE_DEV_COOKIES=true`; otherwise use your `https://` address. Replace the
+code, names, addresses and password with your own.
+
+```sh
+URL=http://127.0.0.1:8080/api/v1
+JAR=$(mktemp)
+
+# 1. Exchange the Setup Code for a setup session. Note csrfToken in the reply.
+curl -s -c "$JAR" -H 'Content-Type: application/json' \
+  -d '{"setupCode":"K7QM-3XPA-H9WD"}' "$URL/setup/session"
+
+# 2. Finish setup. Put the csrfToken from step 1 in X-CSRF-Token.
+curl -s -b "$JAR" -c "$JAR" -H 'Content-Type: application/json' \
+  -H 'X-CSRF-Token: <csrfToken>' \
+  -d @setup.json "$URL/setup/complete"
+rm -f "$JAR"
+```
+
+A minimal `setup.json` with only Local Accounts:
+
+```json
+{
+  "administrator": {
+    "name": "Dana Reyes",
+    "email": "dana@example.com",
+    "password": "a long passphrase of your own"
+  },
+  "signInMethods": {
+    "localAccounts": { "enabled": true },
+    "mailboxLogin": { "enabled": false },
+    "singleSignOn": { "enabled": false }
+  }
+}
+```
+
+The full request format, including the language, theme, mail server and single sign-on
+providers, is the `SetupCompleteRequest` schema in `api/openapi.json`. If anything is
+wrong, the reply is `422 validation_failed` with a `fields` list naming every problem.
+
+Keep `setup.json` out of your shell history and delete it afterwards: it contains the
+password.
 
 ## Desktop App: First Run
 
@@ -121,14 +213,13 @@ and the notification and start-up options are off and cannot be changed yet.
 
 | Part | Status |
 |---|---|
-| Setup screens, step checks, Review and the sign-in preview | Built |
-| Server side of setup (`/api/v1/setup/…`) | Not available yet |
-| Mailcow settings detection, single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
+| Web setup wizard and the server side of setup (`/api/v1/setup/…`) | Works; signs the administrator in |
+| Local Accounts sign-in, sign-out, Recovery Sign-In | Works |
+| Mailbox Login, Single Sign-On, self-registration, two-step verification | Saved during setup; not available yet |
+| Mailcow Detect Settings, single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
+| Connecting to the mail server | Not available yet; the mail window shows sample mail |
 | Desktop first run: account checks, appearance | Built; the account is not saved or connected |
 | Desktop Detect Settings, Check Server | Not available yet |
 
-Because the server does not answer `/api/v1/setup/status` yet, a browser that opens
-today's WeMailIt server shows **Cannot Reach The Server** instead of the mail window. It
-does this on purpose: when the web client cannot ask the server whether it is set up
-and who is signed in, it shows nothing else. Developers can try the screens against a
-built-in fake server, see [Development](development.md#trying-setup-and-sign-in-without-a-server).
+Developers can try the screens without a server against a built-in fake, see
+[Development](development.md#trying-setup-and-sign-in-without-a-server).

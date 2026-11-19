@@ -3,7 +3,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { describedBy } from "../aria.ts";
 import { FieldError } from "../controls.tsx";
 import { LanguageSelect } from "../LanguageSelect.tsx";
-import { THEME_LABELS } from "../languages.ts";
+import { asLanguage, THEME_LABELS } from "../languages.ts";
 import { PanelHead } from "../PanelHead.tsx";
 import { FIELD } from "./model.ts";
 import type { StepProps } from "./stepProps.ts";
@@ -28,7 +28,7 @@ export function WelcomeStep({
     <section className="panel" aria-labelledby="h-web-welcome">
       <PanelHead eyebrow="Step 1 Of 5" id="h-web-welcome" title="Set Up This WeMailIt Server">
         This server has not been set up yet. Setup takes about five minutes, and every choice can be
-        changed later in Administration.
+        changed later.
       </PanelHead>
 
       <div className="section">
@@ -120,7 +120,7 @@ export function WelcomeStep({
               value={state.language}
               helpId="web-language-help"
               onChange={(language) => {
-                update((s) => ({ ...s, language }));
+                update((s) => ({ ...s, language: asLanguage(language) }));
               }}
             />
             <p className="help" id="web-language-help">

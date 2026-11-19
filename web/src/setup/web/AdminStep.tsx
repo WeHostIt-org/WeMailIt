@@ -99,8 +99,8 @@ export function AdminStep({ state, update, errors }: StepProps) {
             </div>
             <FieldError id="admin-password-err" message={errors[FIELD.adminPassword]} />
             <p className="help" id="admin-password-help">
-              At least 12 characters. A phrase of four or more unrelated words is strong and easy to
-              remember.
+              12 to 256 characters, and not the email address. A phrase of four or more unrelated
+              words is strong and easy to remember.
             </p>
           </div>
           <div className="field">
@@ -133,7 +133,8 @@ export function AdminStep({ state, update, errors }: StepProps) {
             <label htmlFor="admin-totp">Set Up Two-Step Verification At First Sign-In</label>
             <p className="help" id="admin-totp-help">
               Asks for an authenticator app code or a security key after the password. Strongly
-              recommended for the administrator.
+              recommended for the administrator. Your choice is saved now; two-step verification is
+              not available yet in this version.
             </p>
           </div>
         </div>

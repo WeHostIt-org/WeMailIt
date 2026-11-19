@@ -131,7 +131,7 @@ describe("web setup: validation", () => {
     click("Continue");
     expect(await screen.findByText(/That Setup Code is not right/)).toBeInTheDocument();
     expect(screen.getByLabelText("Setup Code")).toHaveFocus();
-    expect(fake.calls.sessions).toEqual(["WRONG-CODE-0000"]);
+    expect(fake.sent("/setup/session")).toEqual([{ setupCode: "WRONG-CODE-0000" }]);
     type("Setup Code", "WRONG-CODE-0001");
     expect(screen.queryByText(/That Setup Code is not right/)).not.toBeInTheDocument();
   });
@@ -241,21 +241,18 @@ describe("web setup: sign-in methods", () => {
     fillProvider();
     click("Test Connection");
     expect(await screen.findByText("Testing Is Not Available Yet.")).toBeInTheDocument();
-    expect(fake.calls.ssoTests[0]).toEqual({
-      preset: "authentik",
-      issuer: "https://sso.example.test/application/o/wemailit/",
-      clientId: "wemailit",
-    });
+    expect(fake.sent("/setup/sso/test")).toEqual([
+      { type: "authentik", issuer: "https://sso.example.test/application/o/wemailit/" },
+    ]);
   });
 
-  it("shows a successful provider test", async () => {
-    renderSetup({ ssoTest: "ok" });
+  it("shows the server's message for an issuer it refuses", async () => {
+    renderSetup();
     await toMethods();
-    fillProvider();
+    type("Issuer Or Discovery URL", "http://sso.example.test");
     click("Test Connection");
-    expect(
-      await screen.findByText(/Found the discovery document at sso.example.test/),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Check The Issuer.")).toBeInTheDocument();
+    expect(screen.getByText(/full https:\/\/ address/)).toBeInTheDocument();
   });
 });
 
@@ -268,14 +265,13 @@ describe("web setup: mail server detection", () => {
     expect(await screen.findByText("Detection Is Not Available Yet.")).toBeInTheDocument();
   });
 
-  it("shows detected endpoints", async () => {
-    const fake = renderSetup({ detect: "detected" });
+  it("shows the server's message for a host it refuses", async () => {
+    const fake = renderSetup();
     await toMail();
-    type("Mailcow Host Name", "https://mail.example.test/");
+    type("Mailcow Host Name", "https://not a host/");
     click("Detect Settings");
-    expect(await screen.findByText("Mailcow Detected At mail.example.test")).toBeInTheDocument();
-    expect(screen.getByRole("cell", { name: "mail.example.test:993" })).toBeInTheDocument();
-    expect(fake.calls.detect).toEqual(["mail.example.test"]);
+    expect(await screen.findByText("Check The Host Name.")).toBeInTheDocument();
+    expect(fake.sent("/setup/mail-server/detect")).toEqual([{ host: "not a host" }]);
   });
 });
 
@@ -316,51 +312,69 @@ describe("web setup: review and finish", () => {
     expect(screen.getByRole("button", { name: "Finish Setup" })).toBeEnabled();
   });
 
-  it("sends the setup to the server and shows the completion screen", async () => {
+  it("sends the setup to the server, which signs the administrator in", async () => {
     const fake = renderSetup();
     await toReview();
     click("Finish Setup");
     expect(await heading("Setup Is Complete")).toHaveFocus();
-    expect(fake.calls.complete).toHaveLength(1);
-    const body = fake.calls.complete[0];
-    expect(body?.administrator).toEqual({
-      name: "Ada Admin",
-      email: "ada@example.test",
-      password: ADMIN_PASSWORD,
-      setUpTwoStepAtFirstSignIn: true,
+    const sent = fake.sent("/setup/complete");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      general: { language: "en-US", theme: "system" },
+      administrator: {
+        name: "Ada Admin",
+        email: "ada@example.test",
+        password: ADMIN_PASSWORD,
+        twoStepAtFirstSignIn: true,
+      },
+      mailServer: { kind: "mailcow", host: "mail.example.test", apiKey: API_KEY },
+      signInMethods: {
+        localAccounts: { enabled: true, twoStepPolicy: "administrators_only" },
+        mailboxLogin: { enabled: true, server: "mail_server", allowedDomains: [] },
+        singleSignOn: {
+          enabled: true,
+          providers: [
+            expect.objectContaining({
+              type: "authentik",
+              buttonName: "Example SSO",
+              clientSecret: CLIENT_SECRET,
+            }),
+          ],
+        },
+      },
     });
-    expect(body?.mailServer).toEqual({
-      kind: "mailcow",
-      host: "mail.example.test",
-      apiKey: API_KEY,
-    });
-    expect(body?.signIn.local).toEqual({
-      selfRegistration: { allowed: false, domains: [] },
-      requireTwoStep: "administrators",
-    });
-    expect(body?.signIn.mailbox).toEqual({
-      server: { source: "mailServer" },
-      domains: [],
-      addMailboxOnFirstSignIn: true,
-    });
-    expect(body?.signIn.sso?.providers).toEqual([
-      expect.objectContaining({
-        preset: "authentik",
-        name: "Example SSO",
-        slug: "example-sso",
-        clientSecret: CLIENT_SECRET,
-      }),
-    ]);
     // Steps are locked after setup is saved.
     expect(stepButton(/Review/)).toBeDisabled();
+    expect(fake.session?.email).toBe("ada@example.test");
 
-    click("Go To Sign-In");
-    expect(await screen.findByRole("heading", { level: 1, name: "Sign In" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sign In With Example SSO" })).toBeInTheDocument();
+    click("Open WeMailIt");
+    expect(await screen.findByRole("listbox", { name: "Conversations" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Account: Ada Admin" })).toBeInTheDocument();
   });
 
-  it("explains when the server refuses the setup", async () => {
-    renderSetup({ complete: "sessionExpired" });
+  it("shows the server's field errors on the step and field that fix them", async () => {
+    renderSetup({
+      rejectComplete: [
+        { field: "administrator.password", code: "policy", message: "The server says no." },
+      ],
+    });
+    await toReview();
+    click("Finish Setup");
+    expect(await heading("Create The Administrator")).toBeInTheDocument();
+    const password = screen.getByLabelText("Password");
+    expect(password).toHaveFocus();
+    expect(password).toHaveAccessibleDescription(/The server says no./);
+    fireEvent.click(stepButton(/Review/));
+    await heading("Review And Finish");
+    expect(screen.getByText(/Administrator: The server says no./)).toBeInTheDocument();
+    click("Fix: The server says no.");
+    await heading("Create The Administrator");
+    type("Password", `${ADMIN_PASSWORD}!`);
+    expect(screen.queryByText("The server says no.")).not.toBeInTheDocument();
+  });
+
+  it("explains when the setup session has ended", async () => {
+    renderSetup({ expireSetupSession: true });
     await toReview();
     click("Finish Setup");
     expect(await screen.findByText("Setup Was Not Saved.")).toBeInTheDocument();

@@ -1,10 +1,17 @@
 /**
- * The setup and sign-in clients over HTTP: JSON under `/api/v1`, a cookie session, and a
- * CSRF token on every state-changing request.
+ * The setup and sign-in clients over HTTP, following the server's contract in
+ * `api/openapi.json`: JSON under `/api/v1`, `HttpOnly` cookie sessions, and the
+ * `X-CSRF-Token` header on every POST with a session or setup session.
  *
- * This is the only module that knows endpoint paths, request and response shapes and
- * status codes. When the server's API changes, adapt the mapping here; the rest of the
- * UI only sees the interfaces in `types.ts`.
+ * This is the only module that knows endpoint paths, status codes and error bodies. When
+ * the server's API changes, adapt the mapping here (and the fake); the rest of the UI only
+ * sees the interfaces in `types.ts`. `contract.test.ts` checks the requests and the fake's
+ * answers against `api/openapi.json`.
+ *
+ * CSRF tokens: the server returns one in the body of `POST /setup/session` (setup
+ * session) and of every response that signs someone in or reads the session (`csrfToken`).
+ * They are kept in this object's memory only, never in storage, cookies or URLs. After a
+ * page reload `GET /auth/session` (which the app calls at start) returns the token again.
  *
  * Nothing here logs, caches or stores request bodies: they can hold passwords, the client
  * secret, the Mailcow API key or the Setup Code.
@@ -14,28 +21,27 @@ import {
   ApiError,
   type ApiClients,
   type AuthClient,
-  type CompleteSetupRequest,
+  type CheckResult,
   type CompleteSetupResult,
-  type DetectedEndpoint,
-  type DetectResult,
+  type FieldProblem,
   type LoginKind,
   type LoginResult,
   type MethodAvailability,
   type SessionUser,
   type SetupClient,
+  type SetupCompleteRequest,
   type SetupSessionResult,
   type SetupStatus,
   type SignInMethods,
   type SsoTestRequest,
-  type SsoTestResult,
 } from "./types.ts";
 
 export const API_BASE = "/api/v1";
 
-/** Request header carrying the CSRF token; also read from responses. */
 const CSRF_HEADER = "X-CSRF-Token";
-/** Double-submit cookie, used when no response has carried a token yet. */
-const CSRF_COOKIE = "wemailit_csrf";
+
+/** Which CSRF token a request needs: the setup session's, the session's, or none. */
+type Csrf = "setup" | "session" | "none";
 
 interface Reply {
   status: number;
@@ -53,18 +59,35 @@ function str(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function errorCode(body: unknown): string | undefined {
-  if (!isObject(body)) return undefined;
-  const error = body.error;
-  if (isObject(error)) return str(error.code);
-  return str(body.code);
+/** `code` of the server's `ApiError` body. */
+export function errorCode(body: unknown): string | undefined {
+  return isObject(body) ? str(body.code) : undefined;
 }
 
-function errorMessage(body: unknown): string | undefined {
-  if (!isObject(body)) return undefined;
-  const error = body.error;
-  if (isObject(error)) return str(error.message);
-  return str(body.message);
+function errorMessage(body: unknown): string {
+  return (isObject(body) ? str(body.message) : undefined) ?? "";
+}
+
+function errorFields(body: unknown): FieldProblem[] {
+  if (!isObject(body) || !Array.isArray(body.fields)) return [];
+  return body.fields.flatMap((f: unknown) => {
+    if (!isObject(f)) return [];
+    const field = str(f.field);
+    const code = str(f.code);
+    const message = str(f.message);
+    return field !== undefined && code !== undefined && message !== undefined
+      ? [{ field, code, message }]
+      : [];
+  });
+}
+
+/** Seconds to wait from a 429: `retryAfterSeconds` in the body, else `Retry-After`. */
+function retryAfter(reply: Reply): number {
+  const fromBody = isObject(reply.body) ? reply.body.retryAfterSeconds : undefined;
+  const fromHeader = Number(reply.headers.get("Retry-After") ?? Number.NaN);
+  const seconds =
+    typeof fromBody === "number" ? fromBody : Number.isFinite(fromHeader) ? fromHeader : 60;
+  return Math.max(1, Math.ceil(seconds));
 }
 
 function unexpected(reply: Reply, what: string): ApiError {
@@ -79,37 +102,35 @@ export interface HttpOptions {
   fetch?: typeof fetch;
   /** Origin used for redirect URLs shown to administrators. */
   origin?: string;
-  /** Leaves the page (single sign-on). */
-  navigate?: (url: string) => void;
-  /** Cookie string to read the CSRF cookie from. */
-  readCookies?: () => string;
 }
 
-/** One connection to the server: sends requests and remembers the CSRF token. */
+/** One connection to the server: sends requests and remembers the CSRF tokens. */
 class Transport {
-  private csrfToken: string | null = null;
+  private readonly tokens: Record<Exclude<Csrf, "none">, string | null> = {
+    setup: null,
+    session: null,
+  };
   private readonly fetchImpl: typeof fetch;
-  private readonly readCookies: () => string;
 
-  constructor(fetchImpl: typeof fetch, readCookies: () => string) {
+  constructor(fetchImpl: typeof fetch) {
     this.fetchImpl = fetchImpl;
-    this.readCookies = readCookies;
   }
 
-  private csrf(): string | null {
-    if (this.csrfToken) return this.csrfToken;
-    for (const part of this.readCookies().split(";")) {
-      const [name, ...rest] = part.trim().split("=");
-      if (name === CSRF_COOKIE) return decodeURIComponent(rest.join("="));
-    }
-    return null;
+  /** Remembers the `csrfToken` of a successful response for `kind`. */
+  remember(kind: Exclude<Csrf, "none">, body: unknown): void {
+    const token = isObject(body) ? str(body.csrfToken) : undefined;
+    if (token) this.tokens[kind] = token;
   }
 
-  async request(method: "GET" | "POST", path: string, body?: unknown): Promise<Reply> {
+  forget(kind: Exclude<Csrf, "none">): void {
+    this.tokens[kind] = null;
+  }
+
+  async request(method: "GET" | "POST", path: string, csrf: Csrf, body?: unknown): Promise<Reply> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (method !== "GET") {
-      const token = this.csrf();
+    if (csrf !== "none") {
+      const token = this.tokens[csrf];
       if (token) headers[CSRF_HEADER] = token;
     }
     let res: Response;
@@ -132,63 +153,64 @@ class Transport {
         parsed = null;
       }
     }
-    const fromHeader = res.headers.get(CSRF_HEADER);
-    const fromBody = isObject(parsed) ? str(parsed.csrfToken) : undefined;
-    if (fromBody ?? fromHeader) this.csrfToken = fromBody ?? fromHeader;
     return { status: res.status, headers: res.headers, body: parsed };
   }
 }
 
-const ok = (status: number) => status >= 200 && status < 300;
-
 // ---------------------------------------------------------------- parsing
 
-function parseEndpoint(value: unknown): DetectedEndpoint | null {
-  if (!isObject(value)) return null;
-  const service = value.service;
-  const security = value.security;
-  const address = str(value.address);
-  if (
-    (service === "imap" || service === "smtp" || service === "sieve" || service === "dav") &&
-    (security === "tls" || security === "starttls" || security === "https") &&
-    address
-  ) {
-    return { service, security, address };
-  }
-  return null;
-}
-
-function parseUser(value: unknown): SessionUser | null {
-  if (!isObject(value)) return null;
-  const email = str(value.email);
+/** `SessionResponse` → the signed-in person. */
+export function parseSession(body: unknown): SessionUser | null {
+  if (!isObject(body) || !isObject(body.user) || !isObject(body.session)) return null;
+  const { user, session } = body;
+  const email = str(user.email);
   if (!email) return null;
-  return { email, name: str(value.name) ?? email, administrator: value.administrator === true };
+  return {
+    email,
+    name: str(user.name) ?? email,
+    administrator: user.role === "administrator",
+    recovery: session.kind === "recovery",
+  };
 }
 
-function parseMethod(value: unknown): MethodAvailability {
+function availability(value: unknown): MethodAvailability {
   if (!isObject(value) || value.enabled !== true) return "off";
-  return value.available === false ? "notAvailable" : "on";
+  return value.available === true ? "on" : "notAvailable";
 }
 
+/** `AuthMethodsResponse` → what the sign-in page offers. */
 export function parseSignInMethods(body: unknown): SignInMethods {
   if (!isObject(body)) throw new ApiError("Unexpected sign-in methods from the server", 200);
-  const mailbox = body.mailbox;
-  const domains = isObject(mailbox) && Array.isArray(mailbox.domains) ? mailbox.domains : [];
-  const sso = isObject(body.sso) && Array.isArray(body.sso.providers) ? body.sso.providers : [];
+  const mailbox = body.mailboxLogin;
+  const domains =
+    isObject(mailbox) && Array.isArray(mailbox.allowedDomains) ? mailbox.allowedDomains : [];
+  const sso = body.singleSignOn;
+  const providers =
+    isObject(sso) && sso.enabled === true && Array.isArray(sso.providers) ? sso.providers : [];
   return {
-    local: parseMethod(body.local),
-    mailbox: parseMethod(mailbox),
+    local: availability(body.localAccounts),
+    mailbox: availability(mailbox),
     mailboxDomains: domains.filter((d): d is string => typeof d === "string"),
-    sso: sso.flatMap((p: unknown) => {
+    sso: providers.flatMap((p: unknown) => {
       if (!isObject(p)) return [];
-      const id = str(p.id);
-      const name = str(p.name);
-      return id && name ? [{ id, name, available: p.available !== false }] : [];
+      const id = str(p.slug);
+      const name = str(p.buttonName);
+      return id && name ? [{ id, name, available: p.available === true }] : [];
     }),
   };
 }
 
 // ---------------------------------------------------------------- clients
+
+/** 501 → not available yet; 422 → the server's message for the field. */
+function checkResult(reply: Reply, what: string): CheckResult {
+  if (reply.status === 501) return { kind: "notAvailable", message: errorMessage(reply.body) };
+  if (reply.status === 422) {
+    const field = errorFields(reply.body)[0];
+    return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+  }
+  throw unexpected(reply, what);
+}
 
 class HttpSetupClient implements SetupClient {
   private readonly http: Transport;
@@ -199,9 +221,9 @@ class HttpSetupClient implements SetupClient {
     this.origin = origin;
   }
 
-  /** GET /setup/status → 200 { setupRequired: boolean }. Anything else throws. */
+  /** GET /setup/status → 200 `SetupStatus`. Anything else throws. */
   async getStatus(): Promise<SetupStatus> {
-    const reply = await this.http.request("GET", "/setup/status");
+    const reply = await this.http.request("GET", "/setup/status", "none");
     if (
       reply.status === 200 &&
       isObject(reply.body) &&
@@ -211,77 +233,65 @@ class HttpSetupClient implements SetupClient {
     throw unexpected(reply, "Setup status");
   }
 
-  /** POST /setup/session { setupCode } → 2xx, 401/403 wrong code, 429, 409 already set up. */
+  /**
+   * POST /setup/session { setupCode } → 200 `SetupSessionResponse` (cookie + csrfToken);
+   * 401 `invalid_setup_code` / `setup_code_replaced`; 409 `setup_completed`; 429.
+   */
   async startSession(setupCode: string): Promise<SetupSessionResult> {
-    const reply = await this.http.request("POST", "/setup/session", { setupCode });
-    if (ok(reply.status)) return { kind: "ok" };
-    if (reply.status === 429 || errorCode(reply.body) === "too_many_attempts")
-      return { kind: "tooManyAttempts" };
-    if (reply.status === 401 || reply.status === 403) return { kind: "invalid" };
+    const reply = await this.http.request("POST", "/setup/session", "none", { setupCode });
+    if (reply.status === 200) {
+      this.http.remember("setup", reply.body);
+      return { kind: "ok" };
+    }
+    const code = errorCode(reply.body);
+    if (reply.status === 401 && code === "setup_code_replaced") return { kind: "replaced" };
+    if (reply.status === 401) return { kind: "invalid" };
     if (reply.status === 409) return { kind: "alreadyComplete" };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
     throw unexpected(reply, "Checking the Setup Code");
   }
 
-  /**
-   * POST /setup/mail-server/detect { host } →
-   * { status: "detected", source, endpoints: [{ service, address, security }] }
-   * | { status: "not_found", message } | { status: "not_available" }; 404/501 also mean
-   * "not available yet".
-   */
-  async detectMailServer(host: string): Promise<DetectResult> {
-    const reply = await this.http.request("POST", "/setup/mail-server/detect", { host });
-    if (reply.status === 404 || reply.status === 501) return { kind: "notAvailable" };
-    if (ok(reply.status) && isObject(reply.body)) {
-      const body = reply.body;
-      if (body.status === "not_available") return { kind: "notAvailable" };
-      if (body.status === "not_found")
-        return { kind: "notFound", message: str(body.message) ?? "" };
-      if (body.status === "detected" && Array.isArray(body.endpoints)) {
-        const endpoints = body.endpoints
-          .map(parseEndpoint)
-          .filter((e): e is DetectedEndpoint => e !== null);
-        return { kind: "detected", source: str(body.source) ?? "", endpoints };
-      }
-    }
-    if (reply.status === 422) return { kind: "notFound", message: errorMessage(reply.body) ?? "" };
-    throw unexpected(reply, "Detecting the mail server");
+  /** POST /setup/mail-server/detect { host } → 501 `not_available_yet` or 422 (`host`). */
+  async detectMailServer(host: string): Promise<CheckResult> {
+    const reply = await this.http.request("POST", "/setup/mail-server/detect", "setup", { host });
+    return checkResult(reply, "Detecting the mail server");
+  }
+
+  /** POST /setup/sso/test { type, issuer? } → 501 `not_available_yet` or 422 (`issuer`). */
+  async testSso(request: SsoTestRequest): Promise<CheckResult> {
+    const reply = await this.http.request("POST", "/setup/sso/test", "setup", request);
+    return checkResult(reply, "Testing the provider");
   }
 
   /**
-   * POST /setup/sso/test { preset, issuer, clientId } →
-   * { status: "ok", host, signingKeys, pkce } | { status: "failed", message }
-   * | { status: "not_available" }; 404/501 also mean "not available yet".
+   * POST /setup/complete `SetupCompleteRequest` → 200 `SessionResponse` (signed in);
+   * 401 `setup_session_required` / 403 `csrf_rejected` (enter the code again);
+   * 409 `setup_completed`; 422 `validation_failed` with `fields`; 400 `invalid_body`.
    */
-  async testSso(request: SsoTestRequest): Promise<SsoTestResult> {
-    const reply = await this.http.request("POST", "/setup/sso/test", request);
-    if (reply.status === 404 || reply.status === 501) return { kind: "notAvailable" };
-    if (ok(reply.status) && isObject(reply.body)) {
-      const body = reply.body;
-      if (body.status === "not_available") return { kind: "notAvailable" };
-      if (body.status === "ok") {
-        return {
-          kind: "ok",
-          host: str(body.host) ?? "",
-          signingKeys: typeof body.signingKeys === "number" ? body.signingKeys : 0,
-          pkce: body.pkce === true,
-        };
-      }
-      if (body.status === "failed") return { kind: "failed", message: str(body.message) ?? "" };
+  async complete(request: SetupCompleteRequest): Promise<CompleteSetupResult> {
+    const reply = await this.http.request("POST", "/setup/complete", "setup", request);
+    if (reply.status === 200) {
+      const user = parseSession(reply.body);
+      if (!user) throw unexpected(reply, "Saving the setup");
+      this.http.forget("setup");
+      this.http.remember("session", reply.body);
+      return { kind: "ok", user };
     }
-    if (reply.status === 422) return { kind: "failed", message: errorMessage(reply.body) ?? "" };
-    throw unexpected(reply, "Testing the provider");
-  }
-
-  /** POST /setup/complete <CompleteSetupRequest> → 2xx, 401/403 session gone, 400/422 refused. */
-  async complete(request: CompleteSetupRequest): Promise<CompleteSetupResult> {
-    const reply = await this.http.request("POST", "/setup/complete", request);
-    if (ok(reply.status)) return { kind: "ok" };
-    if (reply.status === 401 || reply.status === 403) return { kind: "sessionExpired" };
+    if (reply.status === 401 || reply.status === 403) {
+      this.http.forget("setup");
+      return { kind: "sessionExpired" };
+    }
+    if (reply.status === 409) return { kind: "alreadyComplete" };
     if (reply.status === 400 || reply.status === 422)
-      return { kind: "rejected", message: errorMessage(reply.body) ?? "" };
+      return {
+        kind: "invalid",
+        message: errorMessage(reply.body),
+        fields: errorFields(reply.body),
+      };
     throw unexpected(reply, "Saving the setup");
   }
 
+  /** The redirect path the server reports for a provider (`redirectPath`) on this origin. */
   ssoRedirectUrl(slug: string): string {
     return `${this.origin}/auth/oidc/${slug}/callback`;
   }
@@ -289,83 +299,78 @@ class HttpSetupClient implements SetupClient {
 
 class HttpAuthClient implements AuthClient {
   private readonly http: Transport;
-  private readonly navigate: (url: string) => void;
 
-  constructor(http: Transport, navigate: (url: string) => void) {
+  constructor(http: Transport) {
     this.http = http;
-    this.navigate = navigate;
   }
 
-  /**
-   * GET /auth/methods → { local: { enabled, available }, mailbox: { enabled, available,
-   * domains }, sso: { providers: [{ id, name, available }] } }. `available` defaults to
-   * true.
-   */
+  /** GET /auth/methods → 200 `AuthMethodsResponse`. */
   async getMethods(): Promise<SignInMethods> {
-    const reply = await this.http.request("GET", "/auth/methods");
+    const reply = await this.http.request("GET", "/auth/methods", "none");
     if (reply.status !== 200) throw unexpected(reply, "Loading sign-in methods");
     return parseSignInMethods(reply.body);
   }
 
-  /** GET /auth/session → 200 { user: { name, email, administrator } }, 401 signed out. */
+  /** GET /auth/session → 200 `SessionResponse` (also refreshes the CSRF token), 401 signed out. */
   async getSession(): Promise<SessionUser | null> {
-    const reply = await this.http.request("GET", "/auth/session");
-    if (reply.status === 401) return null;
-    if (reply.status === 200 && isObject(reply.body)) {
-      const user = parseUser(reply.body.user);
-      if (user) return user;
-      if (reply.body.user === null) return null;
+    const reply = await this.http.request("GET", "/auth/session", "none");
+    if (reply.status === 401) {
+      this.http.forget("session");
+      return null;
     }
-    throw unexpected(reply, "Checking the session");
+    const user = reply.status === 200 ? parseSession(reply.body) : null;
+    if (!user) throw unexpected(reply, "Checking the session");
+    this.http.remember("session", reply.body);
+    return user;
   }
 
   /**
-   * POST /auth/login { method, email, password } → 200 { user }, 401 wrong, 429 throttled
-   * (Retry-After header or { retryAfterSeconds }), 501 method not available yet.
+   * POST /auth/login or /auth/recovery { email, password } → 200 `SessionResponse`;
+   * 401 `invalid_credentials`; 403 `method_disabled`; 429 with `retryAfterSeconds`.
    */
-  async login(kind: LoginKind, email: string, password: string): Promise<LoginResult> {
-    const reply = await this.http.request("POST", "/auth/login", { method: kind, email, password });
-    if (reply.status === 200 && isObject(reply.body)) {
-      const user = parseUser(reply.body.user);
-      if (user) return { kind: "ok", user };
+  private async signIn(path: string, email: string, password: string): Promise<LoginResult> {
+    const reply = await this.http.request("POST", path, "none", { email, password });
+    if (reply.status === 200) {
+      const user = parseSession(reply.body);
+      if (!user) throw unexpected(reply, "Signing in");
+      this.http.remember("session", reply.body);
+      return { kind: "ok", user };
     }
-    if (reply.status === 401 || reply.status === 403) return { kind: "invalid" };
-    if (reply.status === 429) {
-      const header = Number(reply.headers.get("Retry-After"));
-      const body = isObject(reply.body) ? reply.body.retryAfterSeconds : undefined;
-      const seconds = typeof body === "number" ? body : Number.isFinite(header) ? header : 60;
-      return { kind: "throttled", retryAfterSeconds: Math.max(1, Math.ceil(seconds)) };
-    }
-    if (reply.status === 501) return { kind: "notAvailable" };
+    if (reply.status === 401) return { kind: "invalid" };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    if (reply.status === 403 && errorCode(reply.body) === "method_disabled")
+      return { kind: "notAvailable" };
     throw unexpected(reply, "Signing in");
   }
 
-  /** POST /auth/logout → 2xx (401: already signed out, also fine). */
-  async logout(): Promise<void> {
-    const reply = await this.http.request("POST", "/auth/logout");
-    if (ok(reply.status) || reply.status === 401) return;
-    throw unexpected(reply, "Signing out");
+  /**
+   * Local Accounts sign in through POST /auth/login. The server has no Mailbox Login
+   * endpoint yet (it reports `available: false`), so a mailbox sign-in is not sent.
+   */
+  login(kind: LoginKind, email: string, password: string): Promise<LoginResult> {
+    if (kind === "mailbox") return Promise.resolve({ kind: "notAvailable" });
+    return this.signIn("/auth/login", email, password);
   }
 
-  /** GET /auth/oidc/<id>/start as a full page navigation; the server redirects onwards. */
-  beginSso(providerId: string): void {
-    this.navigate(`${API_BASE}/auth/oidc/${encodeURIComponent(providerId)}/start`);
+  recover(email: string, password: string): Promise<LoginResult> {
+    return this.signIn("/auth/recovery", email, password);
+  }
+
+  /** POST /auth/logout → 204 (401: already signed out, also fine). */
+  async logout(): Promise<void> {
+    const reply = await this.http.request("POST", "/auth/logout", "session");
+    if (reply.status === 204 || reply.status === 401) {
+      this.http.forget("session");
+      return;
+    }
+    throw unexpected(reply, "Signing out");
   }
 }
 
 export function createHttpClients(options: HttpOptions = {}): ApiClients {
-  const transport = new Transport(
-    options.fetch ?? ((input, init) => fetch(input, init)),
-    options.readCookies ?? (() => document.cookie),
-  );
+  const transport = new Transport(options.fetch ?? ((input, init) => fetch(input, init)));
   return {
     setup: new HttpSetupClient(transport, options.origin ?? window.location.origin),
-    auth: new HttpAuthClient(
-      transport,
-      options.navigate ??
-        ((url) => {
-          window.location.assign(url);
-        }),
-    ),
+    auth: new HttpAuthClient(transport),
   };
 }

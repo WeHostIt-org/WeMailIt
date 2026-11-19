@@ -3,7 +3,8 @@
  *
  * - Desktop app (Tauri): First Time Setup on the first run, then the mail window.
  * - Web (browser): asks the server. Setup required → First Time Setup; signed in → mail
- *   window; otherwise → sign-in page.
+ *   window; otherwise → sign-in page, or the administrator recovery sign-in when the
+ *   address is `/recovery`.
  *
  * Fails safe: if the web server cannot be reached, or answers the setup status with
  * anything unexpected (including 404 from a server that has no such endpoint yet), the
@@ -21,6 +22,8 @@ export type StartState =
   | { kind: "webSetup" }
   | { kind: "desktopSetup" }
   | { kind: "signIn"; methods: SignInMethods }
+  /** The administrator recovery sign-in (`/recovery`). */
+  | { kind: "recovery" }
   /** `user` is null in the desktop app, which has no server session. */
   | { kind: "mail"; user: SessionUser | null };
 
@@ -33,10 +36,14 @@ function describe(err: unknown): string {
   return "The server sent an answer WeMailIt does not understand.";
 }
 
+/** The address of the administrator recovery sign-in. */
+export const RECOVERY_PATH = "/recovery";
+
 export async function resolveStart(
   runtime: Runtime,
   clients: ApiClients,
   firstRun: FirstRunStore,
+  path = "/",
 ): Promise<StartState> {
   if (runtime === "desktop") {
     return firstRun.isDone() ? { kind: "mail", user: null } : { kind: "desktopSetup" };
@@ -46,6 +53,7 @@ export async function resolveStart(
     if (status.setupRequired) return { kind: "webSetup" };
     const user = await clients.auth.getSession();
     if (user) return { kind: "mail", user };
+    if (path === RECOVERY_PATH) return { kind: "recovery" };
     return { kind: "signIn", methods: await clients.auth.getMethods() };
   } catch (err: unknown) {
     return { kind: "unreachable", detail: describe(err) };
