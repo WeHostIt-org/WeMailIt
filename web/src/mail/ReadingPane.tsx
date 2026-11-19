@@ -1,0 +1,322 @@
+import { useCallback, useState } from "react";
+
+import { Avatar } from "../ui/Avatar.tsx";
+import { Icon } from "../ui/Icon.tsx";
+import { InertButton } from "../ui/Inert.tsx";
+import { inertProps } from "../ui/inertProps.ts";
+import { useAsync } from "../ui/useAsync.ts";
+import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
+import { useMailSource } from "./mailSourceContext.ts";
+import type { Conversation, Message, Person, Tag } from "./model.ts";
+
+interface ReadingPaneProps {
+  conversation: Conversation | null;
+  owner: Person;
+  tags: Tag[];
+}
+
+const names = (people: Person[], owner: Person) =>
+  people.map((p) => (p.address === owner.address ? owner.name : p.name)).join(", ");
+
+export function ReadingPane({ conversation, owner, tags }: ReadingPaneProps) {
+  return (
+    <article className="reader" aria-labelledby={conversation ? "conv-title" : "reader-empty"}>
+      <div className="reader-toolbar" role="toolbar" aria-label="Message Actions">
+        <InertButton label="Reply" className="btn btn-ghost">
+          <Icon name="reply" />
+          <span className="lbl-core">Reply</span>
+        </InertButton>
+        <InertButton label="Reply All" className="btn btn-ghost">
+          <Icon name="replyAll" />
+          <span className="lbl-core">Reply All</span>
+        </InertButton>
+        <InertButton label="Forward" className="btn btn-ghost">
+          <Icon name="forward" />
+          <span className="lbl-core">Forward</span>
+        </InertButton>
+        <span className="sep" aria-hidden="true" />
+        <InertButton label="Archive" shortcut="E" className="btn btn-ghost">
+          <Icon name="archive" />
+          <span className="lbl-opt">Archive</span>
+        </InertButton>
+        <InertButton label="Delete" shortcut="Del" className="btn btn-ghost btn-danger">
+          <Icon name="trash" />
+          <span className="lbl-opt">Delete</span>
+        </InertButton>
+        <InertButton label="Tag" className="btn btn-ghost opt-narrow">
+          <Icon name="tag" />
+          <span className="lbl-opt">Tag</span>
+        </InertButton>
+        <span className="spacer" />
+        <InertButton label="Flag" className="icon-btn" pressed={conversation?.flagged ?? false}>
+          <Icon name="flag" />
+        </InertButton>
+        <InertButton label="Open in New Window" className="icon-btn opt-narrow">
+          <Icon name="expand" />
+        </InertButton>
+        <InertButton label="More Actions" className="btn btn-ghost">
+          <Icon name="more" />
+          <span className="lbl-core">More</span>
+        </InertButton>
+      </div>
+
+      {conversation ? (
+        <Thread key={conversation.id} conversation={conversation} owner={owner} tags={tags} />
+      ) : (
+        <div className="reader-scroll">
+          <div className="pane-empty">
+            <Icon name="mail" size="lg" />
+            <h1 id="reader-empty" className="pane-empty__title">
+              No Conversation Selected
+            </h1>
+            <p className="pane-empty__text">Choose a conversation in the list to read it here.</p>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function Thread({
+  conversation,
+  owner,
+  tags,
+}: {
+  conversation: Conversation;
+  owner: Person;
+  tags: Tag[];
+}) {
+  const source = useMailSource();
+  const load = useCallback(() => source.getMessages(conversation.id), [source, conversation.id]);
+  const messages = useAsync(load);
+  // Messages the user expanded or collapsed, relative to the default (the newest two open).
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
+  const now = source.now();
+
+  const list = messages.status === "ready" ? messages.value : [];
+  const isExpanded = (m: Message, index: number) => index >= list.length - 2 !== toggled.has(m.id);
+  const toggle = (id: string) => {
+    setToggled((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const others = conversation.participants;
+  const convTags = conversation.tagIds
+    .map((id) => tags.find((t) => t.id === id))
+    .filter((t): t is Tag => t !== undefined);
+
+  return (
+    <>
+      <div className="reader-scroll">
+        <div className="reader-inner">
+          <div className="conv-head">
+            <h1 id="conv-title">{threadTitle(conversation.subject)}</h1>
+            <div className="conv-meta">
+              <span className="participants" aria-hidden="true">
+                {others.map((p) => (
+                  <Avatar key={p.address} name={p.name} color={p.avatarColor} size="sm" />
+                ))}
+                <Avatar name={owner.name} color={6} size="sm" />
+              </span>
+              <span>{[...others.map((p) => p.name), "You"].join(", ")}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {conversation.messageCount}{" "}
+                {conversation.messageCount === 1 ? "Message" : "Messages"}
+              </span>
+              {convTags.map((t) => (
+                <span key={t.id} className={`tag tag-${t.color}`}>
+                  {t.name}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {messages.status === "error" && (
+            <p className="reader-error" role="alert">
+              Cannot load this conversation: {messages.error}
+            </p>
+          )}
+          <div className="thread">
+            {list.map((m, i) => (
+              <MessageCard
+                key={m.id}
+                message={m}
+                owner={owner}
+                now={now}
+                expanded={isExpanded(m, i)}
+                onToggle={() => {
+                  toggle(m.id);
+                }}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <form
+        className="quick-reply"
+        aria-label="Quick Reply"
+        onSubmit={(e) => {
+          e.preventDefault();
+        }}
+      >
+        <div className="inner">
+          <div className="qr-box">
+            <div className="qr-to">Reply to {others.map((p) => p.name).join(", ")}</div>
+            <label className="visually-hidden" htmlFor="quick-reply">
+              Quick Reply
+            </label>
+            <textarea
+              id="quick-reply"
+              placeholder="Write a quick reply…"
+              readOnly
+              {...inertProps("Quick Reply")}
+            />
+            <div className="qr-tools">
+              <InertButton label="Formatting" className="icon-btn">
+                <Icon name="bold" size="sm" />
+              </InertButton>
+              <InertButton label="Attach File" className="icon-btn">
+                <Icon name="clip" size="sm" />
+              </InertButton>
+              <InertButton label="Open Full Composer" className="icon-btn">
+                <Icon name="expand" size="sm" />
+              </InertButton>
+              <span className="spacer" />
+              <span className="hint">Ctrl+Enter to Send</span>
+              <InertButton label="Send" className="btn btn-primary">
+                <Icon name="send" size="sm" />
+                Send
+              </InertButton>
+            </div>
+          </div>
+        </div>
+      </form>
+    </>
+  );
+}
+
+interface MessageCardProps {
+  message: Message;
+  owner: Person;
+  now: Date;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCardProps) {
+  const bodyId = `body-${m.id}`;
+  const blocks = bodyBlocks(m.bodyText);
+  const firstLine = blocks[0]?.kind === "paragraph" ? blocks[0].lines.join(" ") : m.bodyText;
+  const recipients = [
+    m.to.length > 0 ? `To ${names(m.to, owner)}` : "",
+    m.cc.length > 0 ? `Cc ${names(m.cc, owner)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const totalSize = m.attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
+
+  return (
+    <section
+      className={expanded ? "card mail" : "card mail collapsed"}
+      aria-label={`Message from ${m.from.name}, ${spokenDay(m.date, now)}`}
+    >
+      <button
+        type="button"
+        className="mail-head toggle"
+        aria-expanded={expanded}
+        aria-controls={expanded ? bodyId : undefined}
+        onClick={onToggle}
+      >
+        <Avatar name={m.from.name} color={m.from.avatarColor} />
+        <span className="who">
+          <span className="name">
+            {m.from.name}
+            {expanded && <span className="addr"> &lt;{m.from.address}&gt;</span>}
+          </span>
+          {expanded ? (
+            recipients && <span className="to">{recipients}</span>
+          ) : (
+            <span className="preview">{firstLine}</span>
+          )}
+        </span>
+        <span className="when">{messageTime(m.date, now)}</span>
+      </button>
+
+      {expanded && (
+        <>
+          <div className="mail-body" id={bodyId}>
+            {blocks.map((block, i) =>
+              block.kind === "list" ? (
+                <ul key={i}>
+                  {block.items.map((item, j) => (
+                    <li key={j}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p key={i}>
+                  {block.lines.map((line, j) => (
+                    <span key={j}>
+                      {j > 0 && <br />}
+                      {line}
+                    </span>
+                  ))}
+                </p>
+              ),
+            )}
+            {m.signature && (
+              <p className="sig">
+                {m.signature.split("\n").map((line, j) => (
+                  <span key={j}>
+                    {j > 0 && <br />}
+                    {line}
+                  </span>
+                ))}
+              </p>
+            )}
+          </div>
+
+          {m.attachments.length > 0 && (
+            <div className="attachments">
+              <div className="attachments-head">
+                <Icon name="clip" size="sm" />
+                <span>
+                  {m.attachments.length} {m.attachments.length === 1 ? "Attachment" : "Attachments"}{" "}
+                  · {fileSize(totalSize)}
+                </span>
+                <span className="spacer" />
+                <InertButton label="Save All" className="btn btn-ghost">
+                  <Icon name="download" size="sm" />
+                  Save All
+                </InertButton>
+              </div>
+              <div className="attach-strip">
+                {m.attachments.map((a) => {
+                  const badge = fileBadge(a.fileName);
+                  return (
+                    <InertButton
+                      key={a.id}
+                      label={`Open ${a.fileName}, ${fileSize(a.sizeBytes)}`}
+                      className="attach"
+                    >
+                      <span className={`file-badge file-${badge.tone}`}>{badge.label}</span>
+                      <span className="finfo">
+                        <span className="fname">{a.fileName}</span>
+                        <span className="fsize">{fileSize(a.sizeBytes)}</span>
+                      </span>
+                    </InertButton>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

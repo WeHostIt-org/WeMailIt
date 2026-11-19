@@ -56,10 +56,57 @@ Server settings come from environment variables:
 
 Other server flags: `--print-openapi`, `--healthcheck`, `--version`, `--help`.
 
+### Web UI Structure
+
+The UI is the main mail window from the approved mockup
+(`design/mockups/main-window.html`), built as React components with plain CSS.
+
+| Path in `web/src` | What it is |
+|---|---|
+| `main.tsx`, `App.tsx` | Entry point; applies saved preferences, provides the mail source, loads the engine version |
+| `App.css` | Shell styles: rail, top bar, status bar, theme menu, module placeholders |
+| `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
+| `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
+| `mail/source.ts` | The `MailSource` interface: everything the mail view reads |
+| `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup |
+| `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
+| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar |
+| `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes |
+| `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
+| `mail/mail.css` | Styles for the four panes |
+| `preferences/` | Theme and density: load and save (localStorage, wrapped in try/catch), apply as `data-theme` / `data-density` on `<html>` |
+| `ui/` | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`) |
+| `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
+
+**Data.** Components never import the sample data. They call `useMailSource()` and use
+the `MailSource` interface (`getOverview`, `listConversations`, `getMessages`,
+`getContact`, `getAgenda`, `getRecentConversations`, `now`). To connect real mail,
+implement `MailSource` on top of the engine (Tauri `invoke` on the desktop, `/api/v1` in
+the browser) and pass it to `App` instead of `SampleMailSource`. While the source's
+`kind` is `"sample"` and its status `state` is `"sample"`, the UI labels everything as
+sample data.
+
+**Unbuilt features.** Controls for features that do not exist yet use `InertButton` or
+`inertProps(label)`: they stay focusable, carry `aria-disabled="true"` and an
+`aria-describedby` pointing at a hidden "Not Available Yet" text, do nothing when
+pressed, and show a shared "Not Available Yet" tooltip on hover and focus. Do not wire a
+control to fake behaviour; make it inert until the feature exists.
+
+**CSP.** The desktop app's Content Security Policy is `style-src 'self'` with no
+`unsafe-inline`. Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
+scripts. The only runtime styles are two genuinely dynamic values set through the CSSOM
+(the storage meter width and the tooltip position), which the policy allows.
+
+User documentation for the window is in [mail-window.md](mail-window.md); update it
+when the window changes.
+
 ### Design Tokens
 
 All colours, spacing, type and radii live in `web/src/styles/tokens.css` as CSS custom
-properties, with light and dark themes. Components use only `var(--…)` values.
+properties, with light and dark themes and the Compact density overrides. Components use
+only `var(--…)` values. The token names and values are the mockup's, except that account,
+tag and file-badge colours are named by slot or hue (`--color-account-1`,
+`--tag-cyan-bg`) rather than by the sample content (`work`, `harbor`).
 
 The visual theme follows the design tokens of WeManageIt, our sibling product: its
 "Graphite" theme (WeManageIt's `DESIGN.md`, with the values in `web/src/graphite.css`,

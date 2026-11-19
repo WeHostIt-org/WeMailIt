@@ -1,0 +1,168 @@
+import type {
+  AgendaItem,
+  Contact,
+  Conversation,
+  ConversationQuery,
+  Folder,
+  MailboxOverview,
+  MailboxView,
+  Message,
+} from "./model.ts";
+import * as data from "./sampleData.ts";
+import type { MailSource } from "./source.ts";
+
+const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Built-in sample data behind the `MailSource` interface.
+ *
+ * Read-only and in memory. Folder and tag counts are derived from the sample
+ * conversations so the numbers in the folder pane match what the list shows.
+ */
+export class SampleMailSource implements MailSource {
+  readonly kind = "sample";
+
+  private readonly conversations: Conversation[];
+  private readonly messages: Map<string, Message[]>;
+  private readonly folderRole: Map<string, Folder["role"]>;
+
+  constructor(private readonly clock: () => Date = () => data.SAMPLE_NOW) {
+    this.messages = new Map();
+    this.conversations = data.threads.map((thread) => {
+      const messages: Message[] = thread.messages
+        .map((m, i) => ({
+          ...m,
+          id: `${thread.id}-${String(i + 1)}`,
+          conversationId: thread.id,
+          cc: m.cc ?? [],
+          attachments: m.attachments ?? [],
+          unread: m.unread ?? false,
+        }))
+        .sort((a, b) => a.date.getTime() - b.date.getTime());
+      this.messages.set(thread.id, messages);
+      const last = messages[messages.length - 1];
+      if (!last) throw new Error(`Sample thread ${thread.id} has no messages`);
+      return {
+        id: thread.id,
+        accountId: thread.accountId,
+        folderId: thread.folderId,
+        subject: thread.subject,
+        participants: thread.participants,
+        lastDate: last.date,
+        snippet: thread.snippet,
+        messageCount: messages.length,
+        unread: messages.some((m) => m.unread),
+        flagged: thread.flagged ?? false,
+        hasAttachments: messages.some((m) => m.attachments.length > 0),
+        tagIds: thread.tagIds ?? [],
+      };
+    });
+    this.folderRole = new Map(data.folderDefs.map((f) => [f.id, f.role]));
+  }
+
+  now(): Date {
+    return this.clock();
+  }
+
+  getOverview(): Promise<MailboxOverview> {
+    const folders: Folder[] = data.folderDefs.map((def) => {
+      const inFolder = this.conversations.filter((c) => c.folderId === def.id);
+      const messages = inFolder.flatMap((c) => this.messages.get(c.id) ?? []);
+      return {
+        ...def,
+        totalCount: messages.length,
+        unreadCount: messages.filter((m) => m.unread).length,
+      };
+    });
+    return Promise.resolve({
+      owner: data.owner,
+      accounts: data.accounts,
+      folders,
+      tags: data.tagDefs.map((tag) => ({
+        ...tag,
+        conversationCount: this.conversations.filter((c) => c.tagIds.includes(tag.id)).length,
+      })),
+      quarantine: data.quarantine,
+      flaggedCount: this.conversations.filter((c) => this.inView(c, { kind: "flagged" })).length,
+      status: data.status,
+    });
+  }
+
+  listConversations(query: ConversationQuery): Promise<Conversation[]> {
+    const list = this.conversations
+      .filter((c) => this.inView(c, query.view))
+      .filter((c) => {
+        switch (query.filter) {
+          case "all":
+            return true;
+          case "unread":
+            return c.unread;
+          case "flagged":
+            return c.flagged;
+          case "attachments":
+            return c.hasAttachments;
+        }
+      })
+      .sort((a, b) =>
+        query.sort === "newest"
+          ? b.lastDate.getTime() - a.lastDate.getTime()
+          : a.lastDate.getTime() - b.lastDate.getTime(),
+      );
+    return Promise.resolve(list);
+  }
+
+  getMessages(conversationId: string): Promise<Message[]> {
+    return Promise.resolve(this.messages.get(conversationId) ?? []);
+  }
+
+  getContact(address: string): Promise<Contact | null> {
+    return Promise.resolve(data.contacts.find((c) => sameAddress(c.address, address)) ?? null);
+  }
+
+  getAgenda(address: string): Promise<AgendaItem[]> {
+    const now = this.now().getTime();
+    const items = data.agenda
+      .filter((ev) => ev.end.getTime() > now && ev.attendees.some((a) => sameAddress(a, address)))
+      .sort((a, b) => a.start.getTime() - b.start.getTime())
+      .map((ev): AgendaItem => ({
+        id: ev.id,
+        title: ev.title,
+        start: ev.start,
+        end: ev.end,
+        accountId: ev.accountId,
+        ...(ev.location === undefined ? {} : { location: ev.location }),
+      }));
+    return Promise.resolve(items);
+  }
+
+  getRecentConversations(
+    address: string,
+    options: { excludeId?: string; limit: number },
+  ): Promise<Conversation[]> {
+    const list = this.conversations
+      .filter(
+        (c) =>
+          c.id !== options.excludeId && c.participants.some((p) => sameAddress(p.address, address)),
+      )
+      .sort((a, b) => b.lastDate.getTime() - a.lastDate.getTime())
+      .slice(0, options.limit);
+    return Promise.resolve(list);
+  }
+
+  private inView(c: Conversation, view: MailboxView): boolean {
+    const role = this.folderRole.get(c.folderId);
+    switch (view.kind) {
+      case "unified-inbox":
+        return role === "inbox";
+      case "flagged":
+        return c.flagged && role !== "trash" && role !== "junk";
+      case "folder":
+        return c.folderId === view.folderId;
+      case "tag":
+        return c.tagIds.includes(view.tagId);
+      case "quarantine":
+        // Quarantined messages live on the Mailcow server, not in a folder.
+        return false;
+    }
+  }
+}

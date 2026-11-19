@@ -1,0 +1,72 @@
+import type { RefObject } from "react";
+
+import type { MailboxOverview } from "../mail/model.ts";
+import type { PreferencesApi } from "../preferences/usePreferences.ts";
+import { Avatar } from "../ui/Avatar.tsx";
+import { Icon } from "../ui/Icon.tsx";
+import { InertButton } from "../ui/Inert.tsx";
+import { inertProps } from "../ui/inertProps.ts";
+import { ThemeMenu } from "./ThemeMenu.tsx";
+import { SyncChip } from "./SyncChip.tsx";
+
+interface TopBarProps {
+  overview: MailboxOverview | undefined;
+  prefs: PreferencesApi;
+  searchRef: RefObject<HTMLInputElement | null>;
+}
+
+export function TopBar({ overview, prefs, searchRef }: TopBarProps) {
+  return (
+    <header className="topbar">
+      <InertButton label="New Message" className="btn btn-primary new-msg">
+        <Icon name="pen" />
+        New Message
+      </InertButton>
+
+      <div className="search" role="search">
+        <Icon name="search" />
+        <label className="visually-hidden" htmlFor="search-input">
+          Search All Mail
+        </label>
+        <input
+          ref={searchRef}
+          id="search-input"
+          type="search"
+          placeholder="Search Mail, Contacts and Events"
+          readOnly
+          {...inertProps("Search")}
+        />
+        <span className="kbd" aria-hidden="true">
+          Ctrl K
+        </span>
+      </div>
+
+      <div className="topbar-spacer" />
+
+      {overview && <SyncChip status={overview.status} />}
+
+      <div className="segmented" role="group" aria-label="Density">
+        {(["comfortable", "compact"] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            aria-pressed={prefs.density === d}
+            onClick={() => {
+              prefs.setDensity(d);
+            }}
+          >
+            {d === "comfortable" ? "Comfortable" : "Compact"}
+          </button>
+        ))}
+      </div>
+
+      <ThemeMenu theme={prefs.theme} onChange={prefs.setTheme} />
+
+      {overview && (
+        <InertButton label={`Account: ${overview.owner.name}`} className="account-btn">
+          <Avatar name={overview.owner.name} color={overview.owner.avatarColor} />
+        </InertButton>
+      )}
+    </header>
+  );
+}

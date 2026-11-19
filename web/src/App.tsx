@@ -1,22 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { getEngineInfo, type EngineInfo } from "./engine.ts";
+import { MailSourceContext } from "./mail/mailSourceContext.ts";
+import { SampleMailSource } from "./mail/sampleSource.ts";
+import type { MailSource } from "./mail/source.ts";
+import { usePreferences } from "./preferences/usePreferences.ts";
+import { AppShell } from "./shell/AppShell.tsx";
+import type { EngineStatus } from "./shell/engineStatus.ts";
 import "./App.css";
+import "./mail/mail.css";
 
-type Status =
-  { kind: "loading" } | { kind: "ready"; info: EngineInfo } | { kind: "error"; message: string };
+/** Until mail sync exists, the app shows built-in sample data. */
+const defaultSource: MailSource = new SampleMailSource();
 
 interface AppProps {
   /** Injected in tests; defaults to the real engine lookup. */
   loadEngineInfo?: () => Promise<EngineInfo>;
+  /** Injected in tests; defaults to the built-in sample data. */
+  source?: MailSource;
+  /** Injected in tests; defaults to open on wide windows. */
+  initialSidebarOpen?: boolean;
 }
 
-/**
- * Placeholder shell. The real interface is awaiting design approval; this page only
- * proves the web client can reach the engine.
- */
-export function App({ loadEngineInfo = getEngineInfo }: AppProps) {
-  const [status, setStatus] = useState<Status>({ kind: "loading" });
+export function App({
+  loadEngineInfo = getEngineInfo,
+  source = defaultSource,
+  initialSidebarOpen,
+}: AppProps) {
+  const prefs = usePreferences();
+  const [engine, setEngine] = useState<EngineStatus>({ kind: "loading" });
   // Bumped by "Check Again" to re-run the lookup effect.
   const [attempt, setAttempt] = useState(0);
 
@@ -24,11 +36,11 @@ export function App({ loadEngineInfo = getEngineInfo }: AppProps) {
     let cancelled = false;
     loadEngineInfo().then(
       (info) => {
-        if (!cancelled) setStatus({ kind: "ready", info });
+        if (!cancelled) setEngine({ kind: "ready", info });
       },
       (err: unknown) => {
         if (!cancelled) {
-          setStatus({ kind: "error", message: err instanceof Error ? err.message : String(err) });
+          setEngine({ kind: "error", message: err instanceof Error ? err.message : String(err) });
         }
       },
     );
@@ -37,47 +49,19 @@ export function App({ loadEngineInfo = getEngineInfo }: AppProps) {
     };
   }, [loadEngineInfo, attempt]);
 
-  const refresh = useCallback(() => {
-    setStatus({ kind: "loading" });
+  const retryEngine = useCallback(() => {
+    setEngine({ kind: "loading" });
     setAttempt((n) => n + 1);
   }, []);
 
   return (
-    <main className="shell">
-      <h1 className="shell__title">WeMailIt</h1>
-      <p className="shell__note">
-        Placeholder shell. The mail interface is awaiting design approval.
-      </p>
-
-      <section className="card" aria-labelledby="engine-status-title">
-        <h2 id="engine-status-title" className="card__title">
-          Engine Status
-        </h2>
-        <div role="status" aria-live="polite">
-          {status.kind === "loading" && <p className="card__muted">Connecting…</p>}
-          {status.kind === "ready" && (
-            <dl className="card__facts">
-              <dt>Status</dt>
-              <dd className="card__ok">Connected</dd>
-              <dt>Engine Version</dt>
-              <dd data-testid="engine-version">{status.info.version}</dd>
-              <dt>Runtime</dt>
-              <dd>{status.info.runtime === "desktop" ? "Desktop App" : "Web Server"}</dd>
-            </dl>
-          )}
-          {status.kind === "error" && (
-            <p className="card__error">Cannot reach the engine: {status.message}</p>
-          )}
-        </div>
-        <button
-          type="button"
-          className="button"
-          onClick={refresh}
-          disabled={status.kind === "loading"}
-        >
-          Check Again
-        </button>
-      </section>
-    </main>
+    <MailSourceContext value={source}>
+      <AppShell
+        prefs={prefs}
+        engine={engine}
+        onRetryEngine={retryEngine}
+        {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+      />
+    </MailSourceContext>
   );
 }

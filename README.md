@@ -3,9 +3,9 @@
 WeMailIt is an email client for Windows and Linux desktops and the web, with first-class
 support for [Mailcow](https://mailcow.email/) servers.
 
-> **Status: early scaffold.** The project structure, build tooling and a placeholder
-> page exist. No mail features work yet: IMAP, SMTP and the real interface are still
-> to be built. See [docs/](docs/index.md) for what you can run today.
+> **Status: early scaffold.** The project structure, build tooling and the main mail
+> window exist; the window shows built-in sample data. No mail features work yet: IMAP
+> and SMTP are still to be built. See [docs/](docs/index.md) for what you can run today.
 
 ## How It Fits Together
 

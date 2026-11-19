@@ -1,3 +1,7 @@
+/*
+ * Base styles and shared controls. Values come from tokens.css only.
+ * Layout and component rules follow design/mockups/main-window.html.
+ */
 @import "./tokens.css";
 
 *,
@@ -7,20 +11,320 @@
 }
 
 html,
-body {
-  margin: 0;
-  min-height: 100%;
+body,
+#root {
+  height: 100%;
 }
 
 body {
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-family-sans);
+  margin: var(--space-0);
+  font-family: var(--font-sans);
   font-size: var(--font-size-md);
-  line-height: var(--line-height-normal);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  overflow: hidden;
+  min-width: var(--app-min-w);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: var(--space-0);
+  padding: var(--space-0);
+  cursor: pointer;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+ul,
+ol {
+  list-style: none;
+  margin: var(--space-0);
+  padding: var(--space-0);
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: var(--space-0);
+}
+
+svg.icon {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: var(--icon-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+svg.icon.sm {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+svg.icon.lg {
+  width: var(--icon-lg);
+  height: var(--icon-lg);
 }
 
 :focus-visible {
-  outline: var(--focus-ring-width) solid var(--color-focus);
-  outline-offset: var(--focus-ring-offset);
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+  border-radius: var(--radius-sm);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: var(--border-width);
+  height: var(--border-width);
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Controls whose feature does not exist yet (see ui/Inert.tsx). */
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--control-h);
+  padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.btn-primary {
+  background: var(--color-action);
+  color: var(--color-text-on-accent);
+  font-weight: var(--font-weight-bold);
+  box-shadow: var(--shadow-sm);
+}
+
+.btn-primary:hover {
+  background: var(--color-action-hover);
+}
+
+.btn-secondary {
+  border: var(--border-width) solid var(--color-border-strong);
+  background: var(--color-surface-raised);
+}
+
+.btn-secondary:hover {
+  background: var(--color-surface-hover);
+}
+
+.btn-ghost {
+  color: var(--color-text-muted);
+}
+
+.btn-ghost:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.btn-danger:hover {
+  color: var(--color-danger);
+}
+
+.btn:disabled {
+  cursor: progress;
+  color: var(--color-text-faint);
+}
+
+.icon-btn {
+  width: var(--control-h);
+  height: var(--control-h);
+  display: inline-grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+
+.icon-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.icon-btn[aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+.link-btn {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  color: var(--color-accent-text);
+}
+
+.kbd {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--color-border);
+  color: var(--color-text-faint);
+}
+
+/* ---------- Avatars ---------- */
+.avatar {
+  width: var(--avatar-md);
+  height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg);
+  color: var(--avatar-6-fg);
+}
+
+.avatar.sm {
+  width: var(--avatar-sm);
+  height: var(--avatar-sm);
+  font-size: var(--font-size-2xs);
+}
+
+.avatar.lg {
+  width: var(--avatar-lg);
+  height: var(--avatar-lg);
+  font-size: var(--font-size-lg);
+}
+
+.av-1 {
+  background: var(--avatar-1-bg);
+  color: var(--avatar-1-fg);
+}
+
+.av-2 {
+  background: var(--avatar-2-bg);
+  color: var(--avatar-2-fg);
+}
+
+.av-3 {
+  background: var(--avatar-3-bg);
+  color: var(--avatar-3-fg);
+}
+
+.av-4 {
+  background: var(--avatar-4-bg);
+  color: var(--avatar-4-fg);
+}
+
+.av-5 {
+  background: var(--avatar-5-bg);
+  color: var(--avatar-5-fg);
+}
+
+.av-6 {
+  background: var(--avatar-6-bg);
+  color: var(--avatar-6-fg);
+}
+
+/* ---------- Tags ---------- */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap;
+  line-height: var(--line-height-body);
+}
+
+.tag-cyan {
+  background: var(--tag-cyan-bg);
+  color: var(--tag-cyan-fg);
+}
+
+.tag-green {
+  background: var(--tag-green-bg);
+  color: var(--tag-green-fg);
+}
+
+.tag-blue {
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-fg);
+}
+
+.tag-amber {
+  background: var(--tag-amber-bg);
+  color: var(--tag-amber-fg);
+}
+
+.tag-pink {
+  background: var(--tag-pink-bg);
+  color: var(--tag-pink-fg);
+}
+
+/* ---------- Key-value list ---------- */
+.kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3) var(--space-5);
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+}
+
+.kv dt {
+  color: var(--color-text-muted);
+}
+
+.kv dd {
+  margin: var(--space-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- "Not Available Yet" tooltip ---------- */
+.inert-tooltip {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  max-width: var(--tooltip-max-w);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xs);
+  background: var(--color-tooltip-bg);
+  color: var(--color-tooltip-text);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-tight);
+  pointer-events: none;
+}
+
+.inert-tooltip__label {
+  font-weight: var(--font-weight-semibold);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
 }

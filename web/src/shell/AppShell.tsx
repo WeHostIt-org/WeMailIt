@@ -1,0 +1,100 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { MailView } from "../mail/MailView.tsx";
+import { useMailSource } from "../mail/mailSourceContext.ts";
+import type { PreferencesApi } from "../preferences/usePreferences.ts";
+import { InertTooltip, NotAvailableDescription } from "../ui/Inert.tsx";
+import { asyncValue, useAsync } from "../ui/useAsync.ts";
+import type { EngineStatus } from "./engineStatus.ts";
+import { ModuleEmptyState } from "./ModuleEmptyState.tsx";
+import { ModuleRail } from "./ModuleRail.tsx";
+import { MODULES, type ModuleId } from "./modules.ts";
+import { StatusBar, type ListInfo } from "./StatusBar.tsx";
+import { TopBar } from "./TopBar.tsx";
+
+interface AppShellProps {
+  prefs: PreferencesApi;
+  engine: EngineStatus;
+  onRetryEngine: () => void;
+  /** Tests pass this to avoid depending on the window width. */
+  initialSidebarOpen?: boolean;
+}
+
+/** Module rail, top bar, the active module and the status bar. */
+export function AppShell({ prefs, engine, onRetryEngine, initialSidebarOpen }: AppShellProps) {
+  const source = useMailSource();
+  const [module, setModule] = useState<ModuleId>("mail");
+  const [listInfo, setListInfo] = useState<ListInfo | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const loadOverview = useCallback(() => source.getOverview(), [source]);
+  const overviewState = useAsync(loadOverview);
+  const overview = asyncValue(overviewState);
+
+  // Ctrl+1…5 switch modules, Ctrl+K goes to search.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      const target = MODULES.find((m) => m.shortcut !== undefined && String(m.shortcut) === e.key);
+      if (target) {
+        e.preventDefault();
+        setModule(target.id);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  const mailUnread =
+    overview?.folders.some((f) => f.role === "inbox" && f.unreadCount > 0) ?? false;
+  const activeModule = MODULES.find((m) => m.id === module);
+
+  return (
+    <div className="app">
+      <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+      <TopBar overview={overview} prefs={prefs} searchRef={searchRef} />
+
+      {module === "mail" ? (
+        overview ? (
+          <MailView
+            overview={overview}
+            onListInfo={setListInfo}
+            {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+          />
+        ) : (
+          <main className="workspace-message" id="main">
+            {overviewState.status === "error" ? (
+              <p role="alert">Cannot load mail: {overviewState.error}</p>
+            ) : (
+              <p role="status">Loading Mail…</p>
+            )}
+          </main>
+        )
+      ) : (
+        <main className="workspace-message" id="main">
+          {activeModule && (
+            <ModuleEmptyState
+              module={activeModule}
+              {...(module === "settings" ? { engine, onRetryEngine } : {})}
+            />
+          )}
+        </main>
+      )}
+
+      <StatusBar
+        overview={overview}
+        listInfo={module === "mail" ? listInfo : null}
+        engine={engine}
+      />
+      <NotAvailableDescription />
+      <InertTooltip />
+    </div>
+  );
+}

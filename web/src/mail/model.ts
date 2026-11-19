@@ -1,0 +1,179 @@
+/**
+ * Mail domain model used by the UI.
+ *
+ * These types describe what the interface shows, independent of where the data comes
+ * from. Today the only source is built-in sample data (see `sampleSource.ts`); a
+ * source backed by the Rust engine will produce the same shapes.
+ *
+ * Dates are `Date` objects; sizes are bytes.
+ */
+
+/** Identity colour slot for an account (maps to `--color-account-N`). */
+export type AccountColor = 1 | 2;
+
+/** Tag colour (maps to `--tag-<color>-bg/fg`). */
+export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink";
+
+/** Avatar colour slot (maps to `--avatar-N-bg/fg`); 6 is neutral. */
+export type AvatarColor = 1 | 2 | 3 | 4 | 5 | 6;
+
+export type ServerKind = "mailcow" | "imap";
+
+export interface Account {
+  id: string;
+  /** Display name of the account owner. */
+  name: string;
+  address: string;
+  serverKind: ServerKind;
+  color: AccountColor;
+}
+
+export type FolderRole = "inbox" | "drafts" | "sent" | "archive" | "junk" | "trash" | "custom";
+
+export interface Folder {
+  id: string;
+  accountId: string;
+  name: string;
+  role: FolderRole;
+  /** Parent folder for nested folders, if any. */
+  parentId?: string;
+  /** Messages in the folder, as reported by the server. */
+  totalCount: number;
+  unreadCount: number;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: TagColor;
+  /** Conversations carrying this tag. */
+  conversationCount: number;
+}
+
+/** Messages a Mailcow server's spam filter is holding for an account. */
+export interface Quarantine {
+  accountId: string;
+  heldCount: number;
+}
+
+export interface Person {
+  name: string;
+  address: string;
+  avatarColor: AvatarColor;
+}
+
+export interface Attachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  from: Person;
+  to: Person[];
+  cc: Person[];
+  date: Date;
+  unread: boolean;
+  /** Plain-text body. Blank lines separate paragraphs; lines starting "- " form lists. */
+  bodyText: string;
+  /** Plain-text signature, shown muted under the body. */
+  signature?: string;
+  attachments: Attachment[];
+}
+
+/** A thread as shown in the message list (no message bodies). */
+export interface Conversation {
+  id: string;
+  accountId: string;
+  folderId: string;
+  subject: string;
+  /** People in the thread other than the mailbox owner, most relevant first. */
+  participants: Person[];
+  /** Date of the newest message. */
+  lastDate: Date;
+  snippet: string;
+  messageCount: number;
+  unread: boolean;
+  flagged: boolean;
+  hasAttachments: boolean;
+  tagIds: string[];
+}
+
+export interface Contact {
+  name: string;
+  address: string;
+  avatarColor: AvatarColor;
+  role?: string;
+  phone?: string;
+  /** IANA time zone, used to show the contact's local time. */
+  timeZone?: string;
+  groups: string[];
+}
+
+export interface AgendaItem {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  location?: string;
+  accountId: string;
+}
+
+/** Connection state as the status bar shows it. */
+export interface SourceStatus {
+  /** "sample" means no server is involved: everything shown is built-in sample data. */
+  state: "sample" | "connected" | "offline";
+  server: string;
+  serverKind: ServerKind;
+  protocolDetail: string;
+  tls: string;
+  lastSync: Date | null;
+  storageUsedBytes: number;
+  storageQuotaBytes: number;
+}
+
+/** Everything the folder pane and chrome need, loaded once. */
+export interface MailboxOverview {
+  /** The mailbox owner, shown as the account avatar. */
+  owner: Person;
+  accounts: Account[];
+  folders: Folder[];
+  tags: Tag[];
+  quarantine: Quarantine[];
+  flaggedCount: number;
+  status: SourceStatus;
+}
+
+/** What the message list is showing. */
+export type MailboxView =
+  | { kind: "unified-inbox" }
+  | { kind: "flagged" }
+  | { kind: "folder"; folderId: string }
+  | { kind: "tag"; tagId: string }
+  | { kind: "quarantine"; accountId: string };
+
+export type ListFilter = "all" | "unread" | "flagged" | "attachments";
+export type ListSort = "newest" | "oldest";
+
+export interface ConversationQuery {
+  view: MailboxView;
+  filter: ListFilter;
+  sort: ListSort;
+}
+
+export function sameView(a: MailboxView, b: MailboxView): boolean {
+  switch (a.kind) {
+    case "unified-inbox":
+    case "flagged":
+      return b.kind === a.kind;
+    case "folder":
+      return b.kind === "folder" && b.folderId === a.folderId;
+    case "tag":
+      return b.kind === "tag" && b.tagId === a.tagId;
+    case "quarantine":
+      return b.kind === "quarantine" && b.accountId === a.accountId;
+  }
+}
