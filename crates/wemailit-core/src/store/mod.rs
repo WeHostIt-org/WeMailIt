@@ -22,7 +22,18 @@ use crate::model::{
     Account, AccountId, Conversation, ConversationId, ConversationPage, ConversationSummary,
     EmailAddress, Folder, FolderId, FolderRole, MessageFlags, MessageId, MessageSummary, Paging,
 };
-use crate::thread::normalize_subject;
+use crate::thread::{normalize_subject, ThreadScope};
+
+/// SQL for the [`ThreadScope`] of the folder aliased `f` (see
+/// [`ThreadScope::sql_value`]).
+const FOLDER_SCOPE_SQL: &str = "(CASE f.role WHEN 'junk' THEN 1 WHEN 'trash' THEN 2 ELSE 0 END)";
+
+/// Messages read per conversation to collect list-view participants.
+const PARTICIPANT_ROWS: i64 = 50;
+/// Conversations with the same subject checked by the subject fallback.
+const SUBJECT_CANDIDATES: i64 = 20;
+/// Messages per conversation read to find its participants for the subject fallback.
+const PARTICIPANT_CHECK_ROWS: i64 = 200;
 
 /// A folder as reported by the server's `LIST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -441,17 +452,20 @@ impl Store {
     /// already stored only get their flags updated. Returns how many were new.
     pub fn insert_messages(&mut self, folder: FolderId, messages: &[NewMessage]) -> Result<u32> {
         let tx = self.conn.transaction()?;
-        let account = AccountId(tx.query_row(
-            "SELECT account_id FROM folders WHERE id = ?1",
+        let (account, role): (i64, Option<String>) = tx.query_row(
+            "SELECT account_id, role FROM folders WHERE id = ?1",
             [folder.0],
-            |r| r.get(0),
-        )?);
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let account = AccountId(account);
+        let scope = ThreadScope::of(role.as_deref().and_then(FolderRole::parse));
+        let own = own_address(&tx, account)?;
         let mut inserted = 0u32;
         for m in messages {
             if update_flags_tx(&tx, folder, m.uid, &m.flags, m.modseq)? {
                 continue;
             }
-            let conversation = assign_conversation(&tx, account, m)?;
+            let conversation = assign_conversation(&tx, account, scope, &own, m)?;
             tx.execute(
                 "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
                    seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
@@ -659,7 +673,9 @@ impl Store {
     // ----------------------------------------------------------- conversations
 
     /// Conversations with at least one message in `folder`, newest activity first.
-    /// Counts and dates cover the whole conversation (all folders).
+    /// Counts, dates, snippet and participants cover the whole conversation across
+    /// folders, but only folders of the same [`ThreadScope`] as `folder`: Junk and
+    /// Trash never contribute to the listing of another folder, and vice versa.
     pub fn conversations_in_folder(
         &self,
         folder: FolderId,
@@ -669,22 +685,31 @@ impl Store {
             offset: paging.offset,
             limit: paging.limit.min(Paging::MAX_LIMIT),
         };
+        let role: Option<String> = self
+            .conn
+            .query_row("SELECT role FROM folders WHERE id = ?1", [folder.0], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .flatten();
+        let scope = ThreadScope::of(role.as_deref().and_then(FolderRole::parse)).sql_value();
         let total: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE folder_id = ?1",
             [folder.0],
             |r| r.get(0),
         )?;
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.conversation_id, COUNT(*), SUM(m.seen = 0), MAX(m.flagged), \
                MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest \
-             FROM messages m \
+             FROM messages m JOIN folders f ON f.id = m.folder_id \
              WHERE m.conversation_id IN \
                (SELECT conversation_id FROM messages WHERE folder_id = ?1) \
+               AND {FOLDER_SCOPE_SQL} = ?4 \
              GROUP BY m.conversation_id \
              ORDER BY latest IS NULL, latest DESC, m.conversation_id DESC \
-             LIMIT ?2 OFFSET ?3",
-        )?;
-        let rows = stmt.query_map(params![folder.0, paging.limit, paging.offset], |r| {
+             LIMIT ?2 OFFSET ?3"
+        ))?;
+        let rows = stmt.query_map(params![folder.0, paging.limit, paging.offset, scope], |r| {
             Ok((
                 ConversationId(r.get(0)?),
                 u32_col(r, 1)?,
@@ -697,21 +722,7 @@ impl Store {
         let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
         for (id, message_count, unread_count, flagged, has_attachments, latest_date) in rows {
-            let messages = self.conversation_messages(id)?;
-            let subject = messages.iter().find_map(|m| m.subject.clone());
-            let snippet = messages.iter().rev().find_map(|m| m.snippet.clone());
-            let mut participants: Vec<EmailAddress> = Vec::new();
-            for m in messages.iter().rev() {
-                for a in &m.from {
-                    if participants.len() < 5
-                        && !participants
-                            .iter()
-                            .any(|p| p.address.eq_ignore_ascii_case(&a.address))
-                    {
-                        participants.push(a.clone());
-                    }
-                }
-            }
+            let (subject, snippet, participants) = self.summary_parts(id, scope)?;
             items.push(ConversationSummary {
                 id,
                 subject,
@@ -729,6 +740,59 @@ impl Store {
             total: u32::try_from(total).unwrap_or(u32::MAX),
             paging,
         })
+    }
+
+    /// Subject (oldest message with one), snippet (newest message with one) and up to
+    /// five senders (newest first) of a conversation, from messages in folders of
+    /// `scope` only. Reads just those columns, and a bounded number of rows.
+    fn summary_parts(
+        &self,
+        id: ConversationId,
+        scope: i64,
+    ) -> Result<(Option<String>, Option<String>, Vec<EmailAddress>)> {
+        const FROM: &str = "FROM messages m JOIN folders f ON f.id = m.folder_id";
+        const OLDEST_FIRST: &str = "COALESCE(m.date, m.internal_date) IS NULL, \
+             COALESCE(m.date, m.internal_date), m.id";
+        const NEWEST_FIRST: &str = "COALESCE(m.date, m.internal_date) IS NULL DESC, \
+             COALESCE(m.date, m.internal_date) DESC, m.id DESC";
+        let subject: Option<String> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT m.subject {FROM} WHERE m.conversation_id = ?1 AND \
+                 {FOLDER_SCOPE_SQL} = ?2 AND m.subject IS NOT NULL \
+                 ORDER BY {OLDEST_FIRST} LIMIT 1"
+            ))?
+            .query_row(params![id.0, scope], |r| r.get(0))
+            .optional()?;
+        let snippet: Option<String> = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT m.snippet {FROM} WHERE m.conversation_id = ?1 AND \
+                 {FOLDER_SCOPE_SQL} = ?2 AND m.snippet IS NOT NULL \
+                 ORDER BY {NEWEST_FIRST} LIMIT 1"
+            ))?
+            .query_row(params![id.0, scope], |r| r.get(0))
+            .optional()?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT m.from_json {FROM} WHERE m.conversation_id = ?1 AND \
+             {FOLDER_SCOPE_SQL} = ?2 ORDER BY {NEWEST_FIRST} LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![id.0, scope, PARTICIPANT_ROWS], |r| {
+            from_json::<Vec<EmailAddress>>(&r.get::<_, String>(0)?)
+        })?;
+        let mut participants: Vec<EmailAddress> = Vec::new();
+        for from in rows {
+            for a in from? {
+                if participants.len() < 5
+                    && !participants
+                        .iter()
+                        .any(|p| p.address.eq_ignore_ascii_case(&a.address))
+                {
+                    participants.push(a);
+                }
+            }
+        }
+        Ok((subject, snippet, participants))
     }
 
     fn conversation_messages(&self, id: ConversationId) -> Result<Vec<MessageSummary>> {
@@ -789,11 +853,97 @@ fn update_flags_tx(
     Ok(n > 0)
 }
 
+/// The account's own address, lower-case (empty if unknown).
+fn own_address(tx: &Transaction<'_>, account: AccountId) -> Result<String> {
+    let json: Option<String> = tx
+        .query_row(
+            "SELECT config_json FROM accounts WHERE id = ?1",
+            [account.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(json
+        .and_then(|j| serde_json::from_str::<AccountConfig>(&j).ok())
+        .map_or_default(|c| c.email.trim().to_lowercase()))
+}
+
+/// Whether a conversation may take a message of `scope` with the normalised
+/// subject `subject_key`: same subject, and all its messages in folders of that
+/// scope.
+fn conversation_accepts(
+    tx: &Transaction<'_>,
+    conversation: i64,
+    scope: ThreadScope,
+    subject_key: &str,
+) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT c.subject_key = ?2 AND NOT EXISTS \
+           (SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id \
+            WHERE m.conversation_id = c.id AND {FOLDER_SCOPE_SQL} != ?3) \
+         FROM conversations c WHERE c.id = ?1"
+    ))?;
+    Ok(stmt
+        .query_row(params![conversation, subject_key, scope.sql_value()], |r| {
+            r.get::<_, bool>(0)
+        })
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Whether a new message shares a participant with a conversation (ignoring the
+/// account's own address): its sender, or for the account's own messages one of
+/// its recipients, appears as sender or recipient in the conversation.
+fn shares_participant(
+    tx: &Transaction<'_>,
+    conversation: i64,
+    own: &str,
+    m: &NewMessage,
+) -> Result<bool> {
+    let lower = |a: &EmailAddress| a.address.trim().to_lowercase();
+    let from_self = m.from.iter().any(|a| !own.is_empty() && lower(a) == own);
+    let wanted: BTreeSet<String> = if from_self {
+        m.to.iter().chain(&m.cc).map(lower).collect()
+    } else {
+        m.from.iter().map(lower).collect()
+    };
+    let wanted: BTreeSet<String> = wanted
+        .into_iter()
+        .filter(|a| !a.is_empty() && a != own)
+        .collect();
+    if wanted.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = tx.prepare_cached(
+        "SELECT from_json, to_json, cc_json FROM messages WHERE conversation_id = ?1 \
+         ORDER BY id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![conversation, PARTICIPANT_CHECK_ROWS], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (from, to, cc) = row?;
+        for json in [from, to, cc] {
+            let list: Vec<EmailAddress> = from_json(&json)?;
+            if list.iter().any(|a| wanted.contains(&lower(a))) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Finds or creates the conversation for a new message (see [`crate::thread`]),
-/// merging conversations the message connects.
+/// merging conversations the message connects. Only conversations of the same
+/// [`ThreadScope`] and normalised subject are joined.
 fn assign_conversation(
     tx: &Transaction<'_>,
     account: AccountId,
+    scope: ThreadScope,
+    own: &str,
     m: &NewMessage,
 ) -> Result<ConversationId> {
     let parents: BTreeSet<&str> = m
@@ -827,17 +977,38 @@ fn assign_conversation(
         }
     }
 
+    // A referenced or forged Message-ID alone is not enough: the conversation must
+    // have the same subject and live in folders of the same scope.
     let subject = normalize_subject(m.subject.as_deref().unwrap_or(""));
+    let mut found: BTreeSet<i64> = {
+        let mut accepted = BTreeSet::new();
+        for id in found {
+            if conversation_accepts(tx, id, scope, &subject.key)? {
+                accepted.insert(id);
+            }
+        }
+        accepted
+    };
     if found.is_empty() && parents.is_empty() && subject.had_prefix && !subject.key.is_empty() {
-        let by_subject: Option<i64> = tx
-            .query_row(
+        let candidates: Vec<i64> = {
+            let mut stmt = tx.prepare_cached(
                 "SELECT id FROM conversations WHERE account_id = ?1 AND subject_key = ?2 \
-                 ORDER BY id DESC LIMIT 1",
-                params![account.0, subject.key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        found.extend(by_subject);
+                 ORDER BY id DESC LIMIT ?3",
+            )?;
+            let rows = stmt
+                .query_map(params![account.0, subject.key, SUBJECT_CANDIDATES], |r| {
+                    r.get(0)
+                })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for id in candidates {
+            if conversation_accepts(tx, id, scope, &subject.key)?
+                && shares_participant(tx, id, own, m)?
+            {
+                found.insert(id);
+                break;
+            }
+        }
     }
 
     let mut ids = found.into_iter();

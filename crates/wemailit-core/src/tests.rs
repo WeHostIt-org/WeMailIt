@@ -3,8 +3,9 @@
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, Spec, TestCert};
-use crate::imap::session::Connector;
+use crate::imap::conn::{parse_response, MAX_NESTING};
+use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, SearchStyle, Spec, TestCert};
+use crate::imap::session::{Connector, Unsolicited, MAX_VANISHED_RANGES};
 use crate::model::{Account, Folder, FolderRole, Paging, SyncStrategy};
 use crate::secret::Secret;
 use crate::tls::{config_with_roots, TlsSource};
@@ -492,6 +493,300 @@ async fn set_password_and_remove_account() {
         f.engine.remove_account(f.account.id).await,
         Err(Error::NotFound { .. })
     ));
+}
+
+// ------------------------------------------------------- hostile or broken servers
+
+impl Fixture {
+    async fn uids(&self, name: &str) -> Vec<u32> {
+        let folder = self.folder(name).await.id;
+        self.engine
+            .db_for_tests()
+            .call(move |s| s.uids(folder))
+            .await
+            .unwrap()
+    }
+
+    async fn uidnext(&self, name: &str) -> Option<u32> {
+        let folder = self.folder(name).await.id;
+        self.engine
+            .db_for_tests()
+            .call(move |s| s.sync_state(folder))
+            .await
+            .unwrap()
+            .uidnext
+    }
+}
+
+/// A `BODYSTRUCTURE` with `levels` nested multiparts around one text part.
+fn nested_bodystructure(levels: usize) -> String {
+    format!(
+        "{}(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1){}",
+        "(".repeat(levels),
+        " \"MIXED\")".repeat(levels)
+    )
+}
+
+const CHILD_ENV: &str = "WEMAILIT_TEST_CHILD";
+
+/// Runs the ignored test `name` in a child process of this test binary. A stack
+/// overflow aborts the whole process, so it must not happen in this one.
+fn run_child(name: &str) {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            name,
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD_ENV, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "child test {name} failed ({:?}):\n{stdout}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Finding 1: `imap-proto` recurses once per parenthesis level, so a deeply
+/// nested `BODYSTRUCTURE` overflowed the stack and aborted the process (and, since
+/// the sync state did not advance, did so on every sync). Runs in a child process
+/// on a thread with a small stack.
+#[test]
+fn deeply_nested_responses_do_not_crash_the_engine() {
+    run_child("tests::deep_nesting_child");
+}
+
+#[test]
+#[ignore = "run in a child process by deeply_nested_responses_do_not_crash_the_engine"]
+fn deep_nesting_child() {
+    /// Tokio's default worker stack, where the engine parses responses.
+    const SMALL_STACK: usize = 2 * 1024 * 1024;
+    if std::env::var(CHILD_ENV).as_deref() != Ok("tests::deep_nesting_child") {
+        return;
+    }
+    let thread = std::thread::Builder::new()
+        .stack_size(SMALL_STACK)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let deep = format!(
+                    "* 1 FETCH (UID 7 BODYSTRUCTURE {})\r\n",
+                    nested_bodystructure(100_000)
+                );
+                assert!(parse_response(deep.as_bytes()).is_none());
+                // FETCH ( + levels + text part + its parameter list = MAX_NESTING.
+                let at_limit = format!(
+                    "* 1 FETCH (UID 7 BODYSTRUCTURE {})\r\n",
+                    nested_bodystructure(MAX_NESTING - 3)
+                );
+                assert!(parse_response(at_limit.as_bytes()).is_some());
+
+                // The sync stores the message anyway (fetched again without
+                // BODYSTRUCTURE), so one such message cannot block the folder.
+                let f = setup(FakeConfig::default()).await;
+                seed(&f.server);
+                let uid = f
+                    .server
+                    .add("INBOX", &Spec::new("deep@example.org", "Deep"));
+                f.server
+                    .set_bodystructure("INBOX", uid, nested_bodystructure(100_000));
+                let report = f.engine.sync_account(f.account.id).await.unwrap();
+                assert!(report.failed.is_empty(), "{:?}", report.failed);
+                assert!(f.subjects("INBOX").await.contains(&"Deep".to_owned()));
+                assert_eq!(f.uidnext("INBOX").await, Some(uid + 1));
+            });
+        })
+        .unwrap();
+    thread.join().unwrap();
+}
+
+/// Finding 2: `VANISHED` before a mailbox is selected (here: during login) is
+/// ignored, and ranges are never expanded into UID lists.
+#[tokio::test]
+async fn vanished_before_select_is_ignored() {
+    let config = FakeConfig::default();
+    let password = Secret::from(config.password.as_str());
+    let server = FakeServer::start(config).await;
+    server.with(|s| {
+        s.inject
+            .push(("AUTHENTICATE".into(), "* VANISHED 1:9000000".into()));
+    });
+    let connector = Connector::for_tests(TlsSource::Platform, true);
+    let mut session = connector
+        .connect(&ServerEndpoint::new(
+            "127.0.0.1",
+            server.port,
+            TransportSecurity::None,
+        ))
+        .await
+        .unwrap();
+    session.login("ada@example.org", &password).await.unwrap();
+    assert_eq!(session.take_unsolicited(), Unsolicited::default());
+}
+
+/// Finding 2: a `VANISHED` range is applied to the local UIDs it covers, however
+/// large it is; too many ranges fall back to comparing UID lists.
+#[tokio::test]
+async fn vanished_ranges_apply_to_local_uids_within_a_budget() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    f.server.set_flags("INBOX", 1, &["\\Seen"]);
+    f.server.with(|s| {
+        s.inject
+            .push(("UID FETCH".into(), "* VANISHED 2:4294967295".into()));
+    });
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.removed, 2);
+    assert_eq!(f.uids("INBOX").await, [1]);
+
+    // More ranges than tracked (none touches a local UID): the UID lists are
+    // compared instead, although the message counts match.
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    let many: Vec<String> = (0..=MAX_VANISHED_RANGES)
+        .map(|i| (100 + 2 * i).to_string())
+        .collect();
+    f.server.set_flags("INBOX", 1, &["\\Seen"]);
+    f.server.with(|s| {
+        s.inject
+            .push(("UID FETCH".into(), format!("* VANISHED {}", many.join(","))));
+    });
+    f.clear_commands();
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.removed, 0);
+    assert!(
+        f.commands().iter().any(|c| c == "UID SEARCH UID 1:3"),
+        "{:?}",
+        f.commands()
+    );
+}
+
+/// Finding 5: CONDSTORE servers answer `* SEARCH … (MODSEQ n)` and some servers
+/// answer with `ESEARCH`; `imap-proto` parses neither, and the results were lost.
+#[tokio::test]
+async fn search_with_modseq_or_esearch_finds_all_mail() {
+    for style in [SearchStyle::Modseq, SearchStyle::Esearch] {
+        let f = setup(FakeConfig {
+            qresync: false,
+            ..FakeConfig::default()
+        })
+        .await;
+        f.server.with(|s| s.search_style = style);
+        seed(&f.server);
+        let report = f.engine.sync_account(f.account.id).await.unwrap();
+        assert!(report.failed.is_empty(), "{style:?}: {:?}", report.failed);
+        let new: u32 = report.folders.iter().map(|r| r.new_messages).sum();
+        assert_eq!(new, 4, "{style:?}");
+        // The expunge check (count mismatch) goes through the same parser.
+        f.server.expunge("INBOX", 2);
+        let inbox = f.folder("INBOX").await;
+        let report = f.engine.sync_folder(inbox.id).await.unwrap();
+        assert_eq!(report.removed, 1, "{style:?}");
+        assert_eq!(f.uids("INBOX").await, [1, 3], "{style:?}");
+    }
+}
+
+/// Finding 5: an unparseable `SEARCH` response fails the sync instead of
+/// silently skipping new mail.
+#[tokio::test]
+async fn unparseable_search_fails_without_advancing() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    f.server.add("INBOX", &Spec::new("e@example.org", "New"));
+    f.server
+        .with(|s| s.inject.push(("UID SEARCH".into(), "* SEARCH 5 x".into())));
+    let err = f.engine.sync_folder(inbox.id).await.unwrap_err();
+    assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    assert_eq!(f.uidnext("INBOX").await, Some(4));
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.new_messages, 1);
+}
+
+/// Finding 5: an empty survivor list while the server reports messages must not
+/// wipe the local folder.
+#[tokio::test]
+async fn empty_search_never_wipes_the_folder() {
+    let f = setup(FakeConfig {
+        qresync: false,
+        ..FakeConfig::default()
+    })
+    .await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    f.server.with(|s| s.search_style = SearchStyle::Empty);
+    f.server.expunge("INBOX", 1);
+    let err = f.engine.sync_folder(inbox.id).await.unwrap_err();
+    assert!(matches!(err, Error::Protocol(_)), "{err:?}");
+    assert_eq!(f.uids("INBOX").await, [1, 2, 3]);
+    // Once the server answers properly, the expunge is applied.
+    f.server.with(|s| s.search_style = SearchStyle::Plain);
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.removed, 1);
+    assert_eq!(f.uids("INBOX").await, [2, 3]);
+}
+
+/// Findings 3 and 6: a `FETCH` for a UID that was not requested (here the
+/// largest possible UID, with an envelope) is neither stored nor allowed to push
+/// the stored `UIDNEXT` past the server's.
+#[tokio::test]
+async fn unrequested_fetch_is_dropped_and_cannot_stall_new_mail() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.server.with(|s| {
+        s.inject.push((
+            "UID FETCH".into(),
+            "* 9 FETCH (UID 4294967295 FLAGS () ENVELOPE (NIL \"Forged\" NIL NIL NIL NIL \
+             NIL NIL NIL \"<forged@x>\") BODY[] {5}\r\nhello)"
+                .into(),
+        ));
+    });
+    let report = f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(f.uids("INBOX").await, [1, 2, 3]);
+    assert_eq!(f.uidnext("INBOX").await, Some(4));
+    f.server.add("INBOX", &Spec::new("e@example.org", "New"));
+    let inbox = f.folder("INBOX").await;
+    let report = f.engine.sync_folder(inbox.id).await.unwrap();
+    assert_eq!(report.new_messages, 1);
+}
+
+/// Finding 8: only the first and the last 50 `References` entries are stored.
+#[tokio::test]
+async fn references_are_capped() {
+    let f = setup(FakeConfig::default()).await;
+    let refs: Vec<String> = (0..2000).map(|i| format!("r{i}@example.org")).collect();
+    let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+    f.server.add(
+        "INBOX",
+        &Spec::new("long@example.org", "Re: Long").reply_to("r1999@example.org", &refs),
+    );
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    let page = f
+        .engine
+        .list_conversations(inbox.id, Paging::first(10))
+        .await
+        .unwrap();
+    let conversation = f.engine.conversation(page.items[0].id).await.unwrap();
+    let references = &conversation.messages[0].references;
+    assert_eq!(references.len(), crate::thread::MAX_REFERENCES + 1);
+    assert_eq!(references[0], "r0@example.org");
+    assert_eq!(references.last().unwrap(), "r1999@example.org");
 }
 
 // ------------------------------------------------------------------- TLS paths

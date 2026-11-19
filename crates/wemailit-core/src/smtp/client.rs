@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at, Instant};
 use zeroize::Zeroizing;
 
 use crate::compose::Composed;
@@ -76,10 +76,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
         Ok(self.stream.into_inner())
     }
 
-    async fn read_line(&mut self, limit: Duration) -> Result<Vec<u8>> {
+    /// Reads one line; fails once `deadline` passes, however the data trickles in.
+    async fn read_line(&mut self, deadline: Instant) -> Result<Vec<u8>> {
         let mut line = Vec::new();
         loop {
-            let buf = timeout(limit, self.stream.fill_buf())
+            let buf = timeout_at(deadline, self.stream.fill_buf())
                 .await
                 .map_err(|_| Error::Timeout("waiting for the SMTP server"))?
                 .map_err(|e| Error::io("reading from the SMTP server", &e))?;
@@ -106,11 +107,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
         }
     }
 
+    /// Reads one (multi-line) reply, which must be complete within `limit`.
     async fn read_reply_within(&mut self, limit: Duration) -> Result<Reply> {
+        let deadline = Instant::now() + limit;
         let mut code = None;
         let mut lines = Vec::new();
         loop {
-            let line = self.read_line(limit).await?;
+            let line = self.read_line(deadline).await?;
             let malformed = || Error::SmtpProtocol("malformed reply".into());
             if line.len() < 3 || !line[..3].iter().all(u8::is_ascii_digit) {
                 return Err(malformed());
@@ -626,6 +629,29 @@ mod unit_tests {
             wire.read_reply().await,
             Err(Error::SmtpProtocol(_))
         ));
+    }
+
+    /// A server trickling a reply one byte at a time, each within the timeout, must
+    /// still be cut off: the timeout covers the whole reply.
+    #[tokio::test]
+    async fn trickling_reply_times_out() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let _ = server.write_all(b"250-").await;
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if server.write_all(b"a").await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut wire = Wire::new(client, Duration::from_millis(1500));
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(10), wire.read_reply())
+            .await
+            .expect("the reply timeout did not end the read");
+        assert!(matches!(result, Err(Error::Timeout(_))), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

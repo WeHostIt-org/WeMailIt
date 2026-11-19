@@ -7,16 +7,71 @@
 use std::time::Duration;
 
 use imap_proto::{Capability, Response, ResponseCode, Status};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::time::timeout;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::time::{timeout_at, Instant};
 use zeroize::Zeroizing;
 
 use crate::error::{server_text, Error, Result};
 
-/// Largest single response accepted (a full message body is one response).
+// Resource limits for everything a server sends. A server is untrusted: one engine
+// serves many users, so a single account's server must not be able to exhaust memory,
+// the stack or the per-account sync lock. `docs/development.md` lists these.
+
+/// Largest single response accepted when a full message body (`BODY[]`) was
+/// requested (the body is one literal of that response).
 const MAX_RESPONSE: usize = 256 * 1024 * 1024;
-/// Largest single line (without literals) accepted.
+/// Largest single line (without literals) accepted, and the largest response in
+/// every other case (a `SEARCH` result for a big mailbox is one long line).
 const MAX_LINE: usize = 16 * 1024 * 1024;
+/// Largest single literal accepted unless a full message body was requested.
+const MAX_LITERAL: usize = 1024 * 1024;
+/// Most bytes the server may send in reply to one command (all responses together),
+/// unless a full message body was requested.
+const MAX_COMMAND_BYTES: usize = 64 * 1024 * 1024;
+/// Most responses the server may send in reply to one command.
+const MAX_COMMAND_RESPONSES: usize = 500_000;
+/// Deepest parenthesis nesting accepted in one response. `imap-proto` parses
+/// nested lists (`BODYSTRUCTURE`, body extensions) recursively, so deeper input could
+/// overflow the stack. Deeper responses are treated as unparseable.
+///
+/// Measured on a 2 MiB stack (Tokio's worker default): release builds parse about
+/// 400 levels (a few KiB per level), so 64 leaves a wide margin. Unoptimised debug
+/// builds need 35-50 KiB per level and overflow above about 40, hence 24 there.
+pub(crate) const MAX_NESTING: usize = if cfg!(debug_assertions) { 24 } else { 64 };
+/// Time one command may take, from sending it to its tagged completion. Literals
+/// extend it (see [`MIN_LITERAL_RATE`]).
+const COMMAND_TIMEOUT: Duration = Duration::from_mins(5);
+/// Slowest literal transfer accepted, in bytes per second. A literal of `n` bytes
+/// must arrive within the read timeout plus `n / MIN_LITERAL_RATE` seconds, and that
+/// time is added to the command's deadline.
+const MIN_LITERAL_RATE: usize = 32 * 1024;
+
+/// Size limits for the responses to one command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_field_names)]
+pub(crate) struct Limits {
+    max_literal: usize,
+    max_response: usize,
+    max_command_bytes: usize,
+    max_command_responses: usize,
+}
+
+impl Limits {
+    /// For every command except a full body fetch.
+    pub const DEFAULT: Self = Self {
+        max_literal: MAX_LITERAL,
+        max_response: MAX_LINE,
+        max_command_bytes: MAX_COMMAND_BYTES,
+        max_command_responses: MAX_COMMAND_RESPONSES,
+    };
+    /// For `UID FETCH <uid> (BODY.PEEK[])`.
+    pub const FULL_BODY: Self = Self {
+        max_literal: MAX_RESPONSE,
+        max_response: MAX_RESPONSE,
+        max_command_bytes: MAX_RESPONSE + MAX_COMMAND_BYTES,
+        max_command_responses: MAX_COMMAND_RESPONSES,
+    };
+}
 
 /// One part of a command: plain text, or a string sent as a literal. Buffers are
 /// zeroized on drop because commands can carry credentials.
@@ -176,6 +231,17 @@ pub(crate) struct Connection<S> {
     stream: BufReader<S>,
     next_tag: u32,
     read_timeout: Duration,
+    command_timeout: Duration,
+    /// Limits for the next commands (see [`Self::set_limits`]).
+    limits: Limits,
+    /// Deadline of the command (or bare response read) in progress.
+    deadline: Option<Instant>,
+    /// Bytes and responses received for the command in progress.
+    command_bytes: usize,
+    command_responses: usize,
+    /// Set after an error that leaves the stream position unknown (a timeout, an
+    /// oversized response). Later commands fail instead of reading leftovers.
+    broken: bool,
 }
 
 impl<S> std::fmt::Debug for Connection<S> {
@@ -192,7 +258,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             stream: BufReader::new(stream),
             next_tag: 1,
             read_timeout,
+            command_timeout: COMMAND_TIMEOUT,
+            limits: Limits::DEFAULT,
+            deadline: None,
+            command_bytes: 0,
+            command_responses: 0,
+            broken: false,
         }
+    }
+
+    /// Shortens the per-command deadline (tests only).
+    #[cfg(test)]
+    pub fn set_command_timeout(&mut self, command_timeout: Duration) {
+        self.command_timeout = command_timeout;
+    }
+
+    /// Sets the size limits for the following commands.
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     /// Returns the underlying stream. Fails if the server already sent data that has
@@ -207,8 +290,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         Ok(self.stream.into_inner())
     }
 
-    async fn fill(&mut self) -> Result<&[u8]> {
-        let buf = timeout(self.read_timeout, self.stream.fill_buf())
+    /// Waits for data: at most the read timeout, and never past the command deadline
+    /// or `until`.
+    async fn fill(&mut self, until: Option<Instant>) -> Result<&[u8]> {
+        let mut wait = Instant::now() + self.read_timeout;
+        for limit in [self.deadline, until].into_iter().flatten() {
+            wait = wait.min(limit);
+        }
+        let buf = timeout_at(wait, self.stream.fill_buf())
             .await
             .map_err(|_| Error::Timeout("waiting for the IMAP server"))?
             .map_err(|e| Error::io("reading from the IMAP server", &e))?;
@@ -224,7 +313,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn read_line_into(&mut self, out: &mut Vec<u8>) -> Result<()> {
         let start = out.len();
         loop {
-            let buf = self.fill().await?;
+            let buf = self.fill(None).await?;
             if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 out.extend_from_slice(&buf[..=pos]);
                 self.stream.consume(pos + 1);
@@ -239,14 +328,57 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
     }
 
+    /// Reads a literal of `len` bytes into `out`. Memory grows only with the bytes
+    /// actually received. The transfer must keep a minimum rate: it gets the read
+    /// timeout plus `len / MIN_LITERAL_RATE` seconds, which also extend the command
+    /// deadline.
+    async fn read_literal(&mut self, out: &mut Vec<u8>, len: usize) -> Result<()> {
+        let allowance = Duration::from_secs(u64::try_from(len / MIN_LITERAL_RATE).unwrap_or(0));
+        if let Some(deadline) = self.deadline.as_mut() {
+            *deadline += allowance;
+        }
+        let literal_deadline = Instant::now() + self.read_timeout + allowance;
+        let mut remaining = len;
+        while remaining > 0 {
+            let buf = self.fill(Some(literal_deadline)).await?;
+            let n = buf.len().min(remaining);
+            out.extend_from_slice(&buf[..n]);
+            self.stream.consume(n);
+            remaining -= n;
+        }
+        Ok(())
+    }
+
     /// Reads one complete response (a line plus any literals it announces).
+    ///
+    /// Outside a command, the response gets its own deadline. A timeout or an
+    /// oversized response marks the connection as unusable.
     pub async fn read_response(&mut self) -> Result<Vec<u8>> {
+        let own_deadline = self.deadline.is_none();
+        if own_deadline {
+            self.deadline = Some(Instant::now() + self.command_timeout);
+        }
+        let result = self.read_response_inner().await;
+        if own_deadline {
+            self.deadline = None;
+        }
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
+    }
+
+    async fn read_response_inner(&mut self) -> Result<Vec<u8>> {
+        let limits = self.limits;
         let mut out = Vec::new();
         loop {
             let line_start = out.len();
             self.read_line_into(&mut out).await?;
+            if out.len() > limits.max_response {
+                return Err(Error::protocol("response too large"));
+            }
             let Some((open, len)) = trailing_literal(&out[line_start..]) else {
-                return Ok(out);
+                break;
             };
             let open = line_start + open;
             // Some servers (GreenMail) omit the space between a section and its
@@ -255,27 +387,48 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if open > 0 && matches!(out[open - 1], b']' | b'>') {
                 out.insert(open, b' ');
             }
-            if out.len().saturating_add(len) > MAX_RESPONSE {
+            if len > limits.max_literal || out.len().saturating_add(len) > limits.max_response {
                 return Err(Error::protocol("response too large"));
             }
-            let start = out.len();
-            out.resize(start + len, 0);
-            timeout(self.read_timeout, self.stream.read_exact(&mut out[start..]))
-                .await
-                .map_err(|_| Error::Timeout("waiting for the IMAP server"))?
-                .map_err(|e| Error::io("reading from the IMAP server", &e))?;
+            self.read_literal(&mut out, len).await?;
         }
+        self.command_bytes = self.command_bytes.saturating_add(out.len());
+        self.command_responses = self.command_responses.saturating_add(1);
+        if self.command_bytes > limits.max_command_bytes
+            || self.command_responses > limits.max_command_responses
+        {
+            return Err(Error::protocol(
+                "the server sent too much data in reply to one command",
+            ));
+        }
+        Ok(out)
     }
 
+    /// Sends bytes. Like a received literal, a large write (an `APPEND` message) gets
+    /// the read timeout plus `len / MIN_LITERAL_RATE` seconds, added to the command
+    /// deadline, instead of one fixed timeout for the whole transfer.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let allowance =
+            Duration::from_secs(u64::try_from(bytes.len() / MIN_LITERAL_RATE).unwrap_or(0));
+        if let Some(deadline) = self.deadline.as_mut() {
+            *deadline += allowance;
+        }
+        let mut until = Instant::now() + self.read_timeout + allowance;
+        if let Some(deadline) = self.deadline {
+            until = until.min(deadline);
+        }
         let stream = self.stream.get_mut();
-        timeout(self.read_timeout, async {
+        let result = timeout_at(until, async {
             stream.write_all(bytes).await?;
             stream.flush().await
         })
         .await
-        .map_err(|_| Error::Timeout("sending to the IMAP server"))?
-        .map_err(|e| Error::io("sending to the IMAP server", &e))
+        .map_err(|_| Error::Timeout("sending to the IMAP server"))
+        .and_then(|r| r.map_err(|e| Error::io("sending to the IMAP server", &e)));
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
     }
 
     /// Sends a command and reads responses until its tagged completion. Untagged
@@ -285,6 +438,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// Literals use `LITERAL+` (`{n+}`) when `literal_plus` is set, otherwise the
     /// synchronising form (`{n}`, waiting for `+`).
     pub async fn run<F>(
+        &mut self,
+        command: &Command,
+        literal_plus: bool,
+        continuations: &[&[u8]],
+        mut on_untagged: F,
+    ) -> Result<Tagged>
+    where
+        F: FnMut(Untagged<'_>),
+    {
+        if self.broken {
+            return Err(Error::Io {
+                context: "using the IMAP connection",
+                message: "the connection is unusable after an earlier error".into(),
+            });
+        }
+        self.command_bytes = 0;
+        self.command_responses = 0;
+        self.deadline = Some(Instant::now() + self.command_timeout);
+        let result = self
+            .run_inner(command, literal_plus, continuations, &mut on_untagged)
+            .await;
+        self.deadline = None;
+        result
+    }
+
+    async fn run_inner<F>(
         &mut self,
         command: &Command,
         literal_plus: bool,
@@ -332,9 +511,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 let Some(next) = pending.next() else {
                     return Err(Error::protocol("unexpected continuation request"));
                 };
-                let mut line: Zeroizing<Vec<u8>> = Zeroizing::new(next.to_vec());
-                line.extend_from_slice(b"\r\n");
-                self.write(&line).await?;
+                self.write(&crlf_line(next)).await?;
                 continue;
             }
             if let Some(done) = parse_tagged(&raw, &tag)? {
@@ -364,11 +541,116 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 }
 
+/// A continuation line plus CRLF, allocated once at its final size: growing it would
+/// leave an unzeroized copy of the (credential-carrying) line behind.
+fn crlf_line(line: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(line.len() + 2));
+    out.extend_from_slice(line);
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
+/// Whether `raw` nests parentheses deeper than `limit`, outside quoted strings and
+/// literals.
+pub(crate) fn exceeds_nesting(raw: &[u8], limit: usize) -> bool {
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < raw.len() {
+        if let Some(next) = skip_opaque(raw, i) {
+            i = next;
+            continue;
+        }
+        match raw[i] {
+            b'(' => {
+                depth += 1;
+                if depth > limit {
+                    return true;
+                }
+            }
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The `UID` item of a raw `FETCH` response (at the top level of its attribute list),
+/// found without parsing the rest.
+pub(crate) fn top_level_uid(raw: &[u8]) -> Option<u32> {
+    let mut depth = 0usize;
+    let mut i = 0;
+    while i < raw.len() {
+        if let Some(next) = skip_opaque(raw, i) {
+            i = next;
+            continue;
+        }
+        match raw[i] {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ if depth == 1
+                && i > 0
+                && matches!(raw[i - 1], b'(' | b' ')
+                && raw
+                    .get(i..i + 4)
+                    .is_some_and(|w| w.eq_ignore_ascii_case(b"UID ")) =>
+            {
+                let rest = &raw[i + 4..];
+                let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+                return std::str::from_utf8(&rest[..digits]).ok()?.parse().ok();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// If a quoted string or a literal starts at `i`, the index just after it.
+fn skip_opaque(raw: &[u8], i: usize) -> Option<usize> {
+    match raw[i] {
+        b'"' => {
+            let mut j = i + 1;
+            while j < raw.len() && raw[j] != b'"' {
+                j += if raw[j] == b'\\' { 2 } else { 1 };
+            }
+            Some((j + 1).min(raw.len()))
+        }
+        b'{' => literal_end(raw, i),
+        _ => None,
+    }
+}
+
+/// If a literal announcement `{n}` CRLF starts at `open`, the index after its data.
+fn literal_end(raw: &[u8], open: usize) -> Option<usize> {
+    let rest = &raw[open + 1..];
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || digits > 12 {
+        return None;
+    }
+    let mut after = &rest[digits..];
+    after = after.strip_prefix(b"+").unwrap_or(after);
+    after.strip_prefix(b"}\r\n")?;
+    let len: usize = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+    let data_start = raw.len() - after.len() + 3;
+    Some(data_start.saturating_add(len).min(raw.len()))
+}
+
+/// Parses a response with `imap-proto`, unless it is nested deeper than
+/// [`MAX_NESTING`] (the parser recurses per level).
+pub(crate) fn parse_response(raw: &[u8]) -> Option<Response<'_>> {
+    if exceeds_nesting(raw, MAX_NESTING) {
+        tracing::warn!(len = raw.len(), "response nested too deeply; not parsed");
+        return None;
+    }
+    Response::parse(raw).ok().map(|(_, r)| r)
+}
+
 fn dispatch_untagged<F>(raw: &[u8], on_untagged: &mut F)
 where
     F: FnMut(Untagged<'_>),
 {
-    if let Ok((_, response)) = Response::parse(raw) {
+    if let Some(response) = parse_response(raw) {
         on_untagged(Untagged::Parsed(response));
     } else {
         let trimmed = raw.strip_suffix(b"\r\n").unwrap_or(raw);
@@ -388,12 +670,9 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
     else {
         return Ok(None);
     };
-    if let Ok((
-        _,
-        Response::Done {
-            status, outcome, ..
-        },
-    )) = Response::parse(raw)
+    if let Some(Response::Done {
+        status, outcome, ..
+    }) = parse_response(raw)
     {
         let status = match status {
             Status::Ok => TaggedStatus::Ok,
@@ -521,6 +800,170 @@ mod tests {
             b"* 1 FETCH (UID 1 BODY[TEXT]<0> {9}\r\nab]{3}\r\nc)\r\n"
         );
         assert!(Response::parse(&raw).is_ok());
+    }
+
+    #[test]
+    fn nesting_is_measured_outside_strings_and_literals() {
+        let deep = |n: usize| format!("* 1 FETCH (X {}{})", "(".repeat(n), ")".repeat(n));
+        assert!(!exceeds_nesting(deep(10).as_bytes(), 11));
+        assert!(exceeds_nesting(deep(11).as_bytes(), 11));
+        let quoted = format!("* 1 FETCH (X \"{}\\\"(\")", "(".repeat(100));
+        assert!(!exceeds_nesting(quoted.as_bytes(), 2));
+        let literal = format!("* 1 FETCH (X {{100}}\r\n{})", "(".repeat(100));
+        assert!(!exceeds_nesting(literal.as_bytes(), 2));
+        assert!(parse_response(deep(MAX_NESTING + 5).as_bytes()).is_none());
+        assert!(parse_response(b"* 1 FETCH (UID 3 FLAGS (\\Seen))\r\n").is_some());
+    }
+
+    #[test]
+    fn finds_the_uid_of_unparsed_fetch_responses() {
+        assert_eq!(
+            top_level_uid(b"* 3 FETCH (FLAGS (UID 9) BODY[] {6}\r\n UID 8 UID 42 X ((("),
+            Some(42)
+        );
+        assert_eq!(top_level_uid(b"* 3 FETCH (UID 7)"), Some(7));
+        assert_eq!(top_level_uid(b"* 3 FETCH (X \" UID 5\")"), None);
+    }
+
+    /// Finding 9: the continuation line (base64 credentials for `AUTHENTICATE`) is
+    /// allocated once; appending CRLF to an exact-size copy reallocated it and freed
+    /// the old buffer without zeroizing it.
+    #[test]
+    fn continuation_lines_never_reallocate() {
+        let secret = b"AGFkYQBodW50ZXIy";
+        let line = crlf_line(secret);
+        assert_eq!(&line[..], b"AGFkYQBodW50ZXIy\r\n");
+        assert_eq!(line.capacity(), secret.len() + 2);
+    }
+
+    /// Finding 7: a server trickling one byte at a time stays within the read
+    /// timeout forever; the command deadline must end it.
+    #[tokio::test]
+    async fn trickling_server_hits_the_command_deadline() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let _ = server.write_all(b"* OK ").await;
+            for _ in 0..200 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if server.write_all(b"a").await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut conn = Connection::new(client, Duration::from_millis(500));
+        conn.set_command_timeout(Duration::from_millis(1500));
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            conn.run(&Command::new("NOOP"), false, &[], |_| {}),
+        )
+        .await
+        .expect("the command deadline did not end the command");
+        assert!(matches!(result, Err(Error::Timeout(_))), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // The stream position is unknown now: the connection refuses further use.
+        let again = conn.run(&Command::new("NOOP"), false, &[], |_| {}).await;
+        assert!(matches!(again, Err(Error::Io { .. })), "{again:?}");
+    }
+
+    /// Finding 7: a literal that takes longer than one read timeout but keeps
+    /// arriving is not cut off.
+    #[tokio::test]
+    async fn slow_literal_completes_while_it_makes_progress() {
+        const LEN: usize = 64 * 1024;
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            server
+                .write_all(format!("* 1 FETCH (UID 1 BODY[] {{{LEN}}}\r\n").as_bytes())
+                .await
+                .unwrap();
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                server.write_all(&[b'x'; LEN / 8]).await.unwrap();
+            }
+            server.write_all(b")\r\n").await.unwrap();
+        });
+        let mut conn = Connection::new(client, Duration::from_millis(400));
+        conn.set_limits(Limits::FULL_BODY);
+        let raw = conn.read_response().await.unwrap();
+        assert!(raw.ends_with(b"x)\r\n"));
+        assert_eq!(raw.len(), LEN + 36);
+    }
+
+    /// Finding 7 for writes: an `APPEND` literal that takes longer than one read
+    /// timeout to send, because the server reads slowly but steadily, is not cut
+    /// off.
+    #[tokio::test]
+    async fn slow_append_completes_while_it_makes_progress() {
+        const LEN: usize = 64 * 1024;
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            let mut line = Vec::new();
+            server.read_until(b'\n', &mut line).await.unwrap();
+            let mut left = LEN + 2;
+            let mut chunk = vec![0u8; 8 * 1024];
+            while left > 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let n = tokio::io::AsyncReadExt::read(&mut server, &mut chunk[..left.min(8192)])
+                    .await
+                    .unwrap();
+                left -= n;
+            }
+            server
+                .get_mut()
+                .write_all(b"W1 OK appended\r\n")
+                .await
+                .unwrap();
+        });
+        let mut conn = Connection::new(client, Duration::from_millis(400));
+        let cmd = Command::new("APPEND \"Sent\" () ").literal(&vec![b'x'; LEN]);
+        let done = conn.run(&cmd, true, &[], |_| {}).await.unwrap();
+        assert_eq!(done.status, TaggedStatus::Ok);
+    }
+
+    /// Finding 3: a literal announcement is checked against the limits before any
+    /// memory is reserved; large literals are only accepted for full bodies.
+    #[tokio::test]
+    async fn oversized_literals_are_refused_before_reading() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        server
+            .write_all(b"* 1 FETCH (UID 1 BODY[HEADER] {200000000}\r\nabc")
+            .await
+            .unwrap();
+        let mut conn = Connection::new(client, Duration::from_secs(5));
+        let err = conn.read_response().await.unwrap_err();
+        assert_eq!(err, Error::protocol("response too large"));
+        let (client, mut server) = tokio::io::duplex(1024);
+        server
+            .write_all(format!("* 1 FETCH (BODY[] {{{}}}\r\n", MAX_LITERAL + 1).as_bytes())
+            .await
+            .unwrap();
+        let mut conn = Connection::new(client, Duration::from_secs(5));
+        assert!(conn.read_response().await.is_err());
+    }
+
+    /// Finding 3: a command may only receive a bounded number of responses.
+    #[tokio::test]
+    async fn response_count_per_command_is_bounded() {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let mut flood = "* 1 EXISTS\r\n".repeat(50);
+            flood.push_str("W1 OK done\r\n");
+            let _ = server.write_all(flood.as_bytes()).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let mut conn = Connection::new(client, Duration::from_secs(5));
+        conn.set_limits(Limits {
+            max_command_responses: 10,
+            ..Limits::DEFAULT
+        });
+        let mut seen = 0;
+        let result = conn
+            .run(&Command::new("NOOP"), false, &[], |_| seen += 1)
+            .await;
+        assert!(matches!(result, Err(Error::Protocol(_))), "{result:?}");
+        assert!(seen <= 10);
     }
 
     #[test]

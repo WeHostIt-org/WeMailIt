@@ -189,7 +189,7 @@ mail operation is `async` and returns plain `Serialize` types from `model.rs`.
 | `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
 | `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
 | `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
-| `thread.rs` | Threading rules: References/In-Reply-To, subject fallback. |
+| `thread.rs` | Threading rules: References/In-Reply-To with matching subject, subject fallback with shared participant, Junk/Trash scopes, reference caps. |
 | `mime.rs` | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`. |
 | `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
 | `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server; SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
@@ -238,6 +238,41 @@ Security rules the engine follows, and reviews should check:
   transmitted headers. Attachment file names have `/` and `\` replaced.
 - The `EHLO` name is the local IP address literal (e.g. `[192.168.1.10]`), never the
   host name.
+- Everything an IMAP server sends is untrusted (one engine serves many users in the
+  server). Responses are bounded by the limits below; anything that cannot be parsed
+  fails the command rather than being skipped, and sync state only advances on
+  complete results.
+- Threading never mixes Junk, Trash and other folders (`thread::ThreadScope`), and
+  list views only aggregate messages of the listed folder's scope.
+
+### Resource Limits
+
+| Limit | Value | Defined in |
+|---|---|---|
+| Longest response line; largest response except a full body | 16 MiB (`MAX_LINE`) | `imap/conn.rs` |
+| Largest literal except in a full body fetch | 1 MiB (`MAX_LITERAL`) | `imap/conn.rs` |
+| Largest full body (`BODY.PEEK[]`) response | 256 MiB (`MAX_RESPONSE`) | `imap/conn.rs` |
+| Bytes / responses per command | 64 MiB (+256 MiB for a body fetch) / 500 000 (`MAX_COMMAND_BYTES`, `MAX_COMMAND_RESPONSES`) | `imap/conn.rs` |
+| Parenthesis nesting parsed (`imap-proto` recurses per level) | 64 in release, 24 in debug builds (`MAX_NESTING`) | `imap/conn.rs` |
+| Idle read timeout | 60 s (`Connector`) | `imap/session.rs` |
+| Deadline per command | 5 min plus literal allowance (`COMMAND_TIMEOUT`) | `imap/conn.rs` |
+| Minimum literal transfer rate | 32 KiB/s: a literal of n bytes (received, or sent with `APPEND`) gets the idle timeout + n / rate, added to the command deadline (`MIN_LITERAL_RATE`) | `imap/conn.rs` |
+| SMTP reply | complete within the timeout (60 s; 600 s after the message data), 8 KiB per line, 256 lines | `smtp/client.rs` |
+| `VANISHED` ranges kept per sync step (more: UID lists are compared) | 100 000 (`MAX_VANISHED_RANGES`) | `imap/session.rs` |
+| Unsolicited flag updates kept per sync step | 100 000 (`MAX_UNSOLICITED_FLAG_UPDATES`) | `imap/session.rs` |
+| UIDs per `UID SEARCH` | 5 000 000 (`MAX_SEARCH_RESULTS`) | `imap/session.rs` |
+| Header-field bytes parsed per new message | 256 KiB (`MAX_HEADER_FIELDS_BYTES`) | `sync.rs` |
+| `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10 | `thread.rs` |
+
+The connection is closed for further commands after a timeout or an oversized
+response, because its position in the stream is unknown. A `FETCH` response for a
+UID that was not requested only contributes its flags; a new message whose
+`BODYSTRUCTURE` is nested too deeply is fetched again without it.
+
+`MAX_NESTING` was measured by parsing nested `BODYSTRUCTURE`s on a 2 MiB thread:
+release builds manage about 400 levels, debug builds about 40. The test
+`tests::deeply_nested_responses_do_not_crash_the_engine` runs the check in a child
+process, so a regression shows up as a failed test, not an aborted test run.
 
 ### Engine Tests
 
