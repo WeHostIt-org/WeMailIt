@@ -17,9 +17,9 @@ use crate::error::{server_text, Error, Result};
 // serves many users, so a single account's server must not be able to exhaust memory,
 // the stack or the per-account sync lock. `docs/development.md` lists these.
 
-/// Largest single response accepted when a full message body (`BODY[]`) was
-/// requested (the body is one literal of that response).
-const MAX_RESPONSE: usize = 256 * 1024 * 1024;
+/// Largest full message body (`BODY[]`) the engine can be configured to accept
+/// ([`crate::EngineLimits::max_body_size`] is capped at this).
+pub(crate) const MAX_RESPONSE: usize = 256 * 1024 * 1024;
 /// Largest single line (without literals) accepted, and the largest response in
 /// every other case (a `SEARCH` result for a big mailbox is one long line).
 const MAX_LINE: usize = 16 * 1024 * 1024;
@@ -41,10 +41,19 @@ pub(crate) const MAX_NESTING: usize = if cfg!(debug_assertions) { 24 } else { 64
 /// Time one command may take, from sending it to its tagged completion. Literals
 /// extend it (see [`MIN_LITERAL_RATE`]).
 const COMMAND_TIMEOUT: Duration = Duration::from_mins(5);
-/// Slowest literal transfer accepted, in bytes per second. A literal of `n` bytes
-/// must arrive within the read timeout plus `n / MIN_LITERAL_RATE` seconds, and that
-/// time is added to the command's deadline.
+/// Slowest literal transfer accepted, in bytes per second. Every `n` bytes of a
+/// literal that actually **arrive** extend the command's deadline by
+/// `n / MIN_LITERAL_RATE` seconds; announcing a large literal alone buys nothing. A
+/// literal we send (`APPEND`) gets the allowance for its size up front, since its
+/// size is ours.
 const MIN_LITERAL_RATE: usize = 32 * 1024;
+
+/// The time `bytes` bytes may take at [`MIN_LITERAL_RATE`].
+fn rate_allowance(bytes: usize) -> Duration {
+    let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    let rate = u64::try_from(MIN_LITERAL_RATE).unwrap_or(1);
+    Duration::from_nanos(bytes.saturating_mul(1_000_000_000) / rate)
+}
 
 /// Size limits for the responses to one command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,13 +73,19 @@ impl Limits {
         max_command_bytes: MAX_COMMAND_BYTES,
         max_command_responses: MAX_COMMAND_RESPONSES,
     };
-    /// For `UID FETCH <uid> (BODY.PEEK[])`.
-    pub const FULL_BODY: Self = Self {
-        max_literal: MAX_RESPONSE,
-        max_response: MAX_RESPONSE,
-        max_command_bytes: MAX_RESPONSE + MAX_COMMAND_BYTES,
-        max_command_responses: MAX_COMMAND_RESPONSES,
-    };
+    /// For `UID FETCH <uid> (BODY.PEEK[])` with bodies of at most `max_body` bytes
+    /// (capped at [`MAX_RESPONSE`]).
+    pub fn full_body(max_body: usize) -> Self {
+        let max_body = max_body.min(MAX_RESPONSE);
+        // The literal plus the protocol text around it.
+        let max_response = max_body.saturating_add(64 * 1024);
+        Self {
+            max_literal: max_body,
+            max_response,
+            max_command_bytes: max_response.saturating_add(MAX_COMMAND_BYTES),
+            max_command_responses: MAX_COMMAND_RESPONSES,
+        }
+    }
 }
 
 /// One part of a command: plain text, or a string sent as a literal. Buffers are
@@ -290,12 +305,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         Ok(self.stream.into_inner())
     }
 
-    /// Waits for data: at most the read timeout, and never past the command deadline
-    /// or `until`.
-    async fn fill(&mut self, until: Option<Instant>) -> Result<&[u8]> {
+    /// Waits for data: at most the read timeout, and never past the command deadline.
+    async fn fill(&mut self) -> Result<&[u8]> {
         let mut wait = Instant::now() + self.read_timeout;
-        for limit in [self.deadline, until].into_iter().flatten() {
-            wait = wait.min(limit);
+        if let Some(deadline) = self.deadline {
+            wait = wait.min(deadline);
         }
         let buf = timeout_at(wait, self.stream.fill_buf())
             .await
@@ -313,7 +327,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn read_line_into(&mut self, out: &mut Vec<u8>) -> Result<()> {
         let start = out.len();
         loop {
-            let buf = self.fill(None).await?;
+            let buf = self.fill().await?;
             if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
                 out.extend_from_slice(&buf[..=pos]);
                 self.stream.consume(pos + 1);
@@ -329,22 +343,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     }
 
     /// Reads a literal of `len` bytes into `out`. Memory grows only with the bytes
-    /// actually received. The transfer must keep a minimum rate: it gets the read
-    /// timeout plus `len / MIN_LITERAL_RATE` seconds, which also extend the command
-    /// deadline.
+    /// actually received. Each read waits at most the read timeout, and every chunk
+    /// that arrives extends the command deadline by its size divided by
+    /// [`MIN_LITERAL_RATE`]: a server that announces a huge literal and then
+    /// trickles it gains (almost) nothing.
     async fn read_literal(&mut self, out: &mut Vec<u8>, len: usize) -> Result<()> {
-        let allowance = Duration::from_secs(u64::try_from(len / MIN_LITERAL_RATE).unwrap_or(0));
-        if let Some(deadline) = self.deadline.as_mut() {
-            *deadline += allowance;
-        }
-        let literal_deadline = Instant::now() + self.read_timeout + allowance;
         let mut remaining = len;
         while remaining > 0 {
-            let buf = self.fill(Some(literal_deadline)).await?;
+            let buf = self.fill().await?;
             let n = buf.len().min(remaining);
             out.extend_from_slice(&buf[..n]);
             self.stream.consume(n);
             remaining -= n;
+            if let Some(deadline) = self.deadline.as_mut() {
+                *deadline += rate_allowance(n);
+            }
         }
         Ok(())
     }
@@ -408,8 +421,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// the read timeout plus `len / MIN_LITERAL_RATE` seconds, added to the command
     /// deadline, instead of one fixed timeout for the whole transfer.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        let allowance =
-            Duration::from_secs(u64::try_from(bytes.len() / MIN_LITERAL_RATE).unwrap_or(0));
+        let allowance = rate_allowance(bytes.len());
         if let Some(deadline) = self.deadline.as_mut() {
             *deadline += allowance;
         }
@@ -447,6 +459,49 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     where
         F: FnMut(Untagged<'_>),
     {
+        self.run_with_sink(command, literal_plus, continuations, |raw| {
+            dispatch_untagged(&raw, &mut on_untagged);
+        })
+        .await
+    }
+
+    /// Like [`Self::run`], but untagged responses for which `keep` returns `true`
+    /// are returned whole (owned, not copied) instead of going to `on_untagged`.
+    /// Used for full message bodies, so the body is held in memory only once.
+    pub async fn run_keeping<K, F>(
+        &mut self,
+        command: &Command,
+        literal_plus: bool,
+        mut keep: K,
+        mut on_untagged: F,
+    ) -> Result<(Tagged, Vec<Vec<u8>>)>
+    where
+        K: FnMut(&[u8]) -> bool,
+        F: FnMut(Untagged<'_>),
+    {
+        let mut kept = Vec::new();
+        let done = self
+            .run_with_sink(command, literal_plus, &[], |raw| {
+                if keep(&raw) {
+                    kept.push(raw);
+                } else {
+                    dispatch_untagged(&raw, &mut on_untagged);
+                }
+            })
+            .await?;
+        Ok((done, kept))
+    }
+
+    async fn run_with_sink<F>(
+        &mut self,
+        command: &Command,
+        literal_plus: bool,
+        continuations: &[&[u8]],
+        mut sink: F,
+    ) -> Result<Tagged>
+    where
+        F: FnMut(Vec<u8>),
+    {
         if self.broken {
             return Err(Error::Io {
                 context: "using the IMAP connection",
@@ -457,7 +512,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         self.command_responses = 0;
         self.deadline = Some(Instant::now() + self.command_timeout);
         let result = self
-            .run_inner(command, literal_plus, continuations, &mut on_untagged)
+            .run_inner(command, literal_plus, continuations, &mut sink)
             .await;
         self.deadline = None;
         result
@@ -468,10 +523,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         command: &Command,
         literal_plus: bool,
         continuations: &[&[u8]],
-        mut on_untagged: F,
+        sink: &mut F,
     ) -> Result<Tagged>
     where
-        F: FnMut(Untagged<'_>),
+        F: FnMut(Vec<u8>),
     {
         let tag = format!("W{}", self.next_tag);
         self.next_tag = self.next_tag.wrapping_add(1);
@@ -494,7 +549,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         buf.extend_from_slice(format!("{{{}}}\r\n", data.len()).as_bytes());
                         self.write(&buf).await?;
                         buf.clear();
-                        self.wait_for_continuation(&tag, &mut on_untagged).await?;
+                        self.wait_for_continuation(&tag, sink).await?;
                     }
                     buf.extend_from_slice(data);
                 }
@@ -517,13 +572,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if let Some(done) = parse_tagged(&raw, &tag)? {
                 return Ok(done);
             }
-            dispatch_untagged(&raw, &mut on_untagged);
+            sink(raw);
         }
     }
 
-    async fn wait_for_continuation<F>(&mut self, tag: &str, on_untagged: &mut F) -> Result<()>
+    async fn wait_for_continuation<F>(&mut self, tag: &str, sink: &mut F) -> Result<()>
     where
-        F: FnMut(Untagged<'_>),
+        F: FnMut(Vec<u8>),
     {
         loop {
             let raw = self.read_response().await?;
@@ -536,7 +591,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                     reason: done.text,
                 });
             }
-            dispatch_untagged(&raw, on_untagged);
+            sink(raw);
         }
     }
 }
@@ -576,10 +631,13 @@ pub(crate) fn exceeds_nesting(raw: &[u8], limit: usize) -> bool {
 }
 
 /// The `UID` item of a raw `FETCH` response (at the top level of its attribute list),
-/// found without parsing the rest.
-pub(crate) fn top_level_uid(raw: &[u8]) -> Option<u32> {
+/// found without parsing the rest. `Err` if the response carries more than one
+/// `UID` item, or one that is not a number: which one counts would be ambiguous, so
+/// such a response is never trusted.
+pub(crate) fn top_level_uid(raw: &[u8]) -> Result<Option<u32>> {
     let mut depth = 0usize;
     let mut i = 0;
+    let mut found = None;
     while i < raw.len() {
         if let Some(next) = skip_opaque(raw, i) {
             i = next;
@@ -597,13 +655,26 @@ pub(crate) fn top_level_uid(raw: &[u8]) -> Option<u32> {
             {
                 let rest = &raw[i + 4..];
                 let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-                return std::str::from_utf8(&rest[..digits]).ok()?.parse().ok();
+                let uid: u32 = std::str::from_utf8(&rest[..digits])
+                    .ok()
+                    .and_then(|d| d.parse().ok())
+                    .ok_or_else(|| Error::protocol("FETCH response with an invalid UID"))?;
+                if found.replace(uid).is_some() {
+                    return Err(duplicate_uid());
+                }
+                i += 4 + digits;
+                continue;
             }
             _ => {}
         }
         i += 1;
     }
-    None
+    Ok(found)
+}
+
+/// The error for a `FETCH` response that carries more than one `UID`.
+pub(crate) fn duplicate_uid() -> Error {
+    Error::protocol("FETCH response with more than one UID")
 }
 
 /// If a quoted string or a literal starts at `i`, the index just after it.
@@ -819,10 +890,21 @@ mod tests {
     fn finds_the_uid_of_unparsed_fetch_responses() {
         assert_eq!(
             top_level_uid(b"* 3 FETCH (FLAGS (UID 9) BODY[] {6}\r\n UID 8 UID 42 X ((("),
-            Some(42)
+            Ok(Some(42))
         );
-        assert_eq!(top_level_uid(b"* 3 FETCH (UID 7)"), Some(7));
-        assert_eq!(top_level_uid(b"* 3 FETCH (X \" UID 5\")"), None);
+        assert_eq!(top_level_uid(b"* 3 FETCH (UID 7)"), Ok(Some(7)));
+        assert_eq!(top_level_uid(b"* 3 FETCH (X \" UID 5\")"), Ok(None));
+    }
+
+    /// Finding 7 (second review): a second top-level `UID` makes the response
+    /// ambiguous; it is rejected instead of picking one.
+    #[test]
+    fn a_second_uid_is_rejected() {
+        assert_eq!(
+            top_level_uid(b"* 1 FETCH (UID 5 FLAGS () UID 4000000000 X (((("),
+            Err(duplicate_uid())
+        );
+        assert!(top_level_uid(b"* 1 FETCH (UID x)").is_err());
     }
 
     /// Finding 9: the continuation line (base64 credentials for `AUTHENTICATE`) is
@@ -836,9 +918,13 @@ mod tests {
         assert_eq!(line.capacity(), secret.len() + 2);
     }
 
+    // The timing tests below run on Tokio's paused clock: sleeps and timeouts
+    // advance virtual time, so they neither take real time nor depend on the load
+    // of the machine.
+
     /// Finding 7: a server trickling one byte at a time stays within the read
     /// timeout forever; the command deadline must end it.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn trickling_server_hits_the_command_deadline() {
         let (client, mut server) = tokio::io::duplex(1024);
         tokio::spawn(async move {
@@ -852,7 +938,7 @@ mod tests {
         });
         let mut conn = Connection::new(client, Duration::from_millis(500));
         conn.set_command_timeout(Duration::from_millis(1500));
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let result = tokio::time::timeout(
             Duration::from_secs(10),
             conn.run(&Command::new("NOOP"), false, &[], |_| {}),
@@ -860,15 +946,56 @@ mod tests {
         .await
         .expect("the command deadline did not end the command");
         assert!(matches!(result, Err(Error::Timeout(_))), "{result:?}");
-        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(2));
         // The stream position is unknown now: the connection refuses further use.
         let again = conn.run(&Command::new("NOOP"), false, &[], |_| {}).await;
         assert!(matches!(again, Err(Error::Io { .. })), "{again:?}");
     }
 
+    /// Finding 5 (second review): announcing a huge literal used to extend the
+    /// command deadline by its full transfer allowance at once (`{268000000}` bought
+    /// over two hours), so a trickle kept the command alive. Only bytes that arrive
+    /// extend it now.
+    #[tokio::test(start_paused = true)]
+    async fn announced_literal_size_buys_no_time() {
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let _ = server
+                .write_all(b"* 1 FETCH (UID 1 BODY[] {268000000}\r\n")
+                .await;
+            loop {
+                // Within the read timeout every time, but far below the rate.
+                tokio::time::sleep(Duration::from_secs(50)).await;
+                if server.write_all(&[b'x'; 1024]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut conn = Connection::new(client, Duration::from_secs(60));
+        conn.set_limits(Limits::full_body(MAX_RESPONSE));
+        let started = Instant::now();
+        let result = tokio::time::timeout(
+            Duration::from_hours(24),
+            conn.run(
+                &Command::new("UID FETCH 1 (BODY.PEEK[])"),
+                false,
+                &[],
+                |_| {},
+            ),
+        )
+        .await
+        .expect("the command never ended");
+        assert!(matches!(result, Err(Error::Timeout(_))), "{result:?}");
+        let took = started.elapsed();
+        assert!(
+            took < COMMAND_TIMEOUT + Duration::from_secs(60),
+            "the trickle kept the command alive for {took:?}"
+        );
+    }
+
     /// Finding 7: a literal that takes longer than one read timeout but keeps
     /// arriving is not cut off.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_literal_completes_while_it_makes_progress() {
         const LEN: usize = 64 * 1024;
         let (client, mut server) = tokio::io::duplex(64 * 1024);
@@ -884,16 +1011,32 @@ mod tests {
             server.write_all(b")\r\n").await.unwrap();
         });
         let mut conn = Connection::new(client, Duration::from_millis(400));
-        conn.set_limits(Limits::FULL_BODY);
+        conn.set_limits(Limits::full_body(MAX_RESPONSE));
         let raw = conn.read_response().await.unwrap();
         assert!(raw.ends_with(b"x)\r\n"));
         assert_eq!(raw.len(), LEN + 36);
     }
 
+    /// A full body larger than the configured maximum is refused before it is read.
+    #[tokio::test]
+    async fn full_body_limit_is_configurable() {
+        let (client, mut server) = tokio::io::duplex(1024);
+        server
+            .write_all(b"* 1 FETCH (UID 1 BODY[] {2048}\r\n")
+            .await
+            .unwrap();
+        let mut conn = Connection::new(client, Duration::from_secs(5));
+        conn.set_limits(Limits::full_body(1024));
+        assert_eq!(
+            conn.read_response().await.unwrap_err(),
+            Error::protocol("response too large")
+        );
+    }
+
     /// Finding 7 for writes: an `APPEND` literal that takes longer than one read
     /// timeout to send, because the server reads slowly but steadily, is not cut
     /// off.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_append_completes_while_it_makes_progress() {
         const LEN: usize = 64 * 1024;
         let (client, server) = tokio::io::duplex(16 * 1024);
@@ -944,7 +1087,7 @@ mod tests {
     }
 
     /// Finding 3: a command may only receive a bounded number of responses.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn response_count_per_command_is_bounded() {
         let (client, mut server) = tokio::io::duplex(64 * 1024);
         tokio::spawn(async move {

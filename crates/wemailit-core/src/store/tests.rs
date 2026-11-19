@@ -82,9 +82,176 @@ fn migrations_are_idempotent() {
     );
     drop(store);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(
+        store.schema_version().unwrap(),
+        i64::try_from(migrations::MIGRATIONS.len()).unwrap()
+    );
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 1: a deleted account's id (and its folders' and messages' ids) is never
+/// handed out again.
+#[test]
+fn ids_are_never_reused() {
+    let (mut store, account, inbox, _) = store_with_folders();
+    store
+        .insert_messages(inbox, &[msg(1, "a@x", "One", &[], 100)])
+        .unwrap();
+    let message = store.uids(inbox).unwrap();
+    assert_eq!(message, [1]);
+    let max_message: i64 = store
+        .conn
+        .query_row("SELECT MAX(id) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert!(store.delete_account(account).unwrap());
+
+    let (next, next_inbox) = {
+        let config = AccountConfig::mailcow("Eve", "eve@example.org", "mail.example.org");
+        let id = store.insert_account(&config).unwrap();
+        store
+            .replace_folders(
+                id,
+                &[RemoteFolder {
+                    path: "INBOX".into(),
+                    name: "INBOX".into(),
+                    delimiter: None,
+                    role: Some(FolderRole::Inbox),
+                    selectable: true,
+                }],
+            )
+            .unwrap();
+        (id, store.folders(id).unwrap()[0].id)
+    };
+    assert!(next.0 > account.0, "{next:?} reuses {account:?}");
+    assert!(next_inbox.0 > inbox.0);
+    store
+        .insert_messages(next_inbox, &[msg(1, "b@x", "Two", &[], 100)])
+        .unwrap();
+    let new_message: i64 = store
+        .conn
+        .query_row("SELECT MAX(id) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert!(new_message > max_message);
+}
+
+/// Finding 1: migrating a version-1 database keeps all data, references and
+/// cached bodies, and new ids are not reused afterwards.
+#[test]
+fn migration_from_v1_keeps_data_and_stops_id_reuse() {
+    let dir = std::env::temp_dir().join(format!("wemailit-migrate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v1.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrations::migrate_to(&mut conn, 1).unwrap();
+        let config = to_json(&AccountConfig::mailcow(
+            "Ada",
+            "ada@example.org",
+            "mail.example.org",
+        ))
+        .unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts (id, config_json, created_at) VALUES (1, '{config}', 0), \
+               (2, '{config}', 0);
+             INSERT INTO folders (id, account_id, path, name, role, selectable, uidvalidity) \
+               VALUES (5, 1, 'INBOX', 'INBOX', 'inbox', 1, 9);
+             INSERT INTO conversations (id, account_id, subject_key) VALUES (7, 1, 'plan');
+             INSERT INTO messages (id, account_id, folder_id, conversation_id, uid, seen, \
+               answered, flagged, deleted, draft, keywords_json, subject, from_json, to_json, \
+               cc_json, message_id_header, in_reply_to_json, references_json, size, \
+               has_attachments) VALUES (11, 1, 5, 7, 3, 0, 0, 0, 0, 0, '[]', 'Plan', '[]', \
+               '[]', '[]', 'a@x', '[]', '[\"p@x\"]', 5, 0);
+             INSERT INTO message_refs (message_id, account_id, ref) VALUES (11, 1, 'p@x');
+             INSERT INTO message_bodies (message_id, raw, fetched_at) VALUES (11, x'0102030405', 42);
+             DELETE FROM accounts WHERE id = 2;"
+        ))
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        i64::try_from(migrations::MIGRATIONS.len()).unwrap()
+    );
+    let accounts = store.accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, AccountId(1));
+    let folders = store.folders(AccountId(1)).unwrap();
+    assert_eq!(folders[0].id, FolderId(5));
+    assert_eq!(folders[0].total_count, 1);
+    let m = store.message(MessageId(11)).unwrap().unwrap();
+    assert_eq!(m.conversation_id, ConversationId(7));
+    assert_eq!(m.references, ["p@x"]);
+    assert_eq!(
+        store.raw_body(MessageId(11)).unwrap().as_deref(),
+        Some(&[1u8, 2, 3, 4, 5][..])
+    );
+    assert_eq!(store.cached_body_bytes(AccountId(1)).unwrap(), 5);
+    let violations: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(violations, 0);
+    let fk: i64 = store
+        .conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk, 1, "foreign keys are back on");
+    // Cascades still work after the rebuild.
+    let config = AccountConfig::mailcow("Bob", "bob@example.org", "mail.example.org");
+    let a = store.insert_account(&config).unwrap();
+    assert!(a.0 > 1);
+    assert!(store.delete_account(a).unwrap());
+    let b = store.insert_account(&config).unwrap();
+    assert!(b.0 > a.0, "{b:?} reuses {a:?}");
+    assert!(store.delete_account(AccountId(1)).unwrap());
+    let left: i64 = store
+        .conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM folders) + (SELECT COUNT(*) FROM messages) + \
+             (SELECT COUNT(*) FROM message_refs) + (SELECT COUNT(*) FROM message_bodies)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 3: more than `MAX_FOLDERS` folders are refused, without touching the
+/// stored list; the cap itself is fine.
+#[test]
+fn folder_list_is_capped() {
+    let (mut store, account, inbox, _) = store_with_folders();
+    let many: Vec<RemoteFolder> = (0..=MAX_FOLDERS)
+        .map(|i| RemoteFolder {
+            path: if i == 0 {
+                "INBOX".into()
+            } else {
+                format!("F{i}")
+            },
+            name: format!("F{i}"),
+            delimiter: Some("/".into()),
+            role: (i == 0).then_some(FolderRole::Inbox),
+            selectable: true,
+        })
+        .collect();
+    let err = store.replace_folders(account, &many).unwrap_err();
+    assert!(err.to_string().contains("folders"), "{err}");
+    assert_eq!(store.folders(account).unwrap().len(), 2);
+    let started = std::time::Instant::now();
+    store
+        .replace_folders(account, &many[..MAX_FOLDERS])
+        .unwrap();
+    assert_eq!(store.folders(account).unwrap().len(), MAX_FOLDERS);
+    assert_eq!(store.folders(account).unwrap()[0].id, inbox);
+    // Generous bound: the quadratic version took minutes here.
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
 
 #[test]
@@ -160,17 +327,14 @@ fn reply_arriving_first_and_siblings_with_missing_parent_merge() {
 #[test]
 fn merges_two_conversations_joined_by_a_later_message() {
     // Joining by reference requires the same normalised subject (a reference alone
-    // can be forged), so both starts share the subject here.
+    // can be forged), so both starts share the subject here; merging requires the
+    // sender of the joining message to take part in both.
     let (mut store, _, inbox, _) = store_with_folders();
-    store
-        .insert_messages(
-            inbox,
-            &[
-                msg(1, "a@x", "Plan", &[], 100),
-                msg(2, "b@x", "Plan", &[], 110),
-            ],
-        )
-        .unwrap();
+    let mut a = msg(1, "a@x", "Plan", &[], 100);
+    a.to = vec![addr("c@x-sender@example.org")];
+    let mut b = msg(2, "b@x", "Plan", &[], 110);
+    b.to = vec![addr("c@x-sender@example.org")];
+    store.insert_messages(inbox, &[a, b]).unwrap();
     assert_ne!(conv_of(&store, inbox, 1), conv_of(&store, inbox, 2));
     store
         .insert_messages(inbox, &[msg(3, "c@x", "Re: Plan", &["a@x", "b@x"], 120)])
@@ -178,6 +342,33 @@ fn merges_two_conversations_joined_by_a_later_message() {
     let c = conv_of(&store, inbox, 1);
     assert_eq!(c, conv_of(&store, inbox, 2));
     assert_eq!(c, conv_of(&store, inbox, 3));
+}
+
+/// Finding 10: a message from someone outside two conversations cannot merge them
+/// (merges are permanent); it joins the conversation of its direct parent only.
+#[test]
+fn outsiders_cannot_merge_conversations() {
+    let (mut store, _, inbox, _) = store_with_folders();
+    let mut a = msg(1, "a@x", "Plan", &[], 100);
+    a.to = vec![addr("mallory@example.org")];
+    store
+        .insert_messages(inbox, &[a, msg(2, "b@x", "Plan", &[], 110)])
+        .unwrap();
+    let (first, second) = (conv_of(&store, inbox, 1), conv_of(&store, inbox, 2));
+    assert_ne!(first, second);
+    // Mallory took part in the first conversation, not in the second, and replies
+    // to the second while referencing both.
+    let mut reply = msg(3, "m@x", "Re: Plan", &["a@x", "b@x"], 120);
+    reply.from = vec![addr("mallory@example.org")];
+    store.insert_messages(inbox, &[reply]).unwrap();
+    assert_ne!(conv_of(&store, inbox, 1), conv_of(&store, inbox, 2));
+    assert_eq!(conv_of(&store, inbox, 3), second, "joins its direct parent");
+    // A stranger referencing both merges nothing either.
+    store
+        .insert_messages(inbox, &[msg(4, "s@x", "Re: Plan", &["b@x", "a@x"], 130)])
+        .unwrap();
+    assert_eq!(conv_of(&store, inbox, 4), first);
+    assert_ne!(conv_of(&store, inbox, 1), conv_of(&store, inbox, 2));
 }
 
 #[test]
@@ -543,13 +734,116 @@ fn bodies_are_cached() {
         .messages[0]
         .id;
     assert!(store.raw_body(id).unwrap().is_none());
-    store
-        .store_body(id, b"raw", true, Some("new snippet"))
-        .unwrap();
+    let loc = store.message_location(id).unwrap().unwrap();
+    assert_eq!(
+        (loc.folder_path.as_str(), loc.uid, loc.size),
+        ("INBOX", 1, 100)
+    );
+    assert!(store
+        .store_body(id, &loc, b"raw", true, Some("new snippet"), u64::MAX)
+        .unwrap());
     assert_eq!(store.raw_body(id).unwrap().as_deref(), Some(&b"raw"[..]));
     let m = store.message(id).unwrap().unwrap();
     assert!(m.has_attachments);
     assert_eq!(m.snippet.as_deref(), Some("new snippet"));
+}
+
+fn message_id_of(store: &Store, folder: FolderId, uid: u32) -> MessageId {
+    store
+        .conversation(conv_of(store, folder, uid))
+        .unwrap()
+        .unwrap()
+        .messages
+        .iter()
+        .find(|m| m.folder_id == folder && m.uid == uid)
+        .unwrap()
+        .id
+}
+
+/// Finding 1: a body downloaded for a message that was removed, replaced (same
+/// UID, new message) or invalidated (new `UIDVALIDITY`) meanwhile is not stored.
+#[test]
+fn store_body_is_guarded_by_the_message_location() {
+    let (mut store, _, inbox, _) = store_with_folders();
+    store
+        .set_sync_state(
+            inbox,
+            FolderSyncState {
+                uidvalidity: Some(1),
+                uidnext: None,
+                highestmodseq: None,
+            },
+        )
+        .unwrap();
+    store
+        .insert_messages(inbox, &[msg(1, "a@x", "One", &[], 100)])
+        .unwrap();
+    let id = message_id_of(&store, inbox, 1);
     let loc = store.message_location(id).unwrap().unwrap();
-    assert_eq!((loc.folder_path.as_str(), loc.uid), ("INBOX", 1));
+
+    // UIDVALIDITY changed.
+    store.reset_folder(inbox, 2).unwrap();
+    store
+        .insert_messages(inbox, &[msg(1, "b@x", "Two", &[], 100)])
+        .unwrap();
+    assert!(!store
+        .store_body(id, &loc, b"old", false, None, u64::MAX)
+        .unwrap());
+    let new_id = message_id_of(&store, inbox, 1);
+    assert_ne!(new_id, id);
+    // The new message at the same UID is not given the old one's body, even when
+    // the caller mixes up ids.
+    assert!(!store
+        .store_body(new_id, &loc, b"old", false, None, u64::MAX)
+        .unwrap());
+    assert!(store.raw_body(new_id).unwrap().is_none());
+    // Removed.
+    let loc = store.message_location(new_id).unwrap().unwrap();
+    store.remove_uids(inbox, &[1]).unwrap();
+    assert!(!store
+        .store_body(new_id, &loc, b"x", false, None, u64::MAX)
+        .unwrap());
+    assert_eq!(store.cached_body_bytes(loc.account_id).unwrap(), 0);
+}
+
+/// Finding 6: the body cache keeps each account within its quota, evicting the
+/// least recently used bodies; a body above the quota is not cached.
+#[test]
+fn body_cache_is_bounded_per_account() {
+    let (mut store, account, inbox, _) = store_with_folders();
+    let messages: Vec<_> = (1..=4)
+        .map(|i| msg(i, &format!("m{i}@x"), &format!("S{i}"), &[], 100))
+        .collect();
+    store.insert_messages(inbox, &messages).unwrap();
+    let ids: Vec<MessageId> = (1..=4)
+        .map(|uid| message_id_of(&store, inbox, uid))
+        .collect();
+    let quota = 20;
+    for (n, id) in ids.iter().take(3).enumerate() {
+        let loc = store.message_location(*id).unwrap().unwrap();
+        assert!(store
+            .store_body(*id, &loc, &[0u8; 8], false, None, quota)
+            .unwrap());
+        // Distinct use times (the clock has second resolution).
+        store
+            .conn
+            .execute(
+                "UPDATE message_bodies SET used_at = ?2 WHERE message_id = ?1",
+                params![id.0, i64::try_from(n).unwrap()],
+            )
+            .unwrap();
+        assert!(store.cached_body_bytes(account).unwrap() <= quota);
+    }
+    // Bodies 1 and 2 fit; 3 evicted the least recently used (1).
+    assert!(store.raw_body(ids[0]).unwrap().is_none());
+    assert!(store.raw_body(ids[1]).unwrap().is_some());
+    assert!(store.raw_body(ids[2]).unwrap().is_some());
+    // Too large for the quota: the summary is updated, the body not cached.
+    let loc = store.message_location(ids[3]).unwrap().unwrap();
+    assert!(store
+        .store_body(ids[3], &loc, &[0u8; 21], true, None, quota)
+        .unwrap());
+    assert!(store.raw_body(ids[3]).unwrap().is_none());
+    assert!(store.message(ids[3]).unwrap().unwrap().has_attachments);
+    assert_eq!(store.cached_body_bytes(account).unwrap(), 16);
 }

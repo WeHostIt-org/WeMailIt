@@ -26,7 +26,12 @@ client, so there is no compose window yet.
   are linked to the original too.
 - **Saves a copy in your Sent folder.** Mailcow does not do this by itself, so
   WeMailIt stores the message in *Sent*, marked as read, and it appears in the
-  conversation right away.
+  conversation. WeMailIt reports that the message was sent as soon as the server
+  accepted it; the copy in *Sent* is saved right after, in the background (if a sync
+  of the account is running, after it), and its result is reported separately.
+- **Checks limits before sending.** By default a message may have at most 100
+  recipients and 50 attachments of up to 20 MB each, and be at most 25 MB in total.
+  A message over these limits is refused before anything is sent.
 - **Tells you exactly what happened:**
   - which recipients the server accepted and which it refused, with the server's
     reason (for example an address that does not exist). If some recipients are

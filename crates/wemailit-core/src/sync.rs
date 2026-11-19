@@ -29,11 +29,29 @@
 //! nested too deeply to parse is fetched again without it (it is stored without
 //! attachment information), so one such message cannot block a folder. An empty
 //! `UID SEARCH` result while the server reports messages never deletes the local
-//! copy.
+//! copy. A batch of new messages for which the server returns none of the
+//! requested UIDs ends step 3 (the next sync tries again from the first missing
+//! UID), so a server cannot keep the sync busy with empty batches. When
+//! unsolicited flag data had to be dropped (over its budget), the server's
+//! `HIGHESTMODSEQ` is not recorded, so the next sync fetches all flags.
+//!
+//! Time budget: the sync of an account has a soft [`SyncBudget`]. Once it is used
+//! up, step 3 stops between batches (the folder report says `partial`, and the
+//! stored `UIDNEXT` stays at the first message not fetched) and the remaining
+//! folders are deferred. Messages already stored are kept, so the next sync
+//! continues where this one stopped. The engine also puts a hard timeout around the
+//! whole sync.
+//!
+//! Converting fetched messages (`ENVELOPE` and header parsing) runs on the blocking
+//! thread pool, not on the async workers.
 
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
+use tokio::time::Instant;
+
+use crate::engine::blocking;
 use crate::error::{Error, Result};
 use crate::imap::session::{uid_set, Fetched, Session};
 use crate::mime::{parse_internal_date, parse_partial, parse_rfc822_date};
@@ -41,6 +59,31 @@ use crate::model::{FolderId, FolderSyncReport, MessageFlags, SyncStrategy};
 use crate::store::{FolderSyncState, NewMessage};
 use crate::thread::{cap_references, parse_message_ids, MAX_IN_REPLY_TO};
 use crate::Db;
+
+/// The soft time budget of one sync: checked between fetch batches and between
+/// folders. At least one batch of one folder always runs, so every sync makes
+/// progress.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SyncBudget {
+    deadline: Instant,
+}
+
+impl SyncBudget {
+    /// A budget of `duration` from now.
+    pub fn new(duration: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            deadline: now
+                .checked_add(duration)
+                .unwrap_or_else(|| now + Duration::from_hours(24 * 365)),
+        }
+    }
+
+    /// Whether the budget is used up.
+    pub fn exhausted(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+}
 
 /// Number of new messages fetched per `UID FETCH`.
 pub(crate) const FETCH_BATCH: usize = 200;
@@ -93,12 +136,11 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
         message_id_header: env
             .message_id
             .as_deref()
-            .and_then(|m| parse_message_ids(m).into_iter().next()),
-        in_reply_to: env.in_reply_to.as_deref().map_or_default(|v| {
-            let mut ids = parse_message_ids(v);
-            ids.truncate(MAX_IN_REPLY_TO);
-            ids
-        }),
+            .and_then(|m| parse_message_ids(m, 1).into_iter().next()),
+        in_reply_to: env
+            .in_reply_to
+            .as_deref()
+            .map_or_default(|v| parse_message_ids(v, MAX_IN_REPLY_TO)),
         references: cap_references(partial.references),
         size: f.size.unwrap_or(0),
         has_attachments: f.has_attachments.unwrap_or(false),
@@ -124,6 +166,7 @@ pub(crate) async fn sync_folder(
     db: &Db,
     folder: FolderId,
     path: &str,
+    budget: SyncBudget,
 ) -> Result<FolderSyncReport> {
     let mut local = db.call(move |s| s.sync_state(folder)).await?;
     let selected = session.select(path).await?;
@@ -146,6 +189,7 @@ pub(crate) async fn sync_folder(
         removed: 0,
         uidvalidity_reset: false,
         strategy,
+        partial: false,
     };
 
     // 1. UIDVALIDITY.
@@ -189,13 +233,13 @@ pub(crate) async fn sync_folder(
         first_missing: None,
     };
     if selected.exists > 0 && selected.uidnext.is_none_or(|next| next > first_new) {
-        let fetched = fetch_new(session, db, folder, first_new, &mut report).await?;
+        let fetched = fetch_new(session, db, folder, first_new, budget, &mut report).await?;
         progress.max_stored = progress.max_stored.max(fetched.max_stored);
         progress.first_missing = fetched.first_missing;
     }
 
     // 4. Unsolicited changes and the expunge check.
-    check_expunges(session, db, folder, selected.exists, &mut report).await?;
+    let flags_dropped = check_expunges(session, db, folder, selected.exists, &mut report).await?;
 
     // 5. Commit the new sync state. The server's UIDNEXT is authoritative; never
     //    move past a new message that was not received.
@@ -208,12 +252,17 @@ pub(crate) async fn sync_folder(
     let state = FolderSyncState {
         uidvalidity: Some(uidvalidity),
         uidnext: Some(uidnext),
-        highestmodseq: if use_modseq {
+        // Without all of the server's flag changes, the next sync must fetch all
+        // flags instead of only the changes since this mod-sequence.
+        highestmodseq: if use_modseq && !flags_dropped {
             selected.highestmodseq
         } else {
             None
         },
     };
+    if flags_dropped {
+        tracing::warn!(folder = %folder, "unsolicited flag data dropped; flags resync next time");
+    }
     db.call(move |s| s.set_sync_state(folder, state)).await?;
     tracing::debug!(
         folder = %folder,
@@ -293,6 +342,7 @@ async fn fetch_new(
     db: &Db,
     folder: FolderId,
     first_new: u32,
+    budget: SyncBudget,
     report: &mut FolderSyncReport,
 ) -> Result<NewProgress> {
     let known: BTreeSet<u32> = db
@@ -312,7 +362,13 @@ async fn fetch_new(
         max_stored: 0,
         first_missing: None,
     };
-    for chunk in new_uids.chunks(FETCH_BATCH) {
+    for (batch, chunk) in new_uids.chunks(FETCH_BATCH).enumerate() {
+        if batch > 0 && budget.exhausted() {
+            // Out of time: the next sync continues from here.
+            progress.first_missing.get_or_insert(chunk[0]);
+            report.partial = true;
+            break;
+        }
         let (mut fetched, mut too_deep) = session
             .uid_fetch_partial(&uid_set(chunk), &items, None)
             .await?;
@@ -338,7 +394,9 @@ async fn fetch_new(
         if !updates.is_empty() {
             report.flag_updates += db.call(move |s| s.update_flags(folder, &updates)).await?;
         }
-        let messages: Vec<NewMessage> = complete.iter().map(to_new_message).collect();
+        // Parsing envelopes and headers is CPU work: keep it off the async workers.
+        let messages: Vec<NewMessage> =
+            blocking(move || Ok(complete.iter().map(to_new_message).collect())).await?;
         let received: BTreeSet<u32> = messages.iter().map(|m| m.uid).collect();
         if let Some(&max) = received.last() {
             progress.max_stored = progress.max_stored.max(max);
@@ -347,9 +405,20 @@ async fn fetch_new(
             // Chunks are ascending, so the first gap found is the lowest.
             progress.first_missing = chunk.iter().copied().find(|u| !received.contains(u));
         }
+        let none_received = received.is_empty();
         report.new_messages += db
             .call(move |s| s.insert_messages(folder, &messages))
             .await?;
+        if none_received {
+            // The server answered a batch with none of the requested messages:
+            // do not keep asking for more batches in this sync.
+            tracing::warn!(
+                folder = %folder,
+                "the server returned none of the requested new messages; stopping"
+            );
+            report.partial = true;
+            break;
+        }
     }
     Ok(progress)
 }
@@ -377,15 +446,17 @@ fn uids_in_ranges(uids: &[u32], ranges: &[RangeInclusive<u32>]) -> Vec<u32> {
 }
 
 /// Step 4: applies unsolicited changes, then compares UID lists if the message count
-/// does not match or a sequence-number `EXPUNGE` arrived.
+/// does not match or a sequence-number `EXPUNGE` arrived. Returns whether
+/// unsolicited flag data was dropped (see [`crate::imap::session::Unsolicited`]).
 async fn check_expunges(
     session: &mut Session,
     db: &Db,
     folder: FolderId,
     selected_exists: u32,
     report: &mut FolderSyncReport,
-) -> Result<()> {
+) -> Result<bool> {
     let unsolicited = session.take_unsolicited();
+    let flags_dropped = unsolicited.flags_dropped;
     if !unsolicited.vanished.is_empty() {
         let local_uids = db.call(move |s| s.uids(folder)).await?;
         let vanished = uids_in_ranges(&local_uids, &unsolicited.vanished);
@@ -400,10 +471,10 @@ async fn check_expunges(
     let server_count = unsolicited.exists.unwrap_or(selected_exists);
     let local_count = u32::try_from(local_uids.len()).unwrap_or(u32::MAX);
     if !unsolicited.expunged && local_count == server_count {
-        return Ok(());
+        return Ok(flags_dropped);
     }
     let Some(&max_local) = local_uids.last() else {
-        return Ok(());
+        return Ok(flags_dropped);
     };
     let server: BTreeSet<u32> = session
         .uid_search(&format!("UID 1:{max_local}"))
@@ -417,12 +488,17 @@ async fn check_expunges(
              local messages were kept"
         )));
     }
-    let later = uids_in_ranges(&local_uids, &session.take_unsolicited().vanished);
+    let late = session.take_unsolicited();
+    let later = uids_in_ranges(&local_uids, &late.vanished);
     let mut gone: Vec<u32> = local_uids
         .into_iter()
         .filter(|u| !server.contains(u))
         .collect();
     gone.extend(later);
     report.removed += db.call(move |s| s.remove_uids(folder, &gone)).await?;
-    Ok(())
+    if !late.flag_updates.is_empty() {
+        let updates = flag_updates(&late.flag_updates);
+        report.flag_updates += db.call(move |s| s.update_flags(folder, &updates)).await?;
+    }
+    Ok(flags_dropped || late.flags_dropped)
 }

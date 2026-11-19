@@ -8,7 +8,7 @@
 
 mod migrations;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,6 +34,9 @@ const PARTICIPANT_ROWS: i64 = 50;
 const SUBJECT_CANDIDATES: i64 = 20;
 /// Messages per conversation read to find its participants for the subject fallback.
 const PARTICIPANT_CHECK_ROWS: i64 = 200;
+/// Most folders stored per account. A server listing more fails the sync instead
+/// of making the store (and every folder listing) arbitrarily large.
+pub(crate) const MAX_FOLDERS: usize = 10_000;
 
 /// A folder as reported by the server's `LIST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,7 +78,9 @@ pub(crate) struct NewMessage {
     pub snippet: Option<String>,
 }
 
-/// What a folder's message lookup needs to fetch a body from the server.
+/// What a folder's message lookup needs to fetch a body from the server. Also the
+/// guard for storing it: a body is only stored while the message still has this
+/// folder, UID and `UIDVALIDITY`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MessageLocation {
     pub account_id: AccountId,
@@ -83,6 +88,8 @@ pub(crate) struct MessageLocation {
     pub folder_path: String,
     pub uidvalidity: Option<u32>,
     pub uid: u32,
+    /// `RFC822.SIZE` as reported during sync.
+    pub size: u32,
 }
 
 /// The SQLite-backed store.
@@ -299,6 +306,7 @@ impl Store {
     /// Deletes an account and everything stored for it.
     pub fn delete_account(&mut self, id: AccountId) -> Result<bool> {
         let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM message_bodies WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
         let n = tx.execute("DELETE FROM accounts WHERE id = ?1", [id.0])?;
@@ -310,8 +318,13 @@ impl Store {
 
     /// Makes the stored folder list match `remote`: inserts new folders, updates
     /// names, roles and flags, and deletes folders (with their messages) that no
-    /// longer exist. Returns the number of deleted folders.
+    /// longer exist. Returns the number of deleted folders. More than
+    /// [`MAX_FOLDERS`] folders are refused.
     pub fn replace_folders(&mut self, account: AccountId, remote: &[RemoteFolder]) -> Result<u32> {
+        if remote.len() > MAX_FOLDERS {
+            return Err(crate::imap::session::too_many_folders());
+        }
+        let wanted: HashSet<&str> = remote.iter().map(|f| f.path.as_str()).collect();
         let tx = self.conn.transaction()?;
         let existing: Vec<(i64, String)> = {
             let mut stmt = tx.prepare("SELECT id, path FROM folders WHERE account_id = ?1")?;
@@ -320,28 +333,30 @@ impl Store {
         };
         let mut removed = 0u32;
         for (id, path) in &existing {
-            if !remote.iter().any(|f| &f.path == path) {
+            if !wanted.contains(path.as_str()) {
                 tx.execute("DELETE FROM messages WHERE folder_id = ?1", [id])?;
                 tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
                 removed += 1;
             }
         }
-        for f in remote {
-            tx.execute(
+        {
+            let mut upsert = tx.prepare_cached(
                 "INSERT INTO folders (account_id, path, name, delimiter, role, selectable) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
                  ON CONFLICT (account_id, path) DO UPDATE SET \
                    name = excluded.name, delimiter = excluded.delimiter, \
                    role = excluded.role, selectable = excluded.selectable",
-                params![
+            )?;
+            for f in remote {
+                upsert.execute(params![
                     account.0,
                     f.path,
                     f.name,
                     f.delimiter,
                     f.role.map(FolderRole::as_str),
                     f.selectable
-                ],
-            )?;
+                ])?;
+            }
         }
         delete_empty_conversations(&tx, account)?;
         tx.commit()?;
@@ -601,7 +616,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT m.account_id, m.folder_id, f.path, f.uidvalidity, m.uid \
+                "SELECT m.account_id, m.folder_id, f.path, f.uidvalidity, m.uid, m.size \
                  FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1",
                 [id.0],
                 |r| {
@@ -611,6 +626,7 @@ impl Store {
                         folder_path: r.get(2)?,
                         uidvalidity: opt_u32_col(r, 3)?,
                         uid: u32_col(r, 4)?,
+                        size: u32_col(r, 5)?,
                     })
                 },
             )
@@ -634,40 +650,100 @@ impl Store {
             .optional()?)
     }
 
-    /// The cached raw message, if it was fetched before.
-    pub fn raw_body(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
-        Ok(self
+    /// The cached raw message, if it was fetched before. Marks it as used (the
+    /// cache evicts the least recently used bodies first).
+    pub fn raw_body(&mut self, id: MessageId) -> Result<Option<Vec<u8>>> {
+        let raw: Option<Vec<u8>> = self
             .conn
             .query_row(
                 "SELECT raw FROM message_bodies WHERE message_id = ?1",
                 [id.0],
                 |r| r.get(0),
             )
-            .optional()?)
+            .optional()?;
+        if raw.is_some() {
+            self.conn.execute(
+                "UPDATE message_bodies SET used_at = ?2 WHERE message_id = ?1",
+                params![id.0, now()],
+            )?;
+        }
+        Ok(raw)
     }
 
-    /// Caches a fetched raw message and refines the summary from the full parse.
+    /// Caches a fetched raw message and refines the summary from the full parse,
+    /// **only if** message `id` still is the message at `expected` (same account,
+    /// folder, UID and `UIDVALIDITY`): a body fetched for a message that was removed
+    /// or replaced meanwhile is never attached to anything else. Returns whether the
+    /// message was still there.
+    ///
+    /// The account's cached bodies are kept within `quota` bytes by evicting the
+    /// least recently used ones; a body larger than `quota` is not cached at all.
     pub fn store_body(
         &mut self,
         id: MessageId,
+        expected: &MessageLocation,
         raw: &[u8],
         has_attachments: bool,
         snippet: Option<&str>,
-    ) -> Result<()> {
+        quota: u64,
+    ) -> Result<bool> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO message_bodies (message_id, raw, fetched_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (message_id) DO UPDATE SET raw = excluded.raw, \
-               fetched_at = excluded.fetched_at",
-            params![id.0, raw, now()],
-        )?;
+        let present = tx
+            .query_row(
+                "SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id \
+                 WHERE m.id = ?1 AND m.account_id = ?2 AND m.folder_id = ?3 AND m.uid = ?4 \
+                   AND f.uidvalidity IS ?5",
+                params![
+                    id.0,
+                    expected.account_id.0,
+                    expected.folder_id.0,
+                    expected.uid,
+                    expected.uidvalidity
+                ],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !present {
+            return Ok(false);
+        }
         tx.execute(
             "UPDATE messages SET has_attachments = ?2, snippet = COALESCE(?3, snippet) \
              WHERE id = ?1",
             params![id.0, has_attachments, snippet],
         )?;
+        let size = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+        if size <= quota {
+            let at = now();
+            tx.execute(
+                "INSERT INTO message_bodies (message_id, account_id, raw, size, fetched_at, \
+                   used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5) \
+                 ON CONFLICT (message_id) DO UPDATE SET raw = excluded.raw, \
+                   size = excluded.size, fetched_at = excluded.fetched_at, \
+                   used_at = excluded.used_at",
+                params![
+                    id.0,
+                    expected.account_id.0,
+                    raw,
+                    i64::try_from(size).unwrap_or(i64::MAX),
+                    at
+                ],
+            )?;
+            evict_bodies(&tx, expected.account_id, quota, id)?;
+        }
         tx.commit()?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Total bytes of cached bodies of an account.
+    #[cfg(test)]
+    pub fn cached_body_bytes(&self, account: AccountId) -> Result<u64> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(size), 0) FROM message_bodies WHERE account_id = ?1",
+            [account.0],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(total).unwrap_or(0))
     }
 
     // ----------------------------------------------------------- conversations
@@ -1011,22 +1087,109 @@ fn assign_conversation(
         }
     }
 
-    let mut ids = found.into_iter();
-    let Some(keep) = ids.next() else {
+    if found.is_empty() {
         tx.execute(
             "INSERT INTO conversations (account_id, subject_key) VALUES (?1, ?2)",
             params![account.0, subject.key],
         )?;
         return Ok(ConversationId(tx.last_insert_rowid()));
-    };
-    for other in ids {
-        tx.execute(
-            "UPDATE messages SET conversation_id = ?1 WHERE conversation_id = ?2",
-            params![keep, other],
-        )?;
-        tx.execute("DELETE FROM conversations WHERE id = ?1", [other])?;
+    }
+    let keep = best_match(tx, account, m, &found)?;
+    // Merging is permanent, and anyone can reference any Message-ID: one message
+    // only merges existing conversations if its sender takes part in all of them.
+    // Otherwise it joins the best match and the others stay apart.
+    if found.len() > 1 && shares_participant(tx, keep, own, m)? {
+        for &other in found.iter().filter(|&&c| c != keep) {
+            if !shares_participant(tx, other, own, m)? {
+                continue;
+            }
+            tx.execute(
+                "UPDATE messages SET conversation_id = ?1 WHERE conversation_id = ?2",
+                params![keep, other],
+            )?;
+            tx.execute("DELETE FROM conversations WHERE id = ?1", [other])?;
+        }
     }
     Ok(ConversationId(keep))
+}
+
+/// Of the (non-empty) candidate conversations, the one a new message belongs to
+/// most: the one holding its direct parent (`In-Reply-To`, then `References` from
+/// the closest ancestor back), else one holding a reply to it, else the newest.
+fn best_match(
+    tx: &Transaction<'_>,
+    account: AccountId,
+    m: &NewMessage,
+    found: &BTreeSet<i64>,
+) -> Result<i64> {
+    let mut by_id = tx.prepare_cached(
+        "SELECT conversation_id FROM messages WHERE account_id = ?1 AND message_id_header = ?2 \
+         ORDER BY id DESC",
+    )?;
+    for parent in m.in_reply_to.iter().chain(m.references.iter().rev()) {
+        let rows = by_id.query_map(params![account.0, parent], |r| r.get::<_, i64>(0))?;
+        for conversation in rows {
+            let conversation = conversation?;
+            if found.contains(&conversation) {
+                return Ok(conversation);
+            }
+        }
+    }
+    if let Some(own_id) = &m.message_id_header {
+        let mut by_ref = tx.prepare_cached(
+            "SELECT m.conversation_id FROM message_refs r JOIN messages m ON m.id = r.message_id \
+             WHERE r.account_id = ?1 AND r.ref = ?2 ORDER BY m.id DESC",
+        )?;
+        let rows = by_ref.query_map(params![account.0, own_id], |r| r.get::<_, i64>(0))?;
+        for conversation in rows {
+            let conversation = conversation?;
+            if found.contains(&conversation) {
+                return Ok(conversation);
+            }
+        }
+    }
+    found
+        .last()
+        .copied()
+        .ok_or_else(|| Error::Internal("no candidate conversation".into()))
+}
+
+/// Deletes the least recently used cached bodies of `account` (never `keep`) until
+/// the total is at most `quota` bytes.
+fn evict_bodies(
+    tx: &Transaction<'_>,
+    account: AccountId,
+    quota: u64,
+    keep: MessageId,
+) -> Result<()> {
+    let total: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(size), 0) FROM message_bodies WHERE account_id = ?1",
+        [account.0],
+        |r| r.get(0),
+    )?;
+    let mut excess = u64::try_from(total).unwrap_or(0).saturating_sub(quota);
+    if excess == 0 {
+        return Ok(());
+    }
+    let mut victims = Vec::new();
+    {
+        let mut stmt = tx.prepare_cached(
+            "SELECT message_id, size FROM message_bodies \
+             WHERE account_id = ?1 AND message_id != ?2 ORDER BY used_at, message_id",
+        )?;
+        let mut rows = stmt.query(params![account.0, keep.0])?;
+        while excess > 0 {
+            let Some(row) = rows.next()? else { break };
+            let (id, size): (i64, i64) = (row.get(0)?, row.get(1)?);
+            victims.push(id);
+            excess = excess.saturating_sub(u64::try_from(size).unwrap_or(0));
+        }
+    }
+    let mut delete = tx.prepare_cached("DELETE FROM message_bodies WHERE message_id = ?1")?;
+    for id in victims {
+        delete.execute([id])?;
+    }
+    Ok(())
 }
 
 fn delete_empty_conversations(tx: &Transaction<'_>, account: AccountId) -> Result<()> {

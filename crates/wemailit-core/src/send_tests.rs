@@ -5,11 +5,13 @@ use mail_parser::MessageParser;
 
 use crate::compose::{Draft, DraftLink, OutgoingAttachment};
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
-use crate::engine::Engine;
+use std::time::Duration;
+
+use crate::engine::{Engine, EngineLimits};
 use crate::error::Error;
-use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, Spec, TestCert};
+use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, Hold, Spec, TestCert};
 use crate::imap::session::Connector;
-use crate::model::{Account, EmailAddress, FolderRole, Paging, SentCopy};
+use crate::model::{Account, EmailAddress, FolderRole, Paging, SendReport, SentCopy};
 use crate::secret::Secret;
 use crate::smtp::client::SmtpConnector;
 use crate::smtp::fake::{FakeSmtpConfig, FakeSmtpServer};
@@ -30,6 +32,14 @@ fn addr(name: Option<&str>, address: &str) -> EmailAddress {
 }
 
 async fn setup_with(smtp_config: FakeSmtpConfig, smtp_security: TransportSecurity) -> Fixture {
+    setup_full(smtp_config, smtp_security, EngineLimits::default()).await
+}
+
+async fn setup_full(
+    smtp_config: FakeSmtpConfig,
+    smtp_security: TransportSecurity,
+    limits: EngineLimits,
+) -> Fixture {
     let imap_config = FakeConfig::default();
     let password = imap_config.password.clone();
     let imap = FakeServer::start(imap_config).await;
@@ -38,9 +48,10 @@ async fn setup_with(smtp_config: FakeSmtpConfig, smtp_security: TransportSecurit
         _ => TlsSource::Fixed(config_with_roots(vec![SMTP_CERT.with(|c| c.cert.clone())]).unwrap()),
     };
     let smtp = FakeSmtpServer::start(smtp_config).await;
-    let engine = Engine::with_connectors(
+    let engine = Engine::with_limits(
         Connector::for_tests(TlsSource::Platform, true),
         SmtpConnector::for_tests(smtp_tls, true),
+        limits,
     );
     let mut config = AccountConfig::mailcow("Ada Lovelace", "ada@example.org", "127.0.0.1");
     config.imap = ServerEndpoint::new("127.0.0.1", imap.port, TransportSecurity::None);
@@ -75,6 +86,12 @@ fn draft() -> Draft {
 }
 
 impl Fixture {
+    /// Sends and waits for the Sent copy.
+    async fn send(&self, draft: Draft) -> crate::Result<(SendReport, SentCopy)> {
+        let outcome = self.engine.send_message(self.account.id, draft).await?;
+        Ok((outcome.report, outcome.sent_copy.outcome().await))
+    }
+
     fn sent_messages(&self) -> Vec<(Vec<String>, Vec<u8>)> {
         self.imap.with(|s| {
             s.mailboxes
@@ -115,22 +132,18 @@ async fn sends_a_reply_and_saves_it_to_sent() {
         .id;
     let parent = f.engine.conversation(conversation).await.unwrap().messages[0].id;
 
-    let report = f
-        .engine
-        .send_message(
-            f.account.id,
-            Draft {
-                subject: "Re: Plan".into(),
-                bcc: vec![addr(None, "sam@example.org")],
-                attachments: vec![OutgoingAttachment {
-                    filename: "notes.txt".into(),
-                    content_type: "text/plain".into(),
-                    data: b"notes".to_vec(),
-                }],
-                link: Some(DraftLink::Reply(parent)),
-                ..draft()
-            },
-        )
+    let (report, sent_copy) = f
+        .send(Draft {
+            subject: "Re: Plan".into(),
+            bcc: vec![addr(None, "sam@example.org")],
+            attachments: vec![OutgoingAttachment {
+                filename: "notes.txt".into(),
+                content_type: "text/plain".into(),
+                data: b"notes".to_vec(),
+            }],
+            link: Some(DraftLink::Reply(parent)),
+            ..draft()
+        })
         .await
         .unwrap();
     assert_eq!(report.accepted, ["bob@example.org", "sam@example.org"]);
@@ -166,9 +179,9 @@ async fn sends_a_reply_and_saves_it_to_sent() {
     let SentCopy::Saved {
         folder_id,
         message_id: Some(stored),
-    } = report.sent_copy
+    } = sent_copy
     else {
-        panic!("{:?}", report.sent_copy)
+        panic!("{sent_copy:?}")
     };
     let sent_folder = f
         .engine
@@ -199,9 +212,9 @@ async fn sends_a_reply_and_saves_it_to_sent() {
 async fn failed_append_is_reported_and_nothing_is_resent() {
     let f = setup().await;
     f.imap.with(|s| s.fail_append = true);
-    let report = f.engine.send_message(f.account.id, draft()).await.unwrap();
-    let SentCopy::Failed { reason } = &report.sent_copy else {
-        panic!("{:?}", report.sent_copy)
+    let (report, sent_copy) = f.send(draft()).await.unwrap();
+    let SentCopy::Failed { reason } = &sent_copy else {
+        panic!("{sent_copy:?}")
     };
     assert!(reason.contains("APPEND"), "{reason}");
     assert_eq!(report.accepted, ["bob@example.org"]);
@@ -214,16 +227,15 @@ async fn missing_sent_folder_is_reported() {
     let f = setup().await;
     f.imap.remove_mailbox("Sent");
     // The local folder list still has Sent: the APPEND fails and says so.
-    let report = f.engine.send_message(f.account.id, draft()).await.unwrap();
+    let (_, sent_copy) = f.send(draft()).await.unwrap();
     assert!(
-        matches!(&report.sent_copy, SentCopy::Failed { reason } if reason.contains("doesn't exist")),
-        "{:?}",
-        report.sent_copy
+        matches!(&sent_copy, SentCopy::Failed { reason } if reason.contains("doesn't exist")),
+        "{sent_copy:?}"
     );
     // Once the folder list is current, there is no Sent folder.
     f.engine.sync_account(f.account.id).await.unwrap();
-    let report = f.engine.send_message(f.account.id, draft()).await.unwrap();
-    assert_eq!(report.sent_copy, SentCopy::NoSentFolder);
+    let (_, sent_copy) = f.send(draft()).await.unwrap();
+    assert_eq!(sent_copy, SentCopy::NoSentFolder);
     assert_eq!(f.smtp.messages().len(), 2);
 }
 
@@ -285,20 +297,16 @@ async fn refused_recipients_and_invalid_drafts_send_nothing() {
     assert_eq!(f.sent_messages().len(), 0, "no Sent copy");
 
     // Partly refused: sent to the others, the refusal is reported.
-    let report = f
-        .engine
-        .send_message(
-            f.account.id,
-            Draft {
-                cc: vec![addr(None, "carol@example.org")],
-                ..draft()
-            },
-        )
+    let (report, sent_copy) = f
+        .send(Draft {
+            cc: vec![addr(None, "carol@example.org")],
+            ..draft()
+        })
         .await
         .unwrap();
     assert_eq!(report.accepted, ["carol@example.org"]);
     assert_eq!(report.rejected[0].address, "bob@example.org");
-    assert!(matches!(report.sent_copy, SentCopy::Saved { .. }));
+    assert!(matches!(sent_copy, SentCopy::Saved { .. }));
 
     let before = f.smtp.commands().len();
     let err = f
@@ -357,9 +365,117 @@ async fn sends_over_starttls() {
         TransportSecurity::StartTls,
     )
     .await;
-    let report = f.engine.send_message(f.account.id, draft()).await.unwrap();
-    assert!(matches!(report.sent_copy, SentCopy::Saved { .. }));
+    let (_, sent_copy) = f.send(draft()).await.unwrap();
+    assert!(matches!(sent_copy, SentCopy::Saved { .. }));
     assert!(f.smtp.messages()[0].over_tls);
+}
+
+/// Finding 5: the send outcome does not wait for a sync that holds the account
+/// (a hostile IMAP server can stall one); the Sent copy is saved afterwards and
+/// its outcome is still reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn send_does_not_wait_for_a_stalled_sync() {
+    let f = setup().await;
+    let hold = Hold::new("SELECT");
+    f.imap.with(|s| s.hold = Some(hold.clone()));
+    let sync = tokio::spawn({
+        let engine = f.engine.clone();
+        let id = f.account.id;
+        async move { engine.sync_account(id).await }
+    });
+    hold.reached.notified().await;
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(30),
+        f.engine.send_message(f.account.id, draft()),
+    )
+    .await
+    .expect("the SMTP outcome is available while the sync is stalled")
+    .unwrap();
+    assert_eq!(outcome.report.accepted, ["bob@example.org"]);
+    assert_eq!(f.smtp.messages().len(), 1);
+    assert_eq!(
+        f.sent_messages().len(),
+        0,
+        "the Sent copy waits for the sync"
+    );
+
+    hold.release.notify_one();
+    sync.await.unwrap().unwrap();
+    let copy = tokio::time::timeout(Duration::from_secs(30), outcome.sent_copy.outcome())
+        .await
+        .unwrap();
+    assert!(matches!(copy, SentCopy::Saved { .. }), "{copy:?}");
+    assert_eq!(f.sent_messages().len(), 1);
+    assert_eq!(f.smtp.messages().len(), 1, "never resent");
+}
+
+/// Finding 11: oversized drafts and too many recipients or attachments are
+/// refused before any server is contacted.
+#[tokio::test]
+async fn draft_limits_are_checked_before_sending() {
+    let limits = EngineLimits {
+        max_recipients: 2,
+        max_attachments: 1,
+        max_attachment_size: 10,
+        max_draft_size: 100,
+        ..EngineLimits::default()
+    };
+    let f = setup_full(FakeSmtpConfig::default(), TransportSecurity::None, limits).await;
+    let attachment = |size: usize| OutgoingAttachment {
+        filename: "a.bin".into(),
+        content_type: "application/octet-stream".into(),
+        data: vec![b'a'; size],
+    };
+    let logins = f.imap.with(|s| s.logins);
+    let cases = [
+        (
+            "recipients",
+            Draft {
+                cc: vec![addr(None, "c@example.org"), addr(None, "d@example.org")],
+                ..draft()
+            },
+        ),
+        (
+            "attachments",
+            Draft {
+                attachments: vec![attachment(1), attachment(1)],
+                ..draft()
+            },
+        ),
+        (
+            "attachments.data",
+            Draft {
+                attachments: vec![attachment(11)],
+                ..draft()
+            },
+        ),
+        (
+            "draft",
+            Draft {
+                text: "x".repeat(101),
+                ..draft()
+            },
+        ),
+    ];
+    for (field, d) in cases {
+        let err = f.engine.send_message(f.account.id, d).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::InvalidDraft { field: f, .. } if *f == field),
+            "{field}: {err:?}"
+        );
+    }
+    assert!(f.smtp.commands().is_empty(), "SMTP server not contacted");
+    assert_eq!(f.imap.with(|s| s.logins), logins);
+    // Within the limits it is sent.
+    let (report, _) = f
+        .send(Draft {
+            attachments: vec![attachment(10)],
+            ..draft()
+        })
+        .await
+        .unwrap();
+    assert_eq!(report.accepted, ["bob@example.org"]);
 }
 
 #[tokio::test]

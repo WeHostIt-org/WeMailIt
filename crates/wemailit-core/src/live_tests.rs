@@ -141,7 +141,7 @@ async fn live_send_and_save_to_sent() {
         .unwrap();
     let to = var("WEMAILIT_TEST_SMTP_TO").unwrap_or_else(|| live.config.email.clone());
     let stamp = crate::compose::ComposeEnv::now().unwrap().unique;
-    let report = live
+    let outcome = live
         .engine
         .send_message(
             account.id,
@@ -163,22 +163,23 @@ async fn live_send_and_save_to_sent() {
         )
         .await
         .expect("send");
+    let report = outcome.report;
+    let sent_copy = outcome.sent_copy.outcome().await;
     eprintln!(
         "send: accepted={} rejected={:?} sent_copy={:?}",
         report.accepted.len(),
         report.rejected,
-        report.sent_copy
+        sent_copy
     );
     assert_eq!(report.accepted, [to]);
     assert!(
-        !matches!(report.sent_copy, SentCopy::Failed { .. }),
-        "{:?}",
-        report.sent_copy
+        !matches!(sent_copy, SentCopy::Failed { .. }),
+        "{sent_copy:?}"
     );
     if let SentCopy::Saved {
         message_id: Some(id),
         ..
-    } = report.sent_copy
+    } = sent_copy
     {
         let summary = live.engine.message(id).await.unwrap();
         assert!(summary.flags.seen);

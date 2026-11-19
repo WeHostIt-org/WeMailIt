@@ -18,7 +18,9 @@ visible in the interface yet.
 - **Keeps a local copy** of each folder's message list: sender, recipients, subject,
   date, flags (read, flagged, answered, draft), size, whether there are attachments,
   and a short preview of the text. Full messages are downloaded only when you open
-  them, and are then kept locally.
+  them, and are then kept locally, up to 512 MB per account by default (the messages
+  opened longest ago are removed from the local copy first and downloaded again when
+  needed).
 - **Stays up to date efficiently.** Each sync downloads only new messages and the
   changes since the last sync: messages read or flagged elsewhere, and messages deleted
   elsewhere. On Mailcow (Dovecot) this uses the CONDSTORE and QRESYNC extensions, so a
@@ -29,12 +31,16 @@ visible in the interface yet.
   from the reply information mail programs add to messages, and only when the
   subject matches too (ignoring "Re:", "AW:", "Fwd:" and mailing list tags). Replies
   without that information are matched by subject, but only if the sender already
-  takes part in the conversation.
+  takes part in the conversation. Two existing conversations are only combined into
+  one if the sender of the message linking them takes part in both; otherwise the
+  message joins the conversation it replies to, and the others stay as they are.
 - **Keeps Junk and Trash separate.** Messages in *Junk* and in *Trash* are grouped
   into their own conversations and never appear inside a conversation of another
   folder, and the other way round. A spam or phishing message that pretends to be a
   reply to one of your real conversations stays in *Junk*. A message you delete
-  therefore starts a separate conversation in *Trash*.
+  therefore starts a separate conversation in *Trash*. A folder named like a junk or
+  trash folder (for example "Spam") is treated as one even if the server does not
+  mark it, as long as no other folder is marked that way.
 - **Reads all common message formats**: plain text and HTML, international character
   sets, encoded subjects and file names, and lists attachments.
 - **Opening a message does not mark it as read** on the server.
@@ -45,7 +51,8 @@ WeMailIt treats what a mail server sends as untrusted, so a broken or malicious
 server cannot crash it, fill its memory or make it lose mail:
 
 - **Very large or malformed responses are rejected.** A single opened message may be
-  up to 256 MB; everything else the server sends is limited much more tightly. When
+  up to 64 MB by default (the limit can be set up to 256 MB); larger messages are not
+  downloaded. Everything else the server sends is limited much more tightly. When
   the server sends something WeMailIt cannot read, the sync of that folder fails with
   an error and is retried on the next sync. Nothing is skipped and nothing is deleted
   locally because of it.
@@ -55,10 +62,20 @@ server cannot crash it, fill its memory or make it lose mail:
 - **A server that stops answering is cut off.** Each request to the server has a
   time limit, so a stalled or extremely slow server cannot block your account.
   Downloads of large messages are allowed as long as data keeps arriving at a
-  reasonable speed (about 32 KB per second or more).
+  reasonable speed (about 32 KB per second or more). A whole sync stops taking on
+  new work after 10 minutes and is cut off after 20: what was synced is kept, the
+  folders it did not reach are reported as postponed, and the next sync continues
+  where it stopped.
 - **A folder is never emptied by mistake.** If the server claims a folder has
   messages but cannot list any of them, WeMailIt keeps its local copy and reports
-  an error instead.
+  an error instead. A folder list without *Inbox* (for example an empty one) or with
+  more than 10 000 folders is refused, and the local folders are kept.
+- **Floods are bounded.** A server that sends huge amounts of flag data, or answers
+  requests for new messages with nothing, cannot keep a sync busy: the excess is
+  dropped and the flags are fully checked again on the next sync.
+- **Removing an account is final.** Syncs of the account that are still running are
+  stopped, its passwords are deleted first, and an account added later never takes
+  over anything of the removed one.
 - **Very long reply chains are shortened.** For threading, WeMailIt remembers the
   first message and the latest 50 messages a message refers to.
 

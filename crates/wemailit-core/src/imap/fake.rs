@@ -230,7 +230,7 @@ pub(crate) struct FakeMailbox {
 }
 
 impl FakeMailbox {
-    fn new(name: &str, special_use: Option<&'static str>) -> Self {
+    pub(crate) fn new(name: &str, special_use: Option<&'static str>) -> Self {
         Self {
             name: name.into(),
             special_use,
@@ -270,6 +270,34 @@ pub(crate) struct FakeState {
     pub logins: u32,
     /// Makes `APPEND` fail with `NO`.
     pub fail_append: bool,
+    /// Stalls the next command with this verb before answering it, once.
+    pub hold: Option<Hold>,
+    /// Passwords offered in `LOGIN` and `AUTHENTICATE PLAIN`, right or wrong
+    /// (tests check which credentials reached which server).
+    pub passwords: Vec<String>,
+    /// Answers `UID FETCH` commands that ask for `ENVELOPE` without any message
+    /// (a server that returns none of the requested UIDs).
+    pub omit_fetch_envelopes: bool,
+}
+
+/// A stalled command (see [`FakeState::hold`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Hold {
+    pub verb: String,
+    /// Notified when the command arrived and is held.
+    pub reached: Arc<tokio::sync::Notify>,
+    /// Notify to let it be answered.
+    pub release: Arc<tokio::sync::Notify>,
+}
+
+impl Hold {
+    pub fn new(verb: &str) -> Self {
+        Self {
+            verb: verb.into(),
+            reached: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
 }
 
 impl FakeState {
@@ -611,6 +639,18 @@ async fn session<S: Io>(
             } else {
                 format!("{verb}{args_text}")
             });
+        let hold = {
+            let mut st = state.lock().unwrap();
+            if st.hold.as_ref().is_some_and(|h| h.verb == verb) {
+                st.hold.take()
+            } else {
+                None
+            }
+        };
+        if let Some(hold) = hold {
+            hold.reached.notify_one();
+            hold.release.notified().await;
+        }
 
         let mut out = String::new();
         let mut binary: Vec<u8> = Vec::new();
@@ -641,6 +681,10 @@ async fn session<S: Io>(
             "LOGIN" => {
                 let ok =
                     take_string(args).and_then(|(u, rest)| take_string(rest).map(|(p, _)| (u, p)));
+                if let Some((_, p)) = &ok {
+                    let offered = String::from_utf8_lossy(p).to_string();
+                    state.lock().unwrap().passwords.push(offered);
+                }
                 status = match ok {
                     Some((u, p))
                         if u == config.user.as_bytes() && p == config.password.as_bytes() =>
@@ -664,6 +708,10 @@ async fn session<S: Io>(
                 let decoded = base64::engine::general_purpose::STANDARD
                     .decode(&payload)
                     .unwrap_or_default();
+                if let Some(offered) = decoded.split(|&b| b == 0).nth(2) {
+                    let offered = String::from_utf8_lossy(offered).to_string();
+                    state.lock().unwrap().passwords.push(offered);
+                }
                 let expected = format!("\0{}\0{}", config.user, config.password);
                 status = if config.auth_plain && decoded == expected.as_bytes() {
                     conn.authenticated = true;
@@ -954,6 +1002,9 @@ fn uid_fetch(
             .and_then(|n| n.parse().ok())
     });
     let vanished = rest.contains("VANISHED");
+    if st.omit_fetch_envelopes && rest.contains("ENVELOPE") {
+        return (Vec::new(), String::new(), "OK FETCH done".into());
+    }
     if changed_since.is_some() && !config.condstore {
         return (
             Vec::new(),

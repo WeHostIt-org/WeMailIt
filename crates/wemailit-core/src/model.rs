@@ -342,6 +342,9 @@ pub struct FolderSyncReport {
     pub uidvalidity_reset: bool,
     /// Strategy used for flag and expunge detection.
     pub strategy: SyncStrategy,
+    /// Not all new messages were fetched: the sync's time budget ran out, or the
+    /// server did not return the requested messages. The next sync continues.
+    pub partial: bool,
 }
 
 /// Result of synchronising an account.
@@ -353,6 +356,9 @@ pub struct AccountSyncReport {
     pub folders: Vec<FolderSyncReport>,
     /// Folders that failed, with the error message. Other folders still synced.
     pub failed: Vec<(FolderId, String)>,
+    /// Folders not synced because the sync's time budget ran out. The next sync
+    /// handles them.
+    pub deferred: Vec<FolderId>,
     /// Folders removed locally because they no longer exist on the server.
     pub removed_folders: u32,
 }
@@ -389,10 +395,11 @@ pub enum SentCopy {
     },
 }
 
-/// Result of [`Engine::send_message`](crate::Engine::send_message).
+/// The SMTP outcome of [`Engine::send_message`](crate::Engine::send_message).
 ///
 /// It is only returned when the server accepted the message for at least one
-/// recipient.
+/// recipient: **the message went out**. The Sent copy is saved afterwards; its
+/// outcome comes from [`SendOutcome::sent_copy`](crate::SendOutcome::sent_copy).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SendReport {
     /// The `Message-ID` header of the sent message, without angle brackets.
@@ -401,8 +408,6 @@ pub struct SendReport {
     pub accepted: Vec<String>,
     /// Recipients the server refused. The message was sent to the others.
     pub rejected: Vec<RejectedRecipient>,
-    /// Whether a copy was stored in the Sent folder.
-    pub sent_copy: SentCopy,
 }
 
 #[cfg(test)]
