@@ -1,0 +1,392 @@
+//! Data types returned by the engine's mail API.
+//!
+//! All of them are plain data and `Serialize`, so the HTTP API and Tauri commands can
+//! pass them through unchanged. None of them carries a secret.
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::AccountConfig;
+
+macro_rules! id_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub i64);
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// Local id of an account.
+    AccountId
+);
+id_type!(
+    /// Local id of a folder (IMAP mailbox).
+    FolderId
+);
+id_type!(
+    /// Local id of one stored copy of a message (one UID in one folder). Not the
+    /// `Message-ID` header.
+    MessageId
+);
+id_type!(
+    /// Local id of a conversation (thread).
+    ConversationId
+);
+
+/// A configured account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Account {
+    /// Local id.
+    pub id: AccountId,
+    /// Connection settings (no credentials).
+    pub config: AccountConfig,
+}
+
+/// The special purpose of a folder (RFC 6154 SPECIAL-USE, or `INBOX`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderRole {
+    /// The inbox.
+    Inbox,
+    /// Sent messages.
+    Sent,
+    /// Drafts.
+    Drafts,
+    /// Deleted messages.
+    Trash,
+    /// Spam.
+    Junk,
+    /// Archive.
+    Archive,
+    /// Virtual folder with all messages.
+    All,
+    /// Virtual folder with flagged messages.
+    Flagged,
+}
+
+impl FolderRole {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Sent => "sent",
+            Self::Drafts => "drafts",
+            Self::Trash => "trash",
+            Self::Junk => "junk",
+            Self::Archive => "archive",
+            Self::All => "all",
+            Self::Flagged => "flagged",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "inbox" => Self::Inbox,
+            "sent" => Self::Sent,
+            "drafts" => Self::Drafts,
+            "trash" => Self::Trash,
+            "junk" => Self::Junk,
+            "archive" => Self::Archive,
+            "all" => Self::All,
+            "flagged" => Self::Flagged,
+            _ => return None,
+        })
+    }
+}
+
+/// A folder as known to the local store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Folder {
+    /// Local id.
+    pub id: FolderId,
+    /// Owning account.
+    pub account_id: AccountId,
+    /// Full path for display (decoded from IMAP modified UTF-7), e.g. `Archive/2024`.
+    pub name: String,
+    /// Hierarchy delimiter, e.g. `/` or `.`.
+    pub delimiter: Option<String>,
+    /// Special purpose, if any.
+    pub role: Option<FolderRole>,
+    /// Whether the folder can hold messages (`\Noselect` folders cannot).
+    pub selectable: bool,
+    /// Messages stored locally for this folder.
+    pub total_count: u32,
+    /// Locally stored messages without the `\Seen` flag.
+    pub unread_count: u32,
+    /// Unix time of the last completed sync of this folder.
+    pub last_synced_at: Option<i64>,
+}
+
+/// An email address with optional display name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailAddress {
+    /// Display name, decoded.
+    pub name: Option<String>,
+    /// The address (`local@domain`).
+    pub address: String,
+}
+
+/// IMAP flags of a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // mirrors the IMAP system flags
+pub struct MessageFlags {
+    /// `\Seen`.
+    pub seen: bool,
+    /// `\Answered`.
+    pub answered: bool,
+    /// `\Flagged`.
+    pub flagged: bool,
+    /// `\Deleted`.
+    pub deleted: bool,
+    /// `\Draft`.
+    pub draft: bool,
+    /// Other flags and keywords, e.g. `$Forwarded`, `$Junk`.
+    pub keywords: Vec<String>,
+}
+
+impl MessageFlags {
+    /// Builds flags from IMAP flag atoms. `\Recent` is ignored (it is session state).
+    pub fn from_imap<'a>(flags: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut out = Self::default();
+        for flag in flags {
+            match flag.to_ascii_lowercase().as_str() {
+                "\\seen" => out.seen = true,
+                "\\answered" => out.answered = true,
+                "\\flagged" => out.flagged = true,
+                "\\deleted" => out.deleted = true,
+                "\\draft" => out.draft = true,
+                "\\recent" => {}
+                _ => out.keywords.push(flag.to_owned()),
+            }
+        }
+        out.keywords.sort();
+        out.keywords.dedup();
+        out
+    }
+}
+
+/// Metadata of one stored message (one UID in one folder).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageSummary {
+    /// Local id.
+    pub id: MessageId,
+    /// Owning account.
+    pub account_id: AccountId,
+    /// Folder holding this copy.
+    pub folder_id: FolderId,
+    /// Conversation it belongs to.
+    pub conversation_id: ConversationId,
+    /// IMAP UID within the folder.
+    pub uid: u32,
+    /// Flags.
+    pub flags: MessageFlags,
+    /// Unix time from the `Date` header, else the server's internal date.
+    pub date: Option<i64>,
+    /// Subject, decoded.
+    pub subject: Option<String>,
+    /// `From` addresses.
+    pub from: Vec<EmailAddress>,
+    /// `To` addresses.
+    pub to: Vec<EmailAddress>,
+    /// `Cc` addresses.
+    pub cc: Vec<EmailAddress>,
+    /// `Message-ID` header without angle brackets.
+    pub message_id_header: Option<String>,
+    /// `In-Reply-To` ids without angle brackets.
+    pub in_reply_to: Vec<String>,
+    /// `References` ids without angle brackets, oldest first.
+    pub references: Vec<String>,
+    /// Size in bytes (`RFC822.SIZE`).
+    pub size: u32,
+    /// Whether the message has attachments (from `BODYSTRUCTURE`).
+    pub has_attachments: bool,
+    /// Start of the text body, for previews.
+    pub snippet: Option<String>,
+}
+
+/// One conversation in a folder listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConversationSummary {
+    /// Local id.
+    pub id: ConversationId,
+    /// Subject of the first message.
+    pub subject: Option<String>,
+    /// Senders, most recent first, without duplicates (at most 5).
+    pub participants: Vec<EmailAddress>,
+    /// Messages in the conversation across all folders of the account.
+    pub message_count: u32,
+    /// Messages without `\Seen`.
+    pub unread_count: u32,
+    /// Whether any message is flagged.
+    pub flagged: bool,
+    /// Whether any message has attachments.
+    pub has_attachments: bool,
+    /// Date of the newest message (Unix time).
+    pub latest_date: Option<i64>,
+    /// Snippet of the newest message.
+    pub snippet: Option<String>,
+}
+
+/// Paging parameters. `limit` is capped at [`Paging::MAX_LIMIT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paging {
+    /// Number of items to skip.
+    pub offset: u32,
+    /// Maximum number of items to return.
+    pub limit: u32,
+}
+
+impl Paging {
+    /// Largest accepted page size.
+    pub const MAX_LIMIT: u32 = 500;
+
+    /// The first page with `limit` items.
+    pub fn first(limit: u32) -> Self {
+        Self { offset: 0, limit }
+    }
+}
+
+impl Default for Paging {
+    fn default() -> Self {
+        Self::first(50)
+    }
+}
+
+/// One page of conversations, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConversationPage {
+    /// The conversations on this page.
+    pub items: Vec<ConversationSummary>,
+    /// Total number of conversations with at least one message in the folder.
+    pub total: u32,
+    /// The paging that produced this page (with the limit actually applied).
+    pub paging: Paging,
+}
+
+/// A conversation with all its messages, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Conversation {
+    /// Local id.
+    pub id: ConversationId,
+    /// Owning account.
+    pub account_id: AccountId,
+    /// The messages, oldest first. Copies of one message in several folders appear
+    /// once per folder.
+    pub messages: Vec<MessageSummary>,
+}
+
+/// An attachment of a fetched message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    /// Position among the message's attachments (0-based).
+    pub index: u32,
+    /// File name, decoded.
+    pub filename: Option<String>,
+    /// MIME type, e.g. `application/pdf`.
+    pub content_type: String,
+    /// Decoded size in bytes.
+    pub size: u64,
+    /// Whether the part is meant to be shown inline (e.g. an image in HTML).
+    pub inline: bool,
+    /// `Content-ID` without angle brackets, for `cid:` references in HTML.
+    pub content_id: Option<String>,
+}
+
+/// The decoded content of a message.
+///
+/// **`html` is the sender's HTML, unsanitised.** Front-ends must sanitise it and
+/// block remote content before rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageBody {
+    /// The message.
+    pub message_id: MessageId,
+    /// Plain-text body (all text parts joined). Converted from HTML if the message
+    /// has only HTML.
+    pub text: Option<String>,
+    /// HTML body, if the message has one. Unsanitised.
+    pub html: Option<String>,
+    /// Attachments (not their content).
+    pub attachments: Vec<Attachment>,
+}
+
+/// How a folder was synchronised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStrategy {
+    /// QRESYNC: changed flags and expunged UIDs since the last known mod-sequence.
+    Qresync,
+    /// CONDSTORE: changed flags since the last mod-sequence; expunges by UID list.
+    Condstore,
+    /// No mod-sequences: all flags and the full UID list are fetched.
+    Full,
+}
+
+/// Result of synchronising one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderSyncReport {
+    /// The folder.
+    pub folder_id: FolderId,
+    /// New messages stored.
+    pub new_messages: u32,
+    /// Messages whose flags changed.
+    pub flag_updates: u32,
+    /// Messages removed because they were expunged on the server.
+    pub removed: u32,
+    /// Whether local data was discarded because `UIDVALIDITY` changed.
+    pub uidvalidity_reset: bool,
+    /// Strategy used for flag and expunge detection.
+    pub strategy: SyncStrategy,
+}
+
+/// Result of synchronising an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountSyncReport {
+    /// The account.
+    pub account_id: AccountId,
+    /// Per-folder results, for folders that synced.
+    pub folders: Vec<FolderSyncReport>,
+    /// Folders that failed, with the error message. Other folders still synced.
+    pub failed: Vec<(FolderId, String)>,
+    /// Folders removed locally because they no longer exist on the server.
+    pub removed_folders: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_from_imap() {
+        let f = MessageFlags::from_imap([
+            "\\Seen",
+            "\\FLAGGED",
+            "\\Recent",
+            "$Forwarded",
+            "$Forwarded",
+        ]);
+        assert!(f.seen && f.flagged && !f.answered);
+        assert_eq!(f.keywords, vec!["$Forwarded".to_owned()]);
+    }
+
+    #[test]
+    fn role_round_trip() {
+        for r in [
+            FolderRole::Inbox,
+            FolderRole::Sent,
+            FolderRole::Drafts,
+            FolderRole::Trash,
+            FolderRole::Junk,
+            FolderRole::Archive,
+            FolderRole::All,
+            FolderRole::Flagged,
+        ] {
+            assert_eq!(FolderRole::parse(r.as_str()), Some(r));
+        }
+    }
+}

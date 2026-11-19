@@ -66,6 +66,10 @@ pub struct AccountConfig {
     pub display_name: String,
     /// The account's primary email address.
     pub email: String,
+    /// Login name for the servers, if it is not the email address (Mailcow logs in
+    /// with the email address, so this is usually `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
     /// Incoming mail server (IMAP).
     pub imap: ServerEndpoint,
     /// Outgoing mail server (SMTP submission).
@@ -84,6 +88,7 @@ impl AccountConfig {
         Self {
             display_name: display_name.into(),
             email: email.into(),
+            username: None,
             imap: ServerEndpoint::new(host.clone(), 993, TransportSecurity::Tls),
             smtp: ServerEndpoint::new(host, 587, TransportSecurity::StartTls),
         }
@@ -101,9 +106,22 @@ impl AccountConfig {
             return Err(Error::invalid_config("display_name", "must not be empty"));
         }
         validate_email(&self.email)?;
+        if let Some(user) = &self.username {
+            if user.trim().is_empty() {
+                return Err(Error::invalid_config(
+                    "username",
+                    "must not be empty if set",
+                ));
+            }
+        }
         self.imap.validate("imap.host", "imap.port")?;
         self.smtp.validate("smtp.host", "smtp.port")?;
         Ok(())
+    }
+
+    /// The login name: [`AccountConfig::username`], else the email address.
+    pub fn login_name(&self) -> &str {
+        self.username.as_deref().unwrap_or(&self.email)
     }
 }
 

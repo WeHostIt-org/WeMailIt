@@ -1,0 +1,893 @@
+//! An authenticated IMAP session: connect (implicit TLS or STARTTLS), capabilities,
+//! login, `LIST`, `SELECT`, `UID SEARCH` and `UID FETCH`.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use imap_proto::{
+    AttributeValue, BodyStructure, MailboxDatum, MessageSection, NameAttribute, Response,
+    ResponseCode, SectionPath, Status,
+};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
+use zeroize::Zeroizing;
+
+use super::conn::{capability_strings, Command, Connection, Tagged, TaggedStatus, Untagged};
+use super::tls::TlsConfigCache;
+use super::utf7;
+use crate::config::{ServerEndpoint, TransportSecurity};
+use crate::error::{server_text, Error, Result};
+use crate::mime::decode_header_text;
+use crate::model::{EmailAddress, FolderRole};
+use crate::secret::Secret;
+use crate::store::RemoteFolder;
+
+/// Byte stream an IMAP connection runs over.
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+/// Opens IMAP sessions. Holds the TLS configuration.
+#[derive(Debug)]
+pub(crate) struct Connector {
+    tls: TlsConfigCache,
+    timeout: Duration,
+    /// Allows `TransportSecurity::None`. Exists only in test builds, so production
+    /// code cannot open an unencrypted connection whatever the account config says.
+    #[cfg(test)]
+    pub allow_plaintext: bool,
+}
+
+impl Default for Connector {
+    fn default() -> Self {
+        Self {
+            tls: TlsConfigCache::default(),
+            timeout: Duration::from_secs(60),
+            #[cfg(test)]
+            allow_plaintext: false,
+        }
+    }
+}
+
+impl Connector {
+    #[cfg(test)]
+    pub fn for_tests(tls: super::tls::TlsSource, allow_plaintext: bool) -> Self {
+        Self {
+            tls: TlsConfigCache::new(tls),
+            timeout: Duration::from_secs(10),
+            allow_plaintext,
+        }
+    }
+
+    /// Whether this connector accepts the endpoint's transport security.
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    pub fn check_transport(&self, endpoint: &ServerEndpoint) -> Result<()> {
+        match endpoint.security {
+            TransportSecurity::Tls | TransportSecurity::StartTls => Ok(()),
+            TransportSecurity::None => {
+                #[cfg(test)]
+                if self.allow_plaintext {
+                    return Ok(());
+                }
+                Err(Error::Insecure(
+                    "unencrypted IMAP connections are not supported; use TLS or STARTTLS".into(),
+                ))
+            }
+        }
+    }
+
+    /// Connects, secures the connection and reads the capabilities. Does not log in.
+    pub async fn connect(&self, endpoint: &ServerEndpoint) -> Result<Session> {
+        self.check_transport(endpoint)?;
+        let host = endpoint.host.trim();
+        let tcp = timeout(self.timeout, TcpStream::connect((host, endpoint.port)))
+            .await
+            .map_err(|_| Error::Timeout("connecting to the IMAP server"))?
+            .map_err(|e| Error::io("connecting to the IMAP server", &e))?;
+        tcp.set_nodelay(true)
+            .map_err(|e| Error::io("configuring the connection", &e))?;
+
+        let (conn, caps): (Connection<Box<dyn Io>>, Option<Vec<String>>) = match endpoint.security {
+            TransportSecurity::Tls => {
+                let tls = self.handshake(host, tcp).await?;
+                let mut conn = Connection::new(tls, self.timeout);
+                let caps = read_greeting(&mut conn).await?;
+                (conn, caps)
+            }
+            TransportSecurity::StartTls => {
+                let mut plain = Connection::new(tcp, self.timeout);
+                let greeting_caps = read_greeting(&mut plain).await?;
+                let caps = match greeting_caps {
+                    Some(c) => c,
+                    None => query_capabilities(&mut plain).await?,
+                };
+                if !caps.iter().any(|c| c == "STARTTLS") {
+                    return Err(Error::Insecure("the server does not offer STARTTLS".into()));
+                }
+                plain
+                    .run(&Command::new("STARTTLS"), false, &[], |_| {})
+                    .await?
+                    .ok_or_fail("STARTTLS")?;
+                let tcp = plain.into_inner()?;
+                let tls = self.handshake(host, tcp).await?;
+                // Capabilities from before STARTTLS must be discarded (RFC 3501 6.2.1).
+                (Connection::new(tls, self.timeout), None)
+            }
+            TransportSecurity::None => {
+                let mut conn: Connection<Box<dyn Io>> =
+                    Connection::new(Box::new(tcp), self.timeout);
+                let caps = read_greeting(&mut conn).await?;
+                (conn, caps)
+            }
+        };
+
+        let mut session = Session {
+            conn,
+            caps: HashSet::new(),
+            qresync_enabled: false,
+            unsolicited: Unsolicited::default(),
+        };
+        match caps {
+            Some(caps) => session.set_caps(caps),
+            None => session.refresh_capabilities().await?,
+        }
+        if !session.has("IMAP4REV1") && !session.has("IMAP4REV2") {
+            return Err(Error::protocol(
+                "server is not an IMAP4rev1/IMAP4rev2 server",
+            ));
+        }
+        Ok(session)
+    }
+
+    async fn handshake(&self, host: &str, tcp: TcpStream) -> Result<Box<dyn Io>> {
+        let config = self.tls.config()?;
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| {
+            Error::invalid_config("imap.host", "not a valid DNS name or IP address")
+        })?;
+        let stream = timeout(
+            self.timeout,
+            TlsConnector::from(Arc::clone(&config)).connect(name, tcp),
+        )
+        .await
+        .map_err(|_| Error::Timeout("negotiating TLS"))?
+        .map_err(|e| Error::Tls(e.to_string()))?;
+        Ok(Box::new(stream))
+    }
+}
+
+/// Reads the server greeting. Returns capabilities if the greeting carried them.
+async fn read_greeting<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Connection<S>,
+) -> Result<Option<Vec<String>>> {
+    let raw = conn.read_response().await?;
+    match Response::parse(&raw) {
+        Ok((_, Response::Data { status, outcome })) => match status {
+            Status::Ok => Ok(match &outcome.code {
+                Some(ResponseCode::Capabilities(c)) => Some(capability_strings(c)),
+                _ => None,
+            }),
+            // PREAUTH would skip authentication and, with STARTTLS, TLS too.
+            Status::PreAuth => Err(Error::Insecure(
+                "server greeted with PREAUTH; refusing an unauthenticated session".into(),
+            )),
+            Status::Bye => Err(Error::CommandFailed {
+                command: "greeting",
+                reason: server_text(outcome.information.as_deref().unwrap_or("")),
+            }),
+            Status::No | Status::Bad => Err(Error::protocol("unexpected server greeting")),
+        },
+        _ => Err(Error::protocol("unexpected server greeting")),
+    }
+}
+
+async fn query_capabilities<S: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut Connection<S>,
+) -> Result<Vec<String>> {
+    let mut caps = Vec::new();
+    conn.run(&Command::new("CAPABILITY"), false, &[], |u| {
+        if let Untagged::Parsed(Response::Capabilities(c)) = u {
+            caps = capability_strings(&c);
+        }
+    })
+    .await?
+    .ok_or_fail("CAPABILITY")?;
+    Ok(caps)
+}
+
+/// Mailbox state reported by `SELECT`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Selected {
+    pub exists: u32,
+    pub uidvalidity: Option<u32>,
+    pub uidnext: Option<u32>,
+    pub highestmodseq: Option<u64>,
+    /// The mailbox does not support mod-sequences (`[NOMODSEQ]`).
+    pub nomodseq: bool,
+}
+
+/// A decoded `ENVELOPE`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EnvelopeData {
+    pub date: Option<String>,
+    pub subject: Option<String>,
+    pub from: Vec<EmailAddress>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub in_reply_to: Option<String>,
+    pub message_id: Option<String>,
+}
+
+/// One `FETCH` response, owned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Fetched {
+    pub uid: u32,
+    pub flags: Option<Vec<String>>,
+    pub modseq: Option<u64>,
+    pub size: Option<u32>,
+    pub internal_date: Option<String>,
+    pub envelope: Option<EnvelopeData>,
+    /// Derived from `BODYSTRUCTURE`.
+    pub has_attachments: Option<bool>,
+    /// `BODY[HEADER.FIELDS (...)]` or `BODY[HEADER]`.
+    pub header: Option<Vec<u8>>,
+    /// `BODY[TEXT]` (possibly partial).
+    pub text: Option<Vec<u8>>,
+    /// `BODY[]`.
+    pub full: Option<Vec<u8>>,
+}
+
+/// Mailbox changes the server reported on its own while commands ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Unsolicited {
+    /// UIDs reported as `VANISHED` (QRESYNC).
+    pub vanished: Vec<u32>,
+    /// Whether a sequence-number `EXPUNGE` arrived (cannot be mapped to a UID).
+    pub expunged: bool,
+    /// Flag changes reported in unsolicited `FETCH` responses that carried a UID.
+    pub flag_updates: Vec<Fetched>,
+    /// Latest `EXISTS` count.
+    pub exists: Option<u32>,
+}
+
+/// An IMAP session after connect.
+pub(crate) struct Session {
+    conn: Connection<Box<dyn Io>>,
+    caps: HashSet<String>,
+    qresync_enabled: bool,
+    unsolicited: Unsolicited,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("caps", &self.caps)
+            .field("qresync_enabled", &self.qresync_enabled)
+            .finish_non_exhaustive()
+    }
+}
+
+fn expand_uid_ranges(ranges: &[std::ops::RangeInclusive<u32>], out: &mut Vec<u32>) {
+    for r in ranges {
+        // Guard against absurd ranges such as 1:4294967295.
+        if r.end().saturating_sub(*r.start()) > 10_000_000 {
+            continue;
+        }
+        out.extend(r.clone());
+    }
+}
+
+impl Session {
+    fn set_caps(&mut self, caps: Vec<String>) {
+        self.caps = caps.into_iter().collect();
+    }
+
+    /// Whether the server announced a capability (upper-case name).
+    pub fn has(&self, cap: &str) -> bool {
+        self.caps.contains(cap)
+    }
+
+    pub fn qresync_enabled(&self) -> bool {
+        self.qresync_enabled
+    }
+
+    /// Whether `CONDSTORE` can be used.
+    pub fn condstore(&self) -> bool {
+        self.has("CONDSTORE") || self.has("QRESYNC")
+    }
+
+    fn literal_plus(&self) -> bool {
+        self.has("LITERAL+")
+    }
+
+    /// Takes the unsolicited changes collected so far.
+    pub fn take_unsolicited(&mut self) -> Unsolicited {
+        std::mem::take(&mut self.unsolicited)
+    }
+
+    fn record_unsolicited(unsolicited: &mut Unsolicited, response: &Response<'_>) {
+        match response {
+            Response::Expunge(_) => unsolicited.expunged = true,
+            Response::Vanished { uids, .. } => expand_uid_ranges(uids, &mut unsolicited.vanished),
+            Response::MailboxData(MailboxDatum::Exists(n)) => unsolicited.exists = Some(*n),
+            Response::Fetch(_, attrs) => {
+                let f = fetched_from_attrs(attrs);
+                if f.uid != 0 && f.flags.is_some() {
+                    unsolicited.flag_updates.push(f);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs a command, routing unsolicited mailbox changes to [`Self::take_unsolicited`]
+    /// and everything else to `handler`.
+    async fn run<F>(&mut self, command: &Command, mut handler: F) -> Result<Tagged>
+    where
+        F: FnMut(Untagged<'_>),
+    {
+        let literal_plus = self.literal_plus();
+        let unsolicited = &mut self.unsolicited;
+        self.conn
+            .run(command, literal_plus, &[], |u| {
+                if let Untagged::Parsed(r) = &u {
+                    Self::record_unsolicited(unsolicited, r);
+                }
+                handler(u);
+            })
+            .await
+    }
+
+    async fn refresh_capabilities(&mut self) -> Result<()> {
+        let mut caps = None;
+        self.run(&Command::new("CAPABILITY"), |u| {
+            if let Untagged::Parsed(Response::Capabilities(c)) = u {
+                caps = Some(capability_strings(&c));
+            }
+        })
+        .await?
+        .ok_or_fail("CAPABILITY")?;
+        self.set_caps(caps.ok_or_else(|| Error::protocol("no CAPABILITY response"))?);
+        Ok(())
+    }
+
+    /// Authenticates with `AUTHENTICATE PLAIN` when offered, else `LOGIN`.
+    pub async fn login(&mut self, user: &str, password: &Secret) -> Result<()> {
+        let done = if self.has("AUTH=PLAIN") {
+            let pass = password.expose();
+            let mut payload: Zeroizing<Vec<u8>> =
+                Zeroizing::new(Vec::with_capacity(user.len() + pass.len() + 2));
+            payload.push(0);
+            payload.extend_from_slice(user.as_bytes());
+            payload.push(0);
+            payload.extend_from_slice(pass.as_bytes());
+            let encoded: Zeroizing<String> =
+                Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&*payload));
+            if self.has("SASL-IR") {
+                let cmd = Command::new("AUTHENTICATE PLAIN ").text(&encoded);
+                self.conn.run(&cmd, false, &[], |_| {}).await?
+            } else {
+                let cmd = Command::new("AUTHENTICATE PLAIN");
+                self.conn
+                    .run(&cmd, false, &[encoded.as_bytes()], |_| {})
+                    .await?
+            }
+        } else if self.has("LOGINDISABLED") {
+            return Err(Error::AuthenticationFailed(
+                "the server disabled LOGIN and offers no supported mechanism (AUTH=PLAIN)".into(),
+            ));
+        } else {
+            let cmd = Command::new("LOGIN ")
+                .astring(user)
+                .text(" ")
+                .astring(password.expose());
+            let literal_plus = self.literal_plus();
+            self.conn.run(&cmd, literal_plus, &[], |_| {}).await?
+        };
+        if done.status != TaggedStatus::Ok {
+            return Err(Error::AuthenticationFailed(if done.text.is_empty() {
+                "rejected by the server".into()
+            } else {
+                done.text
+            }));
+        }
+        match done.capabilities {
+            Some(caps) => self.set_caps(caps),
+            None => self.refresh_capabilities().await?,
+        }
+        Ok(())
+    }
+
+    /// Enables QRESYNC if the server offers it. Returns whether it is enabled.
+    pub async fn enable_qresync(&mut self) -> Result<bool> {
+        if !(self.has("QRESYNC") && self.has("ENABLE")) {
+            return Ok(false);
+        }
+        let mut enabled = false;
+        let done = self
+            .run(&Command::new("ENABLE QRESYNC"), |u| match u {
+                // imap-proto reports `* ENABLED ...` as a capability list.
+                Untagged::Parsed(Response::Capabilities(caps)) => {
+                    if capability_strings(&caps).iter().any(|c| c == "QRESYNC") {
+                        enabled = true;
+                    }
+                }
+                Untagged::Raw(raw) => {
+                    let text = String::from_utf8_lossy(raw).to_ascii_uppercase();
+                    if text.starts_with("* ENABLED")
+                        && text.split_whitespace().any(|w| w == "QRESYNC")
+                    {
+                        enabled = true;
+                    }
+                }
+                Untagged::Parsed(_) => {}
+            })
+            .await?;
+        self.qresync_enabled = done.status == TaggedStatus::Ok && enabled;
+        Ok(self.qresync_enabled)
+    }
+
+    /// Lists all mailboxes, with special-use roles.
+    pub async fn list(&mut self) -> Result<Vec<RemoteFolder>> {
+        let cmd = if self.has("SPECIAL-USE") {
+            Command::new("LIST \"\" \"*\" RETURN (SPECIAL-USE)")
+        } else {
+            Command::new("LIST \"\" \"*\"")
+        };
+        let mut folders = Vec::new();
+        self.run(&cmd, |u| {
+            if let Untagged::Parsed(Response::MailboxData(MailboxDatum::List(list))) = u {
+                folders.push(remote_folder(
+                    &list.name,
+                    list.delimiter.as_deref(),
+                    &list.name_attributes,
+                ));
+            }
+        })
+        .await?
+        .ok_or_fail("LIST")?;
+        // Guess roles from names only for servers without SPECIAL-USE; when the server
+        // announces it, its attributes are authoritative.
+        if !self.has("SPECIAL-USE") {
+            assign_fallback_roles(&mut folders);
+        }
+        Ok(folders)
+    }
+
+    /// Selects a mailbox (read-write), with `CONDSTORE` when available.
+    pub async fn select(&mut self, path: &str) -> Result<Selected> {
+        self.open_mailbox("SELECT", path).await
+    }
+
+    /// Opens a mailbox read-only (`EXAMINE`), with `CONDSTORE` when available.
+    pub async fn examine(&mut self, path: &str) -> Result<Selected> {
+        self.open_mailbox("EXAMINE", path).await
+    }
+
+    async fn open_mailbox(&mut self, verb: &'static str, path: &str) -> Result<Selected> {
+        let mut cmd = Command::new(verb).text(" ").astring(path);
+        if self.condstore() {
+            cmd = cmd.text(" (CONDSTORE)");
+        }
+        self.unsolicited = Unsolicited::default();
+        let mut selected = Selected::default();
+        self.run(&cmd, |u| match u {
+            Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
+                selected.exists = n;
+            }
+            Untagged::Parsed(Response::Data {
+                status: Status::Ok,
+                outcome,
+            }) => match outcome.code {
+                Some(ResponseCode::UidValidity(v)) => selected.uidvalidity = Some(v),
+                Some(ResponseCode::UidNext(v)) => selected.uidnext = Some(v),
+                Some(ResponseCode::HighestModSeq(v)) => selected.highestmodseq = Some(v),
+                _ => {
+                    if outcome
+                        .information
+                        .as_deref()
+                        .is_some_and(|i| i.to_ascii_uppercase().starts_with("[NOMODSEQ]"))
+                    {
+                        selected.nomodseq = true;
+                    }
+                }
+            },
+            _ => {}
+        })
+        .await?
+        .ok_or_fail(verb)?;
+        // Changes reported during SELECT are already reflected in the new state.
+        self.unsolicited = Unsolicited::default();
+        if selected.nomodseq {
+            selected.highestmodseq = None;
+        }
+        Ok(selected)
+    }
+
+    /// `UID SEARCH <criteria>`; returns matching UIDs, ascending.
+    pub async fn uid_search(&mut self, criteria: &str) -> Result<Vec<u32>> {
+        let mut uids = Vec::new();
+        self.run(&Command::new("UID SEARCH ").text(criteria), |u| {
+            if let Untagged::Parsed(Response::MailboxData(MailboxDatum::Search(found))) = u {
+                uids.extend(found);
+            }
+        })
+        .await?
+        .ok_or_fail("UID SEARCH")?;
+        uids.sort_unstable();
+        uids.dedup();
+        Ok(uids)
+    }
+
+    /// `UID FETCH <set> (<items>) [(<modifiers>)]`. `VANISHED` and `EXPUNGE`
+    /// responses are collected in [`Self::take_unsolicited`].
+    pub async fn uid_fetch(
+        &mut self,
+        set: &str,
+        items: &str,
+        modifiers: Option<&str>,
+    ) -> Result<Vec<Fetched>> {
+        let mut cmd = Command::new("UID FETCH ")
+            .text(set)
+            .text(" (")
+            .text(items)
+            .text(")");
+        if let Some(m) = modifiers {
+            cmd = cmd.text(" (").text(m).text(")");
+        }
+        let mut out = Vec::new();
+        let mut unparsed = 0usize;
+        let literal_plus = self.literal_plus();
+        let unsolicited = &mut self.unsolicited;
+        self.conn
+            .run(&cmd, literal_plus, &[], |u| match &u {
+                Untagged::Parsed(Response::Fetch(_, attrs)) => {
+                    let f = fetched_from_attrs(attrs);
+                    if f.uid != 0 {
+                        out.push(f);
+                    }
+                }
+                Untagged::Parsed(r) => Self::record_unsolicited(unsolicited, r),
+                Untagged::Raw(raw) => {
+                    if is_fetch_response(raw) {
+                        unparsed += 1;
+                    }
+                }
+            })
+            .await?
+            .ok_or_fail("UID FETCH")?;
+        // Never drop messages silently: the sync must not advance past them.
+        if unparsed > 0 {
+            return Err(Error::protocol(format!(
+                "could not parse {unparsed} FETCH response(s) from the server"
+            )));
+        }
+        Ok(out)
+    }
+
+    /// Ends the session politely. Errors are ignored: the connection is closed anyway.
+    pub async fn logout(mut self) {
+        let _ = self.run(&Command::new("LOGOUT"), |_| {}).await;
+    }
+}
+
+/// Whether a raw untagged response is `* <number> FETCH ...`.
+fn is_fetch_response(raw: &[u8]) -> bool {
+    let Some(rest) = raw.strip_prefix(b"* ") else {
+        return false;
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    digits > 0
+        && rest[digits..]
+            .get(..7)
+            .is_some_and(|w| w.eq_ignore_ascii_case(b" FETCH "))
+}
+
+fn remote_folder(
+    raw_name: &str,
+    delimiter: Option<&str>,
+    attrs: &[NameAttribute<'_>],
+) -> RemoteFolder {
+    let mut role = None;
+    let mut selectable = true;
+    for attr in attrs {
+        match attr {
+            NameAttribute::NoSelect => selectable = false,
+            NameAttribute::Extension(e) if e.eq_ignore_ascii_case("\\NonExistent") => {
+                selectable = false;
+            }
+            NameAttribute::Sent => role = Some(FolderRole::Sent),
+            NameAttribute::Drafts => role = Some(FolderRole::Drafts),
+            NameAttribute::Trash => role = Some(FolderRole::Trash),
+            NameAttribute::Junk => role = Some(FolderRole::Junk),
+            NameAttribute::Archive => role = Some(FolderRole::Archive),
+            NameAttribute::All => role = Some(FolderRole::All),
+            NameAttribute::Flagged => role = Some(FolderRole::Flagged),
+            _ => {}
+        }
+    }
+    if raw_name.eq_ignore_ascii_case("INBOX") {
+        role = Some(FolderRole::Inbox);
+    }
+    RemoteFolder {
+        path: raw_name.to_owned(),
+        name: utf7::decode(raw_name),
+        delimiter: delimiter.map(str::to_owned),
+        role,
+        selectable,
+    }
+}
+
+/// For servers without SPECIAL-USE: guesses roles from common folder names, only for
+/// roles no folder has yet.
+fn assign_fallback_roles(folders: &mut [RemoteFolder]) {
+    const NAMES: &[(FolderRole, &[&str])] = &[
+        (
+            FolderRole::Sent,
+            &[
+                "sent",
+                "sent items",
+                "sent messages",
+                "sent mail",
+                "gesendet",
+                "gesendete objekte",
+                "gesendete elemente",
+            ],
+        ),
+        (FolderRole::Drafts, &["drafts", "draft", "entwürfe"]),
+        (
+            FolderRole::Trash,
+            &[
+                "trash",
+                "deleted items",
+                "deleted messages",
+                "papierkorb",
+                "gelöschte elemente",
+            ],
+        ),
+        (
+            FolderRole::Junk,
+            &["junk", "spam", "junk e-mail", "junk email"],
+        ),
+        (FolderRole::Archive, &["archive", "archiv"]),
+    ];
+    for (role, names) in NAMES {
+        if folders.iter().any(|f| f.role == Some(*role)) {
+            continue;
+        }
+        let candidate = folders.iter_mut().find(|f| {
+            if f.role.is_some() || !f.selectable {
+                return false;
+            }
+            let leaf = match f.delimiter.as_deref() {
+                Some(d) if !d.is_empty() => {
+                    // Top level, or directly below INBOX (Courier-style "INBOX.Sent").
+                    let mut segments: Vec<&str> = f.name.split(d).collect();
+                    if segments.len() == 2 && segments[0].eq_ignore_ascii_case("INBOX") {
+                        segments.remove(0);
+                    }
+                    if segments.len() != 1 {
+                        return false;
+                    }
+                    segments[0].to_lowercase()
+                }
+                _ => f.name.to_lowercase(),
+            };
+            names.contains(&leaf.as_str())
+        });
+        if let Some(folder) = candidate {
+            folder.role = Some(*role);
+        }
+    }
+}
+
+fn addresses(list: Option<&Vec<imap_proto::Address<'_>>>) -> Vec<EmailAddress> {
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|a| {
+            // Group start/end markers have no host.
+            let mailbox = a.mailbox.as_deref()?;
+            let host = a.host.as_deref()?;
+            let address = format!(
+                "{}@{}",
+                String::from_utf8_lossy(mailbox),
+                String::from_utf8_lossy(host)
+            );
+            let name = a
+                .name
+                .as_deref()
+                .map(decode_header_text)
+                .filter(|n| !n.is_empty());
+            Some(EmailAddress { name, address })
+        })
+        .collect()
+}
+
+fn envelope_data(env: &imap_proto::Envelope<'_>) -> EnvelopeData {
+    let text = |v: &Option<std::borrow::Cow<'_, [u8]>>| {
+        v.as_deref()
+            .map(|b| String::from_utf8_lossy(b).trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    EnvelopeData {
+        date: text(&env.date),
+        subject: env.subject.as_deref().map(decode_header_text),
+        from: addresses(env.from.as_ref()),
+        to: addresses(env.to.as_ref()),
+        cc: addresses(env.cc.as_ref()),
+        in_reply_to: text(&env.in_reply_to),
+        message_id: text(&env.message_id),
+    }
+}
+
+/// Whether a `BODYSTRUCTURE` contains attachments: parts with an `attachment`
+/// disposition, or non-text leaf parts that are not inline images referenced by
+/// `Content-ID`.
+pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
+    match body {
+        BodyStructure::Multipart { bodies, .. } => bodies.iter().any(has_attachments),
+        BodyStructure::Basic { common, other, .. } => {
+            let disposition = common
+                .disposition
+                .as_ref()
+                .map(|d| d.ty.to_ascii_lowercase());
+            match disposition.as_deref() {
+                Some("attachment") => true,
+                Some("inline") => other.id.is_none(),
+                _ => other.id.is_none() || common.ty.ty.eq_ignore_ascii_case("application"),
+            }
+        }
+        BodyStructure::Text { common, .. } => common
+            .disposition
+            .as_ref()
+            .is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment")),
+        BodyStructure::Message { common, .. } => !common
+            .disposition
+            .as_ref()
+            .is_some_and(|d| d.ty.eq_ignore_ascii_case("inline")),
+    }
+}
+
+fn fetched_from_attrs(attrs: &[AttributeValue<'_>]) -> Fetched {
+    let mut f = Fetched::default();
+    for attr in attrs {
+        match attr {
+            AttributeValue::Uid(uid) => f.uid = *uid,
+            AttributeValue::Flags(flags) => {
+                f.flags = Some(flags.iter().map(std::string::ToString::to_string).collect());
+            }
+            AttributeValue::ModSeq(m) => f.modseq = Some(*m),
+            AttributeValue::Rfc822Size(s) => f.size = Some(*s),
+            AttributeValue::InternalDate(d) => f.internal_date = Some(d.to_string()),
+            AttributeValue::Envelope(env) => f.envelope = Some(envelope_data(env)),
+            AttributeValue::BodyStructure(b) => f.has_attachments = Some(has_attachments(b)),
+            AttributeValue::BodySection { section, data, .. } => {
+                let data = data.as_deref().map(<[u8]>::to_vec);
+                match section {
+                    None => f.full = data,
+                    Some(SectionPath::Full(MessageSection::Header)) => f.header = data,
+                    Some(SectionPath::Full(MessageSection::Text)) => f.text = data,
+                    Some(_) => {}
+                }
+            }
+            AttributeValue::Rfc822(data) => f.full = data.as_deref().map(<[u8]>::to_vec),
+            _ => {}
+        }
+    }
+    f
+}
+
+/// Formats sorted UIDs as a compact sequence set, e.g. `1:3,7,9:10`.
+pub(crate) fn uid_set(uids: &[u32]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < uids.len() {
+        let start = uids[i];
+        let mut end = start;
+        while i + 1 < uids.len() && uids[i + 1] == end.wrapping_add(1) {
+            i += 1;
+            end = uids[i];
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if start == end {
+            out.push_str(&start.to_string());
+        } else {
+            let _ = write!(out, "{start}:{end}");
+        }
+        i += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uid_sets() {
+        assert_eq!(uid_set(&[1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
+        assert_eq!(uid_set(&[5]), "5");
+        assert_eq!(uid_set(&[]), "");
+    }
+
+    fn rf(name: &str, delim: &str) -> RemoteFolder {
+        remote_folder(name, Some(delim), &[])
+    }
+
+    #[test]
+    fn fallback_roles_by_name() {
+        let mut folders = vec![
+            rf("INBOX", "."),
+            rf("INBOX.Sent", "."),
+            rf("INBOX.Projects.Trash", "."),
+            rf("Trash", "."),
+            rf("Spam", "."),
+        ];
+        assign_fallback_roles(&mut folders);
+        let roles: Vec<_> = folders.iter().map(|f| f.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                Some(FolderRole::Inbox),
+                Some(FolderRole::Sent),
+                None,
+                Some(FolderRole::Trash),
+                Some(FolderRole::Junk)
+            ]
+        );
+    }
+
+    #[test]
+    fn special_use_wins_over_names() {
+        let mut folders = vec![
+            remote_folder("Sent", Some("/"), &[]),
+            remote_folder("Gesendet", Some("/"), &[NameAttribute::Sent]),
+            remote_folder("Entw&APw-rfe", Some("/"), &[NameAttribute::Drafts]),
+        ];
+        assign_fallback_roles(&mut folders);
+        assert_eq!(folders[0].role, None);
+        assert_eq!(folders[1].role, Some(FolderRole::Sent));
+        assert_eq!(folders[2].name, "Entwürfe");
+        assert_eq!(folders[2].path, "Entw&APw-rfe");
+    }
+
+    #[test]
+    fn parses_fetch_with_envelope_and_bodystructure() {
+        let raw = b"* 1 FETCH (UID 42 FLAGS (\\Seen $Forwarded) MODSEQ (12345) RFC822.SIZE 2048 \
+INTERNALDATE \"17-Jul-1996 02:44:25 -0700\" \
+ENVELOPE (\"Wed, 17 Jul 1996 02:23:25 -0700\" \"=?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\" \
+((\"=?ISO-8859-1?Q?Andr=E9?=\" NIL \"andre\" \"example.org\")) NIL NIL \
+((NIL NIL \"bob\" \"example.org\")(NIL NIL \"team\" NIL)(NIL NIL \"x\" \"y.z\")(NIL NIL NIL NIL)) NIL NIL \
+\"<parent@example.org>\" \"<child@example.org>\") \
+BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)\
+(\"APPLICATION\" \"PDF\" (\"NAME\" \"a.pdf\") NIL NIL \"BASE64\" 100 NIL (\"ATTACHMENT\" (\"FILENAME\" \"a.pdf\")) NIL NIL) \
+\"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL NIL) \
+BODY[HEADER.FIELDS (REFERENCES)] {24}\r\nReferences: <root@x>\r\n\r\n \
+BODY[TEXT]<0> {5}\r\nHello)\r\n";
+        let (_, resp) = Response::parse(raw).unwrap();
+        let Response::Fetch(_, attrs) = resp else {
+            panic!("not a fetch")
+        };
+        let f = fetched_from_attrs(&attrs);
+        assert_eq!(f.uid, 42);
+        assert_eq!(f.modseq, Some(12345));
+        assert_eq!(f.size, Some(2048));
+        assert_eq!(f.has_attachments, Some(true));
+        assert_eq!(f.text.as_deref(), Some(&b"Hello"[..]));
+        assert!(f.header.as_deref().unwrap().starts_with(b"References"));
+        let env = f.envelope.unwrap();
+        assert_eq!(env.subject.as_deref(), Some("Grüße"));
+        assert_eq!(env.from[0].name.as_deref(), Some("André"));
+        assert_eq!(env.from[0].address, "andre@example.org");
+        assert_eq!(env.to.len(), 2, "group markers are skipped: {:?}", env.to);
+        assert_eq!(env.in_reply_to.as_deref(), Some("<parent@example.org>"));
+        assert_eq!(env.message_id.as_deref(), Some("<child@example.org>"));
+    }
+}

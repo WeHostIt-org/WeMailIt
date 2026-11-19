@@ -1,0 +1,854 @@
+//! The local mail store on SQLite.
+//!
+//! All SQL lives in this module; callers use the typed methods of [`Store`]. The
+//! store never holds secrets.
+//!
+//! Methods are synchronous. The [`Engine`](crate::Engine) runs them on Tokio's
+//! blocking thread pool.
+
+mod migrations;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::config::AccountConfig;
+use crate::error::{Error, Result};
+use crate::model::{
+    Account, AccountId, Conversation, ConversationId, ConversationPage, ConversationSummary,
+    EmailAddress, Folder, FolderId, FolderRole, MessageFlags, MessageId, MessageSummary, Paging,
+};
+use crate::thread::normalize_subject;
+
+/// A folder as reported by the server's `LIST`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteFolder {
+    /// Raw mailbox name as used on the wire.
+    pub path: String,
+    /// Decoded name for display.
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub role: Option<FolderRole>,
+    pub selectable: bool,
+}
+
+/// Per-folder IMAP sync state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FolderSyncState {
+    pub uidvalidity: Option<u32>,
+    pub uidnext: Option<u32>,
+    pub highestmodseq: Option<u64>,
+}
+
+/// Everything needed to store a newly fetched message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NewMessage {
+    pub uid: u32,
+    pub modseq: Option<u64>,
+    pub flags: MessageFlags,
+    pub date: Option<i64>,
+    pub internal_date: Option<i64>,
+    pub subject: Option<String>,
+    pub from: Vec<EmailAddress>,
+    pub to: Vec<EmailAddress>,
+    pub cc: Vec<EmailAddress>,
+    pub message_id_header: Option<String>,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    pub size: u32,
+    pub has_attachments: bool,
+    pub snippet: Option<String>,
+}
+
+/// What a folder's message lookup needs to fetch a body from the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MessageLocation {
+    pub account_id: AccountId,
+    pub folder_id: FolderId,
+    pub folder_path: String,
+    pub uidvalidity: Option<u32>,
+    pub uid: u32,
+}
+
+/// The SQLite-backed store.
+#[derive(Debug)]
+pub(crate) struct Store {
+    conn: Connection,
+}
+
+const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_id, m.uid, \
+     m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
+     COALESCE(m.date, m.internal_date), m.subject, m.from_json, m.to_json, m.cc_json, \
+     m.message_id_header, m.in_reply_to_json, m.references_json, m.size, \
+     m.has_attachments, m.snippet";
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|e| Error::Store(format!("encoding JSON: {e}")))
+}
+
+fn from_json<T: DeserializeOwned>(text: &str) -> rusqlite::Result<T> {
+    serde_json::from_str(text).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+fn u32_col(row: &Row<'_>, idx: usize) -> rusqlite::Result<u32> {
+    let v: i64 = row.get(idx)?;
+    u32::try_from(v).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Integer, Box::new(e))
+    })
+}
+
+fn opt_u32_col(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<u32>> {
+    let v: Option<i64> = row.get(idx)?;
+    v.map(|v| {
+        u32::try_from(v).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                idx,
+                rusqlite::types::Type::Integer,
+                Box::new(e),
+            )
+        })
+    })
+    .transpose()
+}
+
+fn modseq_to_sql(v: Option<u64>) -> Result<Option<i64>> {
+    v.map(|v| {
+        i64::try_from(v).map_err(|_| Error::protocol(format!("mod-sequence {v} out of range")))
+    })
+    .transpose()
+}
+
+fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
+    let keywords: Vec<String> = from_json(&row.get::<_, String>(10)?)?;
+    Ok(MessageSummary {
+        id: MessageId(row.get(0)?),
+        account_id: AccountId(row.get(1)?),
+        folder_id: FolderId(row.get(2)?),
+        conversation_id: ConversationId(row.get(3)?),
+        uid: u32_col(row, 4)?,
+        flags: MessageFlags {
+            seen: row.get(5)?,
+            answered: row.get(6)?,
+            flagged: row.get(7)?,
+            deleted: row.get(8)?,
+            draft: row.get(9)?,
+            keywords,
+        },
+        date: row.get(11)?,
+        subject: row.get(12)?,
+        from: from_json(&row.get::<_, String>(13)?)?,
+        to: from_json(&row.get::<_, String>(14)?)?,
+        cc: from_json(&row.get::<_, String>(15)?)?,
+        message_id_header: row.get(16)?,
+        in_reply_to: from_json(&row.get::<_, String>(17)?)?,
+        references: from_json(&row.get::<_, String>(18)?)?,
+        size: u32_col(row, 19)?,
+        has_attachments: row.get(20)?,
+        snippet: row.get(21)?,
+    })
+}
+
+fn folder_from_row(row: &Row<'_>) -> rusqlite::Result<Folder> {
+    let role: Option<String> = row.get(4)?;
+    Ok(Folder {
+        id: FolderId(row.get(0)?),
+        account_id: AccountId(row.get(1)?),
+        name: row.get(2)?,
+        delimiter: row.get(3)?,
+        role: role.as_deref().and_then(FolderRole::parse),
+        selectable: row.get(5)?,
+        total_count: u32_col(row, 6)?,
+        unread_count: u32_col(row, 7)?,
+        last_synced_at: row.get(8)?,
+    })
+}
+
+const FOLDER_SELECT: &str =
+    "SELECT f.id, f.account_id, f.name, f.delimiter, f.role, f.selectable, \
+       (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id), \
+       (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.seen = 0), \
+       f.last_synced_at \
+     FROM folders f";
+
+impl Store {
+    /// Opens (creating if needed) the database file at `path` and migrates it.
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    /// Opens a private in-memory database.
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(mut conn: Connection) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrations::migrate(&mut conn)?;
+        Ok(Self { conn })
+    }
+
+    /// Every value in every table as text (tests check secrets never land here).
+    #[cfg(test)]
+    pub fn dump_all(&self) -> Result<String> {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let tables: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for table in tables {
+            let mut stmt = self.conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
+            let columns = stmt.column_count();
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                for i in 0..columns {
+                    match row.get_ref(i)? {
+                        rusqlite::types::ValueRef::Text(t) | rusqlite::types::ValueRef::Blob(t) => {
+                            out.push_str(&String::from_utf8_lossy(t));
+                        }
+                        other => {
+                            let _ = write!(out, "{other:?}");
+                        }
+                    }
+                    out.push('\n');
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    #[cfg(test)]
+    pub fn schema_version(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    }
+
+    // ---------------------------------------------------------------- accounts
+
+    /// Stores a new account. The configuration must already be validated.
+    pub fn insert_account(&mut self, config: &AccountConfig) -> Result<AccountId> {
+        self.conn.execute(
+            "INSERT INTO accounts (config_json, created_at) VALUES (?1, ?2)",
+            params![to_json(config)?, now()],
+        )?;
+        Ok(AccountId(self.conn.last_insert_rowid()))
+    }
+
+    pub fn account(&self, id: AccountId) -> Result<Option<Account>> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT config_json FROM accounts WHERE id = ?1",
+                [id.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        json.map(|j| {
+            Ok(Account {
+                id,
+                config: from_json(&j)?,
+            })
+        })
+        .transpose()
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, config_json FROM accounts ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Account {
+                id: AccountId(r.get(0)?),
+                config: from_json(&r.get::<_, String>(1)?)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes an account and everything stored for it.
+    pub fn delete_account(&mut self, id: AccountId) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
+        tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
+        let n = tx.execute("DELETE FROM accounts WHERE id = ?1", [id.0])?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    // ----------------------------------------------------------------- folders
+
+    /// Makes the stored folder list match `remote`: inserts new folders, updates
+    /// names, roles and flags, and deletes folders (with their messages) that no
+    /// longer exist. Returns the number of deleted folders.
+    pub fn replace_folders(&mut self, account: AccountId, remote: &[RemoteFolder]) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        let existing: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, path FROM folders WHERE account_id = ?1")?;
+            let rows = stmt.query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut removed = 0u32;
+        for (id, path) in &existing {
+            if !remote.iter().any(|f| &f.path == path) {
+                tx.execute("DELETE FROM messages WHERE folder_id = ?1", [id])?;
+                tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+                removed += 1;
+            }
+        }
+        for f in remote {
+            tx.execute(
+                "INSERT INTO folders (account_id, path, name, delimiter, role, selectable) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT (account_id, path) DO UPDATE SET \
+                   name = excluded.name, delimiter = excluded.delimiter, \
+                   role = excluded.role, selectable = excluded.selectable",
+                params![
+                    account.0,
+                    f.path,
+                    f.name,
+                    f.delimiter,
+                    f.role.map(FolderRole::as_str),
+                    f.selectable
+                ],
+            )?;
+        }
+        delete_empty_conversations(&tx, account)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Folders of an account: `INBOX` first, then the other special folders, then by
+    /// name.
+    pub fn folders(&self, account: AccountId) -> Result<Vec<Folder>> {
+        let sql = format!(
+            "{FOLDER_SELECT} WHERE f.account_id = ?1 ORDER BY \
+             CASE f.role WHEN 'inbox' THEN 0 WHEN 'drafts' THEN 1 WHEN 'sent' THEN 2 \
+               WHEN 'archive' THEN 3 WHEN 'junk' THEN 4 WHEN 'trash' THEN 5 ELSE 6 END, \
+             f.name COLLATE NOCASE"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([account.0], folder_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn folder(&self, id: FolderId) -> Result<Option<Folder>> {
+        let sql = format!("{FOLDER_SELECT} WHERE f.id = ?1");
+        Ok(self
+            .conn
+            .query_row(&sql, [id.0], folder_from_row)
+            .optional()?)
+    }
+
+    /// The raw IMAP path of a folder.
+    pub fn folder_path(&self, id: FolderId) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT path FROM folders WHERE id = ?1", [id.0], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn sync_state(&self, folder: FolderId) -> Result<FolderSyncState> {
+        self.conn
+            .query_row(
+                "SELECT uidvalidity, uidnext, highestmodseq FROM folders WHERE id = ?1",
+                [folder.0],
+                |r| {
+                    let modseq: Option<i64> = r.get(2)?;
+                    Ok(FolderSyncState {
+                        uidvalidity: opt_u32_col(r, 0)?,
+                        uidnext: opt_u32_col(r, 1)?,
+                        highestmodseq: modseq.and_then(|m| u64::try_from(m).ok()),
+                    })
+                },
+            )
+            .optional()?
+            .ok_or(Error::NotFound {
+                what: "folder",
+                id: folder.0,
+            })
+    }
+
+    /// Records a completed sync.
+    pub fn set_sync_state(&mut self, folder: FolderId, state: FolderSyncState) -> Result<()> {
+        self.conn.execute(
+            "UPDATE folders SET uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4, \
+             last_synced_at = ?5 WHERE id = ?1",
+            params![
+                folder.0,
+                state.uidvalidity,
+                state.uidnext,
+                modseq_to_sql(state.highestmodseq)?,
+                now()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Discards all messages of a folder and its sync state (after a `UIDVALIDITY`
+    /// change). Returns the number of removed messages.
+    pub fn reset_folder(&mut self, folder: FolderId, uidvalidity: u32) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        let account: i64 = tx.query_row(
+            "SELECT account_id FROM folders WHERE id = ?1",
+            [folder.0],
+            |r| r.get(0),
+        )?;
+        let n = tx.execute("DELETE FROM messages WHERE folder_id = ?1", [folder.0])?;
+        tx.execute(
+            "UPDATE folders SET uidvalidity = ?2, uidnext = NULL, highestmodseq = NULL \
+             WHERE id = ?1",
+            params![folder.0, uidvalidity],
+        )?;
+        delete_empty_conversations(&tx, AccountId(account))?;
+        tx.commit()?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    /// UIDs stored for a folder, ascending.
+    pub fn uids(&self, folder: FolderId) -> Result<Vec<u32>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT uid FROM messages WHERE folder_id = ?1 ORDER BY uid")?;
+        let rows = stmt.query_map([folder.0], |r| u32_col(r, 0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---------------------------------------------------------------- messages
+
+    /// Stores new messages of a folder and threads them. Messages whose UID is
+    /// already stored only get their flags updated. Returns how many were new.
+    pub fn insert_messages(&mut self, folder: FolderId, messages: &[NewMessage]) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        let account = AccountId(tx.query_row(
+            "SELECT account_id FROM folders WHERE id = ?1",
+            [folder.0],
+            |r| r.get(0),
+        )?);
+        let mut inserted = 0u32;
+        for m in messages {
+            if update_flags_tx(&tx, folder, m.uid, &m.flags, m.modseq)? {
+                continue;
+            }
+            let conversation = assign_conversation(&tx, account, m)?;
+            tx.execute(
+                "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
+                   seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
+                   subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
+                   references_json, size, has_attachments, snippet) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                   ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                params![
+                    account.0,
+                    folder.0,
+                    conversation.0,
+                    m.uid,
+                    modseq_to_sql(m.modseq)?,
+                    m.flags.seen,
+                    m.flags.answered,
+                    m.flags.flagged,
+                    m.flags.deleted,
+                    m.flags.draft,
+                    to_json(&m.flags.keywords)?,
+                    m.date,
+                    m.internal_date,
+                    m.subject,
+                    to_json(&m.from)?,
+                    to_json(&m.to)?,
+                    to_json(&m.cc)?,
+                    m.message_id_header,
+                    to_json(&m.in_reply_to)?,
+                    to_json(&m.references)?,
+                    m.size,
+                    m.has_attachments,
+                    m.snippet,
+                ],
+            )?;
+            let message_id = tx.last_insert_rowid();
+            let refs: BTreeSet<&str> = m
+                .references
+                .iter()
+                .chain(&m.in_reply_to)
+                .map(String::as_str)
+                .collect();
+            for r in refs {
+                tx.execute(
+                    "INSERT INTO message_refs (message_id, account_id, ref) VALUES (?1, ?2, ?3)",
+                    params![message_id, account.0, r],
+                )?;
+            }
+            inserted += 1;
+        }
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// Updates the flags of stored messages. Unknown UIDs are ignored. Returns how
+    /// many messages actually changed.
+    pub fn update_flags(
+        &mut self,
+        folder: FolderId,
+        updates: &[(u32, MessageFlags, Option<u64>)],
+    ) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        let mut changed = 0u32;
+        for (uid, flags, modseq) in updates {
+            let before: Option<(bool, bool, bool, bool, bool, String)> = tx
+                .query_row(
+                    "SELECT seen, answered, flagged, deleted, draft, keywords_json FROM messages \
+                     WHERE folder_id = ?1 AND uid = ?2",
+                    params![folder.0, uid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some(before) = before else { continue };
+            let after = (
+                flags.seen,
+                flags.answered,
+                flags.flagged,
+                flags.deleted,
+                flags.draft,
+                to_json(&flags.keywords)?,
+            );
+            update_flags_tx(&tx, folder, *uid, flags, *modseq)?;
+            if before != after {
+                changed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Removes messages by UID (expunged on the server). Returns how many existed.
+    pub fn remove_uids(&mut self, folder: FolderId, uids: &[u32]) -> Result<u32> {
+        if uids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let account: i64 = tx.query_row(
+            "SELECT account_id FROM folders WHERE id = ?1",
+            [folder.0],
+            |r| r.get(0),
+        )?;
+        let mut removed = 0u32;
+        {
+            let mut stmt =
+                tx.prepare_cached("DELETE FROM messages WHERE folder_id = ?1 AND uid = ?2")?;
+            for uid in uids {
+                if stmt.execute(params![folder.0, uid])? > 0 {
+                    removed += 1;
+                }
+            }
+        }
+        delete_empty_conversations(&tx, AccountId(account))?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    pub fn message(&self, id: MessageId) -> Result<Option<MessageSummary>> {
+        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.id = ?1");
+        Ok(self
+            .conn
+            .query_row(&sql, [id.0], message_from_row)
+            .optional()?)
+    }
+
+    pub fn message_location(&self, id: MessageId) -> Result<Option<MessageLocation>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT m.account_id, m.folder_id, f.path, f.uidvalidity, m.uid \
+                 FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1",
+                [id.0],
+                |r| {
+                    Ok(MessageLocation {
+                        account_id: AccountId(r.get(0)?),
+                        folder_id: FolderId(r.get(1)?),
+                        folder_path: r.get(2)?,
+                        uidvalidity: opt_u32_col(r, 3)?,
+                        uid: u32_col(r, 4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// The cached raw message, if it was fetched before.
+    pub fn raw_body(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT raw FROM message_bodies WHERE message_id = ?1",
+                [id.0],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Caches a fetched raw message and refines the summary from the full parse.
+    pub fn store_body(
+        &mut self,
+        id: MessageId,
+        raw: &[u8],
+        has_attachments: bool,
+        snippet: Option<&str>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO message_bodies (message_id, raw, fetched_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (message_id) DO UPDATE SET raw = excluded.raw, \
+               fetched_at = excluded.fetched_at",
+            params![id.0, raw, now()],
+        )?;
+        tx.execute(
+            "UPDATE messages SET has_attachments = ?2, snippet = COALESCE(?3, snippet) \
+             WHERE id = ?1",
+            params![id.0, has_attachments, snippet],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- conversations
+
+    /// Conversations with at least one message in `folder`, newest activity first.
+    /// Counts and dates cover the whole conversation (all folders).
+    pub fn conversations_in_folder(
+        &self,
+        folder: FolderId,
+        paging: Paging,
+    ) -> Result<ConversationPage> {
+        let paging = Paging {
+            offset: paging.offset,
+            limit: paging.limit.min(Paging::MAX_LIMIT),
+        };
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE folder_id = ?1",
+            [folder.0],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT m.conversation_id, COUNT(*), SUM(m.seen = 0), MAX(m.flagged), \
+               MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest \
+             FROM messages m \
+             WHERE m.conversation_id IN \
+               (SELECT conversation_id FROM messages WHERE folder_id = ?1) \
+             GROUP BY m.conversation_id \
+             ORDER BY latest IS NULL, latest DESC, m.conversation_id DESC \
+             LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(params![folder.0, paging.limit, paging.offset], |r| {
+            Ok((
+                ConversationId(r.get(0)?),
+                u32_col(r, 1)?,
+                u32_col(r, 2)?,
+                r.get::<_, bool>(3)?,
+                r.get::<_, bool>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })?;
+        let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut items = Vec::with_capacity(rows.len());
+        for (id, message_count, unread_count, flagged, has_attachments, latest_date) in rows {
+            let messages = self.conversation_messages(id)?;
+            let subject = messages.iter().find_map(|m| m.subject.clone());
+            let snippet = messages.iter().rev().find_map(|m| m.snippet.clone());
+            let mut participants: Vec<EmailAddress> = Vec::new();
+            for m in messages.iter().rev() {
+                for a in &m.from {
+                    if participants.len() < 5
+                        && !participants
+                            .iter()
+                            .any(|p| p.address.eq_ignore_ascii_case(&a.address))
+                    {
+                        participants.push(a.clone());
+                    }
+                }
+            }
+            items.push(ConversationSummary {
+                id,
+                subject,
+                participants,
+                message_count,
+                unread_count,
+                flagged,
+                has_attachments,
+                latest_date,
+                snippet,
+            });
+        }
+        Ok(ConversationPage {
+            items,
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            paging,
+        })
+    }
+
+    fn conversation_messages(&self, id: ConversationId) -> Result<Vec<MessageSummary>> {
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.conversation_id = ?1 \
+             ORDER BY COALESCE(m.date, m.internal_date) IS NULL, \
+               COALESCE(m.date, m.internal_date), m.id"
+        );
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([id.0], message_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn conversation(&self, id: ConversationId) -> Result<Option<Conversation>> {
+        let account: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT account_id FROM conversations WHERE id = ?1",
+                [id.0],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(account) = account else {
+            return Ok(None);
+        };
+        Ok(Some(Conversation {
+            id,
+            account_id: AccountId(account),
+            messages: self.conversation_messages(id)?,
+        }))
+    }
+}
+
+/// Updates flags of an existing message. Returns whether the message exists.
+fn update_flags_tx(
+    tx: &Transaction<'_>,
+    folder: FolderId,
+    uid: u32,
+    flags: &MessageFlags,
+    modseq: Option<u64>,
+) -> Result<bool> {
+    let n = tx.execute(
+        "UPDATE messages SET seen = ?3, answered = ?4, flagged = ?5, deleted = ?6, draft = ?7, \
+           keywords_json = ?8, modseq = COALESCE(?9, modseq) \
+         WHERE folder_id = ?1 AND uid = ?2",
+        params![
+            folder.0,
+            uid,
+            flags.seen,
+            flags.answered,
+            flags.flagged,
+            flags.deleted,
+            flags.draft,
+            to_json(&flags.keywords)?,
+            modseq_to_sql(modseq)?,
+        ],
+    )?;
+    Ok(n > 0)
+}
+
+/// Finds or creates the conversation for a new message (see [`crate::thread`]),
+/// merging conversations the message connects.
+fn assign_conversation(
+    tx: &Transaction<'_>,
+    account: AccountId,
+    m: &NewMessage,
+) -> Result<ConversationId> {
+    let parents: BTreeSet<&str> = m
+        .references
+        .iter()
+        .chain(&m.in_reply_to)
+        .map(String::as_str)
+        .collect();
+    let mut keys: BTreeSet<&str> = parents.clone();
+    if let Some(own) = &m.message_id_header {
+        keys.insert(own);
+    }
+
+    let mut found: BTreeSet<i64> = BTreeSet::new();
+    {
+        let mut by_id = tx.prepare_cached(
+            "SELECT DISTINCT conversation_id FROM messages \
+             WHERE account_id = ?1 AND message_id_header = ?2",
+        )?;
+        let mut by_ref = tx.prepare_cached(
+            "SELECT DISTINCT m.conversation_id FROM message_refs r \
+             JOIN messages m ON m.id = r.message_id WHERE r.account_id = ?1 AND r.ref = ?2",
+        )?;
+        for key in &keys {
+            for stmt in [&mut by_id, &mut by_ref] {
+                let rows = stmt.query_map(params![account.0, key], |r| r.get::<_, i64>(0))?;
+                for id in rows {
+                    found.insert(id?);
+                }
+            }
+        }
+    }
+
+    let subject = normalize_subject(m.subject.as_deref().unwrap_or(""));
+    if found.is_empty() && parents.is_empty() && subject.had_prefix && !subject.key.is_empty() {
+        let by_subject: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM conversations WHERE account_id = ?1 AND subject_key = ?2 \
+                 ORDER BY id DESC LIMIT 1",
+                params![account.0, subject.key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        found.extend(by_subject);
+    }
+
+    let mut ids = found.into_iter();
+    let Some(keep) = ids.next() else {
+        tx.execute(
+            "INSERT INTO conversations (account_id, subject_key) VALUES (?1, ?2)",
+            params![account.0, subject.key],
+        )?;
+        return Ok(ConversationId(tx.last_insert_rowid()));
+    };
+    for other in ids {
+        tx.execute(
+            "UPDATE messages SET conversation_id = ?1 WHERE conversation_id = ?2",
+            params![keep, other],
+        )?;
+        tx.execute("DELETE FROM conversations WHERE id = ?1", [other])?;
+    }
+    Ok(ConversationId(keep))
+}
+
+fn delete_empty_conversations(tx: &Transaction<'_>, account: AccountId) -> Result<()> {
+    tx.execute(
+        "DELETE FROM conversations WHERE account_id = ?1 AND NOT EXISTS \
+           (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id)",
+        [account.0],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
