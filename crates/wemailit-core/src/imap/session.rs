@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -14,11 +13,9 @@ use imap_proto::{
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use super::conn::{capability_strings, Command, Connection, Tagged, TaggedStatus, Untagged};
-use super::tls::TlsConfigCache;
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
 use crate::error::{server_text, Error, Result};
@@ -26,10 +23,8 @@ use crate::mime::decode_header_text;
 use crate::model::{EmailAddress, FolderRole};
 use crate::secret::Secret;
 use crate::store::RemoteFolder;
-
-/// Byte stream an IMAP connection runs over.
-pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+pub(crate) use crate::tls::Io;
+use crate::tls::TlsConfigCache;
 
 /// Opens IMAP sessions. Holds the TLS configuration.
 #[derive(Debug)]
@@ -55,7 +50,7 @@ impl Default for Connector {
 
 impl Connector {
     #[cfg(test)]
-    pub fn for_tests(tls: super::tls::TlsSource, allow_plaintext: bool) -> Self {
+    pub fn for_tests(tls: crate::tls::TlsSource, allow_plaintext: bool) -> Self {
         Self {
             tls: TlsConfigCache::new(tls),
             timeout: Duration::from_secs(10),
@@ -144,18 +139,9 @@ impl Connector {
     }
 
     async fn handshake(&self, host: &str, tcp: TcpStream) -> Result<Box<dyn Io>> {
-        let config = self.tls.config()?;
-        let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| {
-            Error::invalid_config("imap.host", "not a valid DNS name or IP address")
-        })?;
-        let stream = timeout(
-            self.timeout,
-            TlsConnector::from(Arc::clone(&config)).connect(name, tcp),
-        )
-        .await
-        .map_err(|_| Error::Timeout("negotiating TLS"))?
-        .map_err(|e| Error::Tls(e.to_string()))?;
-        Ok(Box::new(stream))
+        self.tls
+            .handshake(host, "imap.host", tcp, self.timeout)
+            .await
     }
 }
 
@@ -566,6 +552,19 @@ impl Session {
             )));
         }
         Ok(out)
+    }
+
+    /// `APPEND <path> (<flags>) <message>`: stores a complete message in a mailbox.
+    /// `flags` is a space-separated list of flag atoms such as `\Seen`.
+    pub async fn append(&mut self, path: &str, flags: &str, message: &[u8]) -> Result<()> {
+        let cmd = Command::new("APPEND ")
+            .astring(path)
+            .text(" (")
+            .text(flags)
+            .text(") ")
+            .literal(message);
+        self.run(&cmd, |_| {}).await?.ok_or_fail("APPEND")?;
+        Ok(())
     }
 
     /// Ends the session politely. Errors are ignored: the connection is closed anyway.

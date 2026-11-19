@@ -86,6 +86,57 @@ pub enum Error {
     /// An internal task failed (for example a background task panicked).
     #[error("internal error: {0}")]
     Internal(String),
+
+    /// A message to send is invalid, for example an address with a line break in it
+    /// (which could inject headers), or no recipients. Nothing was sent.
+    #[error("invalid message: {field}: {reason}")]
+    InvalidDraft {
+        /// The offending part of the draft, e.g. `to` or `attachments.filename`.
+        field: &'static str,
+        /// Human-readable explanation.
+        reason: String,
+    },
+
+    /// The SMTP server sent something the engine could not understand.
+    #[error("SMTP protocol error: {0}")]
+    SmtpProtocol(String),
+
+    /// The SMTP server refused a step of the submission (not an individual
+    /// recipient; those are reported per recipient).
+    #[error("SMTP server rejected {stage}: {code} {reason}")]
+    SmtpRejected {
+        /// The step, e.g. `MAIL FROM` or `DATA`.
+        stage: &'static str,
+        /// The SMTP reply code, e.g. `554`.
+        code: u16,
+        /// The server's explanation (sanitised).
+        reason: String,
+    },
+
+    /// The SMTP server refused every recipient. Nothing was sent.
+    #[error("the server refused all recipients")]
+    RecipientsRejected(Vec<crate::model::RejectedRecipient>),
+
+    /// The message is larger than the SMTP server accepts (its `SIZE` limit).
+    /// Nothing was sent.
+    #[error("message of {size} bytes exceeds the server's limit of {limit} bytes")]
+    MessageTooLarge {
+        /// Size of the message in bytes.
+        size: u64,
+        /// The server's limit in bytes.
+        limit: u64,
+    },
+
+    /// The server lacks an extension the message needs (for example `SMTPUTF8` for
+    /// non-ASCII addresses). Nothing was sent.
+    #[error("not supported by the server: {0}")]
+    Unsupported(String),
+
+    /// The message was handed to the SMTP server completely, but the connection
+    /// failed before the server confirmed it. It may or may not have been sent:
+    /// **do not resend automatically.**
+    #[error("message may or may not have been sent: {0}")]
+    SendOutcomeUnknown(String),
 }
 
 impl Error {

@@ -9,15 +9,18 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
 use crate::config::AccountConfig;
 use crate::error::{Error, Result};
 use crate::imap::session::{Connector, Session};
 use crate::mime::parse_message;
 use crate::model::{
-    Account, AccountId, AccountSyncReport, Conversation, ConversationId, ConversationPage, Folder,
-    FolderId, FolderSyncReport, MessageBody, MessageId, MessageSummary, Paging,
+    Account, AccountId, AccountSyncReport, Conversation, ConversationId, ConversationPage,
+    EmailAddress, Folder, FolderId, FolderRole, FolderSyncReport, MessageBody, MessageId,
+    MessageSummary, Paging, SendReport, SentCopy,
 };
 use crate::secret::{MemorySecretStore, Secret, SecretKey, SecretStore};
+use crate::smtp::client::SmtpConnector;
 use crate::store::Store;
 use crate::sync::sync_folder;
 
@@ -120,7 +123,8 @@ struct Inner {
     db: Db,
     secrets: Arc<dyn SecretStore>,
     connector: Connector,
-    /// One sync at a time per account.
+    smtp: SmtpConnector,
+    /// One sync (or Sent-folder save) at a time per account.
     account_locks: Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -145,6 +149,7 @@ impl Engine {
             Db::new(StoreLocation::InMemory),
             Arc::new(MemorySecretStore::new()),
             Connector::default(),
+            SmtpConnector::default(),
         )
     }
 
@@ -157,27 +162,45 @@ impl Engine {
     pub fn open(options: EngineOptions) -> Result<Self> {
         let db = Db::new(options.store);
         db.open_now()?;
-        Ok(Self::build(db, options.secrets, Connector::default()))
+        Ok(Self::build(
+            db,
+            options.secrets,
+            Connector::default(),
+            SmtpConnector::default(),
+        ))
     }
 
-    fn build(db: Db, secrets: Arc<dyn SecretStore>, connector: Connector) -> Self {
+    fn build(
+        db: Db,
+        secrets: Arc<dyn SecretStore>,
+        connector: Connector,
+        smtp: SmtpConnector,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 db,
                 secrets,
                 connector,
+                smtp,
                 account_locks: Mutex::new(HashMap::new()),
             }),
         }
     }
 
-    /// An ephemeral engine with a custom connector (tests only).
+    /// An ephemeral engine with a custom IMAP connector (tests only).
     #[cfg(test)]
     pub(crate) fn with_connector(connector: Connector) -> Self {
+        Self::with_connectors(connector, SmtpConnector::default())
+    }
+
+    /// An ephemeral engine with custom IMAP and SMTP connectors (tests only).
+    #[cfg(test)]
+    pub(crate) fn with_connectors(connector: Connector, smtp: SmtpConnector) -> Self {
         Self::build(
             Db::new(StoreLocation::InMemory),
             Arc::new(MemorySecretStore::new()),
             connector,
+            smtp,
         )
     }
 
@@ -218,6 +241,7 @@ impl Engine {
     pub async fn add_account(&self, config: AccountConfig, password: Secret) -> Result<Account> {
         config.validate()?;
         self.inner.connector.check_transport(&config.imap)?;
+        self.inner.smtp.check_transport(&config.smtp)?;
         if password.is_empty() {
             return Err(Error::invalid_config("password", "must not be empty"));
         }
@@ -269,7 +293,31 @@ impl Engine {
             .set(&SecretKey::imap_password(account), password)
     }
 
-    /// Removes an account, its locally stored mail and its password. Nothing is
+    /// Sets a separate SMTP password, or with `None` removes it so the IMAP password
+    /// is used for sending too (the usual case, e.g. on Mailcow). Does not contact the
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for an unknown account, [`Error::InvalidConfig`] for an
+    /// empty password, secret store errors.
+    pub async fn set_smtp_password(
+        &self,
+        account: AccountId,
+        password: Option<Secret>,
+    ) -> Result<()> {
+        self.account(account).await?;
+        let key = SecretKey::smtp_password(account);
+        match password {
+            Some(p) if p.is_empty() => {
+                Err(Error::invalid_config("smtp_password", "must not be empty"))
+            }
+            Some(p) => self.inner.secrets.set(&key, p),
+            None => self.inner.secrets.delete(&key),
+        }
+    }
+
+    /// Removes an account, its locally stored mail and its passwords. Nothing is
     /// deleted on the server.
     ///
     /// # Errors
@@ -285,7 +333,10 @@ impl Engine {
         }
         self.inner
             .secrets
-            .delete(&SecretKey::imap_password(account))
+            .delete(&SecretKey::imap_password(account))?;
+        self.inner
+            .secrets
+            .delete(&SecretKey::smtp_password(account))
     }
 
     async fn account(&self, id: AccountId) -> Result<Account> {
@@ -529,6 +580,200 @@ impl Engine {
             .call(move |s| s.store_body(id, &raw, has_attachments, snippet.as_deref()))
             .await?;
         Ok(parsed.body)
+    }
+
+    // ----------------------------------------------------------------- sending
+
+    /// Composes `draft` and sends it over the account's SMTP submission server,
+    /// then stores a copy in the account's Sent folder (IMAP `APPEND` with
+    /// `\Seen`) and syncs that folder into the local store.
+    ///
+    /// The sender defaults to the account's display name and address. The SMTP
+    /// login is [`AccountConfig::login_name`]; the password is the account's SMTP
+    /// password if one was set with [`Engine::set_smtp_password`], else its IMAP
+    /// password.
+    ///
+    /// Once the server has accepted the message, this returns `Ok`: recipients the
+    /// server refused are listed in [`SendReport::rejected`], and a failure to store
+    /// the Sent copy is reported in [`SendReport::sent_copy`], never as an error, so
+    /// callers never resend a message that went out.
+    ///
+    /// # Errors
+    ///
+    /// Nothing was sent for: [`Error::NotFound`] (unknown account or linked
+    /// message), [`Error::InvalidDraft`], [`Error::Insecure`], connection and TLS
+    /// errors, [`Error::AuthenticationFailed`], [`Error::MissingSecret`],
+    /// [`Error::MessageTooLarge`], [`Error::Unsupported`],
+    /// [`Error::RecipientsRejected`] and [`Error::SmtpRejected`].
+    ///
+    /// [`Error::SendOutcomeUnknown`]: the connection failed after the whole message
+    /// was transmitted; it may have been sent. Do not resend automatically.
+    pub async fn send_message(&self, account_id: AccountId, draft: Draft) -> Result<SendReport> {
+        let account = self.account(account_id).await?;
+        self.inner.smtp.check_transport(&account.config.smtp)?;
+        let threading = self.threading_for(account_id, draft.link).await?;
+        let identity = EmailAddress {
+            name: Some(account.config.display_name.clone()),
+            address: account.config.email.clone(),
+        };
+        let composed = compose(&draft, &identity, &threading, &ComposeEnv::now()?)?;
+        let password = match self
+            .inner
+            .secrets
+            .get(&SecretKey::smtp_password(account_id))?
+        {
+            Some(p) => p,
+            None => self
+                .inner
+                .secrets
+                .get(&SecretKey::imap_password(account_id))?
+                .ok_or(Error::MissingSecret(account_id.0))?,
+        };
+
+        let mut session = self.inner.smtp.connect(&account.config.smtp).await?;
+        session
+            .authenticate(account.config.login_name(), &password)
+            .await?;
+        drop(password);
+        let delivery = match session.send(&composed).await {
+            Ok(d) => d,
+            Err(err) => {
+                session.quit().await;
+                return Err(err);
+            }
+        };
+        session.quit().await;
+        tracing::info!(
+            account = %account_id,
+            accepted = delivery.accepted.len(),
+            rejected = delivery.rejected.len(),
+            "message sent"
+        );
+
+        let sent_copy = match self.save_to_sent(&account, &composed).await {
+            Ok(copy) => copy,
+            Err(err) => {
+                tracing::warn!(account = %account_id, error = %err, "saving to Sent failed");
+                SentCopy::Failed {
+                    reason: err.to_string(),
+                }
+            }
+        };
+        Ok(SendReport {
+            message_id: composed.message_id,
+            accepted: delivery.accepted,
+            rejected: delivery.rejected,
+            sent_copy,
+        })
+    }
+
+    /// Threading headers for a draft's reply/forward link.
+    async fn threading_for(
+        &self,
+        account: AccountId,
+        link: Option<DraftLink>,
+    ) -> Result<Threading> {
+        let Some(link) = link else {
+            return Ok(Threading::default());
+        };
+        let id = match link {
+            DraftLink::Reply(id) | DraftLink::Forward(id) => id,
+        };
+        let parent = self.message(id).await?;
+        if parent.account_id != account {
+            return Err(Error::NotFound {
+                what: "message",
+                id: id.0,
+            });
+        }
+        let own = parent.message_id_header.as_deref();
+        Ok(match link {
+            DraftLink::Reply(_) => Threading::reply(own, &parent.references),
+            DraftLink::Forward(_) => Threading::forward(own),
+        })
+    }
+
+    /// Appends the sent message to the Sent folder and refreshes that folder.
+    async fn save_to_sent(&self, account: &Account, composed: &Composed) -> Result<SentCopy> {
+        let account_id = account.id;
+        let lock = self.account_lock(account_id)?;
+        let _guard = lock.lock().await;
+        let mut session = self.login(account).await?;
+
+        let find_sent = move |s: &mut Store| -> Result<Option<Folder>> {
+            Ok(s.folders(account_id)?
+                .into_iter()
+                .find(|f| f.role == Some(FolderRole::Sent) && f.selectable))
+        };
+        let mut sent = self.db().call(find_sent).await?;
+        if sent.is_none() {
+            // The folder list may be stale: refresh it once.
+            let remote = session.list().await?;
+            self.db()
+                .call(move |s| s.replace_folders(account_id, &remote))
+                .await?;
+            sent = self.db().call(find_sent).await?;
+        }
+        let Some(folder) = sent else {
+            session.logout().await;
+            return Ok(SentCopy::NoSentFolder);
+        };
+        let folder_id = folder.id;
+        let path = self
+            .db()
+            .call(move |s| s.folder_path(folder_id))
+            .await?
+            .ok_or(Error::NotFound {
+                what: "folder",
+                id: folder_id.0,
+            })?;
+        session.append(&path, "\\Seen", &composed.sent_copy).await?;
+
+        // The copy is on the server now. Problems updating the local store are
+        // logged, not reported as a failed save: the next sync picks it up.
+        let message_id = match self
+            .refresh_sent(&mut session, folder_id, &path, composed)
+            .await
+        {
+            Ok(id) => id,
+            Err(err) => {
+                tracing::warn!(folder = %folder_id, error = %err, "syncing Sent after append failed");
+                None
+            }
+        };
+        session.logout().await;
+        Ok(SentCopy::Saved {
+            folder_id,
+            message_id,
+        })
+    }
+
+    /// Syncs the Sent folder and caches the sent copy's body locally.
+    async fn refresh_sent(
+        &self,
+        session: &mut Session,
+        folder: FolderId,
+        path: &str,
+        composed: &Composed,
+    ) -> Result<Option<MessageId>> {
+        session.enable_qresync().await?;
+        sync_folder(session, self.db(), folder, path).await?;
+        let header = composed.message_id.clone();
+        let Some(id) = self
+            .db()
+            .call(move |s| s.message_by_header(folder, &header))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let raw = composed.sent_copy.clone();
+        let parsed = parse_message(id, &raw)?;
+        let has_attachments = parsed.has_attachments;
+        let snippet = parsed.snippet;
+        self.db()
+            .call(move |s| s.store_body(id, &raw, has_attachments, snippet.as_deref()))
+            .await?;
+        Ok(Some(id))
     }
 }
 

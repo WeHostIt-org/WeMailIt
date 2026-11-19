@@ -94,6 +94,15 @@ impl Command {
         self
     }
 
+    /// Appends a literal (`{n}`, or `{n+}` with `LITERAL+`) holding `bytes`, e.g. the
+    /// message of an `APPEND`.
+    #[must_use]
+    pub fn literal(mut self, bytes: &[u8]) -> Self {
+        self.parts
+            .push(Part::Literal(Zeroizing::new(bytes.to_vec())));
+        self
+    }
+
     /// The command name for logs, e.g. `LOGIN` or `UID FETCH`. Never arguments.
     fn name(&self) -> String {
         let first = self.parts.iter().find_map(|p| match p {

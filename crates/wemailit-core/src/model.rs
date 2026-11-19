@@ -357,6 +357,54 @@ pub struct AccountSyncReport {
     pub removed_folders: u32,
 }
 
+/// A recipient the SMTP server refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RejectedRecipient {
+    /// The address as given in the draft.
+    pub address: String,
+    /// The SMTP reply code (`4xx` temporary, `5xx` permanent).
+    pub code: u16,
+    /// The server's explanation (sanitised).
+    pub reason: String,
+}
+
+/// What happened to the copy of a sent message in the account's Sent folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SentCopy {
+    /// Stored in the Sent folder with `\Seen`, and in the local store.
+    Saved {
+        /// The Sent folder.
+        folder_id: FolderId,
+        /// The stored copy, if the follow-up sync found it.
+        message_id: Option<MessageId>,
+    },
+    /// The account has no folder marked as Sent (by SPECIAL-USE or a common name).
+    /// The message was sent; no copy was stored.
+    NoSentFolder,
+    /// The message **was sent**, but storing the copy failed. Do not resend.
+    Failed {
+        /// Why (no secrets).
+        reason: String,
+    },
+}
+
+/// Result of [`Engine::send_message`](crate::Engine::send_message).
+///
+/// It is only returned when the server accepted the message for at least one
+/// recipient.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendReport {
+    /// The `Message-ID` header of the sent message, without angle brackets.
+    pub message_id: String,
+    /// Recipients (To, Cc and Bcc) the server accepted.
+    pub accepted: Vec<String>,
+    /// Recipients the server refused. The message was sent to the others.
+    pub rejected: Vec<RejectedRecipient>,
+    /// Whether a copy was stored in the Sent folder.
+    pub sent_copy: SentCopy,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

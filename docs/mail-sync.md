@@ -41,7 +41,7 @@ keychain (desktop) or encrypted on the server (web) comes later.
 ## Not Supported Yet
 
 - Showing any of this in the app or web client.
-- Sending mail.
+- Sending mail: see [Sending mail](sending.md) (engine only, too).
 - Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.
 - Searching.
 - Changing anything on the server: marking as read, flagging, moving or deleting.

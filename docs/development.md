@@ -178,18 +178,21 @@ mail operation is `async` and returns plain `Serialize` types from `model.rs`.
 
 | Module | What it does |
 |---|---|
-| `engine.rs` | `Engine` handle: accounts, folders, sync, conversations, bodies. Runs SQLite work on Tokio's blocking pool. |
-| `config.rs` | `AccountConfig`: how to reach the servers (no credentials). |
-| `model.rs` | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports … |
+| `engine.rs` | `Engine` handle: accounts, folders, sync, conversations, bodies, sending. Runs SQLite work on Tokio's blocking pool. |
+| `config.rs` | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials). |
+| `model.rs` | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports, `SendReport` … |
+| `compose/` | `Draft` → RFC 5322 / MIME message: `Message-ID`, `Date`, threading headers, `multipart/alternative` and `/mixed`, RFC 2047 / 2231 encoding, quoted-printable / base64, header-injection checks, Bcc only in the envelope and the Sent copy. `encode.rs` holds the encoders. |
+| `smtp/client.rs` | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing. |
+| `tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP. |
 | `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
 | `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
 | `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
-| `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`. |
-| `imap/tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store). |
+| `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
 | `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
 | `thread.rs` | Threading rules: References/In-Reply-To, subject fallback. |
 | `mime.rs` | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`. |
 | `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
+| `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server; SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
 | `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
 
 Engine API (all `async` except construction):
@@ -201,20 +204,40 @@ Engine API (all `async` except construction):
 - `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
 - `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
   `fetch_body(message)`.
+- `send_message(account, Draft) -> SendReport`: compose, submit over SMTP, `APPEND`
+  to the Sent folder with `\Seen`, sync that folder. `set_smtp_password(account,
+  Option<Secret>)` sets a separate SMTP password (default: the IMAP password).
+
+`send_message` outcomes:
+
+| Result | Meaning |
+|---|---|
+| `Ok(SendReport)` | Accepted for at least one recipient. `rejected` lists refused recipients (code + server text); `message_id` is the new `Message-ID`; `sent_copy` is `Saved { folder_id, message_id }`, `NoSentFolder` or `Failed { reason }`. A failed Sent copy is **not** an error: the message went out and must not be resent. |
+| `Err(InvalidDraft)`, `Err(Insecure)`, `Err(AuthenticationFailed)`, `Err(MessageTooLarge)`, `Err(Unsupported)`, `Err(RecipientsRejected)`, `Err(SmtpRejected)`, connection/TLS errors | Nothing was sent. |
+| `Err(SendOutcomeUnknown)` | The connection failed after the complete message was transmitted, before the server confirmed it. It may have been sent; do not resend automatically. |
 
 Security rules the engine follows, and reviews should check:
 
 - Passwords are `Secret`s. They never go into SQLite, logs, error messages or `Debug`
-  output (tests assert this). IMAP commands are traced by name only, and command
-  buffers are zeroized.
+  output (tests assert this). IMAP and SMTP commands are traced by name only, and
+  command buffers holding credentials are zeroized.
 - TLS always verifies the certificate and host name against the OS trust store. There
-  is no option to skip verification. STARTTLS is mandatory when configured; a server
-  without it is refused before credentials are sent, and data the server sends ahead of
-  the TLS handshake is rejected.
-- `TransportSecurity::None` (plain TCP) is refused. Only test builds (`#[cfg(test)]`)
-  can enable it, for the fake server and local test servers.
+  is no option to skip verification. STARTTLS is mandatory when configured (IMAP and
+  SMTP); a server that does not offer it, or refuses it, is refused before
+  credentials are sent, and data the server sends ahead of the TLS handshake is
+  rejected. SMTP capabilities from before STARTTLS are discarded.
+- `TransportSecurity::None` (plain TCP) is refused for IMAP and SMTP, also in
+  `add_account`. Only test builds (`#[cfg(test)]`) can enable it, for the fake servers
+  and local test servers. The SMTP client additionally refuses to authenticate on a
+  connection without TLS outside test builds.
 - `MessageBody::html` is the sender's HTML, **unsanitised**. The UI must sanitise it
-  and block remote content.
+  and block remote content. `Draft::html` is sent as given.
+- Outgoing messages: every header value, display name, address and attachment file name
+  is checked for CR, LF, NUL and other control characters (header injection); attachment
+  content types must be a bare `type/subtype`. Bcc addresses are never in the
+  transmitted headers. Attachment file names have `/` and `\` replaced.
+- The `EHLO` name is the local IP address literal (e.g. `[192.168.1.10]`), never the
+  host name.
 
 ### Engine Tests
 
@@ -229,11 +252,23 @@ flag changes, expunges, UIDVALIDITY reset, servers without CONDSTORE, unsolicite
 `EXPUNGE`, unparseable responses, threading, TLS verification, STARTTLS refusal, login
 with literals, and that passwords stay out of the store and `Debug` output.
 
-### Tests Against a Real IMAP Server
+Sending is tested with `smtp/fake.rs`, an in-process SMTP submission server with
+switchable implicit TLS / STARTTLS (offering `AUTH` only after TLS, like Postfix on
+Mailcow), `AUTH PLAIN` / `LOGIN`, `SIZE`, `SMTPUTF8`, per-recipient rejections, and
+misbehaviours (not offering or refusing STARTTLS, injecting data after it, rejecting or
+dropping the connection after the message). The fake IMAP server implements `APPEND`.
+Composition tests (`compose/tests.rs`) check a golden message and parse composed
+messages back with `mail-parser`: non-ASCII headers and bodies, attachments, Bcc
+stripping, threading headers and header injection.
 
-`live_tests.rs` runs only when these environment variables are set. It only reads
-(sync, list, fetch with `BODY.PEEK` over `EXAMINE`); it never changes flags or deletes
-mail. Use a throwaway test account.
+### Tests Against a Real Server
+
+`live_tests.rs` runs only when these environment variables are set. The read test
+only reads (sync, list, fetch with `BODY.PEEK` over `EXAMINE`); it never changes flags
+or deletes mail. The send test (`live_send_and_save_to_sent`, needs the SMTP
+variables too) sends one small message with an HTML part and an attachment, to the
+account itself unless `WEMAILIT_TEST_SMTP_TO` is set, and appends it to the Sent folder.
+Use a throwaway test account.
 
 | Variable | Meaning |
 |---|---|
@@ -242,8 +277,14 @@ mail. Use a throwaway test account.
 | `WEMAILIT_TEST_IMAP_USER` | Login name |
 | `WEMAILIT_TEST_IMAP_PASSWORD` | Password |
 | `WEMAILIT_TEST_IMAP_SECURITY` | Optional: `tls` (default), `starttls`, or `plain` (test builds only) |
-| `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file trusted *instead of* the system trust store (test builds only) |
+| `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file trusted *instead of* the system trust store, for IMAP and SMTP (test builds only) |
 | `WEMAILIT_TEST_IMAP_VERBOSE` | Optional: `1` prints subjects, snippets and bodies of the first conversations |
+| `WEMAILIT_TEST_SMTP_HOST` | Send test: submission server host name or IP |
+| `WEMAILIT_TEST_SMTP_PORT` | Send test: port (587 or 465 on Mailcow) |
+| `WEMAILIT_TEST_SMTP_USER` | Send test: login name; must equal `WEMAILIT_TEST_IMAP_USER` |
+| `WEMAILIT_TEST_SMTP_PASSWORD` | Send test: password |
+| `WEMAILIT_TEST_SMTP_SECURITY` | Optional: `starttls` (default; `tls` when the port is 465), `tls`, or `plain` (test builds only) |
+| `WEMAILIT_TEST_SMTP_TO` | Optional: recipient of the test message (default: the account's own address) |
 
 ```sh
 WEMAILIT_TEST_IMAP_HOST=mail.example.org WEMAILIT_TEST_IMAP_PORT=993 \
@@ -266,8 +307,12 @@ java -Dgreenmail.setup.test.imap -Dgreenmail.setup.test.smtp \
      -jar greenmail-standalone-2.1.15.jar
 ```
 
-This listens on IMAP 3143 and SMTP 3025 (plus a REST API on 8080). Other ports:
-`-Dgreenmail.imap.port=…`, `-Dgreenmail.smtp.port=…`, `-Dgreenmail.api.port=…`.
+This listens on IMAP 3143 and SMTP 3025 (plus a REST API on 8080). For other ports,
+drop the two `-Dgreenmail.setup.test.*` options (GreenMail refuses to start with both
+a setup and a port for the same protocol) and give `-Dgreenmail.imap.port=…`,
+`-Dgreenmail.smtp.port=…` and `-Dgreenmail.api.port=…` instead. Add
+`-Dgreenmail.users.login=email` to make the full address (`<login>@example.test`) the
+login, which the send test needs (SMTP and IMAP logins must match the sender address).
 Deliver test mail over SMTP, for example with curl:
 
 ```sh
@@ -276,7 +321,16 @@ curl --url smtp://127.0.0.1:3025 --mail-from sender@example.test \
 ```
 
 Then run the real-server tests with `WEMAILIT_TEST_IMAP_PORT=3143`,
-`WEMAILIT_TEST_IMAP_SECURITY=plain` and the login and password above.
+`WEMAILIT_TEST_IMAP_SECURITY=plain` and the login and password above. For the send
+test add `WEMAILIT_TEST_SMTP_PORT=3025`, `WEMAILIT_TEST_SMTP_SECURITY=plain` and the
+same host, login and password as `WEMAILIT_TEST_SMTP_*`.
+
+GreenMail creates only `INBOX`, so the send test reports `NoSentFolder` until a Sent
+folder exists. Create one with curl to exercise the `APPEND` path:
+
+```sh
+curl imap://127.0.0.1:3143 -u '<login>@example.test:<password>' -X 'CREATE Sent'
+```
 
 Notes:
 
@@ -286,6 +340,9 @@ Notes:
   engine's verification rejects even with `WEMAILIT_TEST_IMAP_CA_FILE`. Use plain 3143.
 - GreenMail omits the space before literals in `FETCH` responses
   (`BODY[TEXT]<0>{24}`); the engine tolerates this.
+- With `WEMAILIT_TEST_SMTP_SECURITY=plain` the client does not use TLS, so GreenMail
+  exercises the SMTP protocol, `AUTH` and the Sent copy, not the TLS paths; those are
+  covered by the fake server tests.
 
 ## API Contract
 

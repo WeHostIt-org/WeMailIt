@@ -1,4 +1,5 @@
-//! TLS client configuration (rustls with the `ring` provider).
+//! TLS client configuration (rustls with the `ring` provider), shared by the IMAP and
+//! SMTP clients.
 //!
 //! Production connections always verify the server certificate with
 //! `rustls-platform-verifier`, i.e. against the operating system's trust store
@@ -9,11 +10,20 @@
 //! instead (`#[cfg(test)]` only).
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rustls::ClientConfig;
 use rustls_platform_verifier::BuilderVerifierExt;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_rustls::TlsConnector;
 
 use crate::error::{Error, Result};
+
+/// Byte stream a mail protocol connection runs over (plain TCP or TLS).
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
@@ -85,6 +95,25 @@ impl TlsConfigCache {
             TlsSource::Fixed(config) => Ok(config.clone()),
         }
     }
+
+    /// Runs the TLS handshake over `tcp`, verifying the certificate for `host`.
+    /// `host_field` names the configuration field for an invalid host name.
+    pub async fn handshake(
+        &self,
+        host: &str,
+        host_field: &'static str,
+        tcp: TcpStream,
+        limit: Duration,
+    ) -> Result<Box<dyn Io>> {
+        let config = self.config()?;
+        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
+            .map_err(|_| Error::invalid_config(host_field, "not a valid DNS name or IP address"))?;
+        let stream = timeout(limit, TlsConnector::from(config).connect(name, tcp))
+            .await
+            .map_err(|_| Error::Timeout("negotiating TLS"))?
+            .map_err(|e| Error::Tls(e.to_string()))?;
+        Ok(Box::new(stream))
+    }
 }
 
 /// A configuration that trusts only the given roots (tests only).
@@ -102,4 +131,12 @@ pub(crate) fn config_with_roots(
         .with_root_certificates(store)
         .with_no_client_auth();
     Ok(Arc::new(config))
+}
+
+/// Fills `buf` from the crypto provider's secure random generator.
+pub(crate) fn random_bytes(buf: &mut [u8]) -> Result<()> {
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(buf)
+        .map_err(|_| Error::Internal("the system random number generator failed".into()))
 }
