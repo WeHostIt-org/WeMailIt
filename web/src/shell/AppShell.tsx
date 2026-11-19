@@ -3,14 +3,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
-import { InertTooltip, NotAvailableDescription } from "../ui/Inert.tsx";
 import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import type { EngineStatus } from "./engineStatus.ts";
 import { ModuleEmptyState } from "./ModuleEmptyState.tsx";
 import { ModuleRail } from "./ModuleRail.tsx";
 import { MODULES, type ModuleId } from "./modules.ts";
 import { StatusBar, type ListInfo } from "./StatusBar.tsx";
-import { TopBar } from "./TopBar.tsx";
+import { TopBar, type AccountProps } from "./TopBar.tsx";
 
 interface AppShellProps {
   prefs: PreferencesApi;
@@ -18,10 +17,18 @@ interface AppShellProps {
   onRetryEngine: () => void;
   /** Tests pass this to avoid depending on the window width. */
   initialSidebarOpen?: boolean;
+  /** Web only: the signed-in person and Sign Out. */
+  account?: AccountProps | undefined;
 }
 
 /** Module rail, top bar, the active module and the status bar. */
-export function AppShell({ prefs, engine, onRetryEngine, initialSidebarOpen }: AppShellProps) {
+export function AppShell({
+  prefs,
+  engine,
+  onRetryEngine,
+  initialSidebarOpen,
+  account,
+}: AppShellProps) {
   const source = useMailSource();
   const [module, setModule] = useState<ModuleId>("mail");
   const [listInfo, setListInfo] = useState<ListInfo | null>(null);
@@ -59,7 +66,7 @@ export function AppShell({ prefs, engine, onRetryEngine, initialSidebarOpen }: A
   return (
     <div className="app">
       <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-      <TopBar overview={overview} prefs={prefs} searchRef={searchRef} />
+      <TopBar overview={overview} prefs={prefs} searchRef={searchRef} account={account} />
 
       {module === "mail" ? (
         overview ? (
@@ -93,8 +100,6 @@ export function AppShell({ prefs, engine, onRetryEngine, initialSidebarOpen }: A
         listInfo={module === "mail" ? listInfo : null}
         engine={engine}
       />
-      <NotAvailableDescription />
-      <InertTooltip />
     </div>
   );
 }

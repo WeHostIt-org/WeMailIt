@@ -1,11 +1,13 @@
 import type { RefObject } from "react";
 
+import type { SessionUser } from "../api/types.ts";
 import type { MailboxOverview } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
+import { AccountMenu } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
 import { SyncChip } from "./SyncChip.tsx";
 
@@ -13,9 +15,16 @@ interface TopBarProps {
   overview: MailboxOverview | undefined;
   prefs: PreferencesApi;
   searchRef: RefObject<HTMLInputElement | null>;
+  /** The signed-in person on the web; the avatar then opens a menu with Sign Out. */
+  account?: AccountProps | undefined;
 }
 
-export function TopBar({ overview, prefs, searchRef }: TopBarProps) {
+export interface AccountProps {
+  user: SessionUser;
+  onSignOut: () => Promise<void>;
+}
+
+export function TopBar({ overview, prefs, searchRef, account }: TopBarProps) {
   return (
     <header className="topbar">
       <InertButton label="New Message" className="btn btn-primary new-msg">
@@ -62,10 +71,14 @@ export function TopBar({ overview, prefs, searchRef }: TopBarProps) {
 
       <ThemeMenu theme={prefs.theme} onChange={prefs.setTheme} />
 
-      {overview && (
-        <InertButton label={`Account: ${overview.owner.name}`} className="account-btn">
-          <Avatar name={overview.owner.name} color={overview.owner.avatarColor} />
-        </InertButton>
+      {account ? (
+        <AccountMenu user={account.user} onSignOut={account.onSignOut} />
+      ) : (
+        overview && (
+          <InertButton label={`Account: ${overview.owner.name}`} className="account-btn">
+            <Avatar name={overview.owner.name} color={overview.owner.avatarColor} />
+          </InertButton>
+        )
       )}
     </header>
   );

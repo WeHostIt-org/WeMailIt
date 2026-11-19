@@ -1,36 +1,66 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { getEngineInfo, type EngineInfo } from "./engine.ts";
+import { ClientsContext } from "./api/clientsContext.ts";
+import { createHttpClients } from "./api/http.ts";
+import type { ApiClients } from "./api/types.ts";
+import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
 import { MailSourceContext } from "./mail/mailSourceContext.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
+import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
+import { WebSetup } from "./setup/web/WebSetup.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
+import { SignInPage } from "./signin/SignInPage.tsx";
+import { InertTooltip, NotAvailableDescription } from "./ui/Inert.tsx";
+import { localFirstRunStore, type FirstRunStore } from "./start/firstRun.ts";
+import { resolveStart, type Runtime, type StartState } from "./start/resolveStart.ts";
+import { StartChecking, StartUnreachable } from "./start/StartMessage.tsx";
 import "./App.css";
 import "./mail/mail.css";
+import "./setup/setup.css";
+import "./signin/signin.css";
 
 /** Until mail sync exists, the app shows built-in sample data. */
 const defaultSource: MailSource = new SampleMailSource();
 
-interface AppProps {
+export interface AppProps {
   /** Injected in tests; defaults to the real engine lookup. */
   loadEngineInfo?: () => Promise<EngineInfo>;
   /** Injected in tests; defaults to the built-in sample data. */
   source?: MailSource;
   /** Injected in tests; defaults to open on wide windows. */
   initialSidebarOpen?: boolean;
+  /** Setup and sign-in clients. Defaults to HTTP against this server's /api/v1. */
+  clients?: ApiClients;
+  /** Defaults to "desktop" inside Tauri and "web" in a browser. */
+  runtime?: Runtime;
+  /** Desktop first-run marker. Defaults to localStorage. */
+  firstRun?: FirstRunStore;
 }
 
+/**
+ * Decides what to show (see start/resolveStart.ts): First Time Setup, the sign-in page,
+ * "Cannot Reach The Server", or the mail window.
+ */
 export function App({
   loadEngineInfo = getEngineInfo,
   source = defaultSource,
   initialSidebarOpen,
+  clients: clientsProp,
+  runtime: runtimeProp,
+  firstRun = localFirstRunStore,
 }: AppProps) {
   const prefs = usePreferences();
+  const [clients] = useState<ApiClients>(() => clientsProp ?? createHttpClients());
+  const [runtime] = useState<Runtime>(() => runtimeProp ?? (isTauri() ? "desktop" : "web"));
   const [engine, setEngine] = useState<EngineStatus>({ kind: "loading" });
   // Bumped by "Check Again" to re-run the lookup effect.
   const [attempt, setAttempt] = useState(0);
+  const [start, setStart] = useState<StartState>({ kind: "checking" });
+  // Bumped to ask the server again what to show.
+  const [startAttempt, setStartAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,19 +79,93 @@ export function App({
     };
   }, [loadEngineInfo, attempt]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void resolveStart(runtime, clients, firstRun).then((next) => {
+      if (!cancelled) setStart(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, clients, firstRun, startAttempt]);
+
   const retryEngine = useCallback(() => {
     setEngine({ kind: "loading" });
     setAttempt((n) => n + 1);
   }, []);
 
+  const recheck = useCallback(() => {
+    setStart({ kind: "checking" });
+    setStartAttempt((n) => n + 1);
+  }, []);
+
+  const signOut = useCallback(async () => {
+    await clients.auth.logout();
+    recheck();
+  }, [clients, recheck]);
+
+  const version = engine.kind === "ready" ? ` · Version ${engine.info.version}` : "";
+
+  let screen;
+  switch (start.kind) {
+    case "checking":
+      screen = <StartChecking />;
+      break;
+    case "unreachable":
+      screen = <StartUnreachable detail={start.detail} onRetry={recheck} />;
+      break;
+    case "webSetup":
+      screen = (
+        <WebSetup
+          prefs={prefs}
+          host={window.location.host}
+          chip={`${window.location.host}${version}`}
+          onGoToSignIn={recheck}
+        />
+      );
+      break;
+    case "desktopSetup":
+      screen = (
+        <DesktopSetup
+          prefs={prefs}
+          chip={`Desktop App${version}`}
+          onFinish={() => {
+            firstRun.markDone();
+            setStart({ kind: "mail", user: null });
+          }}
+        />
+      );
+      break;
+    case "signIn":
+      screen = (
+        <SignInPage
+          methods={start.methods}
+          onSignedIn={(user) => {
+            setStart({ kind: "mail", user });
+          }}
+        />
+      );
+      break;
+    case "mail":
+      screen = (
+        <MailSourceContext value={source}>
+          <AppShell
+            prefs={prefs}
+            engine={engine}
+            onRetryEngine={retryEngine}
+            account={start.user ? { user: start.user, onSignOut: signOut } : undefined}
+            {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+          />
+        </MailSourceContext>
+      );
+      break;
+  }
+
   return (
-    <MailSourceContext value={source}>
-      <AppShell
-        prefs={prefs}
-        engine={engine}
-        onRetryEngine={retryEngine}
-        {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-      />
-    </MailSourceContext>
+    <ClientsContext value={clients}>
+      {screen}
+      <NotAvailableDescription />
+      <InertTooltip />
+    </ClientsContext>
   );
 }

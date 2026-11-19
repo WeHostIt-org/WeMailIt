@@ -1,0 +1,53 @@
+/**
+ * What the app shows when it starts.
+ *
+ * - Desktop app (Tauri): First Time Setup on the first run, then the mail window.
+ * - Web (browser): asks the server. Setup required → First Time Setup; signed in → mail
+ *   window; otherwise → sign-in page.
+ *
+ * Fails safe: if the web server cannot be reached, or answers the setup status with
+ * anything unexpected (including 404 from a server that has no such endpoint yet), the
+ * app shows "Cannot Reach The Server", never the mail window.
+ */
+
+import { ApiError, type ApiClients, type SessionUser, type SignInMethods } from "../api/types.ts";
+import type { FirstRunStore } from "./firstRun.ts";
+
+export type Runtime = "desktop" | "web";
+
+export type StartState =
+  | { kind: "checking" }
+  | { kind: "unreachable"; detail: string }
+  | { kind: "webSetup" }
+  | { kind: "desktopSetup" }
+  | { kind: "signIn"; methods: SignInMethods }
+  /** `user` is null in the desktop app, which has no server session. */
+  | { kind: "mail"; user: SessionUser | null };
+
+function describe(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 0) return "The server did not answer.";
+    if (err.status === 404) return "The server does not offer First Time Setup (HTTP 404).";
+    return `The server answered with HTTP ${String(err.status)}.`;
+  }
+  return "The server sent an answer WeMailIt does not understand.";
+}
+
+export async function resolveStart(
+  runtime: Runtime,
+  clients: ApiClients,
+  firstRun: FirstRunStore,
+): Promise<StartState> {
+  if (runtime === "desktop") {
+    return firstRun.isDone() ? { kind: "mail", user: null } : { kind: "desktopSetup" };
+  }
+  try {
+    const status = await clients.setup.getStatus();
+    if (status.setupRequired) return { kind: "webSetup" };
+    const user = await clients.auth.getSession();
+    if (user) return { kind: "mail", user };
+    return { kind: "signIn", methods: await clients.auth.getMethods() };
+  } catch (err: unknown) {
+    return { kind: "unreachable", detail: describe(err) };
+  }
+}

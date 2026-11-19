@@ -1,0 +1,143 @@
+/*
+ * The sign-in card (sign-in page and the setup preview) and the account menu.
+ * Values come from styles/tokens.css only. Follows the sign-in preview in
+ * design/mockups/first-time-setup.html.
+ */
+
+.signin-page {
+  min-height: 100vh;
+  overflow-y: auto;
+  display: grid;
+  place-items: center;
+  padding: var(--space-10) var(--space-7);
+  background: var(--color-bg-app);
+}
+
+.signin-page > .signin {
+  width: 100%;
+}
+
+.signin {
+  max-width: var(--preview-lg-w);
+  margin: var(--space-0) auto;
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-9) var(--space-8) var(--space-8);
+}
+
+.signin-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-brand);
+}
+
+.signin-brand span {
+  color: var(--color-text);
+  font-weight: var(--font-weight-bold);
+  font-size: var(--font-size-md);
+}
+
+.signin h1,
+.signin h3 {
+  margin-top: var(--space-7);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
+}
+
+.signin .host {
+  margin-top: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.signin form {
+  margin-top: var(--space-7);
+  display: grid;
+  gap: var(--space-6);
+}
+
+.signin .kind-hint {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+.signin .row-links {
+  display: flex;
+  justify-content: space-between;
+}
+
+.signin-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-body);
+}
+
+.signin-error .icon {
+  margin-top: var(--space-1);
+}
+
+.signin > .signin-error {
+  margin-top: var(--space-7);
+}
+
+.or {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  margin: var(--space-7) var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  height: var(--border-width);
+  background: var(--color-divider);
+}
+
+.sso-list {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.signin.sso-only .sso-list {
+  margin-top: var(--space-7);
+}
+
+/* ---------- Account menu (top bar) ---------- */
+.account-menu__who {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  margin-bottom: var(--space-1);
+}
+
+.account-menu__name {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.account-menu__email {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.account-menu__error {
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-danger);
+}

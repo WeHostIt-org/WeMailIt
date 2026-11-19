@@ -77,6 +77,13 @@ The UI is the main mail window from the approved mockup
 | `preferences/` | Theme and density: load and save (localStorage, wrapped in try/catch), apply as `data-theme` / `data-density` on `<html>` |
 | `ui/` | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`) |
 | `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
+| `styles/forms.css` | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in |
+| `api/` | The only code that talks to the server for setup and sign-in: `types.ts` (`SetupClient`, `AuthClient`, request and result types), `http.ts` (`/api/v1` over `fetch`, cookie session, CSRF header), `fake.ts` (in-memory `FakeServer` for tests and development), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
+| `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
+| `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
+| `signin/` | Sign-in page and the sign-in card that Review also shows as a preview |
+| `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
+| `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
 
 **Data.** Components never import the sample data. They call `useMailSource()` and use
 the `MailSource` interface (`getOverview`, `listConversations`, `getMessages`,
@@ -99,6 +106,39 @@ scripts. The only runtime styles are two genuinely dynamic values set through th
 
 User documentation for the window is in [mail-window.md](mail-window.md); update it
 when the window changes.
+
+**Start-up.** In a browser the app first asks `GET /api/v1/setup/status`, then
+`GET /api/v1/auth/session`, then `GET /api/v1/auth/methods`, and shows setup, the mail
+window or the sign-in page. Any failure, including a 404 because the server does not
+offer setup yet, shows **Cannot Reach The Server** with Try Again; the app never falls
+through to the mail window. The desktop app (Tauri) skips the server and shows its first
+run until a local flag (`wemailit.firstRunDone` in localStorage) is set.
+
+**Secrets.** Setup and sign-in passwords, client secrets, the Mailcow API key and the
+Setup Code live only in React state and request bodies: never in localStorage,
+sessionStorage, URLs or logs. Tests check this.
+
+### Trying Setup And Sign-In Without A Server
+
+The server does not implement the setup and sign-in endpoints yet. To work on those
+screens, run Vite against the in-memory fake server:
+
+```sh
+cd web
+VITE_WEMAILIT_FAKE_API=setup pnpm dev
+```
+
+| Variable | Values |
+|---|---|
+| `VITE_WEMAILIT_FAKE_API` | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run) |
+| `VITE_WEMAILIT_FAKE_LATENCY` | Milliseconds per fake request, default `600` |
+| `VITE_WEMAILIT_FAKE_DETECT` | `detected`, `notFound` or `notAvailable` (default) for Detect Settings |
+| `VITE_WEMAILIT_FAKE_SSO_TEST` | `ok`, `failed` or `notAvailable` (default) for Test Connection |
+
+With the fake on, `?fake=signed-out` (or any value above) in the address switches the
+start state on reload. The fake's Setup Code and test accounts are the constants at the
+top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is
+true, so `pnpm build` never contains it, whatever the variables say.
 
 ### Design Tokens
 

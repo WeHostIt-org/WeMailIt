@@ -26,7 +26,9 @@ and collapse messages, collapse the contact sidebar, and change the theme and de
 
 Everything else is visible but **not available yet**: New Message, search, Reply, Reply
 All, Forward, Archive, Delete, Tag, Flag, attachments, the quick reply box, contact
-actions, the account menu and reviewing quarantined messages. These controls are marked
+actions, and reviewing quarantined messages. In the desktop app the account button is
+not available yet either; in the web client it opens a menu with your name, email
+address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
 as unavailable for assistive technology and show "Not Available Yet" when you point at
 them or move the keyboard focus to them. Pressing them does nothing.
 

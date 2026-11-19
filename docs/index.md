@@ -12,6 +12,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [The Mail Window](mail-window.md): layout, theme and density, keyboard shortcuts.
   Shows sample data until mail sync lands.
 - [Install](install.md): run the web client with Docker, or build the desktop app.
+- [First Time Setup](first-time-setup.md): the web setup wizard for a new server, and
+  the desktop app's first run. The server side is not available yet.
+- [Signing In](signing-in.md): the web client's sign-in page and signing out.
 - [Mail sync](mail-sync.md): what the mail engine's IMAP sync supports today, and what
   it does not.
 - [Sending mail](sending.md): what the mail engine supports when sending (SMTP,
@@ -34,3 +37,4 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Filters and vacation replies (ManageSieve) | Planned |
 | Calendars and contacts (SOGo CalDAV/CardDAV) | Planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |
+| First Time Setup and sign-in screens (see [First Time Setup](first-time-setup.md)) | Screens built; server side planned |

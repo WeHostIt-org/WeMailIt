@@ -51,6 +51,8 @@
   --color-success: #196534; /* status-good */
   --color-warning-soft: #fbf0d9; /* derived: status-warn tint */
   --color-warning-text: #795000; /* status-warn */
+  --color-success-soft: #e3f3e8; /* = tag green bg (setup window) */
+  --color-danger-soft: #f9e5e4; /* derived: status-bad tint (setup window) */
   --color-focus: #00788c; /* cyan: 2px focus outline */
 
   /* Tooltip (derived: inverted foreground/panel) */
@@ -187,6 +189,20 @@
   --z-menu: 10;
   --z-tooltip: 20;
 
+  /* Setup window (design/mockups/first-time-setup.html) and sign-in page */
+  --setup-min-w: 980px; /* the mockup calls it --app-min-w; renamed, the mail window keeps 1080px */
+  --steps-w: 256px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --preview-w: 340px;
+  --preview-lg-w: 380px;
+  --switch-w: 34px;
+  --switch-h: 20px;
+  --switch-knob: 14px;
+  --strength-w: 160px;
+  --review-key-w: 200px; /* review key column (a literal in the mockup) */
+
   /* Motion and states */
   --transition-fast: 120ms ease;
 
@@ -224,6 +240,8 @@
     --color-success: #79dfa0; /* status-good */
     --color-warning-soft: #352a12; /* derived: status-warn tint */
     --color-warning-text: #ffd17d; /* status-warn */
+    --color-success-soft: #16301f; /* = tag green bg */
+    --color-danger-soft: #3a1a1a; /* derived: status-bad tint */
     --color-focus: #00cbea; /* cyan */
     --color-tooltip-bg: #f3f5f7; /* foreground */
     --color-tooltip-text: #171b1f; /* panel */
@@ -274,6 +292,8 @@
   --color-success: #79dfa0; /* status-good */
   --color-warning-soft: #352a12; /* derived: status-warn tint */
   --color-warning-text: #ffd17d; /* status-warn */
+  --color-success-soft: #16301f; /* = tag green bg */
+  --color-danger-soft: #3a1a1a; /* derived: status-bad tint */
   --color-focus: #00cbea; /* cyan */
   --color-tooltip-bg: #f3f5f7; /* foreground */
   --color-tooltip-text: #171b1f; /* panel */
@@ -321,6 +341,7 @@
 
 @media (max-width: 1200px) {
   :root {
+    --steps-w: 220px;
     --folders-w: 196px;
     --list-w: 320px;
     --search-w: 300px;
