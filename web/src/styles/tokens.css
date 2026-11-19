@@ -1,19 +1,22 @@
 /*
  * WeMailIt design tokens.
  *
- * PLACEHOLDER VALUES: the visual design is awaiting approval. Components must use
- * these custom properties only (no literal colours, sizes or fonts), so the approved
- * design can be applied here in one place.
+ * The visual theme follows WeManageIt's "Graphite" design tokens (WeManageIt
+ * DESIGN.md; web/src/graphite.css, evolution.css and reading.css there): neutral
+ * graphite surfaces, Signal Cyan for selection, focus, links and the one primary
+ * action, flat depth from tone and 1px edges. The same values drive
+ * design/mockups/main-window.html. Components must use these custom properties
+ * only (no literal colours, sizes or fonts).
  *
  * Theme selection: follows the OS by default; set data-theme="light" | "dark" on
  * <html> to force one.
  */
 
 :root {
-  /* Typography */
+  /* Typography (Graphite: Segoe UI interface, Cascadia Code mono; no web fonts) */
   --font-family-sans:
-    system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, Cantarell, "Noto Sans", sans-serif;
-  --font-family-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+    "Segoe UI", system-ui, -apple-system, Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  --font-family-mono: "Cascadia Code", Consolas, ui-monospace, monospace;
   --font-size-sm: 0.875rem;
   --font-size-md: 1rem;
   --font-size-lg: 1.25rem;
@@ -33,11 +36,12 @@
   --space-8: 2rem;
   --space-12: 3rem;
 
-  /* Shape */
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  /* Shape (Graphite: control 7px, panel 12px) */
+  --radius-sm: 7px;
+  --radius-md: 12px;
   --border-width: 1px;
   --focus-ring-width: 2px;
+  --focus-ring-offset: 3px;
 
   /* Layout */
   --content-max-width: 40rem;
@@ -46,54 +50,69 @@
   --duration-fast: 120ms;
 
   /* States */
-  --opacity-disabled: 0.6;
+  --opacity-disabled: 0.5;
 
-  /* Colour: light (default) */
-  --color-bg: #f6f7f9;
-  --color-surface: #ffffff;
-  --color-border: #d9dde3;
-  --color-text: #1b1f24;
-  --color-text-muted: #5b6470;
-  --color-accent: #1f5fd1;
-  --color-accent-hover: #194fae;
-  --color-on-accent: #ffffff;
-  --color-success: #1a7f45;
-  --color-danger: #b42318;
-  --color-focus: #1f5fd1;
+  /* Colour: light (Graphite light) */
+  --color-bg: #f3f5f7; /* canvas */
+  --color-surface: #ffffff; /* panel */
+  --color-surface-raised: #edf1f4; /* panel-raised */
+  --color-border: #cbd2d9; /* edge */
+  --color-divider: #dde3e8; /* divider */
+  --color-control-border: #7d8995; /* control-edge */
+  --color-text: #172027; /* foreground */
+  --color-text-muted: #53606c; /* secondary */
+  --color-accent: #00cbea; /* action: primary button fill */
+  --color-accent-hover: #52def2; /* action hover */
+  --color-on-accent: #07181d; /* action ink */
+  --color-link: #00788c; /* cyan: links, selection, focus */
+  --color-selected: #e0f4f7; /* selected */
+  --color-brand: #b00089; /* pink: brand note only */
+  --color-success: #196534; /* status-good */
+  --color-warning: #795000; /* status-warn */
+  --color-danger: #a42d28; /* status-bad */
+  --color-focus: #00788c; /* cyan */
 
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --color-bg: #111418;
-    --color-surface: #1a1e24;
-    --color-border: #2e343c;
-    --color-text: #e6e9ee;
-    --color-text-muted: #9aa3ae;
-    --color-accent: #6c9cf2;
-    --color-accent-hover: #8ab0f5;
-    --color-on-accent: #0b1220;
-    --color-success: #4cc283;
-    --color-danger: #f0776c;
-    --color-focus: #8ab0f5;
+    --color-bg: #0f1215;
+    --color-surface: #171b1f;
+    --color-surface-raised: #20262c;
+    --color-border: #30373f;
+    --color-divider: #262d34;
+    --color-control-border: #69747f;
+    --color-text: #f3f5f7;
+    --color-text-muted: #c3ccd5;
+    --color-link: #00cbea;
+    --color-selected: #12303a;
+    --color-brand: #f331c5;
+    --color-success: #79dfa0;
+    --color-warning: #ffd17d;
+    --color-danger: #ff9b98;
+    --color-focus: #00cbea;
 
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --color-bg: #111418;
-  --color-surface: #1a1e24;
-  --color-border: #2e343c;
-  --color-text: #e6e9ee;
-  --color-text-muted: #9aa3ae;
-  --color-accent: #6c9cf2;
-  --color-accent-hover: #8ab0f5;
-  --color-on-accent: #0b1220;
-  --color-success: #4cc283;
-  --color-danger: #f0776c;
-  --color-focus: #8ab0f5;
+  --color-bg: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #20262c;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-control-border: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-link: #00cbea;
+  --color-selected: #12303a;
+  --color-brand: #f331c5;
+  --color-success: #79dfa0;
+  --color-warning: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-focus: #00cbea;
 
   color-scheme: dark;
 }

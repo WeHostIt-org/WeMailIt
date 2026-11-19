@@ -7,69 +7,81 @@
 <style>
 /* =====================================================================
    DESIGN TOKENS — declared once. Dark theme and Compact density override.
-   Direction: "Harbor" — warm paper neutrals, deep harbour-teal accent,
-   signal-amber for flags, account-colour stripes for unified views.
+   Theme: WeManageIt "Graphite" (G:\WeManageIt\DESIGN.md, web/src/graphite.css,
+   evolution.css, reading.css). Neutral charcoal/graphite surfaces, Signal Cyan
+   for selection, focus, links and the one primary action, Brand Magenta as a
+   brand note. Flat: depth from tone and 1px edges, no shadows.
+   Values marked "derived" have no WeManageIt equivalent and were built from
+   its palette; everything else is copied.
    ===================================================================== */
 :root {
-  /* Palette — light */
-  --color-bg-app: #f4f3ef;
-  --color-bg-chrome: #ebe9e3;
-  --color-surface: #fbfaf7;
-  --color-surface-raised: #ffffff;
-  --color-surface-sunken: #f0eee9;
-  --color-surface-hover: #ebe8e1;
-  --color-surface-selected: #dcebe8;
-  --color-surface-selected-strong: #cfe3df;
-  --color-border: #dcd9d1;
-  --color-border-strong: #c4c0b6;
-  --color-text: #1d2124;
-  --color-text-muted: #575e63;
-  --color-text-faint: #6e757a;
-  --color-text-on-accent: #ffffff;
-  --color-accent: #1b6560;
-  --color-accent-hover: #14524e;
-  --color-accent-soft: #e1eeeb;
-  --color-accent-text: #165752;
-  --color-unread: #1b6560;
-  --color-flag: #b25e00;
-  --color-danger: #a8321f;
-  --color-success: #2c6e3a;
-  --color-success-soft: #e2efe3;
-  --color-warning-soft: #f7ead6;
-  --color-warning-text: #7a4300;
-  --color-focus: #1b6560;
-  --color-focus-halo: #a9d3cc;
-  --color-rail-bg: #20292b;
-  --color-rail-icon: #b6c2c1;
-  --color-rail-icon-active: #ffffff;
-  --color-rail-active-bg: #33403f;
-  --color-rail-indicator: #6fc7bb;
-  --color-meter-track: #dedad1;
-  --color-meter-fill: #1b6560;
-  --color-scrim: rgba(29, 33, 36, 0.04);
+  /* Surfaces — light (Graphite light) */
+  --color-bg-app: #f3f5f7;              /* canvas */
+  --color-bg-chrome: #f3f5f7;           /* canvas: Graphite's top bar sits on the canvas */
+  --color-surface: #ffffff;             /* panel */
+  --color-surface-raised: #ffffff;      /* panel: cards, inputs */
+  --color-surface-sunken: #edf1f4;      /* panel-raised: header rows, badges, insets */
+  --color-surface-hover: #edf1f4;       /* panel-raised: hover on list rows */
+  --color-surface-selected: #e0f4f7;    /* selected */
+  --color-surface-selected-strong: #e0f4f7; /* selected (a darker tint fails 4.5:1 for cyan text) */
+  --color-border: #cbd2d9;              /* edge: outer borders of panes and panels */
+  --color-divider: #dde3e8;             /* divider: quiet rules between rows */
+  --color-border-strong: #7d8995;       /* control-edge: borders of anything operable */
+  /* Text */
+  --color-text: #172027;                /* foreground */
+  --color-text-muted: #53606c;          /* secondary */
+  --color-text-faint: #5f6b77;          /* derived: between secondary and edge, >= 4.5:1 on raised */
+  /* Accent */
+  --color-accent: #00788c;              /* cyan (light text/indicator cyan) */
+  --color-accent-soft: #e0f4f7;         /* selected */
+  --color-accent-text: #00788c;         /* cyan */
+  --color-action: #00cbea;              /* action: primary button fill, both themes */
+  --color-action-hover: #52def2;        /* action-hover */
+  --color-text-on-accent: #07181d;      /* action-ink */
+  --color-brand: #b00089;               /* pink (Brand Magenta) */
+  --color-unread: #00788c;              /* cyan */
+  /* Status */
+  --color-flag: #795000;                /* status-warn */
+  --color-danger: #a42d28;              /* status-bad */
+  --color-success: #196534;             /* status-good */
+  --color-warning-soft: #fbf0d9;        /* derived: status-warn tint */
+  --color-warning-text: #795000;        /* status-warn */
+  --color-focus: #00788c;               /* cyan: 2px focus outline */
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;          /* sidebar wordmark magenta */
+  --color-meter-track: #cbd2d9;         /* edge */
+  --color-meter-fill: #00788c;          /* cyan */
 
-  /* Account identity stripes */
-  --color-account-work: #1b6560;
-  --color-account-personal: #b5532f;
+  /* Account identity stripes (derived: chart series one and two) */
+  --color-account-work: #00788c;        /* cyan */
+  --color-account-personal: #b00089;    /* pink */
 
-  /* Tags */
-  --tag-harbor-bg: #d9ece8;  --tag-harbor-fg: #134a46;
-  --tag-finance-bg: #e3edd6; --tag-finance-fg: #3a5214;
-  --tag-design-bg: #dfe6f3;  --tag-design-fg: #27406e;
-  --tag-legal-bg: #f4e0d6;   --tag-legal-fg: #7a3215;
-  --tag-family-bg: #f1e4ef;  --tag-family-fg: #6a2a5f;
+  /* Tags (derived: Graphite hues as tint + ink) */
+  --tag-harbor-bg: #e0f4f7;  --tag-harbor-fg: #005f6f;   /* cyan */
+  --tag-finance-bg: #e3f3e8; --tag-finance-fg: #196534;  /* status-good */
+  --tag-design-bg: #e4ecf7;  --tag-design-fg: #305d92;   /* WeManageIt link blue */
+  --tag-legal-bg: #fbf0d9;   --tag-legal-fg: #795000;    /* status-warn */
+  --tag-family-bg: #f8e6f3;  --tag-family-fg: #b00089;   /* pink */
 
-  /* Avatars */
-  --avatar-1-bg: #d6e7e4; --avatar-1-fg: #134a46;
-  --avatar-2-bg: #f0dccf; --avatar-2-fg: #7a3215;
-  --avatar-3-bg: #dde3ef; --avatar-3-fg: #27406e;
-  --avatar-4-bg: #e5e9d3; --avatar-4-fg: #3f5016;
-  --avatar-5-bg: #eadbe7; --avatar-5-fg: #5e2754;
-  --avatar-6-bg: #e6e3dc; --avatar-6-fg: #45403a;
+  /* Avatars (derived: reuse the tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-harbor-bg);  --avatar-1-fg: var(--tag-harbor-fg);
+  --avatar-2-bg: var(--tag-legal-bg);   --avatar-2-fg: var(--tag-legal-fg);
+  --avatar-3-bg: var(--tag-design-bg);  --avatar-3-fg: var(--tag-design-fg);
+  --avatar-4-bg: var(--tag-finance-bg); --avatar-4-fg: var(--tag-finance-fg);
+  --avatar-5-bg: var(--tag-family-bg);  --avatar-5-fg: var(--tag-family-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;        /* panel-raised + secondary */
 
-  /* Typography */
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace;
+  /* Typography (Graphite: Segoe UI interface, Cascadia Code mono; no web fonts) */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
   --font-size-2xs: 11px;
   --font-size-xs: 11.5px;
   --font-size-sm: 12.5px;
@@ -78,8 +90,8 @@
   --font-size-xl: 19px;
   --font-weight-regular: 400;
   --font-weight-medium: 500;
-  --font-weight-semibold: 600;
-  --font-weight-bold: 700;
+  --font-weight-semibold: 600;          /* Graphite row headers */
+  --font-weight-bold: 650;              /* Graphite headline, title, primary button */
   --line-height-tight: 1.25;
   --line-height-body: 1.5;
   --letter-spacing-caps: 0.06em;
@@ -105,20 +117,19 @@
   --toolbar-pad-y: 8px;
   --msg-card-pad: 16px;
 
-  /* Radii, borders, shadows */
-  --radius-xs: 3px;
-  --radius-sm: 5px;
-  --radius-md: 7px;
-  --radius-lg: 10px;
+  /* Radii, borders, shadows (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
   --radius-pill: 999px;
   --border-width: 1px;
   --border-width-strong: 2px;
   --stripe-width: 3px;
   --focus-width: 2px;
-  --focus-offset: 1px;
-  --shadow-sm: 0 1px 2px rgba(29, 33, 36, 0.06);
-  --shadow-md: 0 1px 2px rgba(29, 33, 36, 0.06), 0 4px 12px rgba(29, 33, 36, 0.06);
-  --shadow-focus: 0 0 0 3px var(--color-focus-halo);
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
 
   /* Sizes */
   --rail-w: 56px;
@@ -150,60 +161,46 @@
 }
 
 :root[data-theme="dark"] {
-  --color-bg-app: #121516;
-  --color-bg-chrome: #181c1d;
-  --color-surface: #1a1e1f;
-  --color-surface-raised: #212627;
-  --color-surface-sunken: #161a1b;
-  --color-surface-hover: #252b2c;
-  --color-surface-selected: #1f3836;
-  --color-surface-selected-strong: #25443f;
-  --color-border: #2c3335;
-  --color-border-strong: #3c4547;
-  --color-text: #e6e9e7;
-  --color-text-muted: #a9b2b2;
-  --color-text-faint: #8f9999;
-  --color-text-on-accent: #0d1a19;
-  --color-accent: #63c2b6;
-  --color-accent-hover: #7fd2c7;
-  --color-accent-soft: #1d3533;
-  --color-accent-text: #7fd2c7;
-  --color-unread: #63c2b6;
-  --color-flag: #f0a54a;
-  --color-danger: #f08672;
-  --color-success: #7cc98a;
-  --color-success-soft: #1c2f21;
-  --color-warning-soft: #3a2d1a;
-  --color-warning-text: #f2c27e;
-  --color-focus: #7fd2c7;
-  --color-focus-halo: #2a5550;
-  --color-rail-bg: #0d1011;
-  --color-rail-icon: #8f9b9b;
-  --color-rail-icon-active: #f2f5f4;
-  --color-rail-active-bg: #1f2829;
-  --color-rail-indicator: #63c2b6;
-  --color-meter-track: #2c3335;
-  --color-meter-fill: #63c2b6;
-  --color-scrim: rgba(0, 0, 0, 0.18);
+  /* Graphite dark (WeManageIt's default theme) */
+  --color-bg-app: #0f1215;              /* canvas */
+  --color-bg-chrome: #0f1215;           /* canvas */
+  --color-surface: #171b1f;             /* panel */
+  --color-surface-raised: #171b1f;      /* panel */
+  --color-surface-sunken: #20262c;      /* panel-raised */
+  --color-surface-hover: #20262c;       /* panel-raised */
+  --color-surface-selected: #12303a;    /* selected */
+  --color-surface-selected-strong: #183e4a; /* derived: selected, one step lighter */
+  --color-border: #30373f;              /* edge */
+  --color-divider: #262d34;             /* divider */
+  --color-border-strong: #69747f;       /* control-edge */
+  --color-text: #f3f5f7;                /* foreground */
+  --color-text-muted: #c3ccd5;          /* secondary (reading.css) */
+  --color-text-faint: #aab4bf;          /* graphite.css dark secondary */
+  --color-accent: #00cbea;              /* cyan */
+  --color-accent-soft: #12303a;         /* selected */
+  --color-accent-text: #00cbea;         /* cyan */
+  --color-brand: #f331c5;               /* pink */
+  --color-unread: #00cbea;              /* cyan */
+  --color-flag: #ffd17d;                /* status-warn */
+  --color-danger: #ff9b98;              /* status-bad */
+  --color-success: #79dfa0;             /* status-good */
+  --color-warning-soft: #352a12;        /* derived: status-warn tint */
+  --color-warning-text: #ffd17d;        /* status-warn */
+  --color-focus: #00cbea;               /* cyan */
+  --color-meter-track: #30373f;         /* edge */
+  --color-meter-fill: #00cbea;          /* cyan */
 
-  --color-account-work: #63c2b6;
-  --color-account-personal: #e48a63;
+  --color-account-work: #00cbea;        /* cyan */
+  --color-account-personal: #f331c5;    /* pink */
 
-  --tag-harbor-bg: #1e3a37;  --tag-harbor-fg: #9fe0d6;
-  --tag-finance-bg: #28331a; --tag-finance-fg: #c4dc96;
-  --tag-design-bg: #222c40;  --tag-design-fg: #a9c1ec;
-  --tag-legal-bg: #3a2519;   --tag-legal-fg: #efb594;
-  --tag-family-bg: #35223a;  --tag-family-fg: #e2b0d8;
+  /* derived tints; inks from Graphite's dark/contrast palette */
+  --tag-harbor-bg: #12303a;  --tag-harbor-fg: #6fe3f5;
+  --tag-finance-bg: #16301f; --tag-finance-fg: #79dfa0;
+  --tag-design-bg: #1b2a3d;  --tag-design-fg: #b1d3fc;
+  --tag-legal-bg: #352a12;   --tag-legal-fg: #ffd17d;
+  --tag-family-bg: #3a1733;  --tag-family-fg: #ff9bdf;
 
-  --avatar-1-bg: #1e3a37; --avatar-1-fg: #9fe0d6;
-  --avatar-2-bg: #3a2519; --avatar-2-fg: #efb594;
-  --avatar-3-bg: #222c40; --avatar-3-fg: #a9c1ec;
-  --avatar-4-bg: #28331a; --avatar-4-fg: #c4dc96;
-  --avatar-5-bg: #35223a; --avatar-5-fg: #e2b0d8;
-  --avatar-6-bg: #2d2a26; --avatar-6-fg: #d6cfc4;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px rgba(0, 0, 0, 0.25);
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
   color-scheme: dark;
 }
 
@@ -274,6 +271,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
 .rail {
   grid-area: rail;
   background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
   display: flex; flex-direction: column; align-items: center;
   padding: var(--space-4) var(--space-0);
   gap: var(--space-2);
@@ -281,7 +279,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
 .rail-logo {
   width: var(--rail-btn); height: var(--rail-btn);
   display: grid; place-items: center;
-  color: var(--color-rail-indicator);
+  color: var(--color-rail-brand);
   margin-bottom: var(--space-4);
 }
 .rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
@@ -296,7 +294,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   color: var(--color-rail-icon);
   transition: background var(--transition-fast), color var(--transition-fast);
 }
-.rail-btn:hover { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
 .rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
 .rail-btn[aria-current="page"]::before {
   content: ""; position: absolute;
@@ -327,8 +325,8 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   white-space: nowrap;
   transition: background var(--transition-fast), border-color var(--transition-fast);
 }
-.btn-primary { background: var(--color-accent); color: var(--color-text-on-accent); box-shadow: var(--shadow-sm); }
-.btn-primary:hover { background: var(--color-accent-hover); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); box-shadow: var(--shadow-sm); }
+.btn-primary:hover { background: var(--color-action-hover); }
 .btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
 .btn-secondary:hover { background: var(--color-surface-hover); }
 .btn-ghost { color: var(--color-text-muted); }
@@ -349,7 +347,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   display: flex; align-items: center; gap: var(--space-4);
   height: var(--control-h); padding: var(--space-0) var(--space-5);
   background: var(--color-surface-raised);
-  border: var(--border-width) solid var(--color-border);
+  border: var(--border-width) solid var(--color-border-strong);
   border-radius: var(--radius-sm);
   color: var(--color-text-faint);
 }
@@ -382,7 +380,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   font-size: var(--font-size-xs); color: var(--color-text-muted);
 }
 .segmented button:hover { color: var(--color-text); }
-.segmented button[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-sm); font-weight: var(--font-weight-medium); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); box-shadow: var(--shadow-sm); font-weight: var(--font-weight-semibold); }
 
 .avatar {
   width: var(--avatar-md); height: var(--avatar-md);
@@ -404,7 +402,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
 
 /* ---------- Folder pane ---------- */
 .folders {
-  background: var(--color-surface-sunken);
+  background: var(--color-bg-chrome);
   border-right: var(--border-width) solid var(--color-border);
   overflow-y: auto;
   padding: var(--space-5) var(--space-4) var(--space-8);
@@ -475,7 +473,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   height: calc(var(--control-h) - var(--space-2));
   padding: var(--space-0) var(--space-4);
   border-radius: var(--radius-pill);
-  border: var(--border-width) solid var(--color-border);
+  border: var(--border-width) solid var(--color-border-strong);
   font-size: var(--font-size-xs); color: var(--color-text-muted);
 }
 .chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
@@ -488,7 +486,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   position: sticky; top: var(--space-0); z-index: 1;
   padding: var(--space-3) var(--row-pad-x);
   background: var(--color-surface-sunken);
-  border-bottom: var(--border-width) solid var(--color-border);
+  border-bottom: var(--border-width) solid var(--color-divider);
   font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
   letter-spacing: var(--letter-spacing-caps); text-transform: uppercase;
   color: var(--color-text-muted);
@@ -504,7 +502,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   width: 100%;
   padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
   text-align: left;
-  border-bottom: var(--border-width) solid var(--color-border);
+  border-bottom: var(--border-width) solid var(--color-divider);
   transition: background var(--transition-fast);
 }
 .msg:hover { background: var(--color-surface-hover); }
@@ -577,7 +575,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
   border-bottom: var(--border-width) solid var(--color-border);
   flex-wrap: nowrap; overflow: hidden;
 }
-.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-border); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
 .reader-toolbar .spacer { flex: 1; }
 .reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
 .reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
@@ -698,7 +696,7 @@ svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
 .kv dd { margin: var(--space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kv a { color: var(--color-accent-text); text-decoration: none; }
 .kv a:hover { text-decoration: underline; }
-.agenda li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-5); padding: var(--space-4) var(--space-0); border-top: var(--border-width) solid var(--color-border); }
+.agenda li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-5); padding: var(--space-4) var(--space-0); border-top: var(--border-width) solid var(--color-divider); }
 .agenda li:first-child { border-top: var(--space-0); }
 .agenda .day { text-align: center; min-width: var(--avatar-md); }
 .agenda .dow { font-size: var(--font-size-2xs); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }

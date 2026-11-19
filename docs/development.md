@@ -59,8 +59,16 @@ Other server flags: `--print-openapi`, `--healthcheck`, `--version`, `--help`.
 ### Design Tokens
 
 All colours, spacing, type and radii live in `web/src/styles/tokens.css` as CSS custom
-properties, with light and dark themes. Components use only `var(--…)` values. The
-current values are placeholders until the visual design is approved.
+properties, with light and dark themes. Components use only `var(--…)` values.
+
+The visual theme follows the design tokens of WeManageIt, our sibling product: its
+"Graphite" theme (WeManageIt's `DESIGN.md`, with the values in `web/src/graphite.css`,
+`evolution.css` and `reading.css` of that repository). WeMailIt copies the Graphite
+light and dark values: graphite surfaces, Signal Cyan for selection, focus, links and
+the one primary action, magenta only as a brand note, and flat depth with no shadows.
+The approved main window mockup, `design/mockups/main-window.html`, uses the same
+values and marks the few it derives (tag, avatar and account colours). When
+WeManageIt's palette changes, update both files.
 
 ## Desktop App
 
