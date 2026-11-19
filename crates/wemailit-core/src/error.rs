@@ -1,4 +1,7 @@
 //! Error type shared by the engine.
+//!
+//! Error messages must never contain secrets. Text that comes from a server is
+//! passed through [`server_text`], which strips control characters and truncates it.
 
 /// Convenience alias for results returned by the engine.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -15,6 +18,74 @@ pub enum Error {
         /// Human-readable explanation.
         reason: String,
     },
+
+    /// A network or file operation failed.
+    #[error("{context}: {message}")]
+    Io {
+        /// What the engine was doing, e.g. `connecting to the IMAP server`.
+        context: &'static str,
+        /// The underlying error.
+        message: String,
+    },
+
+    /// The TLS handshake or certificate verification failed.
+    #[error("TLS error: {0}")]
+    Tls(String),
+
+    /// The engine refused a connection because it would not be secure, e.g. a server
+    /// that does not offer STARTTLS, or an unencrypted transport.
+    #[error("insecure connection refused: {0}")]
+    Insecure(String),
+
+    /// The server did not answer in time.
+    #[error("timed out while {0}")]
+    Timeout(&'static str),
+
+    /// The server sent something the engine could not understand.
+    #[error("IMAP protocol error: {0}")]
+    Protocol(String),
+
+    /// The server rejected the credentials.
+    #[error("authentication failed: {0}")]
+    AuthenticationFailed(String),
+
+    /// The server answered a command with `NO` or `BAD`.
+    #[error("IMAP {command} failed: {reason}")]
+    CommandFailed {
+        /// The command name, e.g. `SELECT`.
+        command: &'static str,
+        /// The server's explanation.
+        reason: String,
+    },
+
+    /// The local store failed.
+    #[error("local store error: {0}")]
+    Store(String),
+
+    /// The requested object does not exist in the local store.
+    #[error("{what} {id} not found")]
+    NotFound {
+        /// Kind of object, e.g. `folder`.
+        what: &'static str,
+        /// Its id.
+        id: i64,
+    },
+
+    /// No password is stored for the account.
+    #[error("no password stored for account {0}")]
+    MissingSecret(i64),
+
+    /// The secret store failed.
+    #[error("secret store error: {0}")]
+    SecretStore(String),
+
+    /// A message could not be parsed.
+    #[error("could not parse message: {0}")]
+    Mime(String),
+
+    /// An internal task failed (for example a background task panicked).
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 impl Error {
@@ -25,6 +96,39 @@ impl Error {
             reason: reason.into(),
         }
     }
+
+    pub(crate) fn io(context: &'static str, err: &std::io::Error) -> Self {
+        Self::Io {
+            context,
+            message: err.to_string(),
+        }
+    }
+
+    pub(crate) fn protocol(reason: impl Into<String>) -> Self {
+        Self::Protocol(reason.into())
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        // rusqlite errors describe the failing operation, not bound parameter values.
+        Self::Store(err.to_string())
+    }
+}
+
+/// Makes server-provided text safe to show: no control characters, at most 200
+/// characters.
+pub(crate) fn server_text(text: &str) -> String {
+    const MAX: usize = 200;
+    let mut out: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX)
+        .collect();
+    if text.chars().count() > MAX {
+        out.push('…');
+    }
+    out.trim().to_owned()
 }
 
 #[cfg(test)]
@@ -38,5 +142,12 @@ mod tests {
             err.to_string(),
             "invalid configuration: imap.port: must not be 0"
         );
+    }
+
+    #[test]
+    fn server_text_is_sanitised_and_truncated() {
+        assert_eq!(server_text("a\r\nb\u{7}"), "a  b");
+        let long = "x".repeat(500);
+        assert_eq!(server_text(&long).chars().count(), 201);
     }
 }

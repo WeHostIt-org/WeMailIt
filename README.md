@@ -3,9 +3,10 @@
 WeMailIt is an email client for Windows and Linux desktops and the web, with first-class
 support for [Mailcow](https://mailcow.email/) servers.
 
-> **Status: early scaffold.** The project structure, build tooling and a placeholder
-> page exist. No mail features work yet: IMAP, SMTP and the real interface are still
-> to be built. See [docs/](docs/index.md) for what you can run today.
+> **Status: early development.** The engine can sync mail from IMAP servers into a
+> local store and group it into conversations, but nothing in the apps uses it yet:
+> there is no HTTP API for it, no real interface and no sending (SMTP). See
+> [docs/](docs/index.md) for what you can run today.
 
 ## How It Fits Together
 
@@ -31,7 +32,7 @@ runs the engine. The desktop app embeds the engine directly.
 
 | Path | What it is |
 |---|---|
-| `crates/wemailit-core` | Engine library: account model, errors, engine handle. Protocols are planned. |
+| `crates/wemailit-core` | Engine library: accounts, SQLite mail store, IMAP sync, threading. |
 | `crates/wemailit-server` | HTTP server: JSON API under `/api/v1`, serves the web UI. |
 | `apps/desktop/src-tauri` | Tauri 2 desktop shell around the same UI and engine. |
 | `web/` | Vite + React + TypeScript UI. Design tokens in `web/src/styles/tokens.css`. |
@@ -40,8 +41,9 @@ runs the engine. The desktop app embeds the engine directly.
 
 ## Planned
 
-IMAP, SMTP, ManageSieve (filters, vacation replies), calendars and contacts through
-Mailcow's SOGo (CalDAV/CardDAV), and Mailcow autoconfig. Later: Mailcow-specific extras.
+The HTTP API and UI for mail, IMAP IDLE (push), SMTP, ManageSieve (filters, vacation
+replies), calendars and contacts through Mailcow's SOGo (CalDAV/CardDAV), and Mailcow
+autoconfig. Later: Mailcow-specific extras.
 
 ## Documentation
 

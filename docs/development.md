@@ -121,7 +121,124 @@ pnpm build
 
 `cargo clippy`/`cargo test --workspace` include the desktop crate, so build `web/dist`
 first. CI checks the desktop crate in a separate Linux job (`desktop:linux`) and
-excludes it from the other Rust jobs.
+excludes it from the other Rust jobs. Without `web/dist`, add
+`--exclude wemailit-desktop` to both commands.
+
+## Mail Engine
+
+`crates/wemailit-core` is the engine. Front-ends only use the `Engine` handle; every
+mail operation is `async` and returns plain `Serialize` types from `model.rs`.
+
+| Module | What it does |
+|---|---|
+| `engine.rs` | `Engine` handle: accounts, folders, sync, conversations, bodies. Runs SQLite work on Tokio's blocking pool. |
+| `config.rs` | `AccountConfig`: how to reach the servers (no credentials). |
+| `model.rs` | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports … |
+| `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
+| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
+| `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
+| `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`. |
+| `imap/tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store). |
+| `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
+| `thread.rs` | Threading rules: References/In-Reply-To, subject fallback. |
+| `mime.rs` | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`. |
+| `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
+| `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
+
+Engine API (all `async` except construction):
+
+- `Engine::new()` (ephemeral: in-memory store and secrets) or
+  `Engine::open(EngineOptions { store, secrets })` (SQLite file + a `SecretStore`).
+- `add_account(config, password)` (logs in to verify, stores account and folder list),
+  `accounts()`, `set_password(..)`, `remove_account(..)` (local data only).
+- `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
+- `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
+  `fetch_body(message)`.
+
+Security rules the engine follows, and reviews should check:
+
+- Passwords are `Secret`s. They never go into SQLite, logs, error messages or `Debug`
+  output (tests assert this). IMAP commands are traced by name only, and command
+  buffers are zeroized.
+- TLS always verifies the certificate and host name against the OS trust store. There
+  is no option to skip verification. STARTTLS is mandatory when configured; a server
+  without it is refused before credentials are sent, and data the server sends ahead of
+  the TLS handshake is rejected.
+- `TransportSecurity::None` (plain TCP) is refused. Only test builds (`#[cfg(test)]`)
+  can enable it, for the fake server and local test servers.
+- `MessageBody::html` is the sender's HTML, **unsanitised**. The UI must sanitise it
+  and block remote content.
+
+### Engine Tests
+
+```sh
+cargo test -p wemailit-core
+```
+
+Most tests run against `imap/fake.rs`, an in-process IMAP server on a local socket
+with switchable CONDSTORE, QRESYNC, SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and STARTTLS
+(certificates generated with `rcgen`). They cover initial sync, incremental sync,
+flag changes, expunges, UIDVALIDITY reset, servers without CONDSTORE, unsolicited
+`EXPUNGE`, unparseable responses, threading, TLS verification, STARTTLS refusal, login
+with literals, and that passwords stay out of the store and `Debug` output.
+
+### Tests Against a Real IMAP Server
+
+`live_tests.rs` runs only when these environment variables are set. It only reads
+(sync, list, fetch with `BODY.PEEK` over `EXAMINE`); it never changes flags or deletes
+mail. Use a throwaway test account.
+
+| Variable | Meaning |
+|---|---|
+| `WEMAILIT_TEST_IMAP_HOST` | Server host name or IP |
+| `WEMAILIT_TEST_IMAP_PORT` | Port |
+| `WEMAILIT_TEST_IMAP_USER` | Login name |
+| `WEMAILIT_TEST_IMAP_PASSWORD` | Password |
+| `WEMAILIT_TEST_IMAP_SECURITY` | Optional: `tls` (default), `starttls`, or `plain` (test builds only) |
+| `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file trusted *instead of* the system trust store (test builds only) |
+| `WEMAILIT_TEST_IMAP_VERBOSE` | Optional: `1` prints subjects, snippets and bodies of the first conversations |
+
+```sh
+WEMAILIT_TEST_IMAP_HOST=mail.example.org WEMAILIT_TEST_IMAP_PORT=993 \
+WEMAILIT_TEST_IMAP_USER=test@example.org WEMAILIT_TEST_IMAP_PASSWORD=... \
+cargo test -p wemailit-core live_ -- --nocapture
+```
+
+A certificate given with `WEMAILIT_TEST_IMAP_CA_FILE` must still match the host name.
+
+### Local Test Mail Server
+
+Without a Mailcow server, [GreenMail](https://greenmail-mail-test.github.io/greenmail/)
+works as a local IMAP/SMTP server. It needs Java 17. Start it with a throwaway user (the
+part before `:` is the login, the part after `@` the mail domain):
+
+```sh
+java -Dgreenmail.setup.test.imap -Dgreenmail.setup.test.smtp \
+     -Dgreenmail.hostname=127.0.0.1 \
+     -Dgreenmail.users=<login>:<password>@example.test \
+     -jar greenmail-standalone-2.1.15.jar
+```
+
+This listens on IMAP 3143 and SMTP 3025 (plus a REST API on 8080). Other ports:
+`-Dgreenmail.imap.port=…`, `-Dgreenmail.smtp.port=…`, `-Dgreenmail.api.port=…`.
+Deliver test mail over SMTP, for example with curl:
+
+```sh
+curl --url smtp://127.0.0.1:3025 --mail-from sender@example.test \
+     --mail-rcpt <login>@example.test -T message.eml
+```
+
+Then run the real-server tests with `WEMAILIT_TEST_IMAP_PORT=3143`,
+`WEMAILIT_TEST_IMAP_SECURITY=plain` and the login and password above.
+
+Notes:
+
+- GreenMail has no CONDSTORE, QRESYNC or SPECIAL-USE, so it exercises the fallback
+  paths, not the fast paths Mailcow (Dovecot) uses.
+- Its IMAPS port (3993) uses a self-signed certificate without a host name, which the
+  engine's verification rejects even with `WEMAILIT_TEST_IMAP_CA_FILE`. Use plain 3143.
+- GreenMail omits the space before literals in `FETCH` responses
+  (`BODY[TEXT]<0>{24}`); the engine tolerates this.
 
 ## API Contract
 

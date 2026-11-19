@@ -1,0 +1,243 @@
+//! MIME parsing on top of `mail-parser`: full message bodies, snippets, RFC 2047
+//! header decoding and dates.
+
+use mail_parser::{DateTime, MessageParser, PartKind};
+
+use crate::error::{Error, Result};
+use crate::model::{Attachment, MessageBody, MessageId};
+use crate::thread::clean_message_id;
+
+/// Maximum snippet length in bytes.
+pub(crate) const SNIPPET_LEN: usize = 200;
+
+/// A parsed full message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedMessage {
+    pub body: MessageBody,
+    pub has_attachments: bool,
+    pub snippet: Option<String>,
+}
+
+/// Parses a complete RFC 5322 message: text and HTML bodies (charset-decoded) and the
+/// attachment list.
+pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedMessage> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+
+    let texts: Vec<String> = message
+        .text_body()
+        .filter(|p| matches!(p.kind(), PartKind::Text))
+        .filter_map(|p| p.text().map(std::borrow::Cow::into_owned))
+        .collect();
+    let text = if texts.is_empty() {
+        message.body_text(0).map(std::borrow::Cow::into_owned)
+    } else {
+        Some(texts.join("\n"))
+    };
+    let html = message
+        .html_body()
+        .find(|p| matches!(p.kind(), PartKind::Html))
+        .and_then(|p| p.text().map(std::borrow::Cow::into_owned));
+
+    let mut attachments = Vec::new();
+    for (index, part) in message.attachments().enumerate() {
+        let content_type = part.content_type().map_or_else(
+            || "application/octet-stream".to_owned(),
+            |ct| match ct.subtype() {
+                Some(sub) => format!("{}/{}", ct.ctype(), sub).to_ascii_lowercase(),
+                None => ct.ctype().to_ascii_lowercase(),
+            },
+        );
+        attachments.push(Attachment {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            filename: part.attachment_name().map(str::to_owned),
+            content_type,
+            size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
+            inline: part.is_inline(),
+            content_id: part.content_id().and_then(clean_message_id),
+        });
+    }
+    let has_attachments = attachments.iter().any(|a| !a.inline);
+    let snippet = message
+        .body_preview(SNIPPET_LEN)
+        .map(|s| tidy_snippet(&s))
+        .filter(|s| !s.is_empty());
+
+    Ok(ParsedMessage {
+        body: MessageBody {
+            message_id,
+            text,
+            html,
+            attachments,
+        },
+        has_attachments,
+        snippet,
+    })
+}
+
+/// What the sync extracts from the partial header and body fetched with each new
+/// message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PartialInfo {
+    pub references: Vec<String>,
+    pub snippet: Option<String>,
+}
+
+/// Builds a snippet and the `References` list from selected header fields and the
+/// first bytes of the body text (which may be cut mid-way).
+pub(crate) fn parse_partial(header_fields: &[u8], text_prefix: &[u8]) -> PartialInfo {
+    let mut raw = Vec::with_capacity(header_fields.len() + text_prefix.len() + 2);
+    raw.extend_from_slice(header_fields);
+    if !header_fields.ends_with(b"\r\n\r\n") && !header_fields.ends_with(b"\n\n") {
+        raw.extend_from_slice(b"\r\n");
+    }
+    raw.extend_from_slice(text_prefix);
+    let Some(message) = MessageParser::new().parse(&raw) else {
+        return PartialInfo::default();
+    };
+    let references = message
+        .references()
+        .map_or_default(|list| list.iter().filter_map(clean_message_id).collect());
+    let snippet = message
+        .body_preview(SNIPPET_LEN)
+        .map(|s| tidy_snippet(&s))
+        .filter(|s| !s.is_empty());
+    PartialInfo {
+        references,
+        snippet,
+    }
+}
+
+fn tidy_snippet(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value from an IMAP
+/// `ENVELOPE`. Bytes that are not valid UTF-8 are replaced.
+pub(crate) fn decode_header_text(raw: &[u8]) -> String {
+    let cleaned: Vec<u8> = raw
+        .iter()
+        .map(|&b| if b == b'\r' || b == b'\n' { b' ' } else { b })
+        .collect();
+    if !cleaned.windows(2).any(|w| w == b"=?") {
+        return String::from_utf8_lossy(&cleaned).trim().to_owned();
+    }
+    let mut header = Vec::with_capacity(cleaned.len() + 16);
+    header.extend_from_slice(b"Subject: ");
+    header.extend_from_slice(&cleaned);
+    header.extend_from_slice(b"\r\n\r\n");
+    MessageParser::new()
+        .parse_headers(&header)
+        .and_then(|m| m.subject().map(str::to_owned))
+        .unwrap_or_else(|| String::from_utf8_lossy(&cleaned).trim().to_owned())
+}
+
+/// Parses an RFC 5322 date (`Date` header) to Unix time.
+pub(crate) fn parse_rfc822_date(value: &str) -> Option<i64> {
+    DateTime::parse_rfc822(value.trim())
+        .filter(DateTime::is_valid)
+        .map(|d| d.to_timestamp())
+}
+
+/// Parses an IMAP `INTERNALDATE` (`17-Jul-1996 02:44:25 -0700`) to Unix time.
+pub(crate) fn parse_internal_date(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (date, rest) = value.split_once(' ')?;
+    let date = date.replace('-', " ");
+    parse_rfc822_date(&format!("{date} {}", rest.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MULTIPART: &[u8] = b"From: Ada <ada@example.org>\r\n\
+To: bob@example.org\r\n\
+Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\r\n\
+Message-ID: <m1@example.org>\r\n\
+Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+\r\n\
+--b1\r\n\
+Content-Type: multipart/alternative; boundary=\"b2\"\r\n\
+\r\n\
+--b2\r\n\
+Content-Type: text/plain; charset=iso-8859-1\r\n\
+Content-Transfer-Encoding: quoted-printable\r\n\
+\r\n\
+Sch=F6ne Gr=FC=DFe\r\n\
+--b2\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Sch\xc3\xb6ne Gr\xc3\xbc\xc3\x9fe</p>\r\n\
+--b2--\r\n\
+--b1\r\n\
+Content-Type: application/pdf; name=\"report.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+JVBERi0xLjQK\r\n\
+--b1--\r\n";
+
+    #[test]
+    fn parses_multipart_with_charset_and_attachment() {
+        let parsed = parse_message(MessageId(1), MULTIPART).unwrap();
+        assert_eq!(
+            parsed.body.text.as_deref().map(str::trim),
+            Some("Schöne Grüße")
+        );
+        assert!(parsed
+            .body
+            .html
+            .as_deref()
+            .unwrap()
+            .contains("Schöne Grüße"));
+        assert_eq!(parsed.body.attachments.len(), 1);
+        let att = &parsed.body.attachments[0];
+        assert_eq!(att.filename.as_deref(), Some("report.pdf"));
+        assert_eq!(att.content_type, "application/pdf");
+        assert_eq!(att.size, 9);
+        assert!(!att.inline);
+        assert!(parsed.has_attachments);
+        assert_eq!(parsed.snippet.as_deref(), Some("Schöne Grüße"));
+    }
+
+    #[test]
+    fn decodes_encoded_words() {
+        assert_eq!(
+            decode_header_text(b"=?UTF-8?Q?Gr=C3=BC=C3=9Fe?= aus Berlin"),
+            "Grüße aus Berlin"
+        );
+        assert_eq!(
+            decode_header_text(b"=?iso-8859-1?B?SGFsbG8g/A==?="),
+            "Hallo ü"
+        );
+        assert_eq!(decode_header_text(b"plain"), "plain");
+    }
+
+    #[test]
+    fn partial_snippet_and_references() {
+        let headers =
+            b"References: <a@x>\r\n <b@y>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n";
+        let info = parse_partial(headers, b"Hello\r\nthere,   how are you");
+        assert_eq!(info.references, vec!["a@x".to_owned(), "b@y".to_owned()]);
+        assert_eq!(info.snippet.as_deref(), Some("Hello there, how are you"));
+    }
+
+    #[test]
+    fn parses_dates() {
+        assert_eq!(
+            parse_internal_date("17-Jul-1996 02:44:25 -0700"),
+            Some(837_596_665)
+        );
+        assert_eq!(
+            parse_internal_date(" 7-Jul-1996 02:44:25 +0000"),
+            Some(836_707_465)
+        );
+        assert_eq!(
+            parse_rfc822_date("Wed, 17 Jul 1996 02:44:25 -0700"),
+            Some(837_596_665)
+        );
+        assert_eq!(parse_rfc822_date("garbage"), None);
+    }
+}

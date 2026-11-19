@@ -1,0 +1,877 @@
+//! An in-process fake IMAP server for tests (compiled only for `cargo test`).
+//!
+//! It keeps mailboxes in memory and implements the subset of IMAP4rev1 the engine
+//! uses: `CAPABILITY`, `STARTTLS`, `LOGIN`, `AUTHENTICATE PLAIN`, `ENABLE`, `LIST`,
+//! `SELECT`/`EXAMINE` (with `CONDSTORE`), `UID SEARCH`, `UID FETCH` (with
+//! `CHANGEDSINCE` and `VANISHED`), `NOOP` and `LOGOUT`. CONDSTORE, QRESYNC,
+//! SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and STARTTLS are switchable so tests can
+//! exercise every client path. Tests mutate the mailboxes between syncs.
+
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
+
+use super::session::Io;
+
+/// A test certificate and the matching server configuration.
+pub(crate) struct TestCert {
+    pub cert: CertificateDer<'static>,
+    pub server_config: Arc<rustls::ServerConfig>,
+}
+
+impl TestCert {
+    /// A self-signed certificate valid for the given names.
+    pub fn new(names: &[&str]) -> Self {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        let certified = rcgen::generate_simple_self_signed(names).unwrap();
+        let cert = certified.cert.der().clone();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], key)
+        .unwrap();
+        Self {
+            cert,
+            server_config: Arc::new(server_config),
+        }
+    }
+}
+
+/// How the fake secures connections.
+#[derive(Clone, Default)]
+pub(crate) enum FakeTls {
+    /// Plain TCP, no STARTTLS offered.
+    #[default]
+    None,
+    /// TLS from the first byte.
+    Implicit(Arc<rustls::ServerConfig>),
+    /// Plain TCP with STARTTLS.
+    StartTls(Arc<rustls::ServerConfig>),
+}
+
+/// Feature switches.
+#[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct FakeConfig {
+    pub condstore: bool,
+    pub qresync: bool,
+    pub special_use: bool,
+    pub auth_plain: bool,
+    pub tls: FakeTls,
+    pub user: String,
+    pub password: String,
+}
+
+impl Default for FakeConfig {
+    fn default() -> Self {
+        Self {
+            condstore: true,
+            qresync: true,
+            special_use: true,
+            auth_plain: true,
+            tls: FakeTls::None,
+            user: "ada@example.org".into(),
+            password: "correct \"horse\" battery\\staple".into(),
+        }
+    }
+}
+
+/// A message in a fake mailbox.
+#[derive(Debug, Clone)]
+pub(crate) struct FakeMessage {
+    pub uid: u32,
+    pub flags: Vec<String>,
+    pub modseq: u64,
+    pub raw: Vec<u8>,
+    envelope: String,
+    bodystructure: String,
+}
+
+/// What a test message looks like.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Spec {
+    pub message_id: String,
+    pub subject: String,
+    pub from: String,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    pub body: String,
+    pub attachment: bool,
+    pub seen: bool,
+    pub date: String,
+}
+
+impl Spec {
+    pub fn new(message_id: &str, subject: &str) -> Self {
+        Self {
+            message_id: message_id.into(),
+            subject: subject.into(),
+            from: "bob@example.org".into(),
+            body: format!("Body of {message_id}"),
+            date: "Mon, 03 Jun 2024 10:00:00 +0000".into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn reply_to(mut self, parent: &str, references: &[&str]) -> Self {
+        self.in_reply_to = Some(parent.into());
+        self.references = references.iter().map(|r| (*r).to_owned()).collect();
+        self
+    }
+
+    #[must_use]
+    pub fn date(mut self, date: &str) -> Self {
+        self.date = date.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_attachment(mut self) -> Self {
+        self.attachment = true;
+        self
+    }
+
+    #[must_use]
+    pub fn seen(mut self) -> Self {
+        self.seen = true;
+        self
+    }
+}
+
+fn quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn addr(address: &str) -> String {
+    let (local, domain) = address.split_once('@').unwrap_or((address, "invalid"));
+    format!("((NIL NIL {} {}))", quote(local), quote(domain))
+}
+
+fn build(spec: &Spec) -> (Vec<u8>, String, String) {
+    let mut headers = format!(
+        "From: {}\r\nTo: ada@example.org\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: <{}>\r\n",
+        spec.from, spec.subject, spec.date, spec.message_id
+    );
+    if let Some(parent) = &spec.in_reply_to {
+        let _ = write!(headers, "In-Reply-To: <{parent}>\r\n");
+    }
+    if !spec.references.is_empty() {
+        let refs: Vec<String> = spec.references.iter().map(|r| format!("<{r}>")).collect();
+        let _ = write!(headers, "References: {}\r\n", refs.join("\r\n "));
+    }
+    headers.push_str("MIME-Version: 1.0\r\n");
+    let text = format!("{}\r\n", spec.body);
+    let text_lines = text.matches("\r\n").count();
+    let text_part = format!(
+        "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {} {} NIL NIL NIL NIL)",
+        text.len(),
+        text_lines
+    );
+    let (raw, bodystructure) = if spec.attachment {
+        let pdf = "JVBERi0xLjQK";
+        let raw = format!(
+            "{headers}Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n\
+             --b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}\
+             --b1\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\n\
+             Content-Disposition: attachment; filename=\"a.pdf\"\r\n\
+             Content-Transfer-Encoding: base64\r\n\r\n{pdf}\r\n--b1--\r\n"
+        );
+        let bs = format!(
+            "({text_part}(\"APPLICATION\" \"PDF\" (\"NAME\" \"a.pdf\") NIL NIL \"BASE64\" {} NIL \
+             (\"ATTACHMENT\" (\"FILENAME\" \"a.pdf\")) NIL NIL) \"MIXED\" (\"BOUNDARY\" \"b1\") NIL NIL NIL)",
+            pdf.len() + 2
+        );
+        (raw, bs)
+    } else {
+        (
+            format!("{headers}Content-Type: text/plain; charset=utf-8\r\n\r\n{text}"),
+            text_part,
+        )
+    };
+    let envelope = format!(
+        "({} {} {} {} {} {} NIL NIL {} {})",
+        quote(&spec.date),
+        quote(&spec.subject),
+        addr(&spec.from),
+        addr(&spec.from),
+        addr(&spec.from),
+        addr("ada@example.org"),
+        spec.in_reply_to
+            .as_ref()
+            .map_or_else(|| "NIL".to_owned(), |p| quote(&format!("<{p}>"))),
+        quote(&format!("<{}>", spec.message_id)),
+    );
+    (raw.into_bytes(), envelope, bodystructure)
+}
+
+/// A fake mailbox.
+#[derive(Debug, Clone)]
+pub(crate) struct FakeMailbox {
+    pub name: String,
+    pub special_use: Option<&'static str>,
+    pub uidvalidity: u32,
+    pub uidnext: u32,
+    pub highestmodseq: u64,
+    pub messages: Vec<FakeMessage>,
+    /// Expunged UIDs with the mod-sequence of the expunge (for `VANISHED`).
+    pub expunged: Vec<(u32, u64)>,
+}
+
+impl FakeMailbox {
+    fn new(name: &str, special_use: Option<&'static str>) -> Self {
+        Self {
+            name: name.into(),
+            special_use,
+            uidvalidity: 1000,
+            uidnext: 1,
+            highestmodseq: 1,
+            messages: Vec::new(),
+            expunged: Vec::new(),
+        }
+    }
+}
+
+/// Shared server state.
+#[derive(Debug, Default)]
+pub(crate) struct FakeState {
+    pub mailboxes: Vec<FakeMailbox>,
+    /// `(verb, line)`: untagged `line` is sent before the tagged completion of the
+    /// next command with that verb (e.g. `UID SEARCH`), once.
+    pub inject: Vec<(String, String)>,
+    /// Commands received, with `LOGIN`/`AUTHENTICATE` arguments removed.
+    pub commands: Vec<String>,
+    pub logins: u32,
+}
+
+impl FakeState {
+    fn mailbox_mut(&mut self, name: &str) -> &mut FakeMailbox {
+        self.mailboxes
+            .iter_mut()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("no mailbox {name}"))
+    }
+}
+
+/// A running fake server.
+pub(crate) struct FakeServer {
+    pub port: u16,
+    pub state: Arc<Mutex<FakeState>>,
+}
+
+impl FakeServer {
+    /// Starts a server with `INBOX`, `Sent` and `Trash` (and a `\Noselect` parent).
+    pub async fn start(config: FakeConfig) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(FakeState {
+            mailboxes: vec![
+                FakeMailbox::new("INBOX", None),
+                FakeMailbox::new("Sent", Some("\\Sent")),
+                FakeMailbox::new("Trash", Some("\\Trash")),
+                FakeMailbox::new("Archive", None),
+                FakeMailbox::new("Entw&APw-rfe", Some("\\Drafts")),
+            ],
+            ..FakeState::default()
+        }));
+        let shared = state.clone();
+        let config = Arc::new(config);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let state = shared.clone();
+                let config = config.clone();
+                tokio::spawn(async move {
+                    let _ = serve(stream, &config, &state).await;
+                });
+            }
+        });
+        Self { port, state }
+    }
+
+    pub fn with<T>(&self, f: impl FnOnce(&mut FakeState) -> T) -> T {
+        f(&mut self.state.lock().unwrap())
+    }
+
+    /// Appends a message; returns its UID.
+    pub fn add(&self, mailbox: &str, spec: &Spec) -> u32 {
+        self.with(|s| {
+            let mb = s.mailbox_mut(mailbox);
+            let (raw, envelope, bodystructure) = build(spec);
+            let uid = mb.uidnext;
+            mb.uidnext += 1;
+            mb.highestmodseq += 1;
+            mb.messages.push(FakeMessage {
+                uid,
+                flags: if spec.seen {
+                    vec!["\\Seen".into()]
+                } else {
+                    Vec::new()
+                },
+                modseq: mb.highestmodseq,
+                raw,
+                envelope,
+                bodystructure,
+            });
+            uid
+        })
+    }
+
+    pub fn set_flags(&self, mailbox: &str, uid: u32, flags: &[&str]) {
+        self.with(|s| {
+            let mb = s.mailbox_mut(mailbox);
+            mb.highestmodseq += 1;
+            let modseq = mb.highestmodseq;
+            let m = mb.messages.iter_mut().find(|m| m.uid == uid).unwrap();
+            m.flags = flags.iter().map(|f| (*f).to_owned()).collect();
+            m.modseq = modseq;
+        });
+    }
+
+    pub fn expunge(&self, mailbox: &str, uid: u32) {
+        self.with(|s| {
+            let mb = s.mailbox_mut(mailbox);
+            mb.highestmodseq += 1;
+            let modseq = mb.highestmodseq;
+            mb.messages.retain(|m| m.uid != uid);
+            mb.expunged.push((uid, modseq));
+        });
+    }
+
+    /// Renumbers all messages from UID 1 with a new `UIDVALIDITY`.
+    pub fn reset_uidvalidity(&self, mailbox: &str) {
+        self.with(|s| {
+            let mb = s.mailbox_mut(mailbox);
+            mb.uidvalidity += 1;
+            mb.expunged.clear();
+            let mut uid = 1;
+            for m in &mut mb.messages {
+                m.uid = uid;
+                uid += 1;
+            }
+            mb.uidnext = uid;
+        });
+    }
+
+    pub fn remove_mailbox(&self, name: &str) {
+        self.with(|s| s.mailboxes.retain(|m| m.name != name));
+    }
+}
+
+/// Splits leading IMAP strings (atoms, quoted strings, literals) off a command.
+fn take_string(input: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let input = input.strip_prefix(b" ").unwrap_or(input);
+    if let Some(rest) = input.strip_prefix(b"\"") {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < rest.len() {
+            match rest[i] {
+                b'\\' if i + 1 < rest.len() => {
+                    out.push(rest[i + 1]);
+                    i += 2;
+                }
+                b'"' => return Some((out, &rest[i + 1..])),
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        None
+    } else if input.starts_with(b"\x00LIT") {
+        // Literal placeholder: "\0LIT<len>\0<bytes>".
+        let rest = &input[4..];
+        let end = rest.iter().position(|&b| b == 0)?;
+        let len: usize = std::str::from_utf8(&rest[..end]).ok()?.parse().ok()?;
+        let data = &rest[end + 1..];
+        Some((data[..len].to_vec(), &data[len..]))
+    } else {
+        let end = input
+            .iter()
+            .position(|&b| b == b' ' || b == b'(' || b == b')')
+            .unwrap_or(input.len());
+        (end > 0).then(|| (input[..end].to_vec(), &input[end..]))
+    }
+}
+
+fn parse_set(set: &str, max: u32) -> Vec<(u32, u32)> {
+    set.split(',')
+        .filter_map(|part| {
+            let parse = |s: &str| if s == "*" { Some(max) } else { s.parse().ok() };
+            match part.split_once(':') {
+                Some((a, b)) => {
+                    let (a, b) = (parse(a)?, parse(b)?);
+                    Some((a.min(b), a.max(b)))
+                }
+                None => parse(part).map(|n| (n, n)),
+            }
+        })
+        .collect()
+}
+
+fn in_set(ranges: &[(u32, u32)], uid: u32) -> bool {
+    ranges.iter().any(|(a, b)| (*a..=*b).contains(&uid))
+}
+
+struct Conn {
+    authenticated: bool,
+    selected: Option<String>,
+    qresync: bool,
+    tls_active: bool,
+}
+
+enum End {
+    Closed,
+    StartTls,
+}
+
+async fn serve(
+    stream: TcpStream,
+    config: &FakeConfig,
+    state: &Mutex<FakeState>,
+) -> std::io::Result<()> {
+    let mut conn = Conn {
+        authenticated: false,
+        selected: None,
+        qresync: false,
+        tls_active: false,
+    };
+    match &config.tls {
+        FakeTls::Implicit(server) => {
+            let tls = TlsAcceptor::from(server.clone()).accept(stream).await?;
+            conn.tls_active = true;
+            let mut io: BufReader<Box<dyn Io>> = BufReader::new(Box::new(tls));
+            greet(&mut io).await?;
+            session(&mut io, config, state, &mut conn).await?;
+        }
+        FakeTls::StartTls(server) => {
+            let mut plain = BufReader::new(stream);
+            greet(&mut plain).await?;
+            if let End::StartTls = session(&mut plain, config, state, &mut conn).await? {
+                let tls = TlsAcceptor::from(server.clone())
+                    .accept(plain.into_inner())
+                    .await?;
+                conn.tls_active = true;
+                let mut io: BufReader<Box<dyn Io>> = BufReader::new(Box::new(tls));
+                session(&mut io, config, state, &mut conn).await?;
+            }
+        }
+        FakeTls::None => {
+            let mut plain = BufReader::new(stream);
+            greet(&mut plain).await?;
+            session(&mut plain, config, state, &mut conn).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn greet<S: Io>(io: &mut BufReader<S>) -> std::io::Result<()> {
+    io.get_mut().write_all(b"* OK Fake IMAP ready\r\n").await?;
+    io.get_mut().flush().await
+}
+
+fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
+    let mut caps = vec!["IMAP4rev1", "LITERAL+", "ENABLE", "UIDPLUS"];
+    if matches!(config.tls, FakeTls::StartTls(_)) && !conn.tls_active {
+        caps.push("STARTTLS");
+    }
+    if config.auth_plain {
+        caps.push("AUTH=PLAIN");
+    }
+    if config.condstore {
+        caps.push("CONDSTORE");
+    }
+    if config.qresync {
+        caps.push("QRESYNC");
+    }
+    if config.special_use {
+        caps.push("SPECIAL-USE");
+    }
+    caps.join(" ")
+}
+
+/// Reads one command, inlining literals as `\0LIT<len>\0<bytes>` placeholders.
+async fn read_command<S: Io>(io: &mut BufReader<S>) -> std::io::Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        if io.read_until(b'\n', &mut line).await? == 0 {
+            return Ok(None);
+        }
+        let line = line
+            .strip_suffix(b"\r\n")
+            .or_else(|| line.strip_suffix(b"\n"))
+            .unwrap_or(&line)
+            .to_vec();
+        if let Some(open) = line.iter().rposition(|&b| b == b'{') {
+            if line.ends_with(b"}") {
+                let spec = std::str::from_utf8(&line[open + 1..line.len() - 1]).unwrap_or("");
+                let (num, plus) = match spec.strip_suffix('+') {
+                    Some(n) => (n, true),
+                    None => (spec, false),
+                };
+                if let Ok(len) = num.parse::<usize>() {
+                    out.extend_from_slice(&line[..open]);
+                    if !plus {
+                        io.get_mut().write_all(b"+ go ahead\r\n").await?;
+                        io.get_mut().flush().await?;
+                    }
+                    let mut data = vec![0; len];
+                    io.read_exact(&mut data).await?;
+                    out.extend_from_slice(format!("\0LIT{len}\0").as_bytes());
+                    out.extend_from_slice(&data);
+                    continue;
+                }
+            }
+        }
+        out.extend_from_slice(&line);
+        return Ok(Some(out));
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+async fn session<S: Io>(
+    io: &mut BufReader<S>,
+    config: &FakeConfig,
+    state: &Mutex<FakeState>,
+    conn: &mut Conn,
+) -> std::io::Result<End> {
+    loop {
+        let Some(line) = read_command(io).await? else {
+            return Ok(End::Closed);
+        };
+        let Some(space) = line.iter().position(|&b| b == b' ') else {
+            continue;
+        };
+        let tag = String::from_utf8_lossy(&line[..space]).to_string();
+        let rest = &line[space + 1..];
+        let (verb, args) = match take_string(rest) {
+            Some((v, a)) => (String::from_utf8_lossy(&v).to_ascii_uppercase(), a),
+            None => (String::new(), &b""[..]),
+        };
+        let (verb, args) = if verb == "UID" {
+            match take_string(args) {
+                Some((v, a)) => (
+                    format!("UID {}", String::from_utf8_lossy(&v).to_ascii_uppercase()),
+                    a,
+                ),
+                None => (verb, args),
+            }
+        } else {
+            (verb, args)
+        };
+        let args_text = String::from_utf8_lossy(args).to_string();
+        state
+            .lock()
+            .unwrap()
+            .commands
+            .push(if verb == "LOGIN" || verb == "AUTHENTICATE" {
+                verb.clone()
+            } else {
+                format!("{verb}{args_text}")
+            });
+
+        let mut out = String::new();
+        let mut binary: Vec<u8> = Vec::new();
+        let status: String;
+        match verb.as_str() {
+            "CAPABILITY" => {
+                let _ = write!(out, "* CAPABILITY {}\r\n", capabilities(config, conn));
+                status = "OK CAPABILITY done".into();
+            }
+            "NOOP" => status = "OK NOOP done".into(),
+            "LOGOUT" => {
+                io.get_mut()
+                    .write_all(format!("* BYE bye\r\n{tag} OK LOGOUT done\r\n").as_bytes())
+                    .await?;
+                io.get_mut().flush().await?;
+                return Ok(End::Closed);
+            }
+            "STARTTLS" => {
+                if matches!(config.tls, FakeTls::StartTls(_)) && !conn.tls_active {
+                    io.get_mut()
+                        .write_all(format!("{tag} OK Begin TLS\r\n").as_bytes())
+                        .await?;
+                    io.get_mut().flush().await?;
+                    return Ok(End::StartTls);
+                }
+                status = "BAD no STARTTLS".into();
+            }
+            "LOGIN" => {
+                let ok =
+                    take_string(args).and_then(|(u, rest)| take_string(rest).map(|(p, _)| (u, p)));
+                status = match ok {
+                    Some((u, p))
+                        if u == config.user.as_bytes() && p == config.password.as_bytes() =>
+                    {
+                        conn.authenticated = true;
+                        state.lock().unwrap().logins += 1;
+                        "OK LOGIN completed".into()
+                    }
+                    _ => "NO [AUTHENTICATIONFAILED] Authentication failed.".into(),
+                };
+            }
+            "AUTHENTICATE" => {
+                let (_, rest) = take_string(args).unwrap_or_default();
+                let payload = if let Some((ir, _)) = take_string(rest) {
+                    ir
+                } else {
+                    io.get_mut().write_all(b"+ \r\n").await?;
+                    io.get_mut().flush().await?;
+                    read_command(io).await?.unwrap_or_default()
+                };
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(&payload)
+                    .unwrap_or_default();
+                let expected = format!("\0{}\0{}", config.user, config.password);
+                status = if config.auth_plain && decoded == expected.as_bytes() {
+                    conn.authenticated = true;
+                    state.lock().unwrap().logins += 1;
+                    "OK AUTHENTICATE completed".into()
+                } else {
+                    "NO [AUTHENTICATIONFAILED] Authentication failed.".into()
+                };
+            }
+            _ if !conn.authenticated => status = "BAD not authenticated".into(),
+            "ENABLE" => {
+                if config.qresync && args_text.to_ascii_uppercase().contains("QRESYNC") {
+                    conn.qresync = true;
+                    out.push_str("* ENABLED QRESYNC\r\n");
+                }
+                status = "OK ENABLE done".into();
+            }
+            "LIST" => {
+                let st = state.lock().unwrap();
+                out.push_str("* LIST (\\Noselect \\HasChildren) \"/\" \"Projects\"\r\n");
+                for mb in &st.mailboxes {
+                    let su = if config.special_use {
+                        mb.special_use.map_or_default(|s| format!(" {s}"))
+                    } else {
+                        String::new()
+                    };
+                    let _ = write!(
+                        out,
+                        "* LIST (\\HasNoChildren{su}) \"/\" {}\r\n",
+                        quote(&mb.name)
+                    );
+                }
+                status = "OK LIST done".into();
+            }
+            "SELECT" | "EXAMINE" => {
+                let name = take_string(args)
+                    .map_or_default(|(n, _)| String::from_utf8_lossy(&n).to_string());
+                let st = state.lock().unwrap();
+                if let Some(mb) = st.mailboxes.iter().find(|m| m.name == name) {
+                    conn.selected = Some(name);
+                    let _ = write!(
+                        out,
+                        "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n\
+                         * {} EXISTS\r\n* 0 RECENT\r\n\
+                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
+                        mb.messages.len(),
+                        mb.uidvalidity,
+                        mb.uidnext
+                    );
+                    if config.condstore {
+                        let _ =
+                            write!(out, "* OK [HIGHESTMODSEQ {}] Highest\r\n", mb.highestmodseq);
+                    }
+                    status = format!(
+                        "OK [{}] {verb} completed",
+                        if verb == "SELECT" {
+                            "READ-WRITE"
+                        } else {
+                            "READ-ONLY"
+                        }
+                    );
+                } else {
+                    status = "NO [NONEXISTENT] Mailbox doesn't exist".into();
+                }
+            }
+            "UID SEARCH" => {
+                let st = state.lock().unwrap();
+                (out, status) = uid_search(&st, conn, &args_text);
+            }
+            "UID FETCH" => {
+                let st = state.lock().unwrap();
+                (binary, out, status) = uid_fetch(&st, config, conn, args);
+            }
+            _ => status = "BAD unknown command".into(),
+        }
+        let mut response = binary;
+        response.extend_from_slice(out.as_bytes());
+        let injected: Vec<String> = {
+            let mut st = state.lock().unwrap();
+            let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.inject)
+                .into_iter()
+                .partition(|(v, _)| *v == verb);
+            st.inject = later;
+            now.into_iter().map(|(_, l)| l).collect()
+        };
+        for line in injected {
+            response.extend_from_slice(line.as_bytes());
+            response.extend_from_slice(b"\r\n");
+        }
+        response.extend_from_slice(format!("{tag} {status}\r\n").as_bytes());
+        io.get_mut().write_all(&response).await?;
+        io.get_mut().flush().await?;
+    }
+}
+
+fn selected<'a>(st: &'a FakeState, conn: &Conn) -> Option<&'a FakeMailbox> {
+    conn.selected
+        .as_ref()
+        .and_then(|n| st.mailboxes.iter().find(|m| &m.name == n))
+}
+
+fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
+    let Some(mb) = selected(st, conn) else {
+        return (String::new(), "BAD no mailbox selected".into());
+    };
+    let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
+    let criteria = args.trim().to_ascii_uppercase();
+    let ranges = if criteria == "ALL" {
+        vec![(1, u32::MAX)]
+    } else if let Some(set) = criteria.strip_prefix("UID ") {
+        parse_set(set, max)
+    } else {
+        Vec::new()
+    };
+    let mut out = String::from("* SEARCH");
+    for m in mb.messages.iter().filter(|m| in_set(&ranges, m.uid)) {
+        let _ = write!(out, " {}", m.uid);
+    }
+    out.push_str("\r\n");
+    (out, "OK SEARCH done".into())
+}
+
+fn header_fields(header: &[u8]) -> Vec<u8> {
+    let wanted = ["references:", "content-type:", "content-transfer-encoding:"];
+    let header = String::from_utf8_lossy(header).to_string();
+    let mut picked = String::new();
+    let mut keep = false;
+    for l in header.split("\r\n") {
+        if !(l.starts_with(' ') || l.starts_with('\t')) {
+            keep = wanted.iter().any(|w| l.to_ascii_lowercase().starts_with(w));
+        }
+        if keep {
+            picked.push_str(l);
+            picked.push_str("\r\n");
+        }
+    }
+    picked.push_str("\r\n");
+    picked.into_bytes()
+}
+
+fn uid_fetch(
+    st: &FakeState,
+    config: &FakeConfig,
+    conn: &Conn,
+    args: &[u8],
+) -> (Vec<u8>, String, String) {
+    let Some(mb) = selected(st, conn) else {
+        return (Vec::new(), String::new(), "BAD no mailbox selected".into());
+    };
+    let (set, rest) = take_string(args).unwrap_or_default();
+    let set = String::from_utf8_lossy(&set).to_string();
+    let rest = String::from_utf8_lossy(rest).to_ascii_uppercase();
+    let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
+    let ranges = parse_set(&set, max);
+    let changed_since: Option<u64> = rest.find("CHANGEDSINCE ").and_then(|i| {
+        rest[i + 13..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|n| n.parse().ok())
+    });
+    let vanished = rest.contains("VANISHED");
+    if changed_since.is_some() && !config.condstore {
+        return (
+            Vec::new(),
+            String::new(),
+            "BAD CHANGEDSINCE not supported".into(),
+        );
+    }
+    let mut out: Vec<u8> = Vec::new();
+    if vanished {
+        if !conn.qresync {
+            return (Vec::new(), String::new(), "BAD QRESYNC not enabled".into());
+        }
+        let since = changed_since.unwrap_or(0);
+        let gone: Vec<String> = mb
+            .expunged
+            .iter()
+            .filter(|(uid, ms)| *ms > since && in_set(&ranges, *uid))
+            .map(|(uid, _)| uid.to_string())
+            .collect();
+        if !gone.is_empty() {
+            out.extend_from_slice(
+                format!("* VANISHED (EARLIER) {}\r\n", gone.join(",")).as_bytes(),
+            );
+        }
+    }
+    for (seq, m) in mb.messages.iter().enumerate() {
+        if !in_set(&ranges, m.uid) || changed_since.is_some_and(|since| m.modseq <= since) {
+            continue;
+        }
+        let mut attrs = vec![format!("UID {}", m.uid)];
+        if rest.contains("FLAGS") || changed_since.is_some() {
+            attrs.push(format!("FLAGS ({})", m.flags.join(" ")));
+        }
+        if config.condstore && (rest.contains("MODSEQ") || changed_since.is_some()) {
+            attrs.push(format!("MODSEQ ({})", m.modseq));
+        }
+        if rest.contains("INTERNALDATE") {
+            attrs.push("INTERNALDATE \"03-Jun-2024 10:00:05 +0000\"".into());
+        }
+        if rest.contains("RFC822.SIZE") {
+            attrs.push(format!("RFC822.SIZE {}", m.raw.len()));
+        }
+        if rest.contains("ENVELOPE") {
+            attrs.push(format!("ENVELOPE {}", m.envelope));
+        }
+        if rest.contains("BODYSTRUCTURE") {
+            attrs.push(format!("BODYSTRUCTURE {}", m.bodystructure));
+        }
+        out.extend_from_slice(format!("* {} FETCH ({}", seq + 1, attrs.join(" ")).as_bytes());
+        let split = m
+            .raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(m.raw.len(), |p| p + 4);
+        let mut sections: Vec<(&str, Vec<u8>)> = Vec::new();
+        if rest.contains("BODY.PEEK[HEADER.FIELDS") {
+            sections.push((
+                "BODY[HEADER.FIELDS (REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)]",
+                header_fields(&m.raw[..split]),
+            ));
+        }
+        if let Some(i) = rest.find("BODY.PEEK[TEXT]<0.") {
+            let n: usize = rest[i + 18..]
+                .split('>')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let text = &m.raw[split..];
+            sections.push(("BODY[TEXT]<0>", text[..n.min(text.len())].to_vec()));
+        }
+        if rest.contains("BODY.PEEK[]") {
+            sections.push(("BODY[]", m.raw.clone()));
+        }
+        for (name, data) in sections {
+            out.extend_from_slice(format!(" {name} {{{}}}\r\n", data.len()).as_bytes());
+            out.extend_from_slice(&data);
+        }
+        out.extend_from_slice(b")\r\n");
+    }
+    (out, String::new(), "OK FETCH done".into())
+}
