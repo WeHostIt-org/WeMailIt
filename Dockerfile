@@ -36,16 +36,22 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 wemailit \
- && useradd --system --uid 10001 --gid wemailit --home-dir /nonexistent --shell /usr/sbin/nologin wemailit
+ && useradd --system --uid 10001 --gid wemailit --home-dir /nonexistent --shell /usr/sbin/nologin wemailit \
+ && install -d -o 10001 -g 10001 -m 0700 /var/lib/wemailit
 
 COPY --from=server /out/wemailit-server /usr/local/bin/wemailit-server
 COPY --from=web /src/web/dist /usr/share/wemailit/web
 
 ENV WEMAILIT_BIND=0.0.0.0:8080 \
     WEMAILIT_WEB_DIR=/usr/share/wemailit/web \
+    WEMAILIT_DATA_DIR=/var/lib/wemailit \
     WEMAILIT_LOG=info \
     WEMAILIT_LOG_FORMAT=json
 
+# Server database (server.db) and, unless WEMAILIT_SECRET_KEY[_FILE] is set, the
+# generated master key (secret.key). Back both up together. The rest of the
+# filesystem can stay read-only.
+VOLUME ["/var/lib/wemailit"]
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

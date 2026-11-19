@@ -9,7 +9,7 @@ fn committed_openapi_json_is_up_to_date() {
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
         // Tolerate CRLF checkouts on Windows.
         .replace("\r\n", "\n");
-    let generated = wemailit_server::api::openapi_pretty_json();
+    let generated = wemailit_server::api::openapi_pretty_json().unwrap();
     assert!(
         committed == generated,
         "api/openapi.json is stale. Regenerate it with `scripts/gen-openapi.sh` and commit the result."

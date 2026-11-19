@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "WeMailIt API",
-    "description": "HTTP API of the WeMailIt engine, used by the web client.",
+    "description": "HTTP API of the WeMailIt engine, used by the web client.\n\nEvery error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are refused with `csrf_rejected` when they come from another site; with a session they also need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB, and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are write-only: responses only say whether one is set. Times are Unix seconds.",
     "license": {
       "name": "UNLICENSED",
       "identifier": "UNLICENSED"
@@ -15,6 +15,830 @@
     }
   ],
   "paths": {
+    "/admin/audit-log": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Security-relevant events, newest first.",
+        "operationId": "audit_log",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries to return, 1–200. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only entries with an id below this (for the next page).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit log entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditLogResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/settings/general": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Server-wide language and theme defaults.",
+        "operationId": "get_general",
+        "responses": {
+          "200": {
+            "description": "General settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change the language and theme defaults.",
+        "operationId": "put_general",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeneralSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeneralSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/settings/mail-server": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The configured mail server. The Mailcow API key is reported only as `apiKeySet`.",
+        "operationId": "get_mail_server",
+        "responses": {
+          "200": {
+            "description": "Mail server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailServerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Set the mail server. For Mailcow, `apiKey` omitted keeps the stored key, `null`\nremoves it, a string replaces it. Switching to `other` removes the key.",
+        "operationId": "put_mail_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailServerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailServerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove the mail server (and its API key). Refused with `409 conflict` while\nMailbox Login is on and uses this server.",
+        "operationId": "delete_mail_server",
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailServerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: Mailbox Login uses this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/settings/sign-in": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The sign-in method configuration. Secrets are reported only as\n`clientSecretSet`.",
+        "operationId": "get_sign_in",
+        "responses": {
+          "200": {
+            "description": "Sign-in methods",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInMethodsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Replace the sign-in method configuration.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one), entries without `id` are added (secret required), and\nstored providers not listed are deleted. A provider's slug, and so its redirect\nURL, never changes after it is created.",
+        "operationId": "put_sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInMethodsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInMethodsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign in with a local account (Local Accounts must be on).",
+        "description": "Sets the session cookie and returns the session. Any previous session cookie on\nthis browser is invalidated.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; session cookie set",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Session cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_credentials`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`method_disabled` (Local Accounts is off) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign out: deletes the session and clears the cookie.",
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "Signed out; cookie cleared"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/methods": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign-in methods offered on the sign-in page.",
+        "description": "`enabled` reflects the administrator's choice; `available` says whether the\nmethod works in this version. The administrator recovery sign-in is deliberately\nnot listed.",
+        "operationId": "methods",
+        "responses": {
+          "200": {
+            "description": "Sign-in methods",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthMethodsResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Change the signed-in person's password.",
+        "description": "Signs out every session of this person, including other browsers, and returns a\nnew session (new cookie and CSRF token) for this one.",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Password changed; new session cookie set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: wrong current password (`currentPassword`, code `incorrect`) or new password breaks the policy (`newPassword`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/auth/recovery": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Administrator recovery sign-in.",
+        "description": "Works even when Local Accounts is off, for administrators only, and is not listed\nby `/auth/methods`. Throttled more strictly than normal sign-in. The session is a\nshort `recovery` session. Every attempt is recorded in the audit log.",
+        "operationId": "recovery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; session cookie set",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Session cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_credentials`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/session": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Who is signed in, plus the CSRF token.",
+        "operationId": "session",
+        "responses": {
+          "200": {
+            "description": "The current session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -35,28 +859,689 @@
           }
         }
       }
+    },
+    "/setup/complete": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Finish setup: save the whole configuration atomically, create the administrator,\nturn off the setup code, and sign the administrator in.",
+        "operationId": "complete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Setup complete; the administrator is signed in (session cookie set, setup cookie cleared)",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Session cookie; setup cookie cleared"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`setup_session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_completed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`; `fields` lists every problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "setupSession": []
+          }
+        ]
+      }
+    },
+    "/setup/mail-server/detect": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Detect Mailcow settings for a host. **Not available yet**: validates the host\nname, then answers `501 not_available_yet`. Makes no network connection.",
+        "operationId": "detect_mail_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetectMailServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "description": "`setup_session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_completed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (field `host`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_available_yet`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "setupSession": []
+          }
+        ]
+      }
+    },
+    "/setup/session": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "The current setup session (for example after a page reload).",
+        "operationId": "get_session",
+        "responses": {
+          "200": {
+            "description": "The setup session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupSessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`setup_session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_completed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "setupSession": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Exchange the setup code for a setup session.",
+        "description": "Wrong codes count towards a limit of five per code; the fifth replaces the code\nwith a new one printed to the server log (`setup_code_replaced`). Also throttled\nper client address.",
+        "operationId": "create_session",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetupSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Setup session started; setup cookie set",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Setup session cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupSessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`invalid_setup_code` or `setup_code_replaced`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_completed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/setup/sso/test": {
+      "post": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Test an identity provider (discovery and signing keys). **Not available yet**:\nvalidates the input, then answers `501 not_available_yet`. Makes no network\nconnection.",
+        "operationId": "test_sso",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestSsoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "description": "`setup_session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`setup_completed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (field `issuer`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "`not_available_yet`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "setupSession": []
+          }
+        ]
+      }
+    },
+    "/setup/status": {
+      "get": {
+        "tags": [
+          "setup"
+        ],
+        "summary": "Whether setup is required. Public.",
+        "operationId": "status",
+        "responses": {
+          "200": {
+            "description": "Setup status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AdministratorInput": {
+        "type": "object",
+        "description": "The first administrator.",
+        "required": [
+          "name",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address used to sign in. Need not be a mailbox on this server.",
+            "example": "dana@example.com"
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name, 1–100 characters.",
+            "example": "Dana Reyes"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "At least 12 characters, at most 256, not the email address. Write-only.\n(Confirming it is the UI's job.)",
+            "writeOnly": true
+          },
+          "twoStepAtFirstSignIn": {
+            "type": "boolean",
+            "description": "Ask to set up two-step verification at first sign-in. Default `true`.\nRecorded now; two-step verification itself is not available yet."
+          }
+        },
+        "additionalProperties": false
+      },
       "ApiError": {
         "type": "object",
-        "description": "Error body returned by the API.",
+        "description": "Error body returned by every API endpoint.",
         "required": [
           "code",
           "message"
         ],
         "properties": {
           "code": {
-            "type": "string",
-            "description": "Machine-readable error code.",
-            "example": "not_found"
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "Machine-readable error code."
+          },
+          "fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "description": "Field-level problems (`validation_failed`, sometimes `invalid_body`)."
           },
           "message": {
             "type": "string",
             "description": "Human-readable message."
+          },
+          "retryAfterSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds to wait before retrying (`rate_limited`)."
           }
         }
+      },
+      "AuditEntry": {
+        "type": "object",
+        "description": "One audit log entry as returned by the API.",
+        "required": [
+          "id",
+          "at",
+          "actor",
+          "action",
+          "details"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What happened, e.g. `setup.completed`, `settings.sign_in.updated`."
+          },
+          "actor": {
+            "type": "string",
+            "description": "Who: an email address, `setup` or `system`."
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When, in Unix seconds."
+          },
+          "clientIp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Client IP address, when the event came from a request."
+          },
+          "details": {
+            "type": "object",
+            "description": "Event-specific details. Never contains secrets."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Increasing id; pass the smallest one as `before` to page backwards."
+          }
+        }
+      },
+      "AuditLogResponse": {
+        "type": "object",
+        "description": "A page of the audit log.",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            },
+            "description": "Entries, newest first."
+          }
+        }
+      },
+      "AuthMethodsResponse": {
+        "type": "object",
+        "description": "Which sign-in methods the sign-in page should offer. Public; contains nothing\nsensitive (no issuers, client ids or secrets).",
+        "required": [
+          "setupRequired",
+          "localAccounts",
+          "mailboxLogin",
+          "singleSignOn"
+        ],
+        "properties": {
+          "localAccounts": {
+            "$ref": "#/components/schemas/LocalAccountsMethod",
+            "description": "Local Accounts."
+          },
+          "mailboxLogin": {
+            "$ref": "#/components/schemas/MailboxLoginMethod",
+            "description": "Mailbox Login."
+          },
+          "setupRequired": {
+            "type": "boolean",
+            "description": "The server has not been set up; show setup instead of sign-in."
+          },
+          "singleSignOn": {
+            "$ref": "#/components/schemas/SingleSignOnMethod",
+            "description": "Single Sign-On."
+          }
+        }
+      },
+      "ChangePasswordRequest": {
+        "type": "object",
+        "description": "Current and new password.",
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ],
+        "properties": {
+          "currentPassword": {
+            "type": "string",
+            "format": "password",
+            "description": "The current password. Write-only.",
+            "writeOnly": true
+          },
+          "newPassword": {
+            "type": "string",
+            "format": "password",
+            "description": "The new password: at least 12 characters, at most 256, not the email address.\nWrite-only.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "DetectMailServerRequest": {
+        "type": "object",
+        "description": "A Mailcow host name to detect settings for.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name, without `https://`.",
+            "example": "mail.example.com"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Endpoint": {
+        "type": "object",
+        "description": "A server address.",
+        "required": [
+          "host",
+          "port",
+          "security"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Host name or IP address, without scheme or path.",
+            "example": "imap.example.org"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "TCP port, 1–65535.",
+            "example": 993,
+            "maximum": 65535,
+            "minimum": 1
+          },
+          "security": {
+            "$ref": "#/components/schemas/TransportSecurity",
+            "description": "`tls` or `starttls`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "Machine-readable error codes. The UI should branch on these, not on messages.",
+        "enum": [
+          "not_found",
+          "invalid_body",
+          "unsupported_media_type",
+          "payload_too_large",
+          "validation_failed",
+          "unauthenticated",
+          "invalid_credentials",
+          "forbidden",
+          "csrf_rejected",
+          "rate_limited",
+          "setup_required",
+          "setup_completed",
+          "setup_session_required",
+          "invalid_setup_code",
+          "setup_code_replaced",
+          "method_disabled",
+          "not_available_yet",
+          "conflict",
+          "internal"
+        ]
+      },
+      "FieldError": {
+        "type": "object",
+        "description": "One problem with one field of a request.",
+        "required": [
+          "field",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Machine-readable reason, e.g. `required`, `too_short`, `invalid`.",
+            "example": "too_short"
+          },
+          "field": {
+            "type": "string",
+            "description": "Path of the field in the request body, e.g.\n`signInMethods.singleSignOn.providers[0].issuer`.",
+            "example": "administrator.password"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable explanation."
+          }
+        }
+      },
+      "GeneralSettings": {
+        "type": "object",
+        "description": "Server-wide defaults chosen on the Welcome step.",
+        "properties": {
+          "language": {
+            "$ref": "#/components/schemas/Language",
+            "description": "Default language. Default `en-US`."
+          },
+          "theme": {
+            "$ref": "#/components/schemas/Theme",
+            "description": "Default theme. Default `system`."
+          }
+        },
+        "additionalProperties": false
       },
       "HealthResponse": {
         "type": "object",
@@ -89,6 +1574,914 @@
         "enum": [
           "ok"
         ]
+      },
+      "Language": {
+        "type": "string",
+        "description": "Default language for setup and everyone on the server.",
+        "enum": [
+          "en-US",
+          "en-GB",
+          "de",
+          "es",
+          "fr",
+          "nl"
+        ]
+      },
+      "LocalAccountsMethod": {
+        "type": "object",
+        "description": "Local Accounts on the sign-in page.",
+        "required": [
+          "enabled",
+          "available",
+          "selfRegistration"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Usable now (`enabled` and implemented)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Turned on by the administrator."
+          },
+          "selfRegistration": {
+            "$ref": "#/components/schemas/SelfRegistrationMethod",
+            "description": "Self-registration."
+          }
+        }
+      },
+      "LocalAccountsSettings": {
+        "type": "object",
+        "description": "Local Accounts: accounts created and managed inside WeMailIt.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether people can sign in with a WeMailIt password."
+          },
+          "selfRegistration": {
+            "type": "boolean",
+            "description": "Allow self-registration. Default `false` (only administrators create accounts)."
+          },
+          "selfRegistrationDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When self-registration is on, only addresses at these domains may register.\nEmpty: any address. Default empty.",
+            "example": [
+              "example.com"
+            ]
+          },
+          "twoStepPolicy": {
+            "$ref": "#/components/schemas/TwoStepPolicy",
+            "description": "Who must use two-step verification. Default `administrators_only`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LoginRequest": {
+        "type": "object",
+        "description": "Email address and password.",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address.",
+            "example": "dana@example.com"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "Password. Write-only.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailServerInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A Mailcow server: settings are detected from the host name.",
+            "required": [
+              "host",
+              "kind"
+            ],
+            "properties": {
+              "apiKey": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "password",
+                "description": "Optional Mailcow API key. Write-only. When updating: omit to keep the\nstored key, `null` to remove it, a string to replace it.",
+                "writeOnly": true
+              },
+              "host": {
+                "type": "string",
+                "description": "The Mailcow host name (as used for its admin page), without `https://`.",
+                "example": "mail.example.com"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "mailcow"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Any IMAP and SMTP server, entered by hand.",
+            "required": [
+              "imap",
+              "smtp",
+              "kind"
+            ],
+            "properties": {
+              "davUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Optional CalDAV and CardDAV base URL (https only)."
+              },
+              "imap": {
+                "$ref": "#/components/schemas/Endpoint",
+                "description": "IMAP server."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "other"
+                ]
+              },
+              "sieveHost": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Optional ManageSieve host (port 4190)."
+              },
+              "smtp": {
+                "$ref": "#/components/schemas/Endpoint",
+                "description": "SMTP submission server."
+              }
+            }
+          }
+        ],
+        "description": "The mail server, as entered on the Mail Server step."
+      },
+      "MailServerResponse": {
+        "type": "object",
+        "description": "The mail server setting.",
+        "properties": {
+          "mailServer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailServerView",
+                "description": "The configured mail server, or `null` if none is set."
+              }
+            ]
+          }
+        }
+      },
+      "MailServerView": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Mailcow.",
+            "required": [
+              "host",
+              "apiKeySet",
+              "kind"
+            ],
+            "properties": {
+              "apiKeySet": {
+                "type": "boolean",
+                "description": "Whether a Mailcow API key is stored. The key itself is never returned."
+              },
+              "host": {
+                "type": "string",
+                "description": "Host name."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "mailcow"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Hand-entered servers.",
+            "required": [
+              "imap",
+              "smtp",
+              "kind"
+            ],
+            "properties": {
+              "davUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "DAV URL."
+              },
+              "imap": {
+                "$ref": "#/components/schemas/Endpoint",
+                "description": "IMAP."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "other"
+                ]
+              },
+              "sieveHost": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "ManageSieve host."
+              },
+              "smtp": {
+                "$ref": "#/components/schemas/Endpoint",
+                "description": "SMTP."
+              }
+            }
+          }
+        ],
+        "description": "The stored mail server as returned by the API."
+      },
+      "MailboxLoginMethod": {
+        "type": "object",
+        "description": "Mailbox Login on the sign-in page.",
+        "required": [
+          "enabled",
+          "available",
+          "allowedDomains"
+        ],
+        "properties": {
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Domains whose addresses use Mailbox Login (empty: all). Lets the sign-in page\npick \"Mail Account\" or \"WeMailIt Account\" from the typed address."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Usable now. Always `false` in this version: Mailbox Login is not implemented\nyet."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Turned on by the administrator."
+          }
+        }
+      },
+      "MailboxLoginSettings": {
+        "type": "object",
+        "description": "Mailbox Login: sign in with an email address and mailbox password.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only addresses at these domains can use Mailbox Login. Empty: every mailbox on\nthe mail server. Default empty.",
+            "example": [
+              "example.com",
+              "example.org"
+            ]
+          },
+          "autoAddMailbox": {
+            "type": "boolean",
+            "description": "Create the WeMailIt account and add the mailbox on first sign-in. Default `true`."
+          },
+          "customImap": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Endpoint",
+                "description": "The IMAP server when `server` is `custom`."
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether Mailbox Login is on."
+          },
+          "server": {
+            "$ref": "#/components/schemas/MailboxServerChoice",
+            "description": "Which server checks the password. Default `mail_server`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailboxServerChoice": {
+        "type": "string",
+        "description": "Which server Mailbox Login checks passwords against.",
+        "enum": [
+          "mail_server",
+          "custom"
+        ]
+      },
+      "NewPeoplePolicy": {
+        "type": "string",
+        "description": "What happens when someone signs in through SSO for the first time.",
+        "enum": [
+          "create_automatically",
+          "administrator_added_only"
+        ]
+      },
+      "Role": {
+        "type": "string",
+        "description": "A role.",
+        "enum": [
+          "administrator",
+          "user"
+        ]
+      },
+      "SelfRegistrationMethod": {
+        "type": "object",
+        "description": "Self-registration status.",
+        "required": [
+          "enabled",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Actually usable in this version. Always `false` for now."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Turned on by the administrator."
+          }
+        }
+      },
+      "SessionInfo": {
+        "type": "object",
+        "description": "Session timing.",
+        "required": [
+          "kind",
+          "expiresAt",
+          "idleExpiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Absolute expiry (Unix seconds)."
+          },
+          "idleExpiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Expiry if there is no further activity (Unix seconds)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "description": "`standard`, or `recovery` for the administrator recovery sign-in."
+          }
+        }
+      },
+      "SessionKind": {
+        "type": "string",
+        "description": "Session kinds.",
+        "enum": [
+          "standard",
+          "recovery"
+        ]
+      },
+      "SessionResponse": {
+        "type": "object",
+        "description": "Returned by every endpoint that signs someone in, and by `GET /auth/session`.",
+        "required": [
+          "user",
+          "session",
+          "csrfToken"
+        ],
+        "properties": {
+          "csrfToken": {
+            "type": "string",
+            "description": "Send this in the `X-CSRF-Token` header on POST, PUT and DELETE requests. Keep\nit in memory only; fetch it again with `GET /auth/session` after a reload."
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionInfo",
+            "description": "Session timing."
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserView",
+            "description": "Who is signed in."
+          }
+        }
+      },
+      "SetupCompleteRequest": {
+        "type": "object",
+        "description": "Everything the setup wizard collected.",
+        "required": [
+          "administrator",
+          "signInMethods"
+        ],
+        "properties": {
+          "administrator": {
+            "$ref": "#/components/schemas/AdministratorInput",
+            "description": "The administrator. Always gets a local password (the recovery path), whatever\nsign-in methods are chosen."
+          },
+          "general": {
+            "$ref": "#/components/schemas/GeneralSettings",
+            "description": "Language and theme defaults. Optional."
+          },
+          "mailServer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailServerInput",
+                "description": "The mail server. Omit or `null` to skip the step."
+              }
+            ]
+          },
+          "signInMethods": {
+            "$ref": "#/components/schemas/SignInMethodsInput",
+            "description": "Sign-in methods. At least one must be enabled."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetupSessionRequest": {
+        "type": "object",
+        "description": "The setup code from the server log.",
+        "required": [
+          "setupCode"
+        ],
+        "properties": {
+          "setupCode": {
+            "type": "string",
+            "format": "password",
+            "description": "`XXXX-XXXX-XXXX`; case, spaces and dashes are ignored. Write-only.",
+            "example": "ABCD-EFGH-JKLM",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetupSessionResponse": {
+        "type": "object",
+        "description": "A setup session.",
+        "required": [
+          "csrfToken",
+          "expiresAt"
+        ],
+        "properties": {
+          "csrfToken": {
+            "type": "string",
+            "description": "Send in `X-CSRF-Token` on the other setup requests."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the setup session ends (Unix seconds). Enter the code again after that."
+          }
+        }
+      },
+      "SetupStatus": {
+        "type": "object",
+        "description": "Whether the server still needs to be set up.",
+        "required": [
+          "setupRequired"
+        ],
+        "properties": {
+          "setupRequired": {
+            "type": "boolean",
+            "description": "`true` until `POST /setup/complete` succeeds."
+          }
+        }
+      },
+      "SignInMethodsInput": {
+        "type": "object",
+        "description": "All sign-in methods as sent by the client.",
+        "required": [
+          "localAccounts",
+          "mailboxLogin",
+          "singleSignOn"
+        ],
+        "properties": {
+          "localAccounts": {
+            "$ref": "#/components/schemas/LocalAccountsSettings",
+            "description": "Local Accounts."
+          },
+          "mailboxLogin": {
+            "$ref": "#/components/schemas/MailboxLoginSettings",
+            "description": "Mailbox Login."
+          },
+          "singleSignOn": {
+            "$ref": "#/components/schemas/SingleSignOnInput",
+            "description": "Single Sign-On."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignInMethodsView": {
+        "type": "object",
+        "description": "All sign-in methods as returned by the API.",
+        "required": [
+          "localAccounts",
+          "mailboxLogin",
+          "singleSignOn"
+        ],
+        "properties": {
+          "localAccounts": {
+            "$ref": "#/components/schemas/LocalAccountsSettings",
+            "description": "Local Accounts."
+          },
+          "mailboxLogin": {
+            "$ref": "#/components/schemas/MailboxLoginSettings",
+            "description": "Mailbox Login."
+          },
+          "singleSignOn": {
+            "$ref": "#/components/schemas/SingleSignOnView",
+            "description": "Single Sign-On."
+          }
+        }
+      },
+      "SingleSignOnInput": {
+        "type": "object",
+        "description": "Single Sign-On settings as sent by the client.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether SSO is on."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoProviderInput"
+            },
+            "description": "Providers, in button order. At most 10. At least one when enabled."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SingleSignOnMethod": {
+        "type": "object",
+        "description": "Single Sign-On on the sign-in page.",
+        "required": [
+          "enabled",
+          "providers"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Turned on by the administrator."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoButton"
+            },
+            "description": "Buttons, in order. Empty when SSO is off."
+          }
+        }
+      },
+      "SingleSignOnView": {
+        "type": "object",
+        "description": "Single Sign-On as returned by the API.",
+        "required": [
+          "enabled",
+          "providers"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether SSO is on."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoProviderView"
+            },
+            "description": "Providers in button order."
+          }
+        }
+      },
+      "SsoButton": {
+        "type": "object",
+        "description": "One \"Sign In With …\" button.",
+        "required": [
+          "slug",
+          "buttonName",
+          "type",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Usable now. Always `false` in this version: the `OpenID` Connect flow is not\nimplemented yet."
+          },
+          "buttonName": {
+            "type": "string",
+            "description": "Button label: \"Sign In With {buttonName}\"."
+          },
+          "slug": {
+            "type": "string",
+            "description": "Provider slug (as in its redirect URL)."
+          },
+          "type": {
+            "$ref": "#/components/schemas/SsoProviderType",
+            "description": "Preset, for an icon."
+          }
+        }
+      },
+      "SsoProviderInput": {
+        "type": "object",
+        "description": "One `OpenID` Connect provider, as sent by the client.",
+        "required": [
+          "type",
+          "buttonName",
+          "clientId"
+        ],
+        "properties": {
+          "adminGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Members of this group (groups claim) become administrators. Optional."
+          },
+          "buttonName": {
+            "type": "string",
+            "description": "Shown as \"Sign In With …\". 1–64 characters.",
+            "example": "Example SSO"
+          },
+          "clientId": {
+            "type": "string",
+            "description": "OAuth client id.",
+            "example": "wemailit"
+          },
+          "clientSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "OAuth client secret. Write-only. Required for new providers; omit or `null` to\nkeep the stored secret of an existing provider.",
+            "writeOnly": true
+          },
+          "emailClaim": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Claim holding the email address. Default `email` (`preferred_username` for\nEntra ID)."
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Id of an existing provider to update; omit to add a new one. Not accepted\nduring setup."
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Issuer or discovery URL (https). Omit for Google. A trailing\n`/.well-known/openid-configuration` is removed.",
+            "example": "https://sso.example.com/application/o/wemailit/"
+          },
+          "newPeople": {
+            "$ref": "#/components/schemas/NewPeoplePolicy",
+            "description": "Default `create_automatically`."
+          },
+          "requireVerifiedEmail": {
+            "type": "boolean",
+            "description": "Refuse sign-in unless the provider marks the address verified. Default `true`."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested scopes; must include `openid`. Default `[\"openid\",\"email\",\"profile\"]`."
+          },
+          "type": {
+            "$ref": "#/components/schemas/SsoProviderType",
+            "description": "Provider preset."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SsoProviderType": {
+        "type": "string",
+        "description": "Supported identity provider presets.",
+        "enum": [
+          "authentik",
+          "keycloak",
+          "entra_id",
+          "google",
+          "generic"
+        ]
+      },
+      "SsoProviderView": {
+        "type": "object",
+        "description": "An SSO provider as returned by the API.",
+        "required": [
+          "id",
+          "slug",
+          "redirectPath",
+          "type",
+          "buttonName",
+          "issuer",
+          "clientId",
+          "clientSecretSet",
+          "scopes",
+          "emailClaim",
+          "newPeople",
+          "requireVerifiedEmail"
+        ],
+        "properties": {
+          "adminGroup": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Administrators group."
+          },
+          "buttonName": {
+            "type": "string",
+            "description": "Button name."
+          },
+          "clientId": {
+            "type": "string",
+            "description": "Client id."
+          },
+          "clientSecretSet": {
+            "type": "boolean",
+            "description": "Whether a client secret is stored. The secret itself is never returned."
+          },
+          "emailClaim": {
+            "type": "string",
+            "description": "Email claim."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable provider id; send it back to update this provider."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "Issuer URL."
+          },
+          "newPeople": {
+            "$ref": "#/components/schemas/NewPeoplePolicy",
+            "description": "New people policy."
+          },
+          "redirectPath": {
+            "type": "string",
+            "description": "Path of the redirect URL to register at the provider; prefix it with this\nserver's origin.",
+            "example": "/auth/oidc/example-sso/callback"
+          },
+          "requireVerifiedEmail": {
+            "type": "boolean",
+            "description": "Require verified email."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Scopes."
+          },
+          "slug": {
+            "type": "string",
+            "description": "URL-safe name used in the redirect URL. Fixed when the provider is created.",
+            "example": "example-sso"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SsoProviderType",
+            "description": "Preset."
+          }
+        }
+      },
+      "TestSsoRequest": {
+        "type": "object",
+        "description": "An identity provider to test.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Issuer or discovery URL (https). Omit for Google."
+          },
+          "type": {
+            "$ref": "#/components/schemas/SsoProviderType",
+            "description": "Preset."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Theme": {
+        "type": "string",
+        "description": "Default theme.",
+        "enum": [
+          "system",
+          "light",
+          "dark"
+        ]
+      },
+      "TransportSecurity": {
+        "type": "string",
+        "description": "Connection security. Plain-text connections are not offered.",
+        "enum": [
+          "tls",
+          "starttls"
+        ]
+      },
+      "TwoStepPolicy": {
+        "type": "string",
+        "description": "Who must use two-step verification with a local account.",
+        "enum": [
+          "administrators_only",
+          "everyone",
+          "optional"
+        ]
+      },
+      "UserView": {
+        "type": "object",
+        "description": "The signed-in person.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "role",
+          "twoStepSetupRequired"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address (lowercase)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable user id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Role."
+          },
+          "twoStepSetupRequired": {
+            "type": "boolean",
+            "description": "Two-step verification should be set up at this sign-in. Two-step verification\nis not available yet, so this is informational only."
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "csrf": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "description": "Required on POST/PUT/DELETE with a session or setup session. The value comes from `csrfToken` in the session responses."
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-wemailit_session",
+        "description": "Session cookie (HttpOnly, SameSite=Lax). Named `wemailit_session` when WEMAILIT_INSECURE_DEV_COOKIES is on."
+      },
+      "setupSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-wemailit_setup",
+        "description": "Setup session cookie (HttpOnly, SameSite=Strict). Named `wemailit_setup` when WEMAILIT_INSECURE_DEV_COOKIES is on."
       }
     }
   },
@@ -96,6 +2489,18 @@
     {
       "name": "system",
       "description": "Server status"
+    },
+    {
+      "name": "setup",
+      "description": "First-time setup. Only usable until an administrator exists."
+    },
+    {
+      "name": "auth",
+      "description": "Signing in and out"
+    },
+    {
+      "name": "admin",
+      "description": "Administration (administrators only)"
     }
   ]
 }

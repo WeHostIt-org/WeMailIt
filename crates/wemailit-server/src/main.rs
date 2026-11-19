@@ -19,27 +19,33 @@ use tracing_subscriber::EnvFilter;
 use wemailit_server::{
     api,
     config::{Config, LogFormat},
-    AppState,
+    crypto::{KeyOrigin, Keyring},
+    AppState, ServerOptions,
 };
 
 const USAGE: &str = "\
 Usage: wemailit-server [--print-openapi | --healthcheck | --version | --help]
 
 Configuration is read from environment variables:
-  WEMAILIT_BIND        listen address        (default 127.0.0.1:8080)
-  WEMAILIT_WEB_DIR     built web client dir  (default web/dist)
-  WEMAILIT_LOG         log filter            (default info)
-  WEMAILIT_LOG_FORMAT  text | json           (default text)
+  WEMAILIT_BIND                  listen address           (default 127.0.0.1:8080)
+  WEMAILIT_WEB_DIR               built web client dir     (default web/dist)
+  WEMAILIT_DATA_DIR              server data directory    (default data)
+  WEMAILIT_SECRET_KEY[_FILE]     master key, base64       (default: generated in the data dir)
+  WEMAILIT_SECRET_KEY_PREVIOUS[_FILE]  older keys for rotation
+  WEMAILIT_PUBLIC_URL            public origin, e.g. https://webmail.example.com
+  WEMAILIT_TRUSTED_PROXIES       reverse proxy IPs/CIDRs  (default none)
+  WEMAILIT_INSECURE_DEV_COOKIES  true only for local development over plain HTTP
+  WEMAILIT_LOG                   log filter               (default info)
+  WEMAILIT_LOG_FORMAT            text | json              (default text)
 ";
 
 fn main() -> ExitCode {
     let arg = std::env::args().nth(1);
     let result = match arg.as_deref() {
         None => run_server(),
-        Some("--print-openapi") => {
-            print!("{}", api::openapi_pretty_json());
-            Ok(())
-        }
+        Some("--print-openapi") => api::openapi_pretty_json()
+            .map(|json| print!("{json}"))
+            .context("serialising the OpenAPI document"),
         Some("--healthcheck") => healthcheck(),
         Some("--version" | "-V") => {
             println!("wemailit-server {}", env!("CARGO_PKG_VERSION"));
@@ -91,20 +97,47 @@ async fn serve(config: Config) -> Result<()> {
             "web client not found (no index.html); only the API will be useful"
         );
     }
-    let app = wemailit_server::app(AppState::default(), &config.web_dir);
+    if !config.secure_cookies {
+        tracing::warn!(
+            "WEMAILIT_INSECURE_DEV_COOKIES is on: cookies are not marked Secure and HSTS is off. \
+             Use this only for local development over plain HTTP."
+        );
+    }
+    // Before the key: a generated key file goes into the data directory.
+    wemailit_server::create_data_dir(&config.data_dir)?;
+    let keys = Keyring::load(&|k| std::env::var(k).ok(), &config.data_dir)?;
+    match keys.origin() {
+        KeyOrigin::Generated(path) => tracing::warn!(
+            path = %path.display(),
+            key_id = keys.current_id(),
+            "generated a new master key; back it up together with the data directory"
+        ),
+        origin => tracing::info!(key_id = keys.current_id(), ?origin, "master key loaded"),
+    }
+    let mut options = ServerOptions::new(&config.data_dir);
+    options.secure_cookies = config.secure_cookies;
+    options.trusted_proxies = config.trusted_proxies.clone();
+    options.public_origin = config.public_origin.clone();
+    let state = AppState::open(options, keys)?;
+
+    let app = wemailit_server::app(&state, &config.web_dir);
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
     tracing::info!(
         addr = %listener.local_addr()?,
         web_dir = %config.web_dir.display(),
+        data_dir = %config.data_dir.display(),
         version = wemailit_core::VERSION,
         "wemailit-server listening"
     );
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("server error")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("server error")?;
     tracing::info!("shut down cleanly");
     Ok(())
 }
