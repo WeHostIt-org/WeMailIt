@@ -1,0 +1,101 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "WeMailIt API",
+    "description": "HTTP API of the WeMailIt engine, used by the web client.",
+    "license": {
+      "name": "UNLICENSED",
+      "identifier": "UNLICENSED"
+    },
+    "version": "0.1.0"
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Report server health and engine version.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Server is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "description": "Error body returned by the API.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Machine-readable error code.",
+            "example": "not_found"
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable message."
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "description": "Response body of `GET /health`.",
+        "required": [
+          "status",
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Product name.",
+            "example": "WeMailIt"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus",
+            "description": "Overall status."
+          },
+          "version": {
+            "type": "string",
+            "description": "Engine (`wemailit-core`) version.",
+            "example": "0.1.0"
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "string",
+        "description": "Overall health of the server.",
+        "enum": [
+          "ok"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "system",
+      "description": "Server status"
+    }
+  ]
+}

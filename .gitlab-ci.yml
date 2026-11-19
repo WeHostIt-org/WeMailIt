@@ -29,3 +29,90 @@ variables:
   SECRET_DETECTION_ENABLED: 'true'
 secret_detection:
   stage: secret-detection
+
+# ---------------------------------------------------------------------------
+# WeMailIt project checks (added on top of the security templates above).
+# Job names use a "rust:"/"web:"/"desktop:" prefix so they never collide with
+# Auto DevOps job names.
+# ---------------------------------------------------------------------------
+
+.rust:
+  image: rust:1-trixie
+  variables:
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
+    CARGO_TERM_COLOR: always
+  cache:
+    key:
+      files: [Cargo.lock]
+    paths: [.cargo-home/registry, target/]
+  before_script:
+    # rust-toolchain.toml pins the channel and components; this installs them.
+    - rustup show active-toolchain
+
+rust:fmt:
+  extends: .rust
+  stage: test
+  cache: []
+  script:
+    - cargo fmt --all -- --check
+
+# The desktop crate needs WebKitGTK and a built web UI on Linux; it is checked
+# in desktop:linux instead.
+rust:clippy:
+  extends: .rust
+  stage: test
+  script:
+    - cargo clippy --workspace --exclude wemailit-desktop --all-targets --locked -- -D warnings
+
+rust:test:
+  extends: .rust
+  stage: test
+  script:
+    - cargo test --workspace --exclude wemailit-desktop --locked
+
+.web:
+  image: node:24-trixie-slim
+  variables:
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  cache:
+    key:
+      files: [web/pnpm-lock.yaml]
+    paths: [web/.pnpm-store]
+  before_script:
+    - corepack enable
+    - cd web
+    - pnpm config set store-dir .pnpm-store
+    - pnpm install --frozen-lockfile
+
+web:check:
+  extends: .web
+  stage: test
+  script:
+    - pnpm lint
+    - pnpm format:check
+    - pnpm typecheck
+    - pnpm test
+
+web:build:
+  extends: .web
+  stage: build
+  script:
+    - pnpm build
+  artifacts:
+    paths: [web/dist]
+    expire_in: 1 week
+
+desktop:linux:
+  extends: .rust
+  stage: test
+  needs: ["web:build"]
+  before_script:
+    - apt-get update
+    - >
+      apt-get install -y --no-install-recommends
+      libwebkit2gtk-4.1-dev libxdo-dev libssl-dev
+      libayatana-appindicator3-dev librsvg2-dev
+    - rustup show active-toolchain
+  script:
+    - cargo clippy -p wemailit-desktop --all-targets --locked -- -D warnings
+    - cargo test -p wemailit-desktop --locked

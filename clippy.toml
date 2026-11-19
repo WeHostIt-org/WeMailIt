@@ -1,0 +1,12 @@
+# Product and protocol names that are fine in docs without backticks.
+doc-valid-idents = [
+  "WeMailIt",
+  "IMAP4rev1",
+  "IMAP4rev2",
+  "ManageSieve",
+  "CalDAV",
+  "CardDAV",
+  "SOGo",
+  "OpenAPI",
+  "..",
+]

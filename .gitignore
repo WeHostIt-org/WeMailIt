@@ -1,0 +1,33 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Tauri
+apps/desktop/src-tauri/gen/
+
+# Web
+node_modules/
+web/dist/
+web/coverage/
+*.tsbuildinfo
+.vite/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# CI caches
+.cargo-home/
+web/.pnpm-store/

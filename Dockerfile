@@ -1,0 +1,53 @@
+# syntax=docker/dockerfile:1.7
+#
+# WeMailIt web client: wemailit-server (Rust) serving the built web UI.
+#   docker build -t wemailit-web .
+#   docker compose up -d
+
+# ---- 1. Build the web UI ---------------------------------------------------
+FROM node:24-trixie-slim AS web
+WORKDIR /src/web
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
+    pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
+
+# ---- 2. Build the server ---------------------------------------------------
+FROM rust:1-trixie AS server
+WORKDIR /src
+# rust-toolchain.toml pins the channel; rustup installs it on first cargo call.
+COPY rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml ./
+COPY crates ./crates
+# The desktop app is a workspace member, so its manifest must be present even
+# though it is not built here.
+COPY apps/desktop/src-tauri ./apps/desktop/src-tauri
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p wemailit-server \
+ && install -D target/release/wemailit-server /out/wemailit-server
+
+# ---- 3. Runtime ------------------------------------------------------------
+FROM debian:trixie-slim AS runtime
+# ca-certificates: needed for outbound TLS to mail servers.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 10001 wemailit \
+ && useradd --system --uid 10001 --gid wemailit --home-dir /nonexistent --shell /usr/sbin/nologin wemailit
+
+COPY --from=server /out/wemailit-server /usr/local/bin/wemailit-server
+COPY --from=web /src/web/dist /usr/share/wemailit/web
+
+ENV WEMAILIT_BIND=0.0.0.0:8080 \
+    WEMAILIT_WEB_DIR=/usr/share/wemailit/web \
+    WEMAILIT_LOG=info \
+    WEMAILIT_LOG_FORMAT=json
+
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD ["wemailit-server", "--healthcheck"]
+ENTRYPOINT ["wemailit-server"]

@@ -1,0 +1,20 @@
+# WeMailIt web client.
+#   docker compose up -d --build
+# Then open http://localhost:8080. Put a TLS-terminating reverse proxy in front
+# of it before exposing it beyond this machine.
+services:
+  wemailit:
+    build: .
+    image: wemailit-web:local
+    restart: unless-stopped
+    ports:
+      # Loopback only by default; change to "8080:8080" to listen on all interfaces.
+      - "127.0.0.1:8080:8080"
+    environment:
+      WEMAILIT_LOG: info
+      WEMAILIT_LOG_FORMAT: json
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

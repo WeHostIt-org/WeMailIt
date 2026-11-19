@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WeMailIt",
+  "version": "0.1.0",
+  "identifier": "org.wehostit.wemailit",
+  "build": {
+    "frontendDist": "../../../web/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": {
+      "script": "pnpm dev",
+      "cwd": "../../../web"
+    },
+    "beforeBuildCommand": {
+      "script": "pnpm build",
+      "cwd": "../../../web"
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "WeMailIt",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 560
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self';connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "deb", "appimage"],
+    "icon": ["icons/icon.png", "icons/icon.ico"]
+  }
+}

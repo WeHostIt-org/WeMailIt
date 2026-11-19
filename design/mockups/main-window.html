@@ -1,0 +1,1227 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt — Main Window Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS — declared once. Dark theme and Compact density override.
+   Direction: "Harbor" — warm paper neutrals, deep harbour-teal accent,
+   signal-amber for flags, account-colour stripes for unified views.
+   ===================================================================== */
+:root {
+  /* Palette — light */
+  --color-bg-app: #f4f3ef;
+  --color-bg-chrome: #ebe9e3;
+  --color-surface: #fbfaf7;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #f0eee9;
+  --color-surface-hover: #ebe8e1;
+  --color-surface-selected: #dcebe8;
+  --color-surface-selected-strong: #cfe3df;
+  --color-border: #dcd9d1;
+  --color-border-strong: #c4c0b6;
+  --color-text: #1d2124;
+  --color-text-muted: #575e63;
+  --color-text-faint: #6e757a;
+  --color-text-on-accent: #ffffff;
+  --color-accent: #1b6560;
+  --color-accent-hover: #14524e;
+  --color-accent-soft: #e1eeeb;
+  --color-accent-text: #165752;
+  --color-unread: #1b6560;
+  --color-flag: #b25e00;
+  --color-danger: #a8321f;
+  --color-success: #2c6e3a;
+  --color-success-soft: #e2efe3;
+  --color-warning-soft: #f7ead6;
+  --color-warning-text: #7a4300;
+  --color-focus: #1b6560;
+  --color-focus-halo: #a9d3cc;
+  --color-rail-bg: #20292b;
+  --color-rail-icon: #b6c2c1;
+  --color-rail-icon-active: #ffffff;
+  --color-rail-active-bg: #33403f;
+  --color-rail-indicator: #6fc7bb;
+  --color-meter-track: #dedad1;
+  --color-meter-fill: #1b6560;
+  --color-scrim: rgba(29, 33, 36, 0.04);
+
+  /* Account identity stripes */
+  --color-account-work: #1b6560;
+  --color-account-personal: #b5532f;
+
+  /* Tags */
+  --tag-harbor-bg: #d9ece8;  --tag-harbor-fg: #134a46;
+  --tag-finance-bg: #e3edd6; --tag-finance-fg: #3a5214;
+  --tag-design-bg: #dfe6f3;  --tag-design-fg: #27406e;
+  --tag-legal-bg: #f4e0d6;   --tag-legal-fg: #7a3215;
+  --tag-family-bg: #f1e4ef;  --tag-family-fg: #6a2a5f;
+
+  /* Avatars */
+  --avatar-1-bg: #d6e7e4; --avatar-1-fg: #134a46;
+  --avatar-2-bg: #f0dccf; --avatar-2-fg: #7a3215;
+  --avatar-3-bg: #dde3ef; --avatar-3-fg: #27406e;
+  --avatar-4-bg: #e5e9d3; --avatar-4-fg: #3f5016;
+  --avatar-5-bg: #eadbe7; --avatar-5-fg: #5e2754;
+  --avatar-6-bg: #e6e3dc; --avatar-6-fg: #45403a;
+
+  /* Typography */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders, shadows */
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 1px;
+  --shadow-sm: 0 1px 2px rgba(29, 33, 36, 0.06);
+  --shadow-md: 0 1px 2px rgba(29, 33, 36, 0.06), 0 4px 12px rgba(29, 33, 36, 0.06);
+  --shadow-focus: 0 0 0 3px var(--color-focus-halo);
+
+  /* Sizes */
+  --rail-w: 56px;
+  --folders-w: 224px;
+  --list-w: 376px;
+  --sidebar-w: 256px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --meter-w: 96px;
+  --meter-h: 5px;
+  --dot-size: 8px;
+  --attach-w: 196px;
+  --reader-max: 860px;
+  --quick-reply-h: 64px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #121516;
+  --color-bg-chrome: #181c1d;
+  --color-surface: #1a1e1f;
+  --color-surface-raised: #212627;
+  --color-surface-sunken: #161a1b;
+  --color-surface-hover: #252b2c;
+  --color-surface-selected: #1f3836;
+  --color-surface-selected-strong: #25443f;
+  --color-border: #2c3335;
+  --color-border-strong: #3c4547;
+  --color-text: #e6e9e7;
+  --color-text-muted: #a9b2b2;
+  --color-text-faint: #8f9999;
+  --color-text-on-accent: #0d1a19;
+  --color-accent: #63c2b6;
+  --color-accent-hover: #7fd2c7;
+  --color-accent-soft: #1d3533;
+  --color-accent-text: #7fd2c7;
+  --color-unread: #63c2b6;
+  --color-flag: #f0a54a;
+  --color-danger: #f08672;
+  --color-success: #7cc98a;
+  --color-success-soft: #1c2f21;
+  --color-warning-soft: #3a2d1a;
+  --color-warning-text: #f2c27e;
+  --color-focus: #7fd2c7;
+  --color-focus-halo: #2a5550;
+  --color-rail-bg: #0d1011;
+  --color-rail-icon: #8f9b9b;
+  --color-rail-icon-active: #f2f5f4;
+  --color-rail-active-bg: #1f2829;
+  --color-rail-indicator: #63c2b6;
+  --color-meter-track: #2c3335;
+  --color-meter-fill: #63c2b6;
+  --color-scrim: rgba(0, 0, 0, 0.18);
+
+  --color-account-work: #63c2b6;
+  --color-account-personal: #e48a63;
+
+  --tag-harbor-bg: #1e3a37;  --tag-harbor-fg: #9fe0d6;
+  --tag-finance-bg: #28331a; --tag-finance-fg: #c4dc96;
+  --tag-design-bg: #222c40;  --tag-design-fg: #a9c1ec;
+  --tag-legal-bg: #3a2519;   --tag-legal-fg: #efb594;
+  --tag-family-bg: #35223a;  --tag-family-fg: #e2b0d8;
+
+  --avatar-1-bg: #1e3a37; --avatar-1-fg: #9fe0d6;
+  --avatar-2-bg: #3a2519; --avatar-2-fg: #efb594;
+  --avatar-3-bg: #222c40; --avatar-3-fg: #a9c1ec;
+  --avatar-4-bg: #28331a; --avatar-4-fg: #c4dc96;
+  --avatar-5-bg: #35223a; --avatar-5-fg: #e2b0d8;
+  --avatar-6-bg: #2d2a26; --avatar-6-fg: #d6cfc4;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px rgba(0, 0, 0, 0.25);
+  color-scheme: dark;
+}
+
+:root[data-density="compact"] {
+  --row-pad-y: 5px;
+  --row-pad-x: 12px;
+  --row-gap: 1px;
+  --folder-pad-y: 2px;
+  --toolbar-pad-y: 5px;
+  --msg-card-pad: 12px;
+  --topbar-h: 42px;
+  --control-h: 26px;
+  --rail-btn: 36px;
+  --font-size-md: 13px;
+}
+
+@media (max-width: 1360px) {
+  :root { --folders-w: 208px; --list-w: 344px; --search-w: 360px; }
+}
+@media (max-width: 1200px) {
+  :root { --folders-w: 196px; --list-w: 320px; --search-w: 300px; --sidebar-w: 240px; }
+}
+
+/* =====================================================================
+   BASE
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  overflow: hidden;
+  min-width: 1080px;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+input, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* =====================================================================
+   SHELL LAYOUT
+   ===================================================================== */
+.app {
+  display: grid;
+  height: 100vh;
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-areas: "rail top" "rail main" "status status";
+}
+.workspace {
+  grid-area: main;
+  display: grid;
+  min-height: 0;
+  grid-template-columns: var(--folders-w) var(--list-w) minmax(0, 1fr) var(--sidebar-w);
+}
+.app[data-sidebar="closed"] .workspace { grid-template-columns: var(--folders-w) var(--list-w) minmax(0, 1fr) var(--sidebar-w-collapsed); }
+
+/* ---------- Module rail ---------- */
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0);
+  gap: var(--space-2);
+}
+.rail-logo {
+  width: var(--rail-btn); height: var(--rail-btn);
+  display: grid; place-items: center;
+  color: var(--color-rail-indicator);
+  margin-bottom: var(--space-4);
+}
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail nav { display: contents; }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn {
+  position: relative;
+  width: var(--rail-btn); height: var(--rail-btn);
+  display: grid; place-items: center;
+  border-radius: var(--radius-md);
+  color: var(--color-rail-icon);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.rail-btn:hover { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+.rail-btn .rail-badge {
+  position: absolute; top: var(--space-2); right: var(--space-2);
+  min-width: var(--dot-size); height: var(--dot-size);
+  border-radius: var(--radius-pill); background: var(--color-rail-indicator);
+}
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+
+/* ---------- Top bar ---------- */
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.btn {
+  display: inline-flex; align-items: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-accent); color: var(--color-text-on-accent); box-shadow: var(--shadow-sm); }
+.btn-primary:hover { background: var(--color-accent-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-danger:hover { color: var(--color-danger); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.topbar .new-msg { min-width: calc(var(--folders-w) - var(--space-9)); justify-content: center; }
+
+.search {
+  flex: 0 1 var(--search-w);
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.kbd {
+  font-family: var(--font-mono); font-size: var(--font-size-2xs);
+  padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--color-border); color: var(--color-text-faint);
+}
+.topbar-spacer { flex: 1; }
+.sync-chip {
+  display: inline-flex; align-items: center; gap: var(--space-3);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+  padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill);
+}
+.sync-chip .icon { color: var(--color-success); }
+
+.segmented {
+  display: inline-flex; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-sm); font-weight: var(--font-weight-medium); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.avatar.lg { width: var(--avatar-lg); height: var(--avatar-lg); font-size: var(--font-size-lg); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-work); }
+
+/* ---------- Folder pane ---------- */
+.folders {
+  background: var(--color-surface-sunken);
+  border-right: var(--border-width) solid var(--color-border);
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-4) var(--space-8);
+}
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading {
+  display: flex; align-items: center; gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  text-transform: uppercase; letter-spacing: var(--letter-spacing-caps);
+  color: var(--color-text-faint);
+  border-radius: var(--radius-xs);
+}
+.folder-heading:hover { color: var(--color-text); }
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; }
+.folder-heading .acct-addr { text-transform: none; letter-spacing: normal; font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; }
+.folder {
+  display: flex; align-items: center; gap: var(--space-4);
+  width: 100%;
+  padding: var(--folder-pad-y) var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  text-align: left;
+}
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.folder .tag-swatch { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-xs); flex: none; margin: var(--space-0) var(--space-1); }
+.folder.quarantine .icon { color: var(--color-flag); }
+.folder .pill-warn {
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  padding: var(--space-1) var(--space-4); border-radius: var(--radius-pill);
+  background: var(--color-warning-soft); color: var(--color-warning-text);
+}
+.server-badge {
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--color-border-strong);
+  color: var(--color-text-muted); text-transform: none; letter-spacing: normal;
+}
+
+/* ---------- Message list ---------- */
+.list-pane {
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--color-surface);
+  border-right: var(--border-width) solid var(--color-border);
+}
+.list-header {
+  padding: var(--space-6) var(--row-pad-x) var(--space-2);
+  display: flex; align-items: baseline; gap: var(--space-4);
+}
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.list-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.chip-filter {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: calc(var(--control-h) - var(--space-2));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-pill);
+  border: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.chip-filter[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.list-toolbar .spacer { flex: 1; }
+.sort-btn { font-size: var(--font-size-xs); }
+
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.date-group {
+  position: sticky; top: var(--space-0); z-index: 1;
+  padding: var(--space-3) var(--row-pad-x);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps); text-transform: uppercase;
+  color: var(--color-text-muted);
+  display: flex; justify-content: space-between;
+}
+.date-group .n { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-medium); letter-spacing: normal; }
+
+.msg {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+  column-gap: var(--space-5);
+  width: 100%;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
+  text-align: left;
+  border-bottom: var(--border-width) solid var(--color-border);
+  transition: background var(--transition-fast);
+}
+.msg:hover { background: var(--color-surface-hover); }
+.msg:focus-visible { outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg[aria-current="true"] { background: var(--color-surface-selected); }
+.msg[aria-current="true"]::after {
+  content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0);
+  width: var(--stripe-width); background: var(--color-accent);
+}
+/* Account stripe — identifies the source account in unified views */
+.msg::before {
+  content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0);
+  width: var(--stripe-width);
+}
+.msg.acct-work::before { background: var(--color-account-work); }
+.msg.acct-personal::before { background: var(--color-account-personal); }
+.msg .avatar { grid-row: 1 / span 3; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); color: var(--color-text); }
+.msg .thread-count {
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+  border: var(--border-width) solid var(--color-border);
+  font-variant-numeric: tabular-nums;
+}
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg .ind .flag { color: var(--color-flag); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.unread-dot { position: absolute; left: calc(var(--stripe-width) + var(--space-2)); top: calc(var(--row-pad-y) + var(--space-3)); width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-unread); }
+.msg:not(.unread) .unread-dot { visibility: hidden; }
+
+.tag {
+  display: inline-flex; align-items: center;
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+}
+.tag-harbor { background: var(--tag-harbor-bg); color: var(--tag-harbor-fg); }
+.tag-finance { background: var(--tag-finance-bg); color: var(--tag-finance-fg); }
+.tag-design { background: var(--tag-design-bg); color: var(--tag-design-fg); }
+.tag-legal { background: var(--tag-legal-bg); color: var(--tag-legal-fg); }
+.tag-family { background: var(--tag-family-bg); color: var(--tag-family-fg); }
+.sw-harbor { background: var(--tag-harbor-fg); }
+.sw-finance { background: var(--tag-finance-fg); }
+.sw-design { background: var(--tag-design-fg); }
+.sw-legal { background: var(--tag-legal-fg); }
+.sw-family { background: var(--tag-family-fg); }
+
+/* Compact density: single avatar-less two-line rows, snippet hidden */
+:root[data-density="compact"] .msg { grid-template-columns: minmax(0, 1fr); }
+:root[data-density="compact"] .msg .avatar,
+:root[data-density="compact"] .msg .line-snippet { display: none; }
+:root[data-density="compact"] .msg .sender { font-size: var(--font-size-sm); }
+:root[data-density="compact"] .folder-section + .folder-section { margin-top: var(--space-6); }
+
+/* ---------- Reading pane ---------- */
+.reader { container-type: inline-size; container-name: reader; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--toolbar-pad-y) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  flex-wrap: nowrap; overflow: hidden;
+}
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-border); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.conv-head { margin-bottom: var(--space-7); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.participants { display: inline-flex; }
+.participants .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-bg-app); }
+.participants .avatar + .avatar { margin-left: calc(-1 * var(--space-3)); }
+
+.card {
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+.thread { display: flex; flex-direction: column; gap: var(--space-4); }
+.mail { padding: var(--msg-card-pad); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); width: 100%; text-align: left; }
+.mail-head .who { flex: 1; min-width: 0; overflow: hidden; }
+.mail-head .who > span { display: block; }
+.mail-head .name { font-weight: var(--font-weight-semibold); font-size: var(--font-size-md); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.mail-head .to { color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.mail-body p + p, .mail-body ul + p, .mail-body p + ul { margin-top: var(--space-5); }
+.mail-body ul { list-style: disc; padding-left: var(--space-8); }
+.mail-body li + li { margin-top: var(--space-2); }
+.mail-body .sig { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.mail-body code { font-family: var(--font-mono); font-size: var(--font-size-sm); background: var(--color-surface-sunken); padding: var(--space-0) var(--space-2); border-radius: var(--radius-xs); }
+.mail.collapsed { padding-top: var(--space-5); padding-bottom: var(--space-5); background: var(--color-surface); }
+.mail.collapsed .mail-head { align-items: center; }
+.mail.collapsed .preview { color: var(--color-text-muted); font-size: var(--font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--space-1); }
+.mail.collapsed .mail-body { display: none; }
+.mail:not(.collapsed) .preview { display: none; }
+.mail-head.toggle:hover .name { color: var(--color-accent-text); }
+
+.attachments { margin-top: var(--space-7); padding-left: calc(var(--avatar-md) + var(--space-5)); }
+.attachments-head { display: flex; align-items: center; gap: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.attachments-head .spacer { flex: 1; }
+.attach-strip { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.attach {
+  display: flex; align-items: center; gap: var(--space-4);
+  width: var(--attach-w); max-width: 100%; padding: var(--space-4) var(--space-5);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  text-align: left;
+}
+.attach:hover { border-color: var(--color-border-strong); background: var(--color-surface-hover); }
+.file-badge {
+  width: var(--avatar-md); height: var(--avatar-md); flex: none;
+  display: grid; place-items: center;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-bold); letter-spacing: var(--letter-spacing-caps);
+}
+.file-pdf { background: var(--tag-legal-bg); color: var(--tag-legal-fg); }
+.file-csv { background: var(--tag-finance-bg); color: var(--tag-finance-fg); }
+.file-doc { background: var(--tag-design-bg); color: var(--tag-design-fg); }
+.attach .fname { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach .fsize { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.attach .finfo { min-width: 0; }
+
+.mail-actions { display: flex; gap: var(--space-2); margin-top: var(--space-7); padding-left: calc(var(--avatar-md) + var(--space-5)); }
+
+.quick-reply {
+  border-top: var(--border-width) solid var(--color-border);
+  background: var(--color-surface);
+  padding: var(--space-5) var(--space-9);
+}
+.quick-reply .inner { max-width: var(--reader-max); margin: var(--space-0) auto; display: flex; gap: var(--space-5); align-items: flex-end; }
+.qr-box {
+  flex: 1; display: flex; flex-direction: column;
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.qr-box:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.qr-box .qr-to { font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-3) var(--space-5) var(--space-0); }
+.qr-box textarea {
+  border: var(--space-0); outline: none; background: none; resize: none;
+  height: var(--quick-reply-h);
+  padding: var(--space-3) var(--space-5);
+  font-size: var(--font-size-md); line-height: var(--line-height-body);
+}
+.qr-box textarea::placeholder { color: var(--color-text-faint); }
+.qr-tools { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-3) var(--space-3); }
+.qr-tools .spacer { flex: 1; }
+.qr-tools .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); margin-right: var(--space-4); }
+
+/* ---------- Right sidebar ---------- */
+.sidebar {
+  background: var(--color-surface);
+  border-left: var(--border-width) solid var(--color-border);
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+}
+.sidebar-head {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--toolbar-pad-y) var(--space-3);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.sidebar-head h2 { flex: 1; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); padding-left: var(--space-3); }
+.sidebar-body { overflow-y: auto; padding: var(--space-7) var(--space-7) var(--space-8); }
+.app[data-sidebar="closed"] .sidebar-body,
+.app[data-sidebar="closed"] .sidebar-head h2 { display: none; }
+.app[data-sidebar="closed"] .sidebar-head { border-bottom: var(--space-0); justify-content: center; padding-left: var(--space-0); padding-right: var(--space-0); }
+.app[data-sidebar="closed"] .sidebar-toggle svg { transform: scaleX(-1); }
+.contact { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2); }
+.contact .avatar { margin-bottom: var(--space-4); }
+.contact .cname { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.contact .crole { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.contact-actions { display: flex; gap: var(--space-2); margin-top: var(--space-5); }
+.side-section { margin-top: var(--space-8); }
+.side-section h3 { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3) var(--space-5); font-size: var(--font-size-sm); }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { margin: var(--space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv a { color: var(--color-accent-text); text-decoration: none; }
+.kv a:hover { text-decoration: underline; }
+.agenda li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-5); padding: var(--space-4) var(--space-0); border-top: var(--border-width) solid var(--color-border); }
+.agenda li:first-child { border-top: var(--space-0); }
+.agenda .day { text-align: center; min-width: var(--avatar-md); }
+.agenda .dow { font-size: var(--font-size-2xs); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.agenda .dnum { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums; }
+.agenda .ev { border-left: var(--stripe-width) solid var(--color-account-work); padding-left: var(--space-4); min-width: 0; }
+.agenda .ev.personal { border-left-color: var(--color-account-personal); }
+.agenda .etitle { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agenda .etime { font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.recent li { font-size: var(--font-size-sm); padding: var(--space-3) var(--space-0); display: flex; gap: var(--space-4); }
+.recent li .t { color: var(--color-text-muted); font-size: var(--font-size-xs); margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.recent li .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Status bar ---------- */
+.statusbar {
+  grid-area: status;
+  display: flex; align-items: center; gap: var(--space-8);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-top: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+  white-space: nowrap;
+}
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .spacer { flex: 1; }
+.meter { width: var(--meter-w); height: var(--meter-h); border-radius: var(--radius-pill); background: var(--color-meter-track); overflow: hidden; }
+.meter span { display: block; height: 100%; width: 32%; background: var(--color-meter-fill); border-radius: var(--radius-pill); }
+
+@media (max-width: 1200px) {
+  .topbar .sync-chip .sync-label, .kbd, .sort-lbl { display: none; }
+
+}
+@container reader (max-width: 520px) { .reader-toolbar .opt-narrow { display: none; } .reader-toolbar { padding-left: var(--space-4); padding-right: var(--space-4); } }
+@container reader (max-width: 440px) { .reader-toolbar .lbl-core, .qr-tools .hint { display: none; } }
+@container reader (max-width: 640px) {
+  .reader-toolbar .lbl-opt { display: none; }
+  .reader-toolbar .btn { padding: var(--space-0) var(--space-4); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+    <symbol id="i-inboxes" viewBox="0 0 24 24"><path d="M4 11.5 6 5h12l2 6.5V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 11.5h4.5a3.5 3.5 0 0 0 7 0H20"/><path d="M7 2.5h10"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="m10 16 1-3 4.5-4.5 2 2L13 15z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="M12 8.5v4M12 15.5v.1"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M14 6h6.5M14 11h4.5M14 16h2.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M9 10l2 2-2 2"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M5 4h3.5l1.5 4-2 1.5a10 10 0 0 0 6.5 6.5l1.5-2 4 1.5V19a1.5 1.5 0 0 1-1.5 1.5A15.5 15.5 0 0 1 3.5 5.5 1.5 1.5 0 0 1 5 4z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.5 1.5 3.75 3.75 0 0 1-.5 7.5z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></symbol>
+  </defs>
+</svg>
+
+<div class="app" id="app" data-sidebar="open">
+
+  <!-- ===================== Module rail ===================== -->
+  <aside class="rail" aria-label="Modules">
+    <div class="rail-logo" title="WeMailIt"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg><span class="visually-hidden">WeMailIt</span></div>
+    <nav aria-label="Modules">
+      <ul>
+        <li><button class="rail-btn" aria-current="page" title="Mail (Ctrl+1)" aria-label="Mail"><svg class="icon lg" aria-hidden="true"><use href="#i-mail"/></svg><span class="rail-badge" aria-hidden="true"></span></button></li>
+        <li><button class="rail-btn" title="Calendar (Ctrl+2)" aria-label="Calendar"><svg class="icon lg" aria-hidden="true"><use href="#i-calendar"/></svg></button></li>
+        <li><button class="rail-btn" title="Contacts (Ctrl+3)" aria-label="Contacts"><svg class="icon lg" aria-hidden="true"><use href="#i-contacts"/></svg></button></li>
+        <li><button class="rail-btn" title="Tasks (Ctrl+4)" aria-label="Tasks"><svg class="icon lg" aria-hidden="true"><use href="#i-tasks"/></svg></button></li>
+        <li><button class="rail-btn" title="Notes (Ctrl+5)" aria-label="Notes"><svg class="icon lg" aria-hidden="true"><use href="#i-notes"/></svg></button></li>
+      </ul>
+    </nav>
+    <div class="rail-spacer"></div>
+    <button class="rail-btn" title="Settings" aria-label="Settings"><svg class="icon lg" aria-hidden="true"><use href="#i-settings"/></svg></button>
+  </aside>
+
+  <!-- ===================== Top bar ===================== -->
+  <header class="topbar">
+    <button class="btn btn-primary new-msg"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg>New Message</button>
+    <div class="search" role="search">
+      <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <label class="visually-hidden" for="q">Search All Mail</label>
+      <input id="q" type="search" placeholder="Search Mail, Contacts and Events">
+      <span class="kbd" aria-hidden="true">Ctrl K</span>
+    </div>
+    <div class="topbar-spacer"></div>
+    <span class="sync-chip" role="status"><svg class="icon sm" aria-hidden="true"><use href="#i-check-circle"/></svg><span class="sync-label">All Accounts Synced · 1 Min Ago</span></span>
+    <div class="segmented" role="group" aria-label="Density">
+      <button type="button" data-density="comfortable" aria-pressed="true">Comfortable</button>
+      <button type="button" data-density="compact" aria-pressed="false">Compact</button>
+    </div>
+    <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+      <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+    </button>
+    <button class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes"><span class="avatar av-1">DR</span></button>
+  </header>
+
+  <main class="workspace" id="main">
+
+    <!-- ===================== Folder pane ===================== -->
+    <nav class="folders" aria-label="Folders">
+      <div class="folder-section">
+        <ul>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-inboxes"/></svg><span class="label">All Inboxes</span><span class="count unread">9</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg><span class="label">Flagged</span><span class="count">4</span></button></li>
+        </ul>
+      </div>
+
+      <div class="folder-section">
+        <button class="folder-heading" aria-expanded="true"><span class="acct-dot" style="background:var(--color-account-work)"></span><span class="acct-addr">dana.reyes@example.com</span><span class="server-badge">Mailcow</span></button>
+        <ul>
+          <li><button class="folder" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Inbox</span><span class="count unread">6</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-draft"/></svg><span class="label">Drafts</span><span class="count">2</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg><span class="label">Sent</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span class="label">Archive</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-spam"/></svg><span class="label">Junk</span><span class="count">14</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span class="label">Trash</span></button></li>
+          <li><button class="folder quarantine" title="Messages held by the Mailcow server's spam filter"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="label">Quarantine</span><span class="pill-warn">3 Held</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">Projects</span></button></li>
+          <li><button class="folder indent"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">Harbor Migration</span><span class="count unread">2</span></button></li>
+          <li><button class="folder indent"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">Vendor Contracts</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">Receipts</span></button></li>
+        </ul>
+      </div>
+
+      <div class="folder-section">
+        <button class="folder-heading" aria-expanded="true"><span class="acct-dot" style="background:var(--color-account-personal)"></span><span class="acct-addr">dana@example.org</span><span class="server-badge">IMAP</span></button>
+        <ul>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><span class="label">Inbox</span><span class="count unread">3</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-draft"/></svg><span class="label">Drafts</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg><span class="label">Sent</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-spam"/></svg><span class="label">Junk</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span class="label">Trash</span></button></li>
+          <li><button class="folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><span class="label">Running Club</span></button></li>
+        </ul>
+      </div>
+
+      <div class="folder-section">
+        <button class="folder-heading" aria-expanded="true"><svg class="icon sm" aria-hidden="true"><use href="#i-tag"/></svg><span class="acct-addr">Tags</span></button>
+        <ul>
+          <li><button class="folder"><span class="tag-swatch sw-harbor"></span><span class="label">Project Harbor</span><span class="count">7</span></button></li>
+          <li><button class="folder"><span class="tag-swatch sw-finance"></span><span class="label">Finance</span><span class="count">3</span></button></li>
+          <li><button class="folder"><span class="tag-swatch sw-design"></span><span class="label">Design</span><span class="count">2</span></button></li>
+          <li><button class="folder"><span class="tag-swatch sw-legal"></span><span class="label">Legal</span><span class="count">1</span></button></li>
+          <li><button class="folder"><span class="tag-swatch sw-family"></span><span class="label">Family</span></button></li>
+        </ul>
+      </div>
+    </nav>
+
+    <!-- ===================== Message list ===================== -->
+    <section class="list-pane" aria-labelledby="list-title">
+      <div class="list-header">
+        <h2 id="list-title">Inbox</h2>
+        <span class="meta">dana.reyes@example.com · 6 Unread</span>
+      </div>
+      <div class="list-toolbar" role="toolbar" aria-label="Message List Tools">
+        <button class="chip-filter" aria-pressed="true">All</button>
+        <button class="chip-filter" aria-pressed="false">Unread</button>
+        <button class="chip-filter" aria-pressed="false"><svg class="icon sm" aria-hidden="true"><use href="#i-flag"/></svg>Flagged</button>
+        <button class="chip-filter" aria-pressed="false"><svg class="icon sm" aria-hidden="true"><use href="#i-clip"/></svg>Files</button>
+        <span class="spacer"></span>
+        <button class="btn btn-ghost sort-btn" aria-label="Sort: Newest First" title="Sort: Newest First"><svg class="icon sm" aria-hidden="true"><use href="#i-sort"/></svg><span class="sort-lbl">Newest</span></button>
+        <button class="icon-btn" aria-label="More Filters" title="More Filters"><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg></button>
+      </div>
+
+      <div class="msg-scroll" id="msgList">
+        <div class="date-group" role="heading" aria-level="3"><span>Today</span><span class="n">4</span></div>
+        <ul>
+          <li><button class="msg acct-work" aria-current="true">
+            <span class="avatar av-1">TL</span>
+            <span class="msg-line"><span class="sender">Tomas Lindqvist, Hiro Tanaka</span><span class="thread-count" title="3 Messages">3</span><span class="time">9:42</span></span>
+            <span class="msg-line"><span class="subject">Re: Mailcow Cutover Weekend — Final Checklist</span><span class="ind"><svg class="icon sm" aria-label="Has Attachments"><use href="#i-clip"/></svg><svg class="icon sm flag" aria-label="Flagged"><use href="#i-flag"/></svg></span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Attached the updated checklist and the DNS export. Rollback plan is in the doc…</span><span class="tag tag-harbor">Project Harbor</span></span>
+          </button></li>
+          <li><button class="msg acct-work unread">
+            <span class="avatar av-2">AO</span>
+            <span class="msg-line"><span class="unread-dot" aria-label="Unread"></span><span class="sender">Ada Okafor</span><span class="time">9:15</span></span>
+            <span class="msg-line"><span class="subject">Invoice #4471 for October Hosting</span><span class="ind"><svg class="icon sm" aria-label="Has Attachments"><use href="#i-clip"/></svg></span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Hi Dana, please find the October invoice attached. Payment terms are net 30…</span><span class="tag tag-finance">Finance</span></span>
+          </button></li>
+          <li><button class="msg acct-personal unread">
+            <span class="avatar av-5">MV</span>
+            <span class="msg-line"><span class="unread-dot" aria-label="Unread"></span><span class="sender">Marguerite Vance</span><span class="time">8:51</span></span>
+            <span class="msg-line"><span class="subject">Lunch Thursday?</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">The new noodle place on Alder Street finally opened. Thursday at 12:30 work for you?</span></span>
+          </button></li>
+          <li><button class="msg acct-work">
+            <span class="avatar av-6">CI</span>
+            <span class="msg-line"><span class="sender">Build Bot</span><span class="time">8:03</span></span>
+            <span class="msg-line"><span class="subject">Nightly Build Passed: wemail-core #812</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">All 1,284 tests passed in 6m 12s. Artifacts are available for 14 days.</span></span>
+          </button></li>
+        </ul>
+
+        <div class="date-group" role="heading" aria-level="3"><span>Yesterday</span><span class="n">4</span></div>
+        <ul>
+          <li><button class="msg acct-work unread">
+            <span class="avatar av-3">HT</span>
+            <span class="msg-line"><span class="unread-dot" aria-label="Unread"></span><span class="sender">Hiro Tanaka</span><span class="thread-count" title="5 Messages">5</span><span class="time">Tue 17:20</span></span>
+            <span class="msg-line"><span class="subject">Re: DKIM Key Rotation Schedule</span><span class="ind"><svg class="icon sm flag" aria-label="Flagged"><use href="#i-flag"/></svg></span></span>
+            <span class="msg-line line-snippet"><span class="snippet">New 2048-bit selector is published. Old key stays live until the 30th.</span><span class="tag tag-harbor">Project Harbor</span></span>
+          </button></li>
+          <li><button class="msg acct-work unread">
+            <span class="avatar av-4">LB</span>
+            <span class="msg-line"><span class="unread-dot" aria-label="Unread"></span><span class="sender">Lena Brandt</span><span class="time">Tue 15:04</span></span>
+            <span class="msg-line"><span class="subject">Design Review Notes — Composer Toolbar</span><span class="ind"><svg class="icon sm" aria-label="Has Attachments"><use href="#i-clip"/></svg></span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Summary from today: keep formatting collapsed by default, move templates…</span><span class="tag tag-design">Design</span></span>
+          </button></li>
+          <li><button class="msg acct-personal">
+            <span class="avatar av-6">FL</span>
+            <span class="msg-line"><span class="sender">Fernhill Public Library</span><span class="time">Tue 11:32</span></span>
+            <span class="msg-line"><span class="subject">Your Reserved Items Are Ready</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">2 items are waiting at the Fernhill branch. Pick up by Saturday, 23 November.</span></span>
+          </button></li>
+          <li><button class="msg acct-work">
+            <span class="avatar av-1">PN</span>
+            <span class="msg-line"><span class="sender">Priya Natarajan</span><span class="time">Tue 09:10</span></span>
+            <span class="msg-line"><span class="subject">Invitation: Sprint Planning — Thu 10:00</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Accepted · Room Juniper · Agenda in the shared notes.</span></span>
+          </button></li>
+        </ul>
+
+        <div class="date-group" role="heading" aria-level="3"><span>Earlier This Week</span><span class="n">4</span></div>
+        <ul>
+          <li><button class="msg acct-work unread">
+            <span class="avatar av-2">JP</span>
+            <span class="msg-line"><span class="unread-dot" aria-label="Unread"></span><span class="sender">Juno Park</span><span class="time">Mon</span></span>
+            <span class="msg-line"><span class="subject">Contract Draft v3 — Support Renewal</span><span class="ind"><svg class="icon sm" aria-label="Has Attachments"><use href="#i-clip"/></svg><svg class="icon sm flag" aria-label="Flagged"><use href="#i-flag"/></svg></span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Redlines from legal are in section 4. Could you confirm the SLA numbers?</span><span class="tag tag-legal">Legal</span></span>
+          </button></li>
+          <li><button class="msg acct-work">
+            <span class="avatar av-3">SW</span>
+            <span class="msg-line"><span class="sender">Sam Whitfield</span><span class="thread-count" title="2 Messages">2</span><span class="time">Mon</span></span>
+            <span class="msg-line"><span class="subject">Re: Spam Filter Thresholds</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Dropping the reject score to 12 cut quarantine volume by about a third.</span></span>
+          </button></li>
+          <li><button class="msg acct-personal unread">
+            <span class="avatar av-4">RR</span>
+            <span class="msg-line"><span class="unread-dot" aria-label="Unread"></span><span class="sender">Riverside Running Club</span><span class="time">Sun</span></span>
+            <span class="msg-line"><span class="subject">Saturday Route Change</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">The bridge path is closed for repairs, so we will start from the boathouse.</span><span class="tag tag-family">Family</span></span>
+          </button></li>
+          <li><button class="msg acct-personal">
+            <span class="avatar av-6">NC</span>
+            <span class="msg-line"><span class="sender">Northgate Credit Union</span><span class="time">Sun</span></span>
+            <span class="msg-line"><span class="subject">Your November Statement Is Available</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Sign in to online banking to view your statement. We never ask for passwords by email.</span><span class="tag tag-finance">Finance</span></span>
+          </button></li>
+        </ul>
+
+        <div class="date-group" role="heading" aria-level="3"><span>Last Week</span><span class="n">2</span></div>
+        <ul>
+          <li><button class="msg acct-work">
+            <span class="avatar av-5">OB</span>
+            <span class="msg-line"><span class="sender">Okafor &amp; Bell Hardware</span><span class="time">13 Nov</span></span>
+            <span class="msg-line"><span class="subject">Your Order Has Shipped</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Rack shelf kit (2) is on its way. Estimated delivery Friday.</span></span>
+          </button></li>
+          <li><button class="msg acct-work">
+            <span class="avatar av-1">PN</span>
+            <span class="msg-line"><span class="sender">Priya Natarajan</span><span class="time">11 Nov</span></span>
+            <span class="msg-line"><span class="subject">Welcome to the Infrastructure Team</span></span>
+            <span class="msg-line line-snippet"><span class="snippet">Glad to have you on board. Here are the docs and the on-call rota.</span></span>
+          </button></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ===================== Reading pane ===================== -->
+    <article class="reader" aria-labelledby="conv-title">
+      <div class="reader-toolbar" role="toolbar" aria-label="Message Actions">
+        <button class="btn btn-ghost" aria-label="Reply"><svg class="icon" aria-hidden="true"><use href="#i-reply"/></svg><span class="lbl-core">Reply</span></button>
+        <button class="btn btn-ghost" aria-label="Reply All"><svg class="icon" aria-hidden="true"><use href="#i-reply-all"/></svg><span class="lbl-core">Reply All</span></button>
+        <button class="btn btn-ghost" aria-label="Forward"><svg class="icon" aria-hidden="true"><use href="#i-forward"/></svg><span class="lbl-core">Forward</span></button>
+        <span class="sep" aria-hidden="true"></span>
+        <button class="btn btn-ghost" aria-label="Archive" title="Archive (E)"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg><span class="lbl-opt">Archive</span></button>
+        <button class="btn btn-ghost btn-danger" aria-label="Delete" title="Delete (Del)"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg><span class="lbl-opt">Delete</span></button>
+        <button class="btn btn-ghost opt-narrow" aria-label="Tag" title="Tag"><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg><span class="lbl-opt">Tag</span></button>
+        <span class="spacer"></span>
+        <button class="icon-btn" aria-label="Flag" title="Flag" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg></button>
+        <button class="icon-btn opt-narrow" aria-label="Open in New Window" title="Open in New Window"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></button>
+        <button class="btn btn-ghost" aria-haspopup="menu" aria-label="More Actions"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span class="lbl-core">More</span></button>
+      </div>
+
+      <div class="reader-scroll">
+        <div class="reader-inner">
+          <header class="conv-head">
+            <h1 id="conv-title">Mailcow Cutover Weekend — Final Checklist</h1>
+            <div class="conv-meta">
+              <span class="participants" aria-hidden="true"><span class="avatar sm av-1">TL</span><span class="avatar sm av-3">HT</span><span class="avatar sm av-6">DR</span></span>
+              <span>Tomas Lindqvist, Hiro Tanaka, You</span>
+              <span aria-hidden="true">·</span><span>3 Messages</span>
+              <span class="tag tag-harbor">Project Harbor</span>
+            </div>
+          </header>
+
+          <div class="thread">
+            <!-- Collapsed message -->
+            <section class="card mail collapsed" aria-label="Message from Tomas Lindqvist, Monday">
+              <button class="mail-head toggle" aria-expanded="false">
+                <span class="avatar av-1">TL</span>
+                <span class="who">
+                  <span class="name">Tomas Lindqvist</span>
+                  <span class="preview">Kicking off the thread for the cutover. Draft checklist below — please add anything I missed before Wednesday.</span>
+                </span>
+                <span class="when">Mon 16:05</span>
+              </button>
+              <div class="mail-body">
+                <p>Kicking off the thread for the cutover. Draft checklist below — please add anything I missed before Wednesday.</p>
+                <ul><li>Freeze mailbox changes Friday 18:00</li><li>Final rsync of maildirs to the new host</li><li>Switch MX and autodiscover records</li></ul>
+                <p class="sig">— Tomas</p>
+              </div>
+            </section>
+
+            <!-- Expanded message -->
+            <section class="card mail" aria-label="Message from Hiro Tanaka, Tuesday">
+              <button class="mail-head toggle" aria-expanded="true">
+                <span class="avatar av-3">HT</span>
+                <span class="who">
+                  <span class="name">Hiro Tanaka <span class="addr">&lt;hiro.tanaka@example.com&gt;</span></span>
+                  <span class="preview"></span>
+                  <span class="to">To Tomas Lindqvist, Dana Reyes</span>
+                </span>
+                <span class="when">Tue 18:47</span>
+              </button>
+              <div class="mail-body">
+                <p>Two additions from the DNS side: we should drop the TTL on the MX records to 300 by Thursday, and I'd like the new DKIM selector <code>wm2026</code> published before the switch rather than after.</p>
+                <p>I can be on call Saturday night until 02:00.</p>
+                <p class="sig">Hiro</p>
+              </div>
+            </section>
+
+            <!-- Latest message -->
+            <section class="card mail" aria-label="Message from Tomas Lindqvist, today">
+              <button class="mail-head toggle" aria-expanded="true">
+                <span class="avatar av-1">TL</span>
+                <span class="who">
+                  <span class="name">Tomas Lindqvist <span class="addr">&lt;tomas.lindqvist@example.com&gt;</span></span>
+                  <span class="preview"></span>
+                  <span class="to">To Dana Reyes · Cc Hiro Tanaka</span>
+                </span>
+                <span class="when">Today 9:42</span>
+              </button>
+              <div class="mail-body">
+                <p>Hi Dana,</p>
+                <p>Attached the updated checklist with Hiro's DNS changes folded in, plus the current record export so we have a clean baseline. The rollback plan is in its own document — short version: if delivery tests fail by 23:30 we flip MX back and replay the queue.</p>
+                <p>Could you confirm the maintenance notice goes out to all users on Thursday morning? Once that's done I think we're ready.</p>
+                <p class="sig">Thanks,<br>Tomas</p>
+              </div>
+              <div class="attachments">
+                <div class="attachments-head"><svg class="icon sm" aria-hidden="true"><use href="#i-clip"/></svg><span>3 Attachments · 1.4 MB</span><span class="spacer"></span><button class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-download"/></svg>Save All</button></div>
+                <div class="attach-strip">
+                  <button class="attach"><span class="file-badge file-pdf">PDF</span><span class="finfo"><span class="fname" style="display:block">cutover-checklist-v4.pdf</span><span class="fsize">612 KB</span></span></button>
+                  <button class="attach"><span class="file-badge file-csv">CSV</span><span class="finfo"><span class="fname" style="display:block">dns-records-export.csv</span><span class="fsize">18 KB</span></span></button>
+                  <button class="attach"><span class="file-badge file-doc">DOC</span><span class="finfo"><span class="fname" style="display:block">rollback-plan.docx</span><span class="fsize">804 KB</span></span></button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <form class="quick-reply" aria-label="Quick Reply" onsubmit="return false">
+        <div class="inner">
+          <div class="qr-box">
+            <div class="qr-to">Reply to Tomas Lindqvist, Hiro Tanaka</div>
+            <label class="visually-hidden" for="qr">Quick Reply</label>
+            <textarea id="qr" placeholder="Write a quick reply…"></textarea>
+            <div class="qr-tools">
+              <button type="button" class="icon-btn" aria-label="Formatting" title="Formatting"><svg class="icon sm" aria-hidden="true"><use href="#i-bold"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Attach File" title="Attach File"><svg class="icon sm" aria-hidden="true"><use href="#i-clip"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Open Full Composer" title="Open Full Composer"><svg class="icon sm" aria-hidden="true"><use href="#i-expand"/></svg></button>
+              <span class="spacer"></span>
+              <span class="hint">Ctrl+Enter to Send</span>
+              <button type="submit" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </article>
+
+    <!-- ===================== Right sidebar ===================== -->
+    <aside class="sidebar" aria-label="Contact and Agenda">
+      <div class="sidebar-head">
+        <h2>Contact</h2>
+        <button class="icon-btn sidebar-toggle" id="sidebarToggle" aria-expanded="true" aria-controls="sidebarBody" aria-label="Collapse Sidebar" title="Collapse Sidebar"><svg class="icon" aria-hidden="true"><use href="#i-panel-right"/></svg></button>
+      </div>
+      <div class="sidebar-body" id="sidebarBody">
+        <div class="contact">
+          <span class="avatar lg av-1">TL</span>
+          <span class="cname">Tomas Lindqvist</span>
+          <span class="crole">Systems Engineer · Infrastructure</span>
+          <div class="contact-actions">
+            <button class="icon-btn" aria-label="New Message to Tomas" title="New Message"><svg class="icon" aria-hidden="true"><use href="#i-mail"/></svg></button>
+            <button class="icon-btn" aria-label="Call Tomas" title="Call"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></button>
+            <button class="icon-btn" aria-label="New Event with Tomas" title="New Event"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></button>
+          </div>
+        </div>
+
+        <section class="side-section" aria-labelledby="sd-details">
+          <h3 id="sd-details">Details</h3>
+          <dl class="kv">
+            <dt>Email</dt><dd><a href="#" onclick="return false">tomas.lindqvist@example.com</a></dd>
+            <dt>Phone</dt><dd>+1 555 0142</dd>
+            <dt>Local Time</dt><dd>10:21 (Same as You)</dd>
+            <dt>Groups</dt><dd>Infrastructure, On-Call</dd>
+          </dl>
+        </section>
+
+        <section class="side-section" aria-labelledby="sd-agenda">
+          <h3 id="sd-agenda">Upcoming With Tomas</h3>
+          <ol class="agenda">
+            <li><div class="day"><div class="dow">Thu</div><div class="dnum">20</div></div><div class="ev"><div class="etitle">Sprint Planning</div><div class="etime">10:00 – 11:00 · Room Juniper</div></div></li>
+            <li><div class="day"><div class="dow">Fri</div><div class="dnum">21</div></div><div class="ev"><div class="etitle">Cutover Dry Run</div><div class="etime">14:00 – 15:30 · Video Call</div></div></li>
+            <li><div class="day"><div class="dow">Sat</div><div class="dnum">22</div></div><div class="ev"><div class="etitle">Mailcow Cutover Window</div><div class="etime">22:00 – 02:00 · On Call</div></div></li>
+          </ol>
+        </section>
+
+        <section class="side-section" aria-labelledby="sd-recent">
+          <h3 id="sd-recent">Recent Conversations</h3>
+          <ul class="recent">
+            <li><span class="s">Backup Retention Policy</span><span class="t">12 Nov</span></li>
+            <li><span class="s">Re: SOGo Calendar Sharing</span><span class="t">6 Nov</span></li>
+            <li><span class="s">Rack Inventory Update</span><span class="t">29 Oct</span></li>
+          </ul>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ===================== Status bar ===================== -->
+  <footer class="statusbar" aria-label="Status">
+    <span class="item"><span class="ok" aria-hidden="true"></span>Connected · mail.example.com (Mailcow) · IMAP IDLE</span>
+    <span class="item"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg>TLS 1.3</span>
+    <span class="item"><svg class="icon sm" aria-hidden="true"><use href="#i-cloud"/></svg>Last Sync 10:20</span>
+    <span class="spacer"></span>
+    <span class="item">Storage 3.2 GB of 10 GB <span class="meter" role="meter" aria-valuemin="0" aria-valuemax="10" aria-valuenow="3.2" aria-label="Mailbox Storage Used"><span></span></span></span>
+    <span class="item">1 of 15 Selected</span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  // Theme: start from OS preference, toggle on click
+  var themeBtn = document.getElementById('themeToggle');
+  function setTheme(t) {
+    root.setAttribute('data-theme', t);
+    var dark = t === 'dark';
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch to Light Theme' : 'Switch to Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  setTheme(window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  themeBtn.addEventListener('click', function () { setTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'); });
+
+  // Density
+  document.querySelectorAll('.segmented [data-density]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      root.setAttribute('data-density', b.dataset.density);
+      document.querySelectorAll('.segmented [data-density]').forEach(function (o) { o.setAttribute('aria-pressed', String(o === b)); });
+    });
+  });
+
+  // Sidebar collapse
+  var app = document.getElementById('app'), sbt = document.getElementById('sidebarToggle');
+  sbt.addEventListener('click', function () {
+    var open = app.getAttribute('data-sidebar') !== 'closed';
+    app.setAttribute('data-sidebar', open ? 'closed' : 'open');
+    sbt.setAttribute('aria-expanded', String(!open));
+    var l = open ? 'Expand Sidebar' : 'Collapse Sidebar';
+    sbt.setAttribute('aria-label', l); sbt.title = l;
+  });
+
+  if (window.innerWidth < 1280) sbt.click(); // narrow windows start with the sidebar collapsed
+
+  // Row selection (visual only)
+  document.getElementById('msgList').addEventListener('click', function (e) {
+    var row = e.target.closest('.msg'); if (!row) return;
+    document.querySelectorAll('.msg[aria-current]').forEach(function (r) { r.removeAttribute('aria-current'); });
+    row.setAttribute('aria-current', 'true');
+  });
+
+  // Expand / collapse messages in thread
+  document.querySelectorAll('.mail-head.toggle').forEach(function (h) {
+    h.addEventListener('click', function () {
+      var card = h.closest('.mail'), collapsed = card.classList.toggle('collapsed');
+      h.setAttribute('aria-expanded', String(!collapsed));
+    });
+  });
+})();
+</script>
+</body>
+</html>
