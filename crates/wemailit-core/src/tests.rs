@@ -5,9 +5,9 @@ use crate::engine::Engine;
 use crate::error::Error;
 use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, Spec, TestCert};
 use crate::imap::session::Connector;
-use crate::imap::tls::{config_with_roots, TlsSource};
 use crate::model::{Account, Folder, FolderRole, Paging, SyncStrategy};
 use crate::secret::Secret;
+use crate::tls::{config_with_roots, TlsSource};
 
 struct Fixture {
     server: FakeServer,

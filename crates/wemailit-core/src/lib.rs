@@ -12,7 +12,9 @@
 //! - synchronises it with IMAP servers over TLS or STARTTLS (CONDSTORE/QRESYNC when
 //!   available, a full-flag fallback otherwise),
 //! - groups messages into conversations,
-//! - downloads and decodes message bodies on demand.
+//! - downloads and decodes message bodies on demand,
+//! - composes messages and sends them over SMTP submission, then stores a copy in
+//!   the Sent folder.
 //!
 //! Front-ends talk to the [`Engine`] handle. See [`protocols`] for what is planned.
 //!
@@ -20,13 +22,17 @@
 //!
 //! - [`config`]: account connection settings (no credentials).
 //! - [`model`]: the data types the engine returns.
+//! - [`compose`]: [`Draft`], the message to send, and how it becomes MIME.
 //! - [`secret`]: [`Secret`] and the [`SecretStore`] trait for passwords.
 //! - [`thread`]: threading rules.
 //! - `store` (private): the SQLite store. All SQL lives there.
 //! - `imap` (private): the IMAP client.
+//! - `smtp` (private): the SMTP submission client.
+//! - `tls` (private): TLS configuration shared by IMAP and SMTP.
 //! - `sync` (private): the folder sync algorithm.
 //! - `mime` (private): MIME parsing with `mail-parser`.
 
+pub mod compose;
 pub mod config;
 pub mod engine;
 pub mod error;
@@ -35,17 +41,21 @@ mod mime;
 pub mod model;
 pub mod protocols;
 pub mod secret;
+mod smtp;
 mod store;
 mod sync;
 pub mod thread;
+mod tls;
 
+pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{Engine, EngineInfo, EngineOptions, StoreLocation};
 pub use error::{Error, Result};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, Conversation, ConversationId,
     ConversationPage, ConversationSummary, EmailAddress, Folder, FolderId, FolderRole,
-    FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary, Paging, SyncStrategy,
+    FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary, Paging,
+    RejectedRecipient, SendReport, SentCopy, SyncStrategy,
 };
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretStore};
 
@@ -53,6 +63,8 @@ pub(crate) use engine::Db;
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod send_tests;
 #[cfg(test)]
 mod tests;
 

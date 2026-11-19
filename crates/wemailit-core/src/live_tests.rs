@@ -1,4 +1,5 @@
-//! Tests against a real IMAP server. Skipped unless these variables are set:
+//! Tests against a real IMAP (and SMTP) server. Skipped unless these variables are
+//! set:
 //!
 //! | Variable | Meaning |
 //! |---|---|
@@ -7,44 +8,69 @@
 //! | `WEMAILIT_TEST_IMAP_USER` | Login name |
 //! | `WEMAILIT_TEST_IMAP_PASSWORD` | Password (use a throwaway test account) |
 //! | `WEMAILIT_TEST_IMAP_SECURITY` | Optional: `tls` (default), `starttls` or `plain` |
-//! | `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file whose certificates are trusted *instead of* the system store |
+//! | `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file whose certificates are trusted *instead of* the system store (IMAP and SMTP) |
+//!
+//! The send test additionally needs:
+//!
+//! | Variable | Meaning |
+//! |---|---|
+//! | `WEMAILIT_TEST_SMTP_HOST` | Submission server host name or IP |
+//! | `WEMAILIT_TEST_SMTP_PORT` | Port (587 or 465 on Mailcow) |
+//! | `WEMAILIT_TEST_SMTP_USER` | Login name; must equal `WEMAILIT_TEST_IMAP_USER` |
+//! | `WEMAILIT_TEST_SMTP_PASSWORD` | Password |
+//! | `WEMAILIT_TEST_SMTP_SECURITY` | Optional: `starttls` (default; `tls` for port 465) or `plain` |
+//! | `WEMAILIT_TEST_SMTP_TO` | Optional: recipient; default the account's own address |
 //!
 //! `plain` and the CA file work only here, through test-only code paths; the
 //! production engine always requires TLS with system-trusted certificates.
 //!
-//! The tests only read: they sync, list and fetch bodies with `BODY.PEEK` over
-//! `EXAMINE`. They never change flags, delete or move mail.
+//! The read tests only read: they sync, list and fetch bodies with `BODY.PEEK` over
+//! `EXAMINE`. They never change flags, delete or move mail. The send test sends one
+//! small message (to the account itself unless told otherwise) and appends it to
+//! the Sent folder.
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
 
+use crate::compose::{Draft, OutgoingAttachment};
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use crate::engine::Engine;
 use crate::imap::session::Connector;
-use crate::imap::tls::{config_with_roots, TlsSource};
-use crate::model::{FolderRole, Paging};
+use crate::model::{EmailAddress, FolderRole, Paging, SentCopy};
 use crate::secret::Secret;
+use crate::smtp::client::SmtpConnector;
+use crate::tls::{config_with_roots, TlsSource};
 
 struct Live {
     engine: Engine,
     config: AccountConfig,
     password: Secret,
+    /// Set when the `WEMAILIT_TEST_SMTP_*` variables are.
+    smtp_password: Option<Secret>,
+}
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn security(name: &str, default: TransportSecurity) -> TransportSecurity {
+    match var(name).as_deref() {
+        None => default,
+        Some("tls") => TransportSecurity::Tls,
+        Some("starttls") => TransportSecurity::StartTls,
+        Some("plain") => TransportSecurity::None,
+        Some(other) => panic!("unknown {name} {other:?}"),
+    }
 }
 
 fn live() -> Option<Live> {
-    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let host = var("WEMAILIT_TEST_IMAP_HOST")?;
     let port: u16 = var("WEMAILIT_TEST_IMAP_PORT")?
         .parse()
         .expect("WEMAILIT_TEST_IMAP_PORT must be a port number");
     let user = var("WEMAILIT_TEST_IMAP_USER")?;
     let password = Secret::new(var("WEMAILIT_TEST_IMAP_PASSWORD")?);
-    let security = match var("WEMAILIT_TEST_IMAP_SECURITY").as_deref() {
-        None | Some("tls") => TransportSecurity::Tls,
-        Some("starttls") => TransportSecurity::StartTls,
-        Some("plain") => TransportSecurity::None,
-        Some(other) => panic!("unknown WEMAILIT_TEST_IMAP_SECURITY {other:?}"),
-    };
+    let imap_security = security("WEMAILIT_TEST_IMAP_SECURITY", TransportSecurity::Tls);
     let tls = match var("WEMAILIT_TEST_IMAP_CA_FILE") {
         Some(path) => {
             let roots: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&path)
@@ -55,20 +81,110 @@ fn live() -> Option<Live> {
         }
         None => TlsSource::Platform,
     };
-    let connector = Connector::for_tests(tls, security == TransportSecurity::None);
+    let connector = Connector::for_tests(tls.clone(), imap_security == TransportSecurity::None);
     let email = if user.contains('@') {
         user.clone()
     } else {
         "live-test@example.invalid".to_owned()
     };
     let mut config = AccountConfig::mailcow("Live Test", email, host.clone());
-    config.username = Some(user);
-    config.imap = ServerEndpoint::new(host, port, security);
+    config.username = Some(user.clone());
+    config.imap = ServerEndpoint::new(host, port, imap_security);
+
+    let mut smtp_password = None;
+    let mut smtp_plain = false;
+    if let (Some(host), Some(port), Some(smtp_user), Some(pass)) = (
+        var("WEMAILIT_TEST_SMTP_HOST"),
+        var("WEMAILIT_TEST_SMTP_PORT"),
+        var("WEMAILIT_TEST_SMTP_USER"),
+        var("WEMAILIT_TEST_SMTP_PASSWORD"),
+    ) {
+        assert_eq!(
+            smtp_user, user,
+            "WEMAILIT_TEST_SMTP_USER must equal WEMAILIT_TEST_IMAP_USER (one login per account)"
+        );
+        let port: u16 = port
+            .parse()
+            .expect("WEMAILIT_TEST_SMTP_PORT must be a port number");
+        let default = if port == 465 {
+            TransportSecurity::Tls
+        } else {
+            TransportSecurity::StartTls
+        };
+        let smtp_security = security("WEMAILIT_TEST_SMTP_SECURITY", default);
+        smtp_plain = smtp_security == TransportSecurity::None;
+        config.smtp = ServerEndpoint::new(host, port, smtp_security);
+        smtp_password = Some(Secret::new(pass));
+    }
     Some(Live {
-        engine: Engine::with_connector(connector),
+        engine: Engine::with_connectors(connector, SmtpConnector::for_tests(tls, smtp_plain)),
         config,
         password,
+        smtp_password,
     })
+}
+
+#[tokio::test]
+async fn live_send_and_save_to_sent() {
+    let Some(live) = live().filter(|l| l.smtp_password.is_some()) else {
+        eprintln!("skipped: WEMAILIT_TEST_IMAP_* / WEMAILIT_TEST_SMTP_* not set");
+        return;
+    };
+    let account = live
+        .engine
+        .add_account(live.config.clone(), live.password.clone())
+        .await
+        .expect("login");
+    live.engine
+        .set_smtp_password(account.id, live.smtp_password.clone())
+        .await
+        .unwrap();
+    let to = var("WEMAILIT_TEST_SMTP_TO").unwrap_or_else(|| live.config.email.clone());
+    let stamp = crate::compose::ComposeEnv::now().unwrap().unique;
+    let report = live
+        .engine
+        .send_message(
+            account.id,
+            Draft {
+                to: vec![EmailAddress {
+                    name: Some("Live Test Empfänger".into()),
+                    address: to.clone(),
+                }],
+                subject: format!("WeMailIt live test – Grüße {}", &stamp[..8]),
+                text: "This is an automated WeMailIt send test.\n.\nSchöne Grüße\n".into(),
+                html: Some("<p>Automated WeMailIt send test. <b>Schöne Grüße</b></p>".into()),
+                attachments: vec![OutgoingAttachment {
+                    filename: "prüfung.txt".into(),
+                    content_type: "text/plain".into(),
+                    data: b"attachment content\n".to_vec(),
+                }],
+                ..Draft::default()
+            },
+        )
+        .await
+        .expect("send");
+    eprintln!(
+        "send: accepted={} rejected={:?} sent_copy={:?}",
+        report.accepted.len(),
+        report.rejected,
+        report.sent_copy
+    );
+    assert_eq!(report.accepted, [to]);
+    assert!(
+        !matches!(report.sent_copy, SentCopy::Failed { .. }),
+        "{:?}",
+        report.sent_copy
+    );
+    if let SentCopy::Saved {
+        message_id: Some(id),
+        ..
+    } = report.sent_copy
+    {
+        let summary = live.engine.message(id).await.unwrap();
+        assert!(summary.flags.seen);
+        let body = live.engine.fetch_body(id).await.unwrap();
+        assert_eq!(body.attachments[0].filename.as_deref(), Some("prüfung.txt"));
+    }
 }
 
 #[tokio::test]
