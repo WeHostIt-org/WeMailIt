@@ -11,11 +11,19 @@ publish.workspace = true
 [dependencies]
 wemailit-core.workspace = true
 anyhow.workspace = true
+argon2 = { version = "0.6", features = ["zeroize"] }
 axum.workspace = true
+base64 = "0.23"
+ring = "0.17"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+serde_path_to_error = "0.1"
+subtle = "2"
+tokio = { workspace = true, features = ["sync", "time"] }
 tower-http.workspace = true
+url = "2"
+zeroize = "1"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true

@@ -1,0 +1,305 @@
+//! Administration endpoints.
+
+// Scenario tests read best as one sequence with short client names (a, b, c...).
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{TestServer, CLIENT_SECRET};
+use serde_json::{json, Value};
+
+fn actions(log: &Value) -> Vec<String> {
+    log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    let si = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let first = si["singleSignOn"]["providers"][0].clone();
+    let secret_name = format!(
+        "sso_provider/{}/client_secret",
+        first["id"].as_str().unwrap()
+    );
+    let ciphertext = |s: &TestServer, name: String| {
+        let db = s.state.db().clone();
+        async move {
+            db.call(move |c| {
+                Ok(c.query_row(
+                    "SELECT ciphertext FROM encrypted_secrets WHERE name = ?1",
+                    [name],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )?)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let before = ciphertext(&s, secret_name.clone()).await;
+
+    // Rename the existing provider without a secret (kept), add a second one.
+    let body = json!({
+        "localAccounts": { "enabled": true, "selfRegistration": true, "selfRegistrationDomains": ["example.com"], "twoStepPolicy": "everyone" },
+        "mailboxLogin": { "enabled": false },
+        "singleSignOn": { "enabled": true, "providers": [
+            { "id": first["id"], "type": "authentik", "buttonName": "Renamed SSO",
+              "issuer": "https://sso.example.com/application/o/wemailit/", "clientId": "wemailit" },
+            { "type": "keycloak", "buttonName": "Renamed SSO 2", "issuer": "https://kc.example.com/realms/example",
+              "clientId": "kc", "clientSecret": "kc-secret-value", "adminGroup": "wemailit-admins",
+              "newPeople": "administrator_added_only", "requireVerifiedEmail": false }
+        ] }
+    });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    let ps = &v["singleSignOn"]["providers"];
+    assert_eq!(ps[0]["id"], first["id"]);
+    assert_eq!(ps[0]["buttonName"], "Renamed SSO");
+    assert_eq!(
+        ps[0]["slug"], "example-sso",
+        "slug and redirect URL never change"
+    );
+    assert_eq!(ps[0]["clientSecretSet"], true);
+    assert_eq!(ps[1]["slug"], "renamed-sso-2");
+    assert_eq!(ps[1]["adminGroup"], "wemailit-admins");
+    assert_eq!(ps[1]["newPeople"], "administrator_added_only");
+    assert_eq!(v["localAccounts"]["twoStepPolicy"], "everyone");
+    assert_eq!(
+        before,
+        ciphertext(&s, secret_name.clone()).await,
+        "secret kept untouched"
+    );
+
+    // Replace the first secret, drop the second provider.
+    let second_id = ps[1]["id"].as_str().unwrap().to_owned();
+    let body = json!({
+        "localAccounts": { "enabled": true },
+        "mailboxLogin": { "enabled": false },
+        "singleSignOn": { "enabled": true, "providers": [
+            { "id": first["id"], "type": "authentik", "buttonName": "Renamed SSO",
+              "issuer": "https://sso.example.com/application/o/wemailit/", "clientId": "wemailit",
+              "clientSecret": "a-brand-new-secret" }
+        ] }
+    });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json()["singleSignOn"]["providers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_ne!(before, ciphertext(&s, secret_name).await, "secret replaced");
+    let gone = s
+        .state
+        .db()
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM encrypted_secrets WHERE name LIKE ?1",
+                [format!("%{second_id}%")],
+                |r| r.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(gone, 0, "removed provider's secret is deleted");
+
+    // Unknown ids and new providers without a secret are refused.
+    let body = json!({
+        "localAccounts": { "enabled": true },
+        "mailboxLogin": { "enabled": false },
+        "singleSignOn": { "enabled": true, "providers": [
+            { "id": "nope", "type": "generic", "buttonName": "X", "issuer": "https://x.example.com", "clientId": "x" },
+            { "type": "generic", "buttonName": "Y", "issuer": "https://y.example.com", "clientId": "y" }
+        ] }
+    });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let f = r.field_errors();
+    assert!(
+        f.contains(&"singleSignOn.providers[0].id".to_owned()),
+        "{f:?}"
+    );
+    assert!(
+        f.contains(&"singleSignOn.providers[1].clientSecret".to_owned()),
+        "{f:?}"
+    );
+
+    let log = a.get("/api/v1/admin/audit-log").await.json();
+    let entry = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "settings.sign_in.updated")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["actor"], common::ADMIN_EMAIL);
+    assert!(!entry.to_string().contains("a-brand-new-secret"));
+    assert_eq!(
+        entry["details"]["providers"]["secretsReplaced"],
+        json!([first["id"]])
+    );
+    assert!(!log.to_string().contains(CLIENT_SECRET));
+}
+
+#[tokio::test]
+async fn disabling_every_method_is_refused() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    let r = a
+        .put(
+            "/api/v1/admin/settings/sign-in",
+            &json!({
+                "localAccounts": { "enabled": false },
+                "mailboxLogin": { "enabled": false },
+                "singleSignOn": { "enabled": false }
+            }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.json()["fields"][0]["code"], "no_method_enabled");
+    assert_eq!(r.field_errors(), vec!["signInMethods".to_owned()]);
+}
+
+#[tokio::test]
+async fn mail_server_api_key_semantics_and_removal_guard() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+
+    // Omitted key: kept.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "mx.example.com" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json()["mailServer"],
+        json!({ "kind": "mailcow", "host": "mx.example.com", "apiKeySet": true })
+    );
+    // Null: removed.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "mx.example.com", "apiKey": null }),
+        )
+        .await;
+    assert_eq!(r.json()["mailServer"]["apiKeySet"], false);
+    // String: set.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "mx.example.com", "apiKey": "k2" }),
+        )
+        .await;
+    assert_eq!(r.json()["mailServer"]["apiKeySet"], true);
+    // Other servers.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "other",
+                "imap": { "host": "imap.example.org", "port": 993, "security": "tls" },
+                "smtp": { "host": "smtp.example.org", "port": 587, "security": "starttls" },
+                "sieveHost": "imap.example.org", "davUrl": "https://dav.example.org/" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["mailServer"]["smtp"]["security"], "starttls");
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "not a host" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.field_errors(), vec!["host".to_owned()]);
+
+    // Mailbox Login uses the mail server, so it cannot be removed.
+    let r = a.delete("/api/v1/admin/settings/mail-server").await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(r.code(), "conflict");
+
+    let body = json!({
+        "localAccounts": { "enabled": true },
+        "mailboxLogin": { "enabled": false },
+        "singleSignOn": { "enabled": false }
+    });
+    assert_eq!(
+        a.put("/api/v1/admin/settings/sign-in", &body).await.status,
+        StatusCode::OK
+    );
+    let r = a.delete("/api/v1/admin/settings/mail-server").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json(), json!({ "mailServer": null }));
+    assert_eq!(
+        a.get("/api/v1/admin/settings/mail-server").await.json(),
+        json!({ "mailServer": null })
+    );
+
+    let log = a.get("/api/v1/admin/audit-log?limit=10").await.json();
+    let acts = actions(&log);
+    assert!(acts.contains(&"settings.mail_server.removed".to_owned()));
+    assert!(acts.contains(&"settings.mail_server.updated".to_owned()));
+}
+
+#[tokio::test]
+async fn general_settings_and_audit_paging() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    assert_eq!(
+        a.get("/api/v1/admin/settings/general").await.json(),
+        json!({ "language": "en-US", "theme": "system" })
+    );
+    let r = a
+        .put(
+            "/api/v1/admin/settings/general",
+            &json!({ "language": "de", "theme": "dark" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(
+        a.get("/api/v1/admin/settings/general").await.json(),
+        json!({ "language": "de", "theme": "dark" })
+    );
+    assert_eq!(
+        a.put(
+            "/api/v1/admin/settings/general",
+            &json!({ "language": "xx" })
+        )
+        .await
+        .code(),
+        "invalid_body"
+    );
+
+    let page1 = a.get("/api/v1/admin/audit-log?limit=2").await.json();
+    let entries = page1["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["action"], "settings.general.updated");
+    let before = entries[1]["id"].as_i64().unwrap();
+    let page2 = a
+        .get(&format!("/api/v1/admin/audit-log?limit=50&before={before}"))
+        .await
+        .json();
+    assert!(page2["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["id"].as_i64().unwrap() < before));
+    assert_eq!(
+        a.get("/api/v1/admin/audit-log?limit=0").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        a.get("/api/v1/admin/audit-log?bogus=1").await.status,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}

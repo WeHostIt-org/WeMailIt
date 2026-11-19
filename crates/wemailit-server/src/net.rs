@@ -1,0 +1,233 @@
+//! Client IP address resolution and trusted reverse proxies.
+//!
+//! By default the client IP is the TCP peer address and `X-Forwarded-For` is
+//! **ignored**, because any client can send that header. When WeMailIt runs behind a
+//! reverse proxy, list the proxy's addresses in `WEMAILIT_TRUSTED_PROXIES` (IP
+//! addresses or CIDR ranges, comma separated). Then, if the peer is a trusted proxy,
+//! `X-Forwarded-For` is read from right to left, skipping trusted addresses, and the
+//! first untrusted address is the client. Malformed entries stop the walk at the last
+//! trusted hop, which is never more permissive than ignoring the header.
+//!
+//! The resolved address is used for throttling and the audit log, never for
+//! authorisation decisions.
+
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+
+use anyhow::{bail, Context, Result};
+use axum::http::HeaderMap;
+
+/// An IP network in CIDR notation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNet {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl IpNet {
+    /// Parses `1.2.3.4`, `10.0.0.0/8`, `::1` or `fd00::/8`.
+    ///
+    /// # Errors
+    ///
+    /// Fails on malformed input or a prefix longer than the address.
+    pub fn parse(text: &str) -> Result<Self> {
+        let text = text.trim();
+        let (addr, prefix) = match text.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (text, None),
+        };
+        let addr: IpAddr = addr
+            .parse()
+            .with_context(|| format!("{text:?} is not an IP address or CIDR range"))?;
+        let addr = addr.to_canonical();
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            Some(p) => p
+                .parse::<u8>()
+                .with_context(|| format!("{text:?} has an invalid prefix length"))?,
+            None => max,
+        };
+        if prefix > max {
+            bail!("{text:?} has a prefix longer than {max} bits");
+        }
+        Ok(Self { addr, prefix })
+    }
+
+    /// Whether `ip` is inside this network.
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self.addr, ip.to_canonical()) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u32::from(net) & mask == u32::from(ip) & mask
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u128::from(net) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The reverse proxies whose `X-Forwarded-For` header is believed. Empty by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustedProxies(Vec<IpNet>);
+
+impl TrustedProxies {
+    /// Parses a comma-separated list. An empty string means none.
+    ///
+    /// # Errors
+    ///
+    /// Fails if any entry is malformed.
+    pub fn parse(list: &str) -> Result<Self> {
+        list.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(IpNet::parse)
+            .collect::<Result<Vec<_>>>()
+            .map(Self)
+    }
+
+    /// Whether any proxies are trusted.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn trusts(&self, ip: IpAddr) -> bool {
+        self.0.iter().any(|n| n.contains(ip))
+    }
+
+    /// The client address for a request from `peer` with `headers`.
+    pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
+        let peer = peer.to_canonical();
+        if !self.trusts(peer) {
+            return peer;
+        }
+        let mut current = peer;
+        // Several X-Forwarded-For headers are treated as one list, in order.
+        let hops: Vec<&str> = headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .collect();
+        for hop in hops.iter().rev() {
+            let Some(ip) = parse_hop(hop) else {
+                return current;
+            };
+            current = ip;
+            if !self.trusts(ip) {
+                return ip;
+            }
+        }
+        current
+    }
+}
+
+fn parse_hop(hop: &str) -> Option<IpAddr> {
+    hop.parse::<IpAddr>()
+        .ok()
+        .or_else(|| hop.parse::<SocketAddr>().ok().map(|s| s.ip()))
+        .map(|ip| ip.to_canonical())
+}
+
+/// The key under which an address is throttled: the address itself for IPv4, the
+/// /64 network for IPv6 (one subscriber usually holds a whole /64).
+pub fn throttle_key(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & (u128::MAX << 64);
+            format!("{}/64", Ipv6Addr::from(masked))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    fn headers(xff: &[&str]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for v in xff {
+            h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
+        }
+        h
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn cidr_matching() {
+        let n = IpNet::parse("10.0.0.0/8").unwrap();
+        assert!(n.contains(ip("10.1.2.3")));
+        assert!(!n.contains(ip("11.0.0.1")));
+        assert!(n.contains(ip("::ffff:10.0.0.1")));
+        assert!(IpNet::parse("0.0.0.0/0").unwrap().contains(ip("8.8.8.8")));
+        assert!(IpNet::parse("fd00::/8").unwrap().contains(ip("fd12::1")));
+        assert!(IpNet::parse("10.0.0.0/33").is_err());
+        assert!(IpNet::parse("nonsense").is_err());
+    }
+
+    #[test]
+    fn forwarded_for_is_ignored_without_trusted_proxies() {
+        let none = TrustedProxies::default();
+        assert_eq!(
+            none.client_ip(ip("203.0.113.9"), &headers(&["1.1.1.1"])),
+            ip("203.0.113.9")
+        );
+    }
+
+    #[test]
+    fn forwarded_for_from_trusted_proxy() {
+        let t = TrustedProxies::parse("172.16.0.0/12, 10.0.0.5").unwrap();
+        // Untrusted peer: header ignored.
+        assert_eq!(
+            t.client_ip(ip("198.51.100.1"), &headers(&["1.1.1.1"])),
+            ip("198.51.100.1")
+        );
+        // Trusted peer: rightmost untrusted hop wins, spoofed left entries ignored.
+        assert_eq!(
+            t.client_ip(
+                ip("172.17.0.1"),
+                &headers(&["6.6.6.6, 203.0.113.7, 10.0.0.5"])
+            ),
+            ip("203.0.113.7")
+        );
+        // Multiple headers are concatenated in order.
+        assert_eq!(
+            t.client_ip(ip("172.17.0.1"), &headers(&["6.6.6.6", "203.0.113.8"])),
+            ip("203.0.113.8")
+        );
+        // Garbage stops at the last trusted hop.
+        assert_eq!(
+            t.client_ip(
+                ip("172.17.0.1"),
+                &headers(&["203.0.113.7, garbage, 10.0.0.5"])
+            ),
+            ip("10.0.0.5")
+        );
+        // No header: the proxy itself.
+        assert_eq!(
+            t.client_ip(ip("172.17.0.1"), &HeaderMap::new()),
+            ip("172.17.0.1")
+        );
+    }
+
+    #[test]
+    fn throttle_keys_group_ipv6_by_64() {
+        assert_eq!(throttle_key(ip("192.0.2.1")), "192.0.2.1");
+        assert_eq!(
+            throttle_key(ip("2001:db8:1:2:3:4:5:6")),
+            "2001:db8:1:2::/64"
+        );
+        assert_eq!(throttle_key(ip("::ffff:192.0.2.1")), "192.0.2.1");
+    }
+}

@@ -1,0 +1,479 @@
+//! JSON API, version 1, mounted under `/api/v1`.
+//!
+//! The `OpenAPI` document is generated from this module with `utoipa` and committed to
+//! `api/openapi.json`. Regenerate it with `scripts/gen-openapi.sh` after changing the API.
+//!
+//! # Access control
+//!
+//! Routes can only be added through [`Routes::add`], which requires an [`Access`]
+//! class and wraps the handler in [`guard`]. There is no way to add an unclassified
+//! route, and `tests/routes.rs` checks the full table: which routes are public, and
+//! that every non-public route refuses requests without a session.
+//!
+//! # CSRF
+//!
+//! Three layers, all on by default:
+//!
+//! 1. **Cross-site check** ([`same_origin`]) on every unsafe request (anything but
+//!    `GET`/`HEAD`/`OPTIONS`): refused if `Sec-Fetch-Site` is present and not
+//!    `same-origin`/`none`, or if `Origin` is present and does not match the public
+//!    origin (`WEMAILIT_PUBLIC_URL`) or, without one, the `Host` header. This also
+//!    covers the sign-in and setup-code endpoints, which have no session yet (login
+//!    CSRF).
+//! 2. **Synchronizer token** for every unsafe request on a session or setup session:
+//!    the `X-CSRF-Token` header must equal HMAC-SHA256(CSRF subkey, purpose ‖ session
+//!    token), returned by the sign-in, `GET /auth/session`, `POST /setup/session` and
+//!    `GET /setup/session` responses. It is derived rather than stored, changes with
+//!    every session, and cannot be computed without both the `HttpOnly` cookie and the
+//!    server key. Unlike `SameSite=Lax` alone, it also stops requests from sibling
+//!    subdomains (same site, different origin), e.g. another web app on the mail
+//!    domain.
+//! 3. **JSON only**: bodies must be `application/json`, which a cross-origin page
+//!    cannot send without a CORS preflight, and the server never answers preflights.
+
+pub mod admin;
+pub mod auth;
+pub mod error;
+pub mod extract;
+pub mod setup;
+
+use std::collections::BTreeMap;
+
+use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    handler::Handler,
+    http::{header, Method},
+    middleware::{from_fn_with_state, Next},
+    response::{IntoResponse, Response},
+    routing::{on, MethodFilter, MethodRouter},
+    Json, Router,
+};
+use serde::Serialize;
+use utoipa::{
+    openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
+    Modify, OpenApi, ToSchema,
+};
+
+use self::error::{ApiError, AppError, ErrorCode};
+use self::extract::MAX_BODY_BYTES;
+use crate::AppState;
+
+/// Who may call a route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Access {
+    /// Anyone. Keep this list short; `tests/routes.rs` pins it.
+    Public,
+    /// A setup session (`POST /setup/session`), only while setup is incomplete.
+    SetupSession,
+    /// Any signed-in user.
+    SignedIn,
+    /// A signed-in administrator.
+    Administrator,
+}
+
+/// One registered route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteInfo {
+    /// HTTP method.
+    pub method: Method,
+    /// Path below `/api/v1`.
+    pub path: &'static str,
+    /// Access class.
+    pub access: Access,
+}
+
+/// Builds the route table. Every route goes through [`Routes::add`].
+pub struct Routes {
+    state: AppState,
+    paths: BTreeMap<&'static str, MethodRouter<AppState>>,
+    info: Vec<RouteInfo>,
+}
+
+impl Routes {
+    fn new(state: AppState) -> Self {
+        Self {
+            state,
+            paths: BTreeMap::new(),
+            info: Vec::new(),
+        }
+    }
+
+    /// Registers `handler` for `method path`, guarded by `access`.
+    ///
+    /// # Panics
+    ///
+    /// Panics at start-up on an unsupported method or a duplicate route, which are
+    /// programming errors caught by every test run.
+    #[allow(clippy::panic)]
+    fn add<H, T>(mut self, method: Method, path: &'static str, access: Access, handler: H) -> Self
+    where
+        H: Handler<T, AppState>,
+        T: 'static,
+    {
+        let Ok(filter) = MethodFilter::try_from(method.clone()) else {
+            panic!("unsupported method {method}");
+        };
+        let mr = on(filter, handler).route_layer(from_fn_with_state(
+            self.state.clone(),
+            move |state: State<AppState>, req: Request, next: Next| guard(access, state, req, next),
+        ));
+        let merged = match self.paths.remove(path) {
+            Some(existing) => existing.merge(mr),
+            None => mr,
+        };
+        self.paths.insert(path, merged);
+        self.info.push(RouteInfo {
+            method,
+            path,
+            access,
+        });
+        self
+    }
+
+    fn finish(self) -> (Router, Vec<RouteInfo>) {
+        let mut router = Router::new();
+        for (path, mr) in self.paths {
+            router = router.route(path, mr);
+        }
+        let router = router
+            .fallback(not_found)
+            .layer(from_fn_with_state(self.state.clone(), same_origin))
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+            .with_state(self.state);
+        (router, self.info)
+    }
+}
+
+/// The API router and its route table.
+pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
+    use Access::{Administrator, Public, SetupSession, SignedIn};
+    Routes::new(state.clone())
+        // System.
+        .add(Method::GET, "/health", Public, health)
+        .add(Method::GET, "/openapi.json", Public, openapi_json)
+        // First-time setup.
+        .add(Method::GET, "/setup/status", Public, setup::status)
+        .add(
+            Method::POST,
+            "/setup/session",
+            Public,
+            setup::create_session,
+        )
+        .add(
+            Method::GET,
+            "/setup/session",
+            SetupSession,
+            setup::get_session,
+        )
+        .add(
+            Method::POST,
+            "/setup/mail-server/detect",
+            SetupSession,
+            setup::detect_mail_server,
+        )
+        .add(
+            Method::POST,
+            "/setup/sso/test",
+            SetupSession,
+            setup::test_sso,
+        )
+        .add(
+            Method::POST,
+            "/setup/complete",
+            SetupSession,
+            setup::complete,
+        )
+        // Sign-in.
+        .add(Method::GET, "/auth/methods", Public, auth::methods)
+        .add(Method::POST, "/auth/login", Public, auth::login)
+        .add(Method::POST, "/auth/recovery", Public, auth::recovery)
+        .add(Method::GET, "/auth/session", SignedIn, auth::session)
+        .add(Method::POST, "/auth/logout", SignedIn, auth::logout)
+        .add(
+            Method::POST,
+            "/auth/password",
+            SignedIn,
+            auth::change_password,
+        )
+        // Administration.
+        .add(
+            Method::GET,
+            "/admin/settings/general",
+            Administrator,
+            admin::get_general,
+        )
+        .add(
+            Method::PUT,
+            "/admin/settings/general",
+            Administrator,
+            admin::put_general,
+        )
+        .add(
+            Method::GET,
+            "/admin/settings/sign-in",
+            Administrator,
+            admin::get_sign_in,
+        )
+        .add(
+            Method::PUT,
+            "/admin/settings/sign-in",
+            Administrator,
+            admin::put_sign_in,
+        )
+        .add(
+            Method::GET,
+            "/admin/settings/mail-server",
+            Administrator,
+            admin::get_mail_server,
+        )
+        .add(
+            Method::PUT,
+            "/admin/settings/mail-server",
+            Administrator,
+            admin::put_mail_server,
+        )
+        .add(
+            Method::DELETE,
+            "/admin/settings/mail-server",
+            Administrator,
+            admin::delete_mail_server,
+        )
+        .add(
+            Method::GET,
+            "/admin/audit-log",
+            Administrator,
+            admin::audit_log,
+        )
+        .finish()
+}
+
+/// Routes mounted under `/api/v1`.
+pub fn router(state: &AppState) -> Router {
+    routes(state).0
+}
+
+fn is_unsafe(method: &Method) -> bool {
+    !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+/// Enforces a route's [`Access`] class, including the CSRF token for unsafe methods.
+async fn guard(
+    access: Access,
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let result = match access {
+        Access::Public => Ok(()),
+        Access::SetupSession => setup::authorize(&state, &mut req).await,
+        Access::SignedIn => auth::authorize(&state, &mut req, false).await,
+        Access::Administrator => auth::authorize(&state, &mut req, true).await,
+    };
+    match result {
+        Ok(()) => next.run(req).await,
+        Err(res) => *res,
+    }
+}
+
+/// Refuses cross-site unsafe requests (see the module docs).
+async fn same_origin(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    if is_unsafe(req.method()) && !is_same_origin(&state, &req) {
+        return AppError::csrf().into_response();
+    }
+    next.run(req).await
+}
+
+fn is_same_origin(state: &AppState, req: &Request) -> bool {
+    let headers = req.headers();
+    if let Some(site) = headers.get("sec-fetch-site") {
+        if !matches!(site.to_str(), Ok("same-origin" | "none")) {
+            return false;
+        }
+    }
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        // Browsers send Origin on every cross-origin POST/PUT/DELETE; a request
+        // without it is same-origin or not from a browser.
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
+    if let Some(public) = state.public_origin() {
+        return origin.eq_ignore_ascii_case(public);
+    }
+    let Ok(url) = url::Url::parse(origin) else {
+        return false; // includes the opaque origin "null"
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let origin_authority = match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_owned(),
+    };
+    let request_authority = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| req.uri().authority().map(ToString::to_string));
+    let Some(request_authority) = request_authority else {
+        return false;
+    };
+    // Compare without default ports, case-insensitively.
+    let strip = |a: &str| -> String {
+        let a = a.to_ascii_lowercase();
+        a.strip_suffix(":80")
+            .or_else(|| a.strip_suffix(":443"))
+            .map_or_else(|| a.clone(), str::to_owned)
+    };
+    strip(&origin_authority) == strip(&request_authority)
+}
+
+// ---------------------------------------------------------------------------
+// System endpoints
+// ---------------------------------------------------------------------------
+
+/// Overall health of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HealthStatus {
+    /// The server is up and able to answer requests.
+    Ok,
+}
+
+/// Response body of `GET /health`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct HealthResponse {
+    /// Overall status.
+    pub status: HealthStatus,
+    /// Product name.
+    #[schema(example = "WeMailIt")]
+    pub name: String,
+    /// Engine (`wemailit-core`) version.
+    #[schema(example = "0.1.0")]
+    pub version: String,
+}
+
+/// Report server health and engine version.
+#[utoipa::path(
+    get,
+    path = "/health",
+    tag = "system",
+    responses((status = 200, description = "Server is healthy", body = HealthResponse))
+)]
+async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let info = state.engine.info();
+    Json(HealthResponse {
+        status: HealthStatus::Ok,
+        name: info.name.to_owned(),
+        version: info.version.to_owned(),
+    })
+}
+
+async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+async fn not_found() -> impl IntoResponse {
+    AppError::new(
+        axum::http::StatusCode::NOT_FOUND,
+        ErrorCode::NotFound,
+        "No such API endpoint",
+    )
+}
+
+// ---------------------------------------------------------------------------
+// OpenAPI
+// ---------------------------------------------------------------------------
+
+struct SecuritySchemes;
+
+impl Modify for SecuritySchemes {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let c = openapi.components.get_or_insert_with(Default::default);
+        c.add_security_scheme(
+            "session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "__Host-wemailit_session",
+                "Session cookie (HttpOnly, SameSite=Lax). Named `wemailit_session` when \
+                 WEMAILIT_INSECURE_DEV_COOKIES is on.",
+            ))),
+        );
+        c.add_security_scheme(
+            "setupSession",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "__Host-wemailit_setup",
+                "Setup session cookie (HttpOnly, SameSite=Strict). Named `wemailit_setup` \
+                 when WEMAILIT_INSECURE_DEV_COOKIES is on.",
+            ))),
+        );
+        c.add_security_scheme(
+            "csrf",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "X-CSRF-Token",
+                "Required on POST/PUT/DELETE with a session or setup session. The value \
+                 comes from `csrfToken` in the session responses.",
+            ))),
+        );
+    }
+}
+
+/// The `OpenAPI` description of the WeMailIt HTTP API.
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "WeMailIt API",
+        description = "HTTP API of the WeMailIt engine, used by the web client.\n\n\
+Every error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are \
+refused with `csrf_rejected` when they come from another site; with a session they also \
+need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB, \
+and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are \
+write-only: responses only say whether one is set. Times are Unix seconds."
+    ),
+    servers((url = "/api/v1")),
+    paths(
+        health,
+        setup::status,
+        setup::create_session,
+        setup::get_session,
+        setup::detect_mail_server,
+        setup::test_sso,
+        setup::complete,
+        auth::methods,
+        auth::login,
+        auth::recovery,
+        auth::session,
+        auth::logout,
+        auth::change_password,
+        admin::get_general,
+        admin::put_general,
+        admin::get_sign_in,
+        admin::put_sign_in,
+        admin::get_mail_server,
+        admin::put_mail_server,
+        admin::delete_mail_server,
+        admin::audit_log,
+    ),
+    components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
+    modifiers(&SecuritySchemes),
+    tags(
+        (name = "system", description = "Server status"),
+        (name = "setup", description = "First-time setup. Only usable until an administrator exists."),
+        (name = "auth", description = "Signing in and out"),
+        (name = "admin", description = "Administration (administrators only)"),
+    )
+)]
+pub struct ApiDoc;
+
+/// The `OpenAPI` document as pretty-printed JSON with a trailing newline,
+/// exactly as committed to `api/openapi.json`.
+///
+/// # Errors
+///
+/// Fails if the document cannot be serialized, which would be a bug in the schema
+/// definitions.
+pub fn openapi_pretty_json() -> Result<String, serde_json::Error> {
+    let mut json = ApiDoc::openapi().to_pretty_json()?;
+    json.push('\n');
+    Ok(json)
+}

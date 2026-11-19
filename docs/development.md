@@ -51,10 +51,82 @@ Server settings come from environment variables:
 |---|---|---|
 | `WEMAILIT_BIND` | `127.0.0.1:8080` | Listen address |
 | `WEMAILIT_WEB_DIR` | `web/dist` | Built web UI directory (relative to the working directory) |
+| `WEMAILIT_DATA_DIR` | `data` | Server database and generated master key (relative to the working directory) |
+| `WEMAILIT_SECRET_KEY[_FILE]`, `WEMAILIT_SECRET_KEY_PREVIOUS[_FILE]` | unset | Master key and older keys; see [Sign-In](sign-in.md#the-master-key) |
+| `WEMAILIT_PUBLIC_URL` | unset | Public origin for the cross-site check |
+| `WEMAILIT_TRUSTED_PROXIES` | unset | Proxies whose `X-Forwarded-For` is believed |
+| `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | Local development over plain HTTP: cookies without `Secure`, no HSTS |
 | `WEMAILIT_LOG` | `info` | Log filter (`tracing` `EnvFilter` syntax) |
 | `WEMAILIT_LOG_FORMAT` | `text` | `text` or `json` |
 
 Other server flags: `--print-openapi`, `--healthcheck`, `--version`, `--help`.
+
+On first start the server creates `data/` with a `.gitignore` that ignores everything
+in it, generates `data/secret.key`, and prints a setup code to the log (see
+[First-Time Setup](first-time-setup.md)). To start from scratch, stop the server and
+delete `data/`. Chrome and Firefox accept the `Secure` session cookies on
+`http://localhost` and `http://127.0.0.1`; for any other plain-HTTP host name, or
+Safari, set `WEMAILIT_INSECURE_DEV_COOKIES=true`. The Vite dev server's proxy keeps the
+`Host` header, so the cross-site check passes on `http://localhost:5173`.
+
+## Web Server: Setup, Sign-In and Settings
+
+`crates/wemailit-server` holds the server's own state (separate from the mail engine's
+store): first-time setup, users, sessions, sign-in settings and the audit log. User
+documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md).
+
+| Module | What it does |
+|---|---|
+| `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`) |
+| `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code) and `app()` (router, security headers, tracing) |
+| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`) and wrapped in the matching guard; the same-origin check; the OpenAPI document |
+| `api/setup.rs` | `/setup/*`: status, setup code → setup session, the not-yet-available detect/test endpoints, `complete` |
+| `api/auth.rs` | `/auth/*`: methods, login, recovery, session, logout, password change; session cookies and the session guard |
+| `api/admin.rs` | `/admin/*`: general settings, sign-in methods, mail server, audit log |
+| `api/extract.rs` | `ApiJson` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
+| `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
+| `settings.rs` | Request types and server-side validation for every setting; `SecretString` (write-only, redacted `Debug`) |
+| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL |
+| `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
+| `password.rs` | Password rules and Argon2id hashing on the blocking pool |
+| `throttle.rs` | In-memory per-address limits and per-account lockouts |
+| `net.rs` | Trusted proxies and the client address |
+| `headers.rs` | Security headers (CSP, HSTS, `nosniff`, frame and referrer policies) |
+| `setup_code.rs` | Setup code generation, normalisation and the log sink |
+| `clock.rs` | Wall clock, replaceable in tests |
+
+Security rules for this code, which reviews should check:
+
+- **Every route has an access class.** Routes are added only through `Routes::add`,
+  which wraps the handler in the guard for its class. `tests/routes.rs` fails if the
+  public routes differ from its reviewed list, if a route is missing from the OpenAPI
+  document, or if a non-public route answers an anonymous request.
+- **Secrets are write-only.** Passwords, SSO client secrets and the Mailcow API key
+  are `SecretString`s: deserialised, never serialised, redacted in `Debug`. Responses
+  say only whether a secret is set. Stored secrets are AES-256-GCM encrypted with the
+  slot name as associated data. `tests/security.rs` searches every response and the
+  database files for the test secrets; `tests/logs.rs` does the same for the log.
+- **The only secret-like value in the log is the setup code**, deliberately. Request
+  bodies are never logged.
+- **Tokens are stored hashed** (SHA-256 of 256 random bits). CSRF tokens are derived
+  (HMAC of the session token), not stored.
+- **Unsafe requests are checked three ways**: `Sec-Fetch-Site`/`Origin` must be
+  same-origin, the session's `X-CSRF-Token` must match, and bodies must be
+  `application/json` (which a plain HTML form cannot send).
+- **Sign-in failures are uniform**: same status, body and Argon2 work for unknown
+  users, wrong passwords, disabled users and (for recovery) non-administrators.
+- **No switches that weaken security** other than `WEMAILIT_INSECURE_DEV_COOKIES`.
+- Request bodies are limited to 64 KiB.
+
+To test:
+
+```sh
+cargo test -p wemailit-server
+```
+
+The integration tests (`tests/*.rs`, harness in `tests/common/mod.rs`) drive the
+router in-process with a manual clock, a temporary data directory and a cookie-keeping
+client.
 
 ### Web UI Structure
 
@@ -435,8 +507,9 @@ date. The running server also serves it at `/api/v1/openapi.json`.
 
 ```sh
 docker build -t wemailit-web .
-docker run --rm -p 127.0.0.1:8080:8080 wemailit-web
+docker run --rm -p 127.0.0.1:8080:8080 -v wemailit-data:/var/lib/wemailit wemailit-web
 ```
 
 The image is multi-stage: Node builds the UI, Rust builds the server, and a slim Debian
-runtime runs it as a non-root user.
+runtime runs it as a non-root user. The data directory `/var/lib/wemailit` is a volume
+owned by that user.

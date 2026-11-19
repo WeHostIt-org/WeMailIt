@@ -1,0 +1,1219 @@
+//! The server database: a SQLite file (`<data dir>/server.db`), separate from the mail
+//! store. All SQL lives in this module.
+//!
+//! Tables (see [`MIGRATIONS`]):
+//!
+//! | Table | Contents |
+//! |---|---|
+//! | `setup_state` | One row: hash of the current setup code, wrong attempts, when setup completed |
+//! | `setup_sessions` | Hashes of setup-session tokens and their expiry |
+//! | `users` | People: public id, email, name, role, disabled, pending two-step set-up |
+//! | `password_credentials` | Argon2id PHC strings, one per user with a local password |
+//! | `sessions` | Hashes of session tokens, kind, created / last seen / absolute expiry |
+//! | `server_settings` | One row: default language and theme |
+//! | `mail_server` | One row when a mail server is configured |
+//! | `sign_in_methods` | One row per method with its settings as JSON |
+//! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
+//! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
+//! | `audit_log` | Security-relevant events; never contains secrets |
+//!
+//! The connection uses `foreign_keys=ON` and `secure_delete=ON` (deleted rows are
+//! overwritten, so replaced secrets and hashes do not linger in free pages).
+//! The database file is created with owner-only permissions on Unix.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{anyhow, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::crypto::{create_private_file, Sealed, SECRET_ALGORITHM};
+use crate::settings::{
+    Endpoint, GeneralSettings, LocalAccountsSettings, MailServer, MailboxLoginSettings,
+    NewPeoplePolicy, SsoProviderType,
+};
+
+/// File name of the server database inside the data directory.
+pub const DB_FILE_NAME: &str = "server.db";
+
+/// Versioned schema migrations. Entry `i` upgrades `user_version` `i` to `i + 1`.
+pub const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE setup_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    code_hash BLOB,
+    code_failures INTEGER NOT NULL DEFAULT 0,
+    code_created_at INTEGER,
+    completed_at INTEGER
+) STRICT;
+INSERT INTO setup_state (id) VALUES (1);
+
+CREATE TABLE setup_sessions (
+    token_hash BLOB PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY,
+    public_id TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('administrator', 'user')),
+    disabled INTEGER NOT NULL DEFAULT 0 CHECK (disabled IN (0, 1)),
+    two_step_setup_required INTEGER NOT NULL DEFAULT 0 CHECK (two_step_setup_required IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE password_credentials (
+    user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    phc TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sessions (
+    token_hash BLOB PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('standard', 'recovery')),
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    idle_timeout INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    client_ip TEXT
+) STRICT;
+CREATE INDEX sessions_by_user ON sessions (user_id);
+
+CREATE TABLE server_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    settings TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE mail_server (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    kind TEXT NOT NULL CHECK (kind IN ('mailcow', 'other')),
+    mailcow_host TEXT,
+    imap TEXT,
+    smtp TEXT,
+    sieve_host TEXT,
+    dav_url TEXT,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sign_in_methods (
+    method TEXT PRIMARY KEY CHECK (method IN ('local_accounts', 'mailbox_login', 'single_sign_on')),
+    settings TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE sso_providers (
+    id INTEGER PRIMARY KEY,
+    public_id TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    position INTEGER NOT NULL,
+    provider_type TEXT NOT NULL,
+    button_name TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    scopes TEXT NOT NULL,
+    email_claim TEXT NOT NULL,
+    admin_group TEXT,
+    new_people TEXT NOT NULL,
+    require_verified_email INTEGER NOT NULL CHECK (require_verified_email IN (0, 1)),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE encrypted_secrets (
+    name TEXT PRIMARY KEY,
+    key_id TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    actor_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    client_ip TEXT,
+    details TEXT NOT NULL
+) STRICT;
+"];
+
+/// Shared handle to the database. SQL runs on Tokio's blocking pool under a mutex
+/// (one connection; the server's write volume is tiny).
+#[derive(Clone)]
+pub struct Db {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl std::fmt::Debug for Db {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Db")
+    }
+}
+
+impl Db {
+    /// Opens (creating if needed) and migrates the database in `data_dir`.
+    ///
+    /// # Errors
+    ///
+    /// I/O or SQLite errors, or a database newer than this server.
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        let path = data_dir.join(DB_FILE_NAME);
+        if !path.exists() {
+            create_private_file(&path)
+                .with_context(|| format!("cannot create {}", path.display()))?;
+        }
+        let mut conn =
+            Connection::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;",
+        )?;
+        migrate(&mut conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Runs `f` with the connection on the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `f` returns, or a failed task.
+    pub async fn call<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let conn = self.conn.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = conn.lock().map_err(|_| anyhow!("database lock poisoned"))?;
+            f(&mut guard)
+        })
+        .await
+        .context("database task failed")?
+    }
+
+    /// Runs `f` synchronously (start-up only).
+    ///
+    /// # Errors
+    ///
+    /// Whatever `f` returns.
+    pub fn call_sync<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("database lock poisoned"))?;
+        f(&mut guard)
+    }
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let known = i64::try_from(MIGRATIONS.len())?;
+    anyhow::ensure!(
+        version <= known,
+        "the server database has schema version {version}, newer than this server ({known}); upgrade WeMailIt"
+    );
+    for (i, sql) in MIGRATIONS
+        .iter()
+        .enumerate()
+        .skip(usize::try_from(version)?)
+    {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)
+            .with_context(|| format!("migration {} failed", i + 1))?;
+        tx.pragma_update(None, "user_version", i64::try_from(i + 1)?)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// Starts a write transaction that takes the write lock immediately.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn write_tx(conn: &mut Connection) -> Result<Transaction<'_>> {
+    Ok(conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?)
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+
+/// Whether first-time setup has completed.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn setup_completed(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT completed_at IS NOT NULL FROM setup_state WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// The stored setup code hash and wrong attempts, if setup is not complete.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn setup_code(conn: &Connection) -> Result<Option<(Vec<u8>, u32)>> {
+    Ok(conn
+        .query_row(
+            "SELECT code_hash, code_failures FROM setup_state
+             WHERE id = 1 AND completed_at IS NULL AND code_hash IS NOT NULL",
+            [],
+            |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?)),
+        )
+        .optional()?)
+}
+
+/// Replaces the setup code hash and resets the wrong-attempt counter.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_setup_code(conn: &Connection, hash: &[u8], now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE setup_state SET code_hash = ?1, code_failures = 0, code_created_at = ?2
+         WHERE id = 1 AND completed_at IS NULL",
+        params![hash, now],
+    )?;
+    Ok(())
+}
+
+/// Sets the wrong-attempt counter.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_setup_failures(conn: &Connection, failures: u32) -> Result<()> {
+    conn.execute(
+        "UPDATE setup_state SET code_failures = ?1 WHERE id = 1",
+        params![failures],
+    )?;
+    Ok(())
+}
+
+/// Marks setup complete and destroys the setup code. Returns `false` if setup was
+/// already complete, which makes completion race-safe: only one transaction can flip
+/// `completed_at` from `NULL`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mark_setup_completed(conn: &Connection, now: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE setup_state SET completed_at = ?1, code_hash = NULL, code_failures = 0
+         WHERE id = 1 AND completed_at IS NULL",
+        params![now],
+    )?;
+    conn.execute("DELETE FROM setup_sessions", [])?;
+    Ok(n == 1)
+}
+
+/// Stores a setup session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn insert_setup_session(
+    conn: &Connection,
+    hash: &[u8],
+    now: i64,
+    expires_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO setup_sessions (token_hash, created_at, expires_at) VALUES (?1, ?2, ?3)",
+        params![hash, now, expires_at],
+    )?;
+    Ok(())
+}
+
+/// The expiry of a live setup session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn setup_session_expiry(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT expires_at FROM setup_sessions WHERE token_hash = ?1 AND expires_at > ?2",
+            params![hash, now],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Deletes expired sessions and setup sessions.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn purge_expired(conn: &Connection, now: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM setup_sessions WHERE expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at + idle_timeout <= ?1",
+        params![now],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Users and sessions
+// ---------------------------------------------------------------------------
+
+/// A role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Manages the server.
+    Administrator,
+    /// Uses mail.
+    User,
+}
+
+impl Role {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Administrator => "administrator",
+            Self::User => "user",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "administrator" => Ok(Self::Administrator),
+            "user" => Ok(Self::User),
+            other => Err(anyhow!("unknown role {other:?} in database")),
+        }
+    }
+}
+
+/// A user row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct User {
+    /// Internal id.
+    pub id: i64,
+    /// Id shown in the API.
+    pub public_id: String,
+    /// Normalised email address.
+    pub email: String,
+    /// Display name.
+    pub name: String,
+    /// Role.
+    pub role: Role,
+    /// Disabled accounts cannot sign in.
+    pub disabled: bool,
+    /// Two-step verification must be set up at next sign-in.
+    pub two_step_setup_required: bool,
+}
+
+const USER_COLS: &str =
+    "u.id, u.public_id, u.email, u.name, u.role, u.disabled, u.two_step_setup_required";
+
+fn user_from_row(
+    r: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(i64, String, String, String, String, bool, bool)> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+    ))
+}
+
+fn build_user(t: (i64, String, String, String, String, bool, bool)) -> Result<User> {
+    Ok(User {
+        id: t.0,
+        public_id: t.1,
+        email: t.2,
+        name: t.3,
+        role: Role::parse(&t.4)?,
+        disabled: t.5,
+        two_step_setup_required: t.6,
+    })
+}
+
+/// A new user.
+#[derive(Debug)]
+pub struct NewUser<'a> {
+    /// Public id.
+    pub public_id: &'a str,
+    /// Normalised email.
+    pub email: &'a str,
+    /// Name.
+    pub name: &'a str,
+    /// Role.
+    pub role: Role,
+    /// Pending two-step set-up.
+    pub two_step_setup_required: bool,
+}
+
+/// Inserts a user and returns its internal id.
+///
+/// # Errors
+///
+/// SQLite errors, including a duplicate email address.
+pub fn insert_user(conn: &Connection, u: &NewUser<'_>, now: i64) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![u.public_id, u.email, u.name, u.role.as_str(), u.two_step_setup_required, now],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Stores or replaces a user's password hash.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_password(conn: &Connection, user_id: i64, phc: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO password_credentials (user_id, phc, changed_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id) DO UPDATE SET phc = excluded.phc, changed_at = excluded.changed_at",
+        params![user_id, phc, now],
+    )?;
+    Ok(())
+}
+
+/// A user and their password hash, by normalised email.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_with_password(
+    conn: &Connection,
+    email: &str,
+) -> Result<Option<(User, Option<String>)>> {
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {USER_COLS}, p.phc FROM users u
+                 LEFT JOIN password_credentials p ON p.user_id = u.id WHERE u.email = ?1"
+            ),
+            params![email],
+            |r| Ok((user_from_row(r)?, r.get::<_, Option<String>>(7)?)),
+        )
+        .optional()?;
+    row.map(|(u, p)| Ok((build_user(u)?, p))).transpose()
+}
+
+/// A user's password hash by internal id.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn password_of(conn: &Connection, user_id: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT phc FROM password_credentials WHERE user_id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Session kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    /// A normal sign-in.
+    Standard,
+    /// The administrator recovery sign-in (shorter lifetime).
+    Recovery,
+}
+
+impl SessionKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Recovery => "recovery",
+        }
+    }
+}
+
+/// A live session and its user.
+#[derive(Debug, Clone)]
+pub struct Session {
+    /// The user.
+    pub user: User,
+    /// Kind.
+    pub kind: SessionKind,
+    /// Last activity.
+    pub last_seen_at: i64,
+    /// Idle timeout in seconds.
+    pub idle_timeout: i64,
+    /// Absolute expiry.
+    pub expires_at: i64,
+}
+
+impl Session {
+    /// When the session expires if idle from now on.
+    pub fn idle_expires_at(&self) -> i64 {
+        (self.last_seen_at + self.idle_timeout).min(self.expires_at)
+    }
+}
+
+/// A new session row.
+#[derive(Debug)]
+pub struct NewSession<'a> {
+    /// Token hash.
+    pub token_hash: &'a [u8],
+    /// User.
+    pub user_id: i64,
+    /// Kind.
+    pub kind: SessionKind,
+    /// Idle timeout.
+    pub idle_timeout: i64,
+    /// Absolute expiry.
+    pub expires_at: i64,
+    /// Client address.
+    pub client_ip: Option<String>,
+}
+
+/// Maximum sessions per user; the oldest are removed beyond this.
+pub const MAX_SESSIONS_PER_USER: i64 = 20;
+
+/// Stores a session and trims the user's oldest sessions beyond
+/// [`MAX_SESSIONS_PER_USER`].
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn insert_session(conn: &Connection, s: &NewSession<'_>, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout, expires_at, client_ip)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
+        params![s.token_hash, s.user_id, s.kind.as_str(), now, s.idle_timeout, s.expires_at, s.client_ip],
+    )?;
+    conn.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND token_hash NOT IN (
+             SELECT token_hash FROM sessions WHERE user_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+        params![s.user_id, MAX_SESSIONS_PER_USER],
+    )?;
+    Ok(())
+}
+
+/// A session by token hash if it has not expired (idle or absolute) and its user is
+/// not disabled. Refreshes `last_seen_at` when it is more than a minute old.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn live_session(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<Session>> {
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {USER_COLS}, s.kind, s.last_seen_at, s.idle_timeout, s.expires_at
+                 FROM sessions s JOIN users u ON u.id = s.user_id
+                 WHERE s.token_hash = ?1 AND s.expires_at > ?2
+                   AND s.last_seen_at + s.idle_timeout > ?2 AND u.disabled = 0"
+            ),
+            params![hash, now],
+            |r| {
+                Ok((
+                    user_from_row(r)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, i64>(10)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((u, kind, last_seen_at, idle_timeout, expires_at)) = row else {
+        return Ok(None);
+    };
+    let kind = match kind.as_str() {
+        "standard" => SessionKind::Standard,
+        "recovery" => SessionKind::Recovery,
+        other => return Err(anyhow!("unknown session kind {other:?} in database")),
+    };
+    let mut last_seen_at = last_seen_at;
+    if now - last_seen_at >= 60 {
+        conn.execute(
+            "UPDATE sessions SET last_seen_at = ?2 WHERE token_hash = ?1",
+            params![hash, now],
+        )?;
+        last_seen_at = now;
+    }
+    Ok(Some(Session {
+        user: build_user(u)?,
+        kind,
+        last_seen_at,
+        idle_timeout,
+        expires_at,
+    }))
+}
+
+/// Deletes one session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_session(conn: &Connection, hash: &[u8]) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash])?;
+    Ok(())
+}
+
+/// Deletes all sessions of a user.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_user_sessions(conn: &Connection, user_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+/// The general settings, defaults if never saved.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn general(conn: &Connection) -> Result<GeneralSettings> {
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT settings FROM server_settings WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    json.map_or_else(
+        || Ok(GeneralSettings::default()),
+        |j| Ok(serde_json::from_str(&j)?),
+    )
+}
+
+/// Saves the general settings.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn put_general(conn: &Connection, g: &GeneralSettings, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO server_settings (id, settings, updated_at) VALUES (1, ?1, ?2)
+         ON CONFLICT (id) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at",
+        params![serde_json::to_string(g)?, now],
+    )?;
+    Ok(())
+}
+
+/// Secret slot of the Mailcow API key.
+pub const MAILCOW_API_KEY: &str = "mail_server/mailcow_api_key";
+
+/// The SSO client secret slot of a provider.
+pub fn sso_secret_name(public_id: &str) -> String {
+    format!("sso_provider/{public_id}/client_secret")
+}
+
+/// The configured mail server.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn mail_server(conn: &Connection) -> Result<Option<MailServer>> {
+    let row = conn
+        .query_row(
+            "SELECT kind, mailcow_host, imap, smtp, sieve_host, dav_url FROM mail_server WHERE id = 1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((kind, host, imap, smtp, sieve_host, dav_url)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(match kind.as_str() {
+        "mailcow" => MailServer::Mailcow {
+            host: host.ok_or_else(|| anyhow!("mailcow host missing"))?,
+        },
+        _ => MailServer::Other {
+            imap: serde_json::from_str::<Endpoint>(&imap.ok_or_else(|| anyhow!("imap missing"))?)?,
+            smtp: serde_json::from_str::<Endpoint>(&smtp.ok_or_else(|| anyhow!("smtp missing"))?)?,
+            sieve_host,
+            dav_url,
+        },
+    }))
+}
+
+/// Saves the mail server.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn put_mail_server(conn: &Connection, m: &MailServer, now: i64) -> Result<()> {
+    let (kind, host, imap, smtp, sieve, dav) = match m {
+        MailServer::Mailcow { host } => ("mailcow", Some(host.clone()), None, None, None, None),
+        MailServer::Other {
+            imap,
+            smtp,
+            sieve_host,
+            dav_url,
+        } => (
+            "other",
+            None,
+            Some(serde_json::to_string(imap)?),
+            Some(serde_json::to_string(smtp)?),
+            sieve_host.clone(),
+            dav_url.clone(),
+        ),
+    };
+    conn.execute(
+        "INSERT OR REPLACE INTO mail_server (id, kind, mailcow_host, imap, smtp, sieve_host, dav_url, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![kind, host, imap, smtp, sieve, dav, now],
+    )?;
+    Ok(())
+}
+
+/// Removes the mail server and its API key.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_mail_server(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM mail_server", [])?;
+    delete_secret(conn, MAILCOW_API_KEY)
+}
+
+/// Stored sign-in method settings (providers are separate).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSignIn {
+    /// Local Accounts.
+    pub local: LocalAccountsSettings,
+    /// Mailbox Login.
+    pub mailbox: MailboxLoginSettings,
+    /// SSO on.
+    pub sso_enabled: bool,
+}
+
+#[derive(serde::Deserialize, Serialize)]
+struct SsoSettings {
+    enabled: bool,
+}
+
+/// The stored sign-in settings, or `None` before setup.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn sign_in(conn: &Connection) -> Result<Option<StoredSignIn>> {
+    let get = |m: &str| -> Result<Option<String>> {
+        Ok(conn
+            .query_row(
+                "SELECT settings FROM sign_in_methods WHERE method = ?1",
+                params![m],
+                |r| r.get(0),
+            )
+            .optional()?)
+    };
+    let (Some(l), Some(m), Some(s)) = (
+        get("local_accounts")?,
+        get("mailbox_login")?,
+        get("single_sign_on")?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(StoredSignIn {
+        local: serde_json::from_str(&l)?,
+        mailbox: serde_json::from_str(&m)?,
+        sso_enabled: serde_json::from_str::<SsoSettings>(&s)?.enabled,
+    }))
+}
+
+/// Saves the sign-in settings.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn put_sign_in(conn: &Connection, s: &StoredSignIn, now: i64) -> Result<()> {
+    let put = |m: &str, json: String| -> Result<()> {
+        conn.execute(
+            "INSERT INTO sign_in_methods (method, settings, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (method) DO UPDATE SET settings = excluded.settings, updated_at = excluded.updated_at",
+            params![m, json, now],
+        )?;
+        Ok(())
+    };
+    put("local_accounts", serde_json::to_string(&s.local)?)?;
+    put("mailbox_login", serde_json::to_string(&s.mailbox)?)?;
+    put(
+        "single_sign_on",
+        serde_json::to_string(&SsoSettings {
+            enabled: s.sso_enabled,
+        })?,
+    )
+}
+
+/// A stored SSO provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredProvider {
+    /// Public id.
+    pub public_id: String,
+    /// Slug.
+    pub slug: String,
+    /// Preset.
+    pub provider_type: SsoProviderType,
+    /// Button name.
+    pub button_name: String,
+    /// Issuer.
+    pub issuer: String,
+    /// Client id.
+    pub client_id: String,
+    /// Scopes.
+    pub scopes: Vec<String>,
+    /// Email claim.
+    pub email_claim: String,
+    /// Admin group.
+    pub admin_group: Option<String>,
+    /// New people policy.
+    pub new_people: NewPeoplePolicy,
+    /// Require verified email.
+    pub require_verified_email: bool,
+}
+
+fn enum_to_str<T: Serialize>(v: &T) -> Result<String> {
+    match serde_json::to_value(v)? {
+        serde_json::Value::String(s) => Ok(s),
+        _ => Err(anyhow!("enum did not serialise to a string")),
+    }
+}
+
+fn enum_from_str<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
+    Ok(serde_json::from_value(serde_json::Value::String(
+        s.to_owned(),
+    ))?)
+}
+
+/// The SSO providers in button order.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn providers(conn: &Connection) -> Result<Vec<StoredProvider>> {
+    let mut stmt = conn.prepare(
+        "SELECT public_id, slug, provider_type, button_name, issuer, client_id, scopes,
+                email_claim, admin_group, new_people, require_verified_email
+         FROM sso_providers ORDER BY position, id",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, bool>(10)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|t| {
+            Ok(StoredProvider {
+                public_id: t.0,
+                slug: t.1,
+                provider_type: enum_from_str(&t.2)?,
+                button_name: t.3,
+                issuer: t.4,
+                client_id: t.5,
+                scopes: t
+                    .6
+                    .split(' ')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+                email_claim: t.7,
+                admin_group: t.8,
+                new_people: enum_from_str(&t.9)?,
+                require_verified_email: t.10,
+            })
+        })
+        .collect()
+}
+
+/// Inserts or updates a provider (by public id) at `position`.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn upsert_provider(
+    conn: &Connection,
+    p: &StoredProvider,
+    position: i64,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
+             client_id, scopes, email_claim, admin_group, new_people, require_verified_email,
+             created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+         ON CONFLICT (public_id) DO UPDATE SET
+             position = excluded.position, provider_type = excluded.provider_type,
+             button_name = excluded.button_name, issuer = excluded.issuer,
+             client_id = excluded.client_id, scopes = excluded.scopes,
+             email_claim = excluded.email_claim, admin_group = excluded.admin_group,
+             new_people = excluded.new_people,
+             require_verified_email = excluded.require_verified_email,
+             updated_at = excluded.updated_at",
+        params![
+            p.public_id,
+            p.slug,
+            position,
+            enum_to_str(&p.provider_type)?,
+            p.button_name,
+            p.issuer,
+            p.client_id,
+            p.scopes.join(" "),
+            p.email_claim,
+            p.admin_group,
+            enum_to_str(&p.new_people)?,
+            p.require_verified_email,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Deletes a provider and its client secret.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_provider(conn: &Connection, public_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM sso_providers WHERE public_id = ?1",
+        params![public_id],
+    )?;
+    delete_secret(conn, &sso_secret_name(public_id))
+}
+
+// ---------------------------------------------------------------------------
+// Encrypted secrets
+// ---------------------------------------------------------------------------
+
+/// Stores a sealed secret under `name`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn put_secret(conn: &Connection, name: &str, sealed: &Sealed, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO encrypted_secrets (name, key_id, algorithm, nonce, ciphertext, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![name, sealed.key_id, SECRET_ALGORITHM, sealed.nonce, sealed.ciphertext, now],
+    )?;
+    Ok(())
+}
+
+/// Loads a sealed secret.
+///
+/// # Errors
+///
+/// SQLite errors, or an unknown algorithm.
+pub fn get_secret(conn: &Connection, name: &str) -> Result<Option<Sealed>> {
+    let row = conn
+        .query_row(
+            "SELECT key_id, algorithm, nonce, ciphertext FROM encrypted_secrets WHERE name = ?1",
+            params![name],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(key_id, alg, nonce, ciphertext)| {
+        anyhow::ensure!(
+            alg == SECRET_ALGORITHM,
+            "secret {name} uses unknown algorithm {alg}"
+        );
+        Ok(Sealed {
+            key_id,
+            nonce,
+            ciphertext,
+        })
+    })
+    .transpose()
+}
+
+/// Whether a secret is stored under `name`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn secret_exists(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM encrypted_secrets WHERE name = ?1)",
+        params![name],
+        |r| r.get(0),
+    )?)
+}
+
+/// Deletes a secret. Missing secrets are not an error.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_secret(conn: &Connection, name: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM encrypted_secrets WHERE name = ?1",
+        params![name],
+    )?;
+    Ok(())
+}
+
+/// Names and key ids of all stored secrets.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn secret_key_ids(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT name, key_id FROM encrypted_secrets ORDER BY name")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Audit log
+// ---------------------------------------------------------------------------
+
+/// One audit log entry as returned by the API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    /// Increasing id; pass the smallest one as `before` to page backwards.
+    pub id: i64,
+    /// When, in Unix seconds.
+    pub at: i64,
+    /// Who: an email address, `setup` or `system`.
+    pub actor: String,
+    /// What happened, e.g. `setup.completed`, `settings.sign_in.updated`.
+    pub action: String,
+    /// Client IP address, when the event came from a request.
+    pub client_ip: Option<String>,
+    /// Event-specific details. Never contains secrets.
+    #[schema(value_type = Object)]
+    pub details: serde_json::Value,
+}
+
+/// A new audit entry.
+#[derive(Debug)]
+pub struct NewAudit<'a> {
+    /// Acting user, if any.
+    pub actor_user_id: Option<i64>,
+    /// Actor label.
+    pub actor: &'a str,
+    /// Action.
+    pub action: &'a str,
+    /// Client IP.
+    pub client_ip: Option<&'a str>,
+    /// Details (must not contain secrets).
+    pub details: serde_json::Value,
+}
+
+/// Appends an audit entry.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn audit(conn: &Connection, e: &NewAudit<'_>, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO audit_log (at, actor_user_id, actor, action, client_ip, details)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            now,
+            e.actor_user_id,
+            e.actor,
+            e.action,
+            e.client_ip,
+            serde_json::to_string(&e.details)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Audit entries, newest first.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn audit_entries(
+    conn: &Connection,
+    limit: u32,
+    before: Option<i64>,
+) -> Result<Vec<AuditEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at, actor, action, client_ip, details FROM audit_log
+         WHERE ?1 IS NULL OR id < ?1 ORDER BY id DESC LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![before, limit], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(id, at, actor, action, client_ip, details)| {
+            Ok(AuditEntry {
+                id,
+                at,
+                actor,
+                action,
+                client_ip,
+                details: serde_json::from_str(&details)?,
+            })
+        })
+        .collect()
+}
