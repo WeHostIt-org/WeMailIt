@@ -5,14 +5,77 @@
 //! 1. **By reference.** A message joins every conversation that contains a message
 //!    whose `Message-ID` appears in its `References` or `In-Reply-To`, or that
 //!    contains a message referencing its own `Message-ID` (a reply that arrived
-//!    first). If several conversations match, they are merged. This works across
-//!    folders, so a reply in *Sent* joins the thread in *INBOX*.
+//!    first), provided the conversation has the same
+//!    [normalised subject](normalize_subject). If several conversations match, they
+//!    are merged. This works across folders, so a reply in *Sent* joins the thread in
+//!    *INBOX*.
 //! 2. **Subject fallback.** A message with no `References` and no `In-Reply-To` whose
 //!    subject carries a reply or forward prefix (`Re:`, `Fwd:`, `AW:` …) joins the
-//!    most recent conversation with the same [normalised subject](normalize_subject).
+//!    most recent conversation with the same normalised subject whose participants
+//!    include the message's sender (or, for the account's own messages, one of its
+//!    recipients).
 //! 3. Otherwise it starts a new conversation.
 //!
+//! **Junk and Trash are separate.** Conversations never mix messages from Junk,
+//! from Trash and from all other folders: a message only joins or merges
+//! conversations of its own [`ThreadScope`]. Anyone can put a known `Message-ID` into
+//! `References` or forge one, so without this a phishing mail filed in Junk could
+//! appear inside a trusted Inbox thread.
+//!
+//! Only the first and the last [`MAX_REFERENCES`] entries of `References` are used
+//! (see [`cap_references`]), and at most [`MAX_IN_REPLY_TO`] ids of `In-Reply-To`.
+//!
 //! Conversations are never split when messages are removed.
+
+use crate::model::FolderRole;
+
+/// Most recent `References` entries kept per message (plus the first one, the
+/// thread root).
+pub const MAX_REFERENCES: usize = 50;
+
+/// Most `In-Reply-To` ids kept per message.
+pub const MAX_IN_REPLY_TO: usize = 10;
+
+/// Keeps the first reference (the thread root) and the last [`MAX_REFERENCES`]
+/// (the closest ancestors) of a `References` list.
+pub fn cap_references(mut references: Vec<String>) -> Vec<String> {
+    if references.len() > MAX_REFERENCES + 1 {
+        references.drain(1..references.len() - MAX_REFERENCES);
+    }
+    references
+}
+
+/// Which conversations a message may join: Junk, Trash and all other folders are
+/// threaded separately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadScope {
+    /// Every folder except Junk and Trash.
+    Regular,
+    /// The Junk folder.
+    Junk,
+    /// The Trash folder.
+    Trash,
+}
+
+impl ThreadScope {
+    /// The scope of a folder with the given role.
+    pub fn of(role: Option<FolderRole>) -> Self {
+        match role {
+            Some(FolderRole::Junk) => Self::Junk,
+            Some(FolderRole::Trash) => Self::Trash,
+            _ => Self::Regular,
+        }
+    }
+
+    /// The value of the store's SQL scope expression for this scope.
+    pub(crate) fn sql_value(self) -> i64 {
+        match self {
+            Self::Regular => 0,
+            Self::Junk => 1,
+            Self::Trash => 2,
+        }
+    }
+}
 
 /// Prefixes treated as reply/forward markers (compared case-insensitively, followed
 /// by `:`). Covers English, German, Nordic, Dutch, French, Italian, Spanish,
@@ -154,6 +217,18 @@ mod tests {
             assert_eq!(n.key, key, "{input:?}");
             assert_eq!(n.had_prefix, had, "{input:?}");
         }
+    }
+
+    #[test]
+    fn references_are_capped_keeping_root_and_latest() {
+        let refs: Vec<String> = (0..2000).map(|i| format!("r{i}@x")).collect();
+        let capped = cap_references(refs);
+        assert_eq!(capped.len(), MAX_REFERENCES + 1);
+        assert_eq!(capped[0], "r0@x");
+        assert_eq!(capped[1], format!("r{}@x", 2000 - MAX_REFERENCES));
+        assert_eq!(capped.last().unwrap(), "r1999@x");
+        let short = vec!["a@x".to_owned(), "b@x".to_owned()];
+        assert_eq!(cap_references(short.clone()), short);
     }
 
     #[test]

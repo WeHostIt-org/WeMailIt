@@ -243,10 +243,25 @@ impl FakeMailbox {
     }
 }
 
+/// How `UID SEARCH` results are sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SearchStyle {
+    /// `* SEARCH 1 2 3`.
+    #[default]
+    Plain,
+    /// `* SEARCH 1 2 3 (MODSEQ 9)` (CONDSTORE servers).
+    Modseq,
+    /// `* ESEARCH UID ALL 1:3` (RFC 4731).
+    Esearch,
+    /// `* SEARCH` with no results, whatever the mailbox holds (a broken server).
+    Empty,
+}
+
 /// Shared server state.
 #[derive(Debug, Default)]
 pub(crate) struct FakeState {
     pub mailboxes: Vec<FakeMailbox>,
+    pub search_style: SearchStyle,
     /// `(verb, line)`: untagged `line` is sent before the tagged completion of the
     /// next command with that verb (e.g. `UID SEARCH`), once.
     pub inject: Vec<(String, String)>,
@@ -335,6 +350,15 @@ impl FakeServer {
             let m = mb.messages.iter_mut().find(|m| m.uid == uid).unwrap();
             m.flags = flags.iter().map(|f| (*f).to_owned()).collect();
             m.modseq = modseq;
+        });
+    }
+
+    /// Replaces the `BODYSTRUCTURE` the server reports for a message.
+    pub fn set_bodystructure(&self, mailbox: &str, uid: u32, bodystructure: String) {
+        self.with(|s| {
+            let mb = s.mailbox_mut(mailbox);
+            let m = mb.messages.iter_mut().find(|m| m.uid == uid).unwrap();
+            m.bodystructure = bodystructure;
         });
     }
 
@@ -747,9 +771,30 @@ fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
     } else {
         Vec::new()
     };
-    let mut out = String::from("* SEARCH");
-    for m in mb.messages.iter().filter(|m| in_set(&ranges, m.uid)) {
-        let _ = write!(out, " {}", m.uid);
+    let uids: Vec<u32> = mb
+        .messages
+        .iter()
+        .filter(|m| in_set(&ranges, m.uid))
+        .map(|m| m.uid)
+        .collect();
+    let mut out = String::new();
+    match st.search_style {
+        SearchStyle::Esearch => {
+            out.push_str("* ESEARCH UID");
+            if !uids.is_empty() {
+                let _ = write!(out, " ALL {}", super::session::uid_set(&uids));
+            }
+        }
+        SearchStyle::Empty => out.push_str("* SEARCH"),
+        SearchStyle::Plain | SearchStyle::Modseq => {
+            out.push_str("* SEARCH");
+            for uid in &uids {
+                let _ = write!(out, " {uid}");
+            }
+            if st.search_style == SearchStyle::Modseq && !uids.is_empty() {
+                let _ = write!(out, " (MODSEQ {})", mb.highestmodseq);
+            }
+        }
     }
     out.push_str("\r\n");
     (out, "OK SEARCH done".into())

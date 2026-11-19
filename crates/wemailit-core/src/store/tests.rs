@@ -159,19 +159,21 @@ fn reply_arriving_first_and_siblings_with_missing_parent_merge() {
 
 #[test]
 fn merges_two_conversations_joined_by_a_later_message() {
+    // Joining by reference requires the same normalised subject (a reference alone
+    // can be forged), so both starts share the subject here.
     let (mut store, _, inbox, _) = store_with_folders();
     store
         .insert_messages(
             inbox,
             &[
-                msg(1, "a@x", "One", &[], 100),
-                msg(2, "b@x", "Two", &[], 110),
+                msg(1, "a@x", "Plan", &[], 100),
+                msg(2, "b@x", "Plan", &[], 110),
             ],
         )
         .unwrap();
     assert_ne!(conv_of(&store, inbox, 1), conv_of(&store, inbox, 2));
     store
-        .insert_messages(inbox, &[msg(3, "c@x", "Re: both", &["a@x", "b@x"], 120)])
+        .insert_messages(inbox, &[msg(3, "c@x", "Re: Plan", &["a@x", "b@x"], 120)])
         .unwrap();
     let c = conv_of(&store, inbox, 1);
     assert_eq!(c, conv_of(&store, inbox, 2));
@@ -180,12 +182,16 @@ fn merges_two_conversations_joined_by_a_later_message() {
 
 #[test]
 fn subject_fallback_only_for_prefixed_subjects_without_references() {
+    // The subject fallback also requires a shared participant: message 1 is
+    // addressed to the sender of the reply.
     let (mut store, _, inbox, _) = store_with_folders();
+    let mut first = msg(1, "a@x", "Lunch?", &[], 100);
+    first.to = vec![addr("b@x-sender@example.org")];
     store
         .insert_messages(
             inbox,
             &[
-                msg(1, "a@x", "Lunch?", &[], 100),
+                first,
                 msg(2, "b@x", "RE: lunch?", &[], 200),
                 msg(3, "c@x", "Lunch?", &[], 300),
             ],
@@ -194,6 +200,166 @@ fn subject_fallback_only_for_prefixed_subjects_without_references() {
     assert_eq!(conv_of(&store, inbox, 1), conv_of(&store, inbox, 2));
     // Same subject without a prefix is a new conversation.
     assert_ne!(conv_of(&store, inbox, 3), conv_of(&store, inbox, 1));
+}
+
+fn addr(address: &str) -> EmailAddress {
+    EmailAddress {
+        name: None,
+        address: address.into(),
+    }
+}
+
+/// INBOX, Junk and Trash.
+fn store_with_junk() -> (Store, FolderId, FolderId, FolderId) {
+    let (mut store, account, _, _) = store_with_folders();
+    let folder = |path: &str, role| RemoteFolder {
+        path: path.into(),
+        name: path.into(),
+        delimiter: Some("/".into()),
+        role: Some(role),
+        selectable: true,
+    };
+    store
+        .replace_folders(
+            account,
+            &[
+                folder("INBOX", FolderRole::Inbox),
+                folder("Junk", FolderRole::Junk),
+                folder("Trash", FolderRole::Trash),
+            ],
+        )
+        .unwrap();
+    let id = |store: &Store, name: &str| {
+        store
+            .folders(account)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .id
+    };
+    let (inbox, junk, trash) = (id(&store, "INBOX"), id(&store, "Junk"), id(&store, "Trash"));
+    (store, inbox, junk, trash)
+}
+
+/// Finding 4: a phishing mail in Junk that references (or forges) a trusted
+/// thread's Message-ID must not join it, merge it, or show up in its listing.
+#[test]
+fn junk_and_trash_never_join_other_threads() {
+    let (mut store, inbox, junk, trash) = store_with_junk();
+    store
+        .insert_messages(inbox, &[msg(1, "a@x", "Invoice", &[], 100)])
+        .unwrap();
+    let mut phish = msg(1, "evil@x", "Re: Invoice", &["a@x"], 200);
+    phish.snippet = Some("pay to this account".into());
+    let mut forged = msg(2, "a@x", "Invoice", &[], 300);
+    forged.snippet = Some("forged copy".into());
+    store.insert_messages(junk, &[phish, forged]).unwrap();
+    store
+        .insert_messages(trash, &[msg(1, "t@x", "Re: Invoice", &["a@x"], 400)])
+        .unwrap();
+    let thread = conv_of(&store, inbox, 1);
+    assert_ne!(conv_of(&store, junk, 1), thread);
+    assert_ne!(conv_of(&store, junk, 2), thread);
+    assert_ne!(conv_of(&store, trash, 1), thread);
+    assert_ne!(conv_of(&store, trash, 1), conv_of(&store, junk, 1));
+    // Junk messages still thread among themselves.
+    assert_eq!(conv_of(&store, junk, 1), conv_of(&store, junk, 2));
+    // A later Inbox reply referencing both does not pull the Junk thread in.
+    store
+        .insert_messages(
+            inbox,
+            &[msg(2, "b@x", "Re: Invoice", &["a@x", "evil@x"], 500)],
+        )
+        .unwrap();
+    assert_eq!(conv_of(&store, inbox, 2), thread);
+    assert_ne!(conv_of(&store, junk, 1), thread);
+    let page = store
+        .conversations_in_folder(inbox, Paging::first(10))
+        .unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].message_count, 2);
+    assert_eq!(page.items[0].snippet.as_deref(), Some("snippet b@x"));
+}
+
+/// Finding 4: listings only use messages of the listed folder's scope, even for a
+/// conversation that mixes scopes (data from before the rule, or a folder whose
+/// role changed).
+#[test]
+fn listing_ignores_messages_of_other_scopes() {
+    let (mut store, inbox, junk, _) = store_with_junk();
+    store
+        .insert_messages(inbox, &[msg(1, "a@x", "Invoice", &[], 100)])
+        .unwrap();
+    let mut phish = msg(1, "evil@x", "Urgent", &[], 900);
+    phish.snippet = Some("pay to this account".into());
+    store.insert_messages(junk, &[phish]).unwrap();
+    let thread = conv_of(&store, inbox, 1);
+    store
+        .conn
+        .execute(
+            "UPDATE messages SET conversation_id = ?1 WHERE folder_id = ?2",
+            params![thread.0, junk.0],
+        )
+        .unwrap();
+    let page = store
+        .conversations_in_folder(inbox, Paging::first(10))
+        .unwrap();
+    let c = &page.items[0];
+    assert_eq!(c.message_count, 1);
+    assert_eq!(c.unread_count, 1);
+    assert_eq!(c.latest_date, Some(100));
+    assert_eq!(c.snippet.as_deref(), Some("snippet a@x"));
+    assert_eq!(c.participants.len(), 1);
+    let junk_page = store
+        .conversations_in_folder(junk, Paging::first(10))
+        .unwrap();
+    assert_eq!(junk_page.items[0].message_count, 1);
+    assert_eq!(junk_page.items[0].subject.as_deref(), Some("Urgent"));
+}
+
+/// Finding 4: a reference alone does not join a thread with another subject, and
+/// the subject fallback needs a shared participant.
+#[test]
+fn hijacking_by_reference_or_subject_is_refused() {
+    let (mut store, _, inbox, _) = store_with_folders();
+    let mut start = msg(1, "a@x", "Lunch?", &[], 100);
+    start.to = vec![addr("ada@example.org"), addr("bob@example.org")];
+    store.insert_messages(inbox, &[start]).unwrap();
+    let thread = conv_of(&store, inbox, 1);
+    store
+        .insert_messages(
+            inbox,
+            &[
+                // References the thread but is about something else.
+                msg(2, "b@x", "Your account is locked", &["a@x"], 200),
+                // Subject fallback from a stranger (the account owner is in both
+                // recipient lists, which does not count).
+                {
+                    let mut m = msg(3, "c@x", "Re: Lunch?", &[], 300);
+                    m.to = vec![addr("Ada@Example.org")];
+                    m
+                },
+                // Subject fallback from someone in the conversation.
+                {
+                    let mut m = msg(4, "d@x", "Re: Lunch?", &[], 400);
+                    m.from = vec![addr("BOB@example.org")];
+                    m
+                },
+                // The account's own reply to someone in the conversation.
+                {
+                    let mut m = msg(5, "e@x", "AW: Lunch?", &[], 500);
+                    m.from = vec![addr("ada@example.org")];
+                    m.to = vec![addr("a@x-sender@example.org")];
+                    m
+                },
+            ],
+        )
+        .unwrap();
+    assert_ne!(conv_of(&store, inbox, 2), thread);
+    assert_ne!(conv_of(&store, inbox, 3), thread);
+    assert_eq!(conv_of(&store, inbox, 4), thread);
+    assert_eq!(conv_of(&store, inbox, 5), thread);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,10 @@ use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
-use super::conn::{capability_strings, Command, Connection, Tagged, TaggedStatus, Untagged};
+use super::conn::{
+    capability_strings, exceeds_nesting, parse_response, top_level_uid, Command, Connection,
+    Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
+};
 use super::tls::TlsConfigCache;
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -129,6 +133,7 @@ impl Connector {
             conn,
             caps: HashSet::new(),
             qresync_enabled: false,
+            selected: false,
             unsolicited: Unsolicited::default(),
         };
         match caps {
@@ -164,8 +169,8 @@ async fn read_greeting<S: AsyncRead + AsyncWrite + Unpin>(
     conn: &mut Connection<S>,
 ) -> Result<Option<Vec<String>>> {
     let raw = conn.read_response().await?;
-    match Response::parse(&raw) {
-        Ok((_, Response::Data { status, outcome })) => match status {
+    match parse_response(&raw) {
+        Some(Response::Data { status, outcome }) => match status {
             Status::Ok => Ok(match &outcome.code {
                 Some(ResponseCode::Capabilities(c)) => Some(capability_strings(c)),
                 _ => None,
@@ -243,11 +248,15 @@ pub(crate) struct Fetched {
 /// Mailbox changes the server reported on its own while commands ran.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Unsolicited {
-    /// UIDs reported as `VANISHED` (QRESYNC).
-    pub vanished: Vec<u32>,
+    /// UID ranges reported as `VANISHED` (QRESYNC), kept as ranges: a range can be
+    /// huge, and only UIDs stored locally matter. At most [`MAX_VANISHED_RANGES`];
+    /// beyond that `expunged` is set instead, which makes the sync compare UID lists.
+    pub vanished: Vec<RangeInclusive<u32>>,
     /// Whether a sequence-number `EXPUNGE` arrived (cannot be mapped to a UID).
     pub expunged: bool,
-    /// Flag changes reported in unsolicited `FETCH` responses that carried a UID.
+    /// Flag changes reported in unsolicited `FETCH` responses that carried a UID
+    /// (only UID, flags and mod-sequence are kept). At most
+    /// [`MAX_UNSOLICITED_FLAG_UPDATES`].
     pub flag_updates: Vec<Fetched>,
     /// Latest `EXISTS` count.
     pub exists: Option<u32>,
@@ -258,6 +267,9 @@ pub(crate) struct Session {
     conn: Connection<Box<dyn Io>>,
     caps: HashSet<String>,
     qresync_enabled: bool,
+    /// Whether a mailbox is selected. Mailbox data (`VANISHED`, `EXPUNGE`,
+    /// `FETCH`, `EXISTS`) arriving while none is selected is ignored.
+    selected: bool,
     unsolicited: Unsolicited,
 }
 
@@ -270,14 +282,108 @@ impl std::fmt::Debug for Session {
     }
 }
 
-fn expand_uid_ranges(ranges: &[std::ops::RangeInclusive<u32>], out: &mut Vec<u32>) {
-    for r in ranges {
-        // Guard against absurd ranges such as 1:4294967295.
-        if r.end().saturating_sub(*r.start()) > 10_000_000 {
+/// Most `VANISHED` ranges kept per sync step (see [`Unsolicited::vanished`]).
+pub(crate) const MAX_VANISHED_RANGES: usize = 100_000;
+/// Most unsolicited flag updates kept per sync step; later ones are dropped.
+pub(crate) const MAX_UNSOLICITED_FLAG_UPDATES: usize = 100_000;
+/// Most UIDs one `UID SEARCH` may return.
+pub(crate) const MAX_SEARCH_RESULTS: usize = 5_000_000;
+
+/// Parses a sequence set we sent (`1:5,7,9:*`); `*` stands for the largest UID.
+pub(crate) fn parse_uid_set(set: &str) -> Vec<RangeInclusive<u32>> {
+    let number = |s: &str| {
+        if s == "*" {
+            Some(u32::MAX)
+        } else {
+            s.parse::<u32>().ok()
+        }
+    };
+    set.split(',')
+        .filter_map(|part| match part.split_once(':') {
+            Some((a, b)) => {
+                let (a, b) = (number(a)?, number(b)?);
+                Some(a.min(b)..=a.max(b))
+            }
+            None => number(part).map(|n| n..=n),
+        })
+        .collect()
+}
+
+/// Whether `uid` lies in one of `ranges`.
+pub(crate) fn in_ranges(ranges: &[RangeInclusive<u32>], uid: u32) -> bool {
+    ranges.iter().any(|r| r.contains(&uid))
+}
+
+fn too_many_results() -> Error {
+    Error::protocol("the server returned too many SEARCH results")
+}
+
+/// Parses an untagged `SEARCH` or `ESEARCH` response that `imap-proto` rejected:
+/// `* SEARCH 2 5 (MODSEQ 917)` (CONDSTORE) and `* ESEARCH (TAG "W3") UID ALL 1:3,7`
+/// (RFC 4731). Returns `Ok(false)` if `raw` is not a search response.
+fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
+    let bad = || Error::protocol("could not parse a SEARCH response from the server");
+    let text = String::from_utf8_lossy(raw);
+    let Some(rest) = text.trim_end().strip_prefix("* ") else {
+        return Ok(false);
+    };
+    let (word, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    if word.eq_ignore_ascii_case("SEARCH") {
+        let mut tokens = rest.split_whitespace();
+        while let Some(token) = tokens.next() {
+            if token.eq_ignore_ascii_case("(MODSEQ") {
+                let modseq = tokens
+                    .next()
+                    .and_then(|t| t.strip_suffix(')'))
+                    .ok_or_else(bad)?;
+                modseq.parse::<u64>().map_err(|_| bad())?;
+                if tokens.next().is_some() {
+                    return Err(bad());
+                }
+                break;
+            }
+            out.push(token.parse().map_err(|_| bad())?);
+            if out.len() > MAX_SEARCH_RESULTS {
+                return Err(too_many_results());
+            }
+        }
+        return Ok(true);
+    }
+    if !word.eq_ignore_ascii_case("ESEARCH") {
+        return Ok(false);
+    }
+    let mut rest = rest.trim_start();
+    if rest.starts_with('(') {
+        // Search correlator `(TAG "...")`.
+        let end = rest.find(')').ok_or_else(bad)?;
+        rest = rest[end + 1..].trim_start();
+    }
+    let mut tokens = rest.split_whitespace();
+    if !tokens.next().is_some_and(|t| t.eq_ignore_ascii_case("UID")) {
+        // Sequence numbers, not UIDs: useless for a UID SEARCH.
+        return Err(bad());
+    }
+    while let Some(name) = tokens.next() {
+        let value = tokens.next().ok_or_else(bad)?;
+        if !name.eq_ignore_ascii_case("ALL") {
+            // MIN, MAX, COUNT, MODSEQ: not requested, not needed.
             continue;
         }
-        out.extend(r.clone());
+        for part in value.split(',') {
+            let (a, b) = part.split_once(':').unwrap_or((part, part));
+            let a: u32 = a.parse().map_err(|_| bad())?;
+            let b: u32 = b.parse().map_err(|_| bad())?;
+            let (a, b) = (a.min(b), a.max(b));
+            let count = usize::try_from(b - a)
+                .unwrap_or(usize::MAX)
+                .saturating_add(1);
+            if out.len().saturating_add(count) > MAX_SEARCH_RESULTS {
+                return Err(too_many_results());
+            }
+            out.extend(a..=b);
+        }
     }
+    Ok(true)
 }
 
 impl Session {
@@ -308,14 +414,29 @@ impl Session {
         std::mem::take(&mut self.unsolicited)
     }
 
-    fn record_unsolicited(unsolicited: &mut Unsolicited, response: &Response<'_>) {
+    fn record_unsolicited(selected: bool, unsolicited: &mut Unsolicited, response: &Response<'_>) {
+        if !selected {
+            return;
+        }
         match response {
             Response::Expunge(_) => unsolicited.expunged = true,
-            Response::Vanished { uids, .. } => expand_uid_ranges(uids, &mut unsolicited.vanished),
+            Response::Vanished { uids, .. } => {
+                for range in uids {
+                    if unsolicited.vanished.len() >= MAX_VANISHED_RANGES {
+                        // Too many to track: compare UID lists instead.
+                        unsolicited.expunged = true;
+                        break;
+                    }
+                    unsolicited.vanished.push(range.clone());
+                }
+            }
             Response::MailboxData(MailboxDatum::Exists(n)) => unsolicited.exists = Some(*n),
             Response::Fetch(_, attrs) => {
-                let f = fetched_from_attrs(attrs);
-                if f.uid != 0 && f.flags.is_some() {
+                let f = flags_from_attrs(attrs);
+                if f.uid != 0
+                    && f.flags.is_some()
+                    && unsolicited.flag_updates.len() < MAX_UNSOLICITED_FLAG_UPDATES
+                {
                     unsolicited.flag_updates.push(f);
                 }
             }
@@ -330,11 +451,12 @@ impl Session {
         F: FnMut(Untagged<'_>),
     {
         let literal_plus = self.literal_plus();
+        let selected = self.selected;
         let unsolicited = &mut self.unsolicited;
         self.conn
             .run(command, literal_plus, &[], |u| {
                 if let Untagged::Parsed(r) = &u {
-                    Self::record_unsolicited(unsolicited, r);
+                    Self::record_unsolicited(selected, unsolicited, r);
                 }
                 handler(u);
             })
@@ -472,6 +594,8 @@ impl Session {
         if self.condstore() {
             cmd = cmd.text(" (CONDSTORE)");
         }
+        // A failed SELECT leaves no mailbox selected.
+        self.selected = false;
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
         self.run(&cmd, |u| match u {
@@ -501,6 +625,7 @@ impl Session {
         .ok_or_fail(verb)?;
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
+        self.selected = true;
         if selected.nomodseq {
             selected.highestmodseq = None;
         }
@@ -508,15 +633,32 @@ impl Session {
     }
 
     /// `UID SEARCH <criteria>`; returns matching UIDs, ascending.
+    ///
+    /// Fails if any `SEARCH`/`ESEARCH` response cannot be parsed: a partial result
+    /// would make the sync skip new mail or treat existing mail as deleted.
     pub async fn uid_search(&mut self, criteria: &str) -> Result<Vec<u32>> {
         let mut uids = Vec::new();
-        self.run(&Command::new("UID SEARCH ").text(criteria), |u| {
-            if let Untagged::Parsed(Response::MailboxData(MailboxDatum::Search(found))) = u {
-                uids.extend(found);
+        let mut error = None;
+        self.run(&Command::new("UID SEARCH ").text(criteria), |u| match u {
+            Untagged::Parsed(Response::MailboxData(MailboxDatum::Search(found))) => {
+                if uids.len().saturating_add(found.len()) > MAX_SEARCH_RESULTS {
+                    error.get_or_insert_with(too_many_results);
+                } else {
+                    uids.extend(found);
+                }
             }
+            Untagged::Raw(raw) => {
+                if let Err(e) = parse_search(raw, &mut uids) {
+                    error.get_or_insert(e);
+                }
+            }
+            Untagged::Parsed(_) => {}
         })
         .await?
         .ok_or_fail("UID SEARCH")?;
+        if let Some(e) = error {
+            return Err(e);
+        }
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
@@ -524,12 +666,36 @@ impl Session {
 
     /// `UID FETCH <set> (<items>) [(<modifiers>)]`. `VANISHED` and `EXPUNGE`
     /// responses are collected in [`Self::take_unsolicited`].
+    ///
+    /// Only responses for UIDs in `set` are returned; `FETCH` responses for other
+    /// UIDs count as unsolicited flag updates (their other data is dropped). Fails if
+    /// any `FETCH` response cannot be parsed.
     pub async fn uid_fetch(
         &mut self,
         set: &str,
         items: &str,
         modifiers: Option<&str>,
     ) -> Result<Vec<Fetched>> {
+        let (fetched, too_deep) = self.uid_fetch_partial(set, items, modifiers).await?;
+        if !too_deep.is_empty() {
+            return Err(Error::protocol(format!(
+                "could not parse {} FETCH response(s) from the server: nested too deeply",
+                too_deep.len()
+            )));
+        }
+        Ok(fetched)
+    }
+
+    /// Like [`Self::uid_fetch`], but responses for requested UIDs that are nested too
+    /// deeply to parse (see [`MAX_NESTING`]) are returned as a list of UIDs instead of
+    /// failing the command, so the caller can fetch those messages again with fewer
+    /// items.
+    pub async fn uid_fetch_partial(
+        &mut self,
+        set: &str,
+        items: &str,
+        modifiers: Option<&str>,
+    ) -> Result<(Vec<Fetched>, Vec<u32>)> {
         let mut cmd = Command::new("UID FETCH ")
             .text(set)
             .text(" (")
@@ -538,34 +704,58 @@ impl Session {
         if let Some(m) = modifiers {
             cmd = cmd.text(" (").text(m).text(")");
         }
+        let requested = parse_uid_set(set);
+        // Only a full body may be large; everything else gets the tight limits.
+        let full_body = items
+            .split_whitespace()
+            .any(|i| i.eq_ignore_ascii_case("BODY.PEEK[]") || i.eq_ignore_ascii_case("BODY[]"));
         let mut out = Vec::new();
+        let mut too_deep = Vec::new();
         let mut unparsed = 0usize;
         let literal_plus = self.literal_plus();
+        let selected = self.selected;
         let unsolicited = &mut self.unsolicited;
-        self.conn
+        self.conn.set_limits(if full_body {
+            Limits::FULL_BODY
+        } else {
+            Limits::DEFAULT
+        });
+        let done = self
+            .conn
             .run(&cmd, literal_plus, &[], |u| match &u {
-                Untagged::Parsed(Response::Fetch(_, attrs)) => {
-                    let f = fetched_from_attrs(attrs);
-                    if f.uid != 0 {
-                        out.push(f);
+                Untagged::Parsed(r @ Response::Fetch(_, attrs)) => {
+                    let uid = fetch_uid(attrs);
+                    if uid != 0 && in_ranges(&requested, uid) {
+                        out.push(fetched_from_attrs(attrs));
+                    } else {
+                        Self::record_unsolicited(selected, unsolicited, r);
                     }
                 }
-                Untagged::Parsed(r) => Self::record_unsolicited(unsolicited, r),
+                Untagged::Parsed(r) => Self::record_unsolicited(selected, unsolicited, r),
                 Untagged::Raw(raw) => {
                     if is_fetch_response(raw) {
-                        unparsed += 1;
+                        match top_level_uid(raw) {
+                            Some(uid)
+                                if in_ranges(&requested, uid)
+                                    && exceeds_nesting(raw, MAX_NESTING) =>
+                            {
+                                too_deep.push(uid);
+                            }
+                            _ => unparsed += 1,
+                        }
                     }
                 }
             })
-            .await?
-            .ok_or_fail("UID FETCH")?;
+            .await;
+        self.conn.set_limits(Limits::DEFAULT);
+        done?.ok_or_fail("UID FETCH")?;
         // Never drop messages silently: the sync must not advance past them.
         if unparsed > 0 {
             return Err(Error::protocol(format!(
                 "could not parse {unparsed} FETCH response(s) from the server"
             )));
         }
-        Ok(out)
+        Ok((out, too_deep))
     }
 
     /// Ends the session politely. Errors are ignored: the connection is closed anyway.
@@ -753,6 +943,33 @@ pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
     }
 }
 
+/// The `UID` of a parsed `FETCH` response (0 if absent).
+fn fetch_uid(attrs: &[AttributeValue<'_>]) -> u32 {
+    attrs
+        .iter()
+        .find_map(|a| match a {
+            AttributeValue::Uid(uid) => Some(*uid),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+/// Only UID, flags and mod-sequence of a `FETCH` response (for unsolicited ones).
+fn flags_from_attrs(attrs: &[AttributeValue<'_>]) -> Fetched {
+    let mut f = Fetched::default();
+    for attr in attrs {
+        match attr {
+            AttributeValue::Uid(uid) => f.uid = *uid,
+            AttributeValue::Flags(flags) => {
+                f.flags = Some(flags.iter().map(std::string::ToString::to_string).collect());
+            }
+            AttributeValue::ModSeq(m) => f.modseq = Some(*m),
+            _ => {}
+        }
+    }
+    f
+}
+
 fn fetched_from_attrs(attrs: &[AttributeValue<'_>]) -> Fetched {
     let mut f = Fetched::default();
     for attr in attrs {
@@ -815,6 +1032,41 @@ mod tests {
         assert_eq!(uid_set(&[1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
         assert_eq!(uid_set(&[5]), "5");
         assert_eq!(uid_set(&[]), "");
+    }
+
+    #[test]
+    fn parses_search_forms_imap_proto_rejects() {
+        // imap-proto cannot parse these; finding 5.
+        assert!(Response::parse(b"* SEARCH 2 5 (MODSEQ 917)\r\n").is_err());
+        assert!(Response::parse(b"* ESEARCH (TAG \"W3\") UID ALL 1:3,7\r\n").is_err());
+
+        let mut out = Vec::new();
+        assert!(parse_search(b"* SEARCH 2 5 (MODSEQ 917)", &mut out).unwrap());
+        assert_eq!(out, [2, 5]);
+        out.clear();
+        assert!(parse_search(b"* ESEARCH (TAG \"W3\") UID ALL 1:3,7 COUNT 4", &mut out).unwrap());
+        assert_eq!(out, [1, 2, 3, 7]);
+        out.clear();
+        assert!(parse_search(b"* ESEARCH (TAG \"W3\") UID", &mut out).unwrap());
+        assert_eq!(out, Vec::<u32>::new());
+        assert!(!parse_search(b"* ENABLED QRESYNC", &mut out).unwrap());
+        assert!(parse_search(b"* SEARCH 1 x", &mut out).is_err());
+        assert!(parse_search(b"* SEARCH 1 (MODSEQ x)", &mut out).is_err());
+        assert!(
+            parse_search(b"* ESEARCH ALL 1:3", &mut out).is_err(),
+            "not UIDs"
+        );
+        assert!(
+            parse_search(b"* ESEARCH UID ALL 1:4294967295", &mut out).is_err(),
+            "over the result budget"
+        );
+    }
+
+    #[test]
+    fn parses_requested_uid_sets() {
+        let set = parse_uid_set("1:3,7,9:*");
+        assert!(in_ranges(&set, 2) && in_ranges(&set, 7) && in_ranges(&set, u32::MAX));
+        assert!(!in_ranges(&set, 5) && !in_ranges(&set, 8));
     }
 
     fn rf(name: &str, delim: &str) -> RemoteFolder {

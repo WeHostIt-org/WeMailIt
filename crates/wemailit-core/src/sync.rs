@@ -20,16 +20,26 @@
 //!    compared with `UID SEARCH` and missing messages are removed.
 //! 5. The new `UIDVALIDITY`, `UIDNEXT` and `HIGHESTMODSEQ` are stored only after all
 //!    steps succeeded, so an interrupted sync is simply repeated (all steps are
-//!    idempotent).
+//!    idempotent). The stored `UIDNEXT` is the server's own `UIDNEXT`, lowered to
+//!    the first new UID that was searched for but not received, so no message is
+//!    skipped and a server cannot push it beyond what it announced.
+//!
+//! Untrusted responses: a failed or unparseable `SEARCH`/`FETCH` fails the folder
+//! sync without changing the sync state. A new message whose `BODYSTRUCTURE` is
+//! nested too deeply to parse is fetched again without it (it is stored without
+//! attachment information), so one such message cannot block a folder. An empty
+//! `UID SEARCH` result while the server reports messages never deletes the local
+//! copy.
 
 use std::collections::BTreeSet;
+use std::ops::RangeInclusive;
 
 use crate::error::{Error, Result};
 use crate::imap::session::{uid_set, Fetched, Session};
 use crate::mime::{parse_internal_date, parse_partial, parse_rfc822_date};
 use crate::model::{FolderId, FolderSyncReport, MessageFlags, SyncStrategy};
 use crate::store::{FolderSyncState, NewMessage};
-use crate::thread::parse_message_ids;
+use crate::thread::{cap_references, parse_message_ids, MAX_IN_REPLY_TO};
 use crate::Db;
 
 /// Number of new messages fetched per `UID FETCH`.
@@ -38,20 +48,36 @@ pub(crate) const FETCH_BATCH: usize = 200;
 /// Bytes of body text fetched with each new message, for the snippet.
 const SNIPPET_FETCH: u32 = 2048;
 
-fn new_message_items(condstore: bool) -> String {
+/// Bytes of the fetched header fields (`References`, `Content-Type`, …) that are
+/// parsed. Longer headers are cut at a line boundary.
+pub(crate) const MAX_HEADER_FIELDS_BYTES: usize = 256 * 1024;
+
+fn new_message_items(condstore: bool, bodystructure: bool) -> String {
     format!(
-        "UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE BODYSTRUCTURE{} \
+        "UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE{}{} \
          BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] \
          BODY.PEEK[TEXT]<0.{SNIPPET_FETCH}>",
+        if bodystructure { " BODYSTRUCTURE" } else { "" },
         if condstore { " MODSEQ" } else { "" }
     )
+}
+
+/// The first [`MAX_HEADER_FIELDS_BYTES`] of `header`, cut after a line break.
+fn capped_header(header: &[u8]) -> &[u8] {
+    if header.len() <= MAX_HEADER_FIELDS_BYTES {
+        return header;
+    }
+    let head = &header[..MAX_HEADER_FIELDS_BYTES];
+    head.iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(head, |end| &head[..=end])
 }
 
 /// Converts a fetched new message into the store's input type.
 pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
     let env = f.envelope.clone().unwrap_or_default();
     let partial = parse_partial(
-        f.header.as_deref().unwrap_or_default(),
+        capped_header(f.header.as_deref().unwrap_or_default()),
         f.text.as_deref().unwrap_or_default(),
     );
     NewMessage {
@@ -68,8 +94,12 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
             .message_id
             .as_deref()
             .and_then(|m| parse_message_ids(m).into_iter().next()),
-        in_reply_to: env.in_reply_to.as_deref().map_or_default(parse_message_ids),
-        references: partial.references,
+        in_reply_to: env.in_reply_to.as_deref().map_or_default(|v| {
+            let mut ids = parse_message_ids(v);
+            ids.truncate(MAX_IN_REPLY_TO);
+            ids
+        }),
+        references: cap_references(partial.references),
         size: f.size.unwrap_or(0),
         has_attachments: f.has_attachments.unwrap_or(false),
         snippet: partial.snippet,
@@ -145,8 +175,8 @@ pub(crate) async fn sync_folder(
             db,
             folder,
             max_known,
-            local.highestmodseq,
-            selected.highestmodseq,
+            (local.highestmodseq, selected.highestmodseq),
+            selected.exists,
             &mut report,
         )
         .await?;
@@ -154,20 +184,27 @@ pub(crate) async fn sync_folder(
 
     // 3. New messages.
     let first_new = local.uidnext.unwrap_or(1).max(1);
-    let mut max_uid_seen = first_new.saturating_sub(1);
+    let mut progress = NewProgress {
+        max_stored: first_new.saturating_sub(1),
+        first_missing: None,
+    };
     if selected.exists > 0 && selected.uidnext.is_none_or(|next| next > first_new) {
-        max_uid_seen =
-            max_uid_seen.max(fetch_new(session, db, folder, first_new, &mut report).await?);
+        let fetched = fetch_new(session, db, folder, first_new, &mut report).await?;
+        progress.max_stored = progress.max_stored.max(fetched.max_stored);
+        progress.first_missing = fetched.first_missing;
     }
 
     // 4. Unsolicited changes and the expunge check.
     check_expunges(session, db, folder, selected.exists, &mut report).await?;
 
-    // 5. Commit the new sync state.
-    let uidnext = selected
+    // 5. Commit the new sync state. The server's UIDNEXT is authoritative; never
+    //    move past a new message that was not received.
+    let mut uidnext = selected
         .uidnext
-        .unwrap_or(0)
-        .max(max_uid_seen.saturating_add(1));
+        .unwrap_or_else(|| progress.max_stored.saturating_add(1));
+    if let Some(missing) = progress.first_missing {
+        uidnext = uidnext.min(missing);
+    }
     let state = FolderSyncState {
         uidvalidity: Some(uidvalidity),
         uidnext: Some(uidnext),
@@ -196,8 +233,8 @@ async fn sync_known(
     db: &Db,
     folder: FolderId,
     max_known: u32,
-    local_modseq: Option<u64>,
-    server_modseq: Option<u64>,
+    (local_modseq, server_modseq): (Option<u64>, Option<u64>),
+    server_exists: u32,
     report: &mut FolderSyncReport,
 ) -> Result<()> {
     let range = format!("1:{max_known}");
@@ -227,6 +264,11 @@ async fn sync_known(
     let server: BTreeSet<u32> = fetched.iter().map(|f| f.uid).collect();
     let updates = flag_updates(&fetched);
     report.flag_updates += db.call(move |s| s.update_flags(folder, &updates)).await?;
+    if server.is_empty() && server_exists > 0 {
+        // Possibly a broken answer: leave removals to the expunge check (step 4),
+        // which compares UID lists after the new messages are known.
+        return Ok(());
+    }
     let gone: Vec<u32> = db
         .call(move |s| s.uids(folder))
         .await?
@@ -237,15 +279,22 @@ async fn sync_known(
     Ok(())
 }
 
-/// Step 3: fetches and stores messages with UIDs from `first_new`. Returns the
-/// highest UID stored (0 if none).
+/// What step 3 stored.
+struct NewProgress {
+    /// Highest UID stored (0 if none).
+    max_stored: u32,
+    /// Lowest new UID the search found but the fetch did not return.
+    first_missing: Option<u32>,
+}
+
+/// Step 3: fetches and stores messages with UIDs from `first_new`.
 async fn fetch_new(
     session: &mut Session,
     db: &Db,
     folder: FolderId,
     first_new: u32,
     report: &mut FolderSyncReport,
-) -> Result<u32> {
+) -> Result<NewProgress> {
     let known: BTreeSet<u32> = db
         .call(move |s| s.uids(folder))
         .await?
@@ -258,10 +307,30 @@ async fn fetch_new(
         .into_iter()
         .filter(|u| *u >= first_new && !known.contains(u))
         .collect();
-    let items = new_message_items(session.condstore());
-    let mut max_uid = 0;
+    let items = new_message_items(session.condstore(), true);
+    let mut progress = NewProgress {
+        max_stored: 0,
+        first_missing: None,
+    };
     for chunk in new_uids.chunks(FETCH_BATCH) {
-        let fetched = session.uid_fetch(&uid_set(chunk), &items, None).await?;
+        let (mut fetched, mut too_deep) = session
+            .uid_fetch_partial(&uid_set(chunk), &items, None)
+            .await?;
+        if !too_deep.is_empty() {
+            tracing::warn!(
+                folder = %folder,
+                count = too_deep.len(),
+                "message structure nested too deeply; fetching without BODYSTRUCTURE"
+            );
+            too_deep.sort_unstable();
+            too_deep.dedup();
+            let fallback = new_message_items(session.condstore(), false);
+            fetched.extend(
+                session
+                    .uid_fetch(&uid_set(&too_deep), &fallback, None)
+                    .await?,
+            );
+        }
         // Responses without an envelope are unsolicited flag updates.
         let (complete, other): (Vec<Fetched>, Vec<Fetched>) =
             fetched.into_iter().partition(|f| f.envelope.is_some());
@@ -270,14 +339,41 @@ async fn fetch_new(
             report.flag_updates += db.call(move |s| s.update_flags(folder, &updates)).await?;
         }
         let messages: Vec<NewMessage> = complete.iter().map(to_new_message).collect();
-        if let Some(max) = messages.iter().map(|m| m.uid).max() {
-            max_uid = max_uid.max(max);
+        let received: BTreeSet<u32> = messages.iter().map(|m| m.uid).collect();
+        if let Some(&max) = received.last() {
+            progress.max_stored = progress.max_stored.max(max);
+        }
+        if progress.first_missing.is_none() {
+            // Chunks are ascending, so the first gap found is the lowest.
+            progress.first_missing = chunk.iter().copied().find(|u| !received.contains(u));
         }
         report.new_messages += db
             .call(move |s| s.insert_messages(folder, &messages))
             .await?;
     }
-    Ok(max_uid)
+    Ok(progress)
+}
+
+/// The UIDs of `uids` (ascending) that lie in one of `ranges`.
+fn uids_in_ranges(uids: &[u32], ranges: &[RangeInclusive<u32>]) -> Vec<u32> {
+    let mut sorted: Vec<(u32, u32)> = ranges.iter().map(|r| (*r.start(), *r.end())).collect();
+    sorted.sort_unstable();
+    // Merge overlapping ranges so a binary search on the start finds the only
+    // candidate.
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(sorted.len());
+    for (start, end) in sorted {
+        match merged.last_mut() {
+            Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    uids.iter()
+        .copied()
+        .filter(|&uid| {
+            let i = merged.partition_point(|&(start, _)| start <= uid);
+            i > 0 && uid <= merged[i - 1].1
+        })
+        .collect()
 }
 
 /// Step 4: applies unsolicited changes, then compares UID lists if the message count
@@ -291,7 +387,8 @@ async fn check_expunges(
 ) -> Result<()> {
     let unsolicited = session.take_unsolicited();
     if !unsolicited.vanished.is_empty() {
-        let vanished = unsolicited.vanished;
+        let local_uids = db.call(move |s| s.uids(folder)).await?;
+        let vanished = uids_in_ranges(&local_uids, &unsolicited.vanished);
         report.removed += db.call(move |s| s.remove_uids(folder, &vanished)).await?;
     }
     if !unsolicited.flag_updates.is_empty() {
@@ -313,11 +410,19 @@ async fn check_expunges(
         .await?
         .into_iter()
         .collect();
+    if server.is_empty() && server_count > 0 {
+        // An empty answer for a non-empty mailbox is not trusted to wipe the folder.
+        return Err(Error::protocol(format!(
+            "the server reports {server_count} message(s) but UID SEARCH found none; \
+             local messages were kept"
+        )));
+    }
+    let later = uids_in_ranges(&local_uids, &session.take_unsolicited().vanished);
     let mut gone: Vec<u32> = local_uids
         .into_iter()
         .filter(|u| !server.contains(u))
         .collect();
-    gone.extend(session.take_unsolicited().vanished);
+    gone.extend(later);
     report.removed += db.call(move |s| s.remove_uids(folder, &gone)).await?;
     Ok(())
 }
