@@ -81,6 +81,12 @@ impl SecretKey {
         Self(format!("account/{}/imap-password", account.0))
     }
 
+    /// The key of an account's separate SMTP password. Usually absent: Mailcow uses
+    /// one password for IMAP and SMTP, and the IMAP password is used then.
+    pub fn smtp_password(account: AccountId) -> Self {
+        Self(format!("account/{}/smtp-password", account.0))
+    }
+
     /// The key as a string, for store implementations.
     pub fn as_str(&self) -> &str {
         &self.0

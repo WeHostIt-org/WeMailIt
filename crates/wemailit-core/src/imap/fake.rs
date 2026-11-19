@@ -3,7 +3,7 @@
 //! It keeps mailboxes in memory and implements the subset of IMAP4rev1 the engine
 //! uses: `CAPABILITY`, `STARTTLS`, `LOGIN`, `AUTHENTICATE PLAIN`, `ENABLE`, `LIST`,
 //! `SELECT`/`EXAMINE` (with `CONDSTORE`), `UID SEARCH`, `UID FETCH` (with
-//! `CHANGEDSINCE` and `VANISHED`), `NOOP` and `LOGOUT`. CONDSTORE, QRESYNC,
+//! `CHANGEDSINCE` and `VANISHED`), `APPEND` (with `APPENDUID`), `NOOP` and `LOGOUT`. CONDSTORE, QRESYNC,
 //! SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and STARTTLS are switchable so tests can
 //! exercise every client path. Tests mutate the mailboxes between syncs.
 
@@ -268,6 +268,8 @@ pub(crate) struct FakeState {
     /// Commands received, with `LOGIN`/`AUTHENTICATE` arguments removed.
     pub commands: Vec<String>,
     pub logins: u32,
+    /// Makes `APPEND` fail with `NO`.
+    pub fail_append: bool,
 }
 
 impl FakeState {
@@ -601,6 +603,11 @@ async fn session<S: Io>(
             .commands
             .push(if verb == "LOGIN" || verb == "AUTHENTICATE" {
                 verb.clone()
+            } else if verb == "APPEND" {
+                // The message itself is not logged.
+                let mailbox = take_string(args)
+                    .map_or_default(|(m, _)| String::from_utf8_lossy(&m).to_string());
+                format!("APPEND {mailbox}")
             } else {
                 format!("{verb}{args_text}")
             });
@@ -726,6 +733,10 @@ async fn session<S: Io>(
                 let st = state.lock().unwrap();
                 (out, status) = uid_search(&st, conn, &args_text);
             }
+            "APPEND" => {
+                let mut st = state.lock().unwrap();
+                status = append(&mut st, args);
+            }
             "UID FETCH" => {
                 let st = state.lock().unwrap();
                 (binary, out, status) = uid_fetch(&st, config, conn, args);
@@ -750,6 +761,110 @@ async fn session<S: Io>(
         io.get_mut().write_all(&response).await?;
         io.get_mut().flush().await?;
     }
+}
+
+/// `APPEND <mailbox> [(<flags>)] [<date>] <literal>`.
+fn append(st: &mut FakeState, args: &[u8]) -> String {
+    if st.fail_append {
+        return "NO [SERVERBUG] Append failed".into();
+    }
+    let Some((name, rest)) = take_string(args) else {
+        return "BAD missing mailbox".into();
+    };
+    let name = String::from_utf8_lossy(&name).to_string();
+    let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+    let (flags, rest) = match rest.strip_prefix(b"(") {
+        Some(inner) => {
+            let end = inner.iter().position(|&b| b == b')').unwrap_or(inner.len());
+            let flags: Vec<String> = String::from_utf8_lossy(&inner[..end])
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            (flags, &inner[(end + 1).min(inner.len())..])
+        }
+        None => (Vec::new(), rest),
+    };
+    let Some(start) = rest.windows(4).position(|w| w == b"\0LIT") else {
+        return "BAD missing message literal".into();
+    };
+    let Some((raw, _)) = take_string(&rest[start..]) else {
+        return "BAD bad literal".into();
+    };
+    let Some(mb) = st.mailboxes.iter_mut().find(|m| m.name == name) else {
+        return "NO [TRYCREATE] Mailbox doesn't exist".into();
+    };
+    let (envelope, bodystructure) = describe(&raw);
+    let uid = mb.uidnext;
+    mb.uidnext += 1;
+    mb.highestmodseq += 1;
+    mb.messages.push(FakeMessage {
+        uid,
+        flags,
+        modseq: mb.highestmodseq,
+        raw,
+        envelope,
+        bodystructure,
+    });
+    format!("OK [APPENDUID {} {uid}] APPEND completed", mb.uidvalidity)
+}
+
+/// A minimal `ENVELOPE` and `BODYSTRUCTURE` for an appended message.
+fn describe(raw: &[u8]) -> (String, String) {
+    use mail_parser::{AddressList, HeaderName, MessageParser};
+    let Some(m) = MessageParser::new().parse(raw) else {
+        return (
+            "(NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL)".into(),
+            "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 0 0 NIL NIL NIL NIL)".into(),
+        );
+    };
+    let raw_header = |h: HeaderName<'static>| {
+        m.headers().get(h).map_or_else(
+            || "NIL".to_owned(),
+            |v| {
+                let v = String::from_utf8_lossy(v.raw_value());
+                quote(v.replace("\r\n", "").replace('\n', "").trim())
+            },
+        )
+    };
+    let addrs = |a: Option<AddressList<'_>>| {
+        let list: Vec<String> = a.map_or_default(|a| {
+            a.mailboxes()
+                .filter_map(|x| x.address())
+                .map(|address| {
+                    let (local, domain) = address.split_once('@').unwrap_or((address, "x"));
+                    format!("(NIL NIL {} {})", quote(local), quote(domain))
+                })
+                .collect()
+        });
+        if list.is_empty() {
+            "NIL".to_owned()
+        } else {
+            format!("({})", list.join(""))
+        }
+    };
+    let from = addrs(m.from());
+    let envelope = format!(
+        "({} {} {from} {from} {from} {} {} NIL {} {})",
+        raw_header(HeaderName::Date),
+        raw_header(HeaderName::Subject),
+        addrs(m.to()),
+        addrs(m.cc()),
+        raw_header(HeaderName::InReplyTo),
+        raw_header(HeaderName::MessageId),
+    );
+    let text = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+    let attachments = m.attachments().count();
+    let bodystructure = if attachments == 0 {
+        text.to_owned()
+    } else {
+        let att = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
+                   (\"ATTACHMENT\" NIL) NIL NIL)";
+        format!(
+            "({text}{} \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL NIL)",
+            att.repeat(attachments)
+        )
+    };
+    (envelope, bodystructure)
 }
 
 fn selected<'a>(st: &'a FakeState, conn: &Conn) -> Option<&'a FakeMailbox> {

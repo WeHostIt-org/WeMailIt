@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use imap_proto::{Capability, Response, ResponseCode, Status};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::time::{timeout, timeout_at, Instant};
+use tokio::time::{timeout_at, Instant};
 use zeroize::Zeroizing;
 
 use crate::error::{server_text, Error, Result};
@@ -146,6 +146,15 @@ impl Command {
             self.parts
                 .push(Part::Literal(Zeroizing::new(value.as_bytes().to_vec())));
         }
+        self
+    }
+
+    /// Appends a literal (`{n}`, or `{n+}` with `LITERAL+`) holding `bytes`, e.g. the
+    /// message of an `APPEND`.
+    #[must_use]
+    pub fn literal(mut self, bytes: &[u8]) -> Self {
+        self.parts
+            .push(Part::Literal(Zeroizing::new(bytes.to_vec())));
         self
     }
 
@@ -395,15 +404,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         Ok(out)
     }
 
+    /// Sends bytes. Like a received literal, a large write (an `APPEND` message) gets
+    /// the read timeout plus `len / MIN_LITERAL_RATE` seconds, added to the command
+    /// deadline, instead of one fixed timeout for the whole transfer.
     async fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let allowance =
+            Duration::from_secs(u64::try_from(bytes.len() / MIN_LITERAL_RATE).unwrap_or(0));
+        if let Some(deadline) = self.deadline.as_mut() {
+            *deadline += allowance;
+        }
+        let mut until = Instant::now() + self.read_timeout + allowance;
+        if let Some(deadline) = self.deadline {
+            until = until.min(deadline);
+        }
         let stream = self.stream.get_mut();
-        timeout(self.read_timeout, async {
+        let result = timeout_at(until, async {
             stream.write_all(bytes).await?;
             stream.flush().await
         })
         .await
-        .map_err(|_| Error::Timeout("sending to the IMAP server"))?
-        .map_err(|e| Error::io("sending to the IMAP server", &e))
+        .map_err(|_| Error::Timeout("sending to the IMAP server"))
+        .and_then(|r| r.map_err(|e| Error::io("sending to the IMAP server", &e)));
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
     }
 
     /// Sends a command and reads responses until its tagged completion. Untagged
@@ -863,6 +888,38 @@ mod tests {
         let raw = conn.read_response().await.unwrap();
         assert!(raw.ends_with(b"x)\r\n"));
         assert_eq!(raw.len(), LEN + 36);
+    }
+
+    /// Finding 7 for writes: an `APPEND` literal that takes longer than one read
+    /// timeout to send, because the server reads slowly but steadily, is not cut
+    /// off.
+    #[tokio::test]
+    async fn slow_append_completes_while_it_makes_progress() {
+        const LEN: usize = 64 * 1024;
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            let mut line = Vec::new();
+            server.read_until(b'\n', &mut line).await.unwrap();
+            let mut left = LEN + 2;
+            let mut chunk = vec![0u8; 8 * 1024];
+            while left > 0 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let n = tokio::io::AsyncReadExt::read(&mut server, &mut chunk[..left.min(8192)])
+                    .await
+                    .unwrap();
+                left -= n;
+            }
+            server
+                .get_mut()
+                .write_all(b"W1 OK appended\r\n")
+                .await
+                .unwrap();
+        });
+        let mut conn = Connection::new(client, Duration::from_millis(400));
+        let cmd = Command::new("APPEND \"Sent\" () ").literal(&vec![b'x'; LEN]);
+        let done = conn.run(&cmd, true, &[], |_| {}).await.unwrap();
+        assert_eq!(done.status, TaggedStatus::Ok);
     }
 
     /// Finding 3: a literal announcement is checked against the limits before any

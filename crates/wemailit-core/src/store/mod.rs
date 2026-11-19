@@ -617,6 +617,23 @@ impl Store {
             .optional()?)
     }
 
+    /// The newest stored message in `folder` with the given `Message-ID` header.
+    pub fn message_by_header(
+        &self,
+        folder: FolderId,
+        message_id_header: &str,
+    ) -> Result<Option<MessageId>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM messages WHERE folder_id = ?1 AND message_id_header = ?2 \
+                 ORDER BY uid DESC LIMIT 1",
+                params![folder.0, message_id_header],
+                |r| Ok(MessageId(r.get(0)?)),
+            )
+            .optional()?)
+    }
+
     /// The cached raw message, if it was fetched before.
     pub fn raw_body(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
         Ok(self

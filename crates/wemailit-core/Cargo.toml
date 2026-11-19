@@ -1,6 +1,6 @@
 [package]
 name = "wemailit-core"
-description = "WeMailIt mail engine: account model, local store, IMAP sync and threading."
+description = "WeMailIt mail engine: account model, local store, IMAP sync, threading and SMTP sending."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
