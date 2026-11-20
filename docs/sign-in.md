@@ -64,22 +64,60 @@ header.
 
 ## Wrong Passwords and Lockouts
 
-Wrong passwords get the same answer, after the same amount of work, whether or not the
-account exists.
+Wrong passwords get the same answer (`401 invalid_credentials`), after the same amount
+of work, whether or not the account exists. Every refusal by a limit is
+`429 rate_limited` with a `Retry-After` header, and looks the same for real and
+unknown email addresses.
 
 | Limit | Value |
 |---|---|
 | Sign-in attempts per client address | 60 per minute |
 | Failed sign-ins per client address | 30 per 15 minutes |
-| Failed sign-ins per email address | after 5 in a row: locked for 30 seconds, doubling with each further failure up to 15 minutes; forgotten after a day without failures |
+| Failed sign-ins for one email address **from one client address** | after 5 in a row: that address is locked out of that account for 30 seconds, doubling with each further failure up to 15 minutes; forgotten after a day without failures |
+| Password checks per email address from addresses that never signed in to it | 20 at once, then one more every 3 minutes (about 20 per hour) |
+| Password checks for sign-ins from addresses that never signed in to that account, whole server | 300 per minute |
 
-A locked account answers `429 rate_limited` with a `Retry-After` header, even for the
-right password, until the lock ends. Anyone who knows an email address can therefore
-keep that account locked for up to 15 minutes at a time; the administrator always has
-the [recovery sign-in](#recovery-sign-in), which counts separately.
+**Locks are per address, so an attacker cannot lock you out.** Wrong passwords from
+one place lock out only that place. Someone guessing your password from elsewhere does
+not stop you signing in from your usual addresses. A client address that has signed in
+to an account successfully is remembered for that account for 30 days (in memory). It
+skips the per-account and server-wide limits for that account. It is still subject to
+its own lock and the per-address limits.
 
-IPv6 clients are counted per /64 network. Counters are kept in memory: they reset when
-the server restarts. Run one WeMailIt server per data directory.
+**Guessing from many addresses is still limited.** Each email address has a slow
+budget of password checks for addresses it has not seen before. When it runs out, new
+addresses get `429` until it refills. This is recorded in the audit log as
+`auth.account_throttled`. The server-wide ceiling stops one botnet from making the
+server check thousands of passwords per minute.
+
+What this means in practice: if someone attacks your account from many addresses,
+signing in from a new address (say, a new phone network) can be refused for a few
+minutes. Signing in from where you signed in before keeps working. The administrator
+also has the [recovery sign-in](#recovery-sign-in), which has its own limits.
+
+**Changing your password** (`POST /auth/password`) is limited per person, not per
+address. After 5 wrong current passwords in a row, password changes are locked for 30
+seconds, doubling up to 15 minutes. Failed sign-ins by others never block it.
+
+**Busy server.** Checking a password takes real work (Argon2id), so the server checks
+only a few at a time and keeps a short queue:
+
+| Kind of check | At once | Waiting at most |
+|---|---|---|
+| Sign-in | 2 | 8 requests |
+| Recovery sign-in | 1 | 2 requests |
+| Signed-in work: password changes, setup, upgrading old hashes | 1 | 16 requests |
+
+A request that finds its queue full, or waits more than 5 seconds, is answered at once
+with `429 rate_limited` and `Retry-After: 2` ("The server is busy"). Each kind has its
+own capacity, so a flood of sign-in attempts cannot block recovery sign-ins or password
+changes.
+
+IPv6 clients are counted per /64 network and also per /48 network with eight times the
+limit, so a client with many /64s cannot multiply its limits.
+
+Counters are kept in memory: they reset when the server restarts (see
+[Known limitations](#known-limitations)). Run one WeMailIt server per data directory.
 
 ## Recovery Sign-In
 
@@ -99,7 +137,13 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   fix the sign-in settings through the administrator settings API (there are no
   settings pages yet).
 - It is limited much more strictly: 10 attempts per 15 minutes per client address;
-  after 3 failures for an email address, locked for 1 minute, doubling up to 1 hour.
+  after 3 failures for an email address from one client address, that address is
+  locked for 1 minute, doubling up to 1 hour; each email address has a budget of 10
+  checks from addresses it has not seen before, refilling one every 6 minutes.
+- Its limits and lock are separate from normal sign-in, and it has its own capacity
+  for password checks. So an attacker hammering normal sign-in does not lock it.
+  However, an attacker who guesses at the recovery sign-in for your email address can
+  slow your use of it from a new address, as described above.
 - Every failed attempt, every lockout and every recovery sign-in is recorded in the
   audit log.
 
@@ -114,9 +158,44 @@ sent back; the settings only say whether one is set (`clientSecretSet`,
 `apiKeySet`). To keep a secret, leave it out of the update; to replace it, send the new
 value; to remove the Mailcow API key, send `null`.
 
+**Changing where a secret is sent requires the secret again.** If you change an SSO
+provider's issuer URL, or the Mailcow host, the stored secret would otherwise be sent to
+the new address. So the update must include the secret again (or, for the Mailcow key,
+`null`). Otherwise it is refused with `422` naming the field (`clientSecret` or
+`apiKey`, code `resend_required`). The audit log records the change
+(`issuerChanged`, `hostChanged`).
+
+**Host names.** Mail server host names are lowercased, and a trailing dot is removed;
+IP addresses are written in their standard form. Names that look like numbers but are
+not valid addresses (for example `0x7f.1` or `127.1`) are refused. The mail engine also
+checks every address it connects to (its connection policy refuses loopback, private
+and other internal addresses unless allowed), so a host name that resolves to an
+internal address is stopped there.
+
+**Turning a sign-in method off ends its sessions.** Turning Local Accounts off ends
+every session signed in with a WeMailIt password. The same applies to Mailbox Login,
+and to Single Sign-On or one removed SSO provider. Two kinds of session are kept:
+recovery sessions, and the session of the administrator making the change. The number
+of sessions ended is in the audit entry (`sessionsRevoked`).
+
 The audit log records: setup code accepted or replaced, setup completed, sign-ins,
-recovery sign-ins and failures, lockouts, password changes, settings changes, and
-re-encryption after a key change. It never contains passwords, secrets or tokens.
+recovery sign-ins and failures, lockouts, account budget refusals, password changes,
+settings changes, and re-encryption after a key change. It never contains passwords,
+secrets or tokens.
+
+Events caused by requests without a session (failed recovery sign-ins, lockouts) have
+the actor `anonymous`. What the request named, such as the typed email address, is kept
+in `details.target`. Control characters are replaced by `?` and the text is cut to 100
+characters. Repeats of the same event for the same target within 15 minutes update one
+entry (`details.count`, `details.lastAt`, `details.lastClientIp`) instead of adding
+new ones.
+
+The audit log is kept within limits, checked on every write and at start:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Most entries kept (at least `1000`); the oldest are deleted first. Anonymous entries may use at most half, so they cannot push out administrator actions. |
+| `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Entries older than this are deleted; `0` keeps entries until the row limit is reached |
 
 ## Behind a Reverse Proxy
 
@@ -127,13 +206,32 @@ Run WeMailIt behind a reverse proxy that terminates TLS. Then:
   Without it, the server compares the `Origin` header with the `Host` header, so the
   proxy must pass `Host` through unchanged.
 - Set `WEMAILIT_TRUSTED_PROXIES` to the proxy's address (or CIDR range) so the server
-  uses the client address from `X-Forwarded-For` for rate limits and the audit log. It
-  is empty by default: `X-Forwarded-For` is ignored, and every request seems to come
-  from the proxy, so all clients share one set of per-address limits.
+  uses the client address from `X-Forwarded-For` for rate limits and the audit log.
+  Without it, `X-Forwarded-For` is ignored and every request seems to come from the
+  proxy, so all clients share one set of per-address limits. One attacker could then
+  use them up for everyone.
+
+The server protects against getting this wrong:
+
+- With an `https://` `WEMAILIT_PUBLIC_URL` and no `WEMAILIT_TRUSTED_PROXIES`, it
+  **refuses to start**. An https public URL means TLS ends at a proxy, and every
+  supported setup has one, so this combination is always a mistake. The local quick
+  start (no public URL) and `http://` development URLs are not affected.
+- Listening on a non-loopback address without trusted proxies logs a warning at start.
+- The first request that arrives from a private or loopback address with a forwarding
+  header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`), while that address is not
+  trusted, logs one warning naming the address.
+
+The `compose.yaml` in the repository trusts loopback and private ranges, which is
+right for a proxy on the same machine or in another container while the port is
+published on `127.0.0.1` only. If you publish the port on other interfaces, list only
+your proxy's address.
 
 The cookies are `Secure` and the server sends `Strict-Transport-Security`, so the site
 must be served over `https://`. Chrome, Edge and Firefox also accept these cookies on
-`http://localhost` and `http://127.0.0.1`; Safari does not.
+`http://localhost` and `http://127.0.0.1`; Safari does not. Unsafe requests with an
+`http://` `Origin` are refused, except from `localhost` and loopback addresses (or
+with `WEMAILIT_INSECURE_DEV_COOKIES`); the scheme, host and port must all match.
 
 ## Configuration
 
@@ -145,7 +243,9 @@ must be served over `https://`. Chrome, Edge and Firefox also accept these cooki
 | `WEMAILIT_SECRET_KEY_PREVIOUS` | unset | Older master keys, comma-separated, used only to decrypt during a key change |
 | `WEMAILIT_SECRET_KEY_PREVIOUS_FILE` | unset | File with older master keys, one per line |
 | `WEMAILIT_PUBLIC_URL` | unset | Public origin, e.g. `https://webmail.example.com` |
-| `WEMAILIT_TRUSTED_PROXIES` | unset | Comma-separated proxy IP addresses or CIDR ranges |
+| `WEMAILIT_TRUSTED_PROXIES` | unset (set in `compose.yaml`) | Comma-separated proxy IP addresses or CIDR ranges. Required with an `https://` public URL. |
+| `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log size limit; see [above](#administrator-settings-and-audit-log) |
+| `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log retention; `0` = no age limit |
 | `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | **Local development only.** Drops `Secure` from cookies (and the `__Host-` prefix) and turns off HSTS so sign-in works over plain `http://` on another host name. Never set it on a server others use. |
 
 The other variables (`WEMAILIT_BIND`, `WEMAILIT_WEB_DIR`, `WEMAILIT_LOG`,
@@ -197,6 +297,24 @@ sqlite3 /var/lib/wemailit/server.db ".backup '/backup/server.db'"
 
 With Docker Compose the data lives in the named volume `wemailit-data`. The container's
 filesystem is otherwise read-only.
+
+## Known Limitations
+
+- **Rate limit state resets on restart.** Locks, budgets, counters and remembered
+  client addresses are kept in memory. Restarting the server clears them, so an
+  attacker who can make the server restart gets a fresh set of attempts. Each table
+  is capped at 100 000 entries; when one is full, expired entries are removed first,
+  then those closest to expiring.
+- **Someone who can write to the database can roll back a secret.** Secrets are
+  encrypted and tied to their name, but not to a version. Someone with write access to
+  `server.db` but without the key can replace a secret with an older encrypted value
+  of the same secret (for example from a backup). The server cannot tell. Protect the
+  database as carefully as the key.
+- **A key passed as an environment variable stays in the process environment.** With
+  `WEMAILIT_SECRET_KEY` (or `_PREVIOUS`), the key remains readable to anyone who can
+  inspect the process (for example `/proc/<pid>/environ` as the same user, or
+  `docker inspect`). Prefer `WEMAILIT_SECRET_KEY_FILE` with a Docker secret or a file
+  readable only by the server's user.
 
 ## Not Available Yet
 

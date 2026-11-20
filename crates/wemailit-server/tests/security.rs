@@ -96,6 +96,72 @@ async fn cross_site_unsafe_requests_are_refused_even_without_a_session() {
     assert_eq!(c.get("/api/v1/auth/methods").await.status, StatusCode::OK);
 }
 
+/// L5: the Origin check compares the scheme as well as host and port.
+#[tokio::test]
+async fn origin_check_compares_the_scheme() {
+    let login = json!({ "email": ADMIN_EMAIL, "password": "Wrong-Password-1" });
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut c = s.client();
+    for origin in [
+        "http://webmail.example.com",
+        "http://webmail.example.com:443",
+        "ftp://webmail.example.com",
+        "wss://webmail.example.com",
+    ] {
+        c.origin = Some(origin.into());
+        let r = c.post("/api/v1/auth/login", &login).await;
+        assert_eq!(r.code(), "csrf_rejected", "{origin}");
+    }
+    c.origin = Some("https://webmail.example.com".into());
+    assert_eq!(
+        c.post("/api/v1/auth/login", &login).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // http is fine on localhost, which browsers treat as secure.
+    c.origin = None;
+    let r = c
+        .send(
+            Method::POST,
+            "/api/v1/auth/login",
+            Some(&login),
+            &[
+                ("origin", "http://localhost:8080"),
+                ("host", "localhost:8080"),
+            ],
+        )
+        .await;
+    assert_ne!(r.code(), "csrf_rejected", "{}", r.body);
+
+    // With insecure development cookies, plain http is expected.
+    let dev = TestServer::builder().insecure_cookies().build();
+    let mut c = dev.client();
+    c.origin = Some("http://webmail.example.com".into());
+    let r = c
+        .post("/api/v1/setup/session", &json!({ "setupCode": dev.code() }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c.origin = Some("https://webmail.example.com:80".into());
+    let r = c
+        .post("/api/v1/setup/session", &json!({ "setupCode": dev.code() }))
+        .await;
+    assert_eq!(r.code(), "csrf_rejected");
+}
+
+/// An existing data directory that others can read is tightened at start.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_existing_open_data_directory_is_tightened() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = common::TempDir::new();
+    let dir = tmp.path().join("data");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wemailit_server::create_data_dir(&dir).unwrap();
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
 #[tokio::test]
 async fn configured_public_origin_is_enforced() {
     let s = TestServer::builder()

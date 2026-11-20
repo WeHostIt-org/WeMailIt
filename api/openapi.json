@@ -254,7 +254,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Set the mail server. For Mailcow, `apiKey` omitted keeps the stored key, `null`\nremoves it, a string replaces it. Switching to `other` removes the key.",
+        "summary": "Set the mail server. For Mailcow, `apiKey` omitted keeps the stored key, `null`\nremoves it, a string replaces it. Switching to `other` removes the key. Changing\nthe Mailcow host while a key is stored requires `apiKey` (a new key or `null`):\notherwise `422` with field `apiKey`, code `resend_required`.",
         "operationId": "put_mail_server",
         "requestBody": {
           "content": {
@@ -431,7 +431,7 @@
           "admin"
         ],
         "summary": "Replace the sign-in method configuration.",
-        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one), entries without `id` are added (secret required), and\nstored providers not listed are deleted. A provider's slug, and so its redirect\nURL, never changes after it is created.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.",
         "operationId": "put_sign_in",
         "requestBody": {
           "content": {
@@ -571,7 +571,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`",
+            "description": "`rate_limited`: too many attempts from this address or for this account, too many password checks on the server, or the server is busy (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -705,7 +705,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`",
+            "description": "`rate_limited`: too many wrong current passwords for this person, or the server is busy (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -791,7 +791,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`",
+            "description": "`rate_limited`: too many attempts from this address or for this account, or the server is busy (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -945,6 +945,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "`rate_limited`: the server is busy (`Retry-After` says when to try again)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1082,7 +1092,7 @@
           "setup"
         ],
         "summary": "Exchange the setup code for a setup session.",
-        "description": "Wrong codes count towards a limit of five per code; the fifth replaces the code\nwith a new one printed to the server log (`setup_code_replaced`). Also throttled\nper client address.",
+        "description": "Wrong codes count towards a limit of five per code; the fifth replaces the code\nwith a new one printed to the server log (`setup_code_replaced`) and ends every\nopen setup session. Input that cannot be a setup code (wrong length or\ncharacters) is refused without counting. After a replacement no code is checked\nfor a minute (`rate_limited`). Also throttled per client address.",
         "operationId": "create_session",
         "requestBody": {
           "content": {
@@ -1134,7 +1144,7 @@
             }
           },
           "409": {
-            "description": "`setup_completed`",
+            "description": "`setup_completed` (checked before any code or attempt is counted)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1144,7 +1154,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`",
+            "description": "`rate_limited`: too many attempts from this address, or codes are not checked for a minute after the code was replaced",
             "content": {
               "application/json": {
                 "schema": {
@@ -1342,7 +1352,7 @@
           },
           "actor": {
             "type": "string",
-            "description": "Who: an email address, `setup` or `system`."
+            "description": "Who: an email address, `setup`, `system`, or `anonymous` for requests without\na session (what they named is in `details.target`)."
           },
           "at": {
             "type": "integer",

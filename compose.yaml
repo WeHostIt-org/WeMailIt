@@ -2,7 +2,8 @@
 #   docker compose up -d --build
 #   docker compose logs wemailit | grep "Setup Code"
 # Then open http://localhost:8080 and enter the setup code. Put a TLS-terminating
-# reverse proxy in front of it before exposing it beyond this machine.
+# reverse proxy in front of it before exposing it beyond this machine: exposing
+# WeMailIt directly to the internet is not supported (see docs/install.md).
 services:
   wemailit:
     build: .
@@ -14,9 +15,20 @@ services:
     environment:
       WEMAILIT_LOG: info
       WEMAILIT_LOG_FORMAT: json
-      # Behind a reverse proxy, set the public address and the proxy's IP address:
+      # Who may tell WeMailIt the real client address (X-Forwarded-For). A reverse
+      # proxy on this machine reaches the container from the Docker network's
+      # gateway (a private address), and a proxy container from its own private
+      # address, so private and loopback ranges are trusted. This is correct while
+      # the port above is published on 127.0.0.1 only. If you publish it on all
+      # interfaces, replace this with your proxy's exact address, or anyone on your
+      # network could fake their address and dodge per-address limits.
+      WEMAILIT_TRUSTED_PROXIES: "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+      # Behind a reverse proxy, also set the public address. An https:// public URL
+      # requires WEMAILIT_TRUSTED_PROXIES (the server refuses to start without it).
       # WEMAILIT_PUBLIC_URL: https://webmail.example.com
-      # WEMAILIT_TRUSTED_PROXIES: 172.18.0.1
+      # Audit log limits (defaults shown; see docs/sign-in.md):
+      # WEMAILIT_AUDIT_MAX_ROWS: "100000"
+      # WEMAILIT_AUDIT_RETENTION_DAYS: "365"
       # To keep the master key outside the data volume (see docs/sign-in.md):
       # WEMAILIT_SECRET_KEY_FILE: /run/secrets/wemailit_key
     volumes:

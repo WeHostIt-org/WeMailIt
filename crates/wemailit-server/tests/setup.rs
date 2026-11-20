@@ -164,16 +164,27 @@ async fn wrong_codes_are_counted_and_the_fifth_replaces_the_code() {
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
         assert_eq!(r.code(), "invalid_setup_code", "attempt {i}");
     }
-    // Garbage counts too.
+    // Input that cannot be a code is wrong, but does not count.
+    for _ in 0..3 {
+        let r = c
+            .post("/api/v1/setup/session", &json!({ "setupCode": "x" }))
+            .await;
+        assert_eq!(r.code(), "invalid_setup_code");
+    }
+    assert_eq!(s.codes.lock().unwrap().len(), 1, "still the first code");
     let r = c
-        .post("/api/v1/setup/session", &json!({ "setupCode": "x" }))
+        .post(
+            "/api/v1/setup/session",
+            &json!({ "setupCode": "AAAA-AAAA-AAAA" }),
+        )
         .await;
     assert_eq!(r.code(), "setup_code_replaced");
     assert_eq!(s.codes.lock().unwrap().len(), 2, "a new code was issued");
     let fresh = s.code();
     assert_ne!(fresh, original);
 
-    // The old code is dead, the new one works.
+    // The old code is dead, the new one works (after the pause).
+    s.clock.advance(61);
     let r = c
         .post("/api/v1/setup/session", &json!({ "setupCode": original }))
         .await;
@@ -185,12 +196,10 @@ async fn wrong_codes_are_counted_and_the_fifth_replaces_the_code() {
 async fn setup_code_attempts_are_throttled_per_ip() {
     let s = TestServer::new();
     let mut c = s.client();
+    // Malformed codes do not replace the code but do count per address.
     for _ in 0..10 {
         let r = c
-            .post(
-                "/api/v1/setup/session",
-                &json!({ "setupCode": "AAAA-AAAA-AAAA" }),
-            )
+            .post("/api/v1/setup/session", &json!({ "setupCode": "AAAA" }))
             .await;
         assert_ne!(r.status, StatusCode::TOO_MANY_REQUESTS);
     }
@@ -203,6 +212,83 @@ async fn setup_code_attempts_are_throttled_per_ip() {
     // Another address is not affected.
     c.ip = "198.51.100.7:1".parse().unwrap();
     c.start_setup(&s.code()).await;
+}
+
+/// L3 and L4: replacing the code ends open setup sessions; after a replacement codes
+/// are not checked for a minute; malformed input never rotates the code.
+#[tokio::test]
+async fn replacing_the_code_ends_setup_sessions_and_pauses_checks() {
+    let s = TestServer::new();
+    let mut admin = s.client();
+    admin.start_setup(&s.code()).await;
+    assert_eq!(
+        admin.get("/api/v1/setup/session").await.status,
+        StatusCode::OK
+    );
+
+    let mut atk = s.client();
+    atk.ip = "198.51.100.5:1".parse().unwrap();
+    // Garbage, however much of it, does not rotate the code.
+    for _ in 0..8 {
+        let r = atk
+            .post("/api/v1/setup/session", &json!({ "setupCode": "garbage" }))
+            .await;
+        assert_eq!(r.code(), "invalid_setup_code");
+    }
+    assert_eq!(s.codes.lock().unwrap().len(), 1);
+    atk.ip = "198.51.100.6:1".parse().unwrap();
+    for _ in 0..5 {
+        atk.post(
+            "/api/v1/setup/session",
+            &json!({ "setupCode": "AAAA-AAAA-AAAA" }),
+        )
+        .await;
+    }
+    assert_eq!(s.codes.lock().unwrap().len(), 2, "replaced once");
+
+    // The setup session opened with the old code is gone.
+    let r = admin.get("/api/v1/setup/session").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.code(), "setup_session_required");
+
+    // For a minute no code is checked, so the code cannot be rotated again.
+    let mut other = s.client();
+    other.ip = "192.0.2.99:1".parse().unwrap();
+    let r = other
+        .post("/api/v1/setup/session", &json!({ "setupCode": s.code() }))
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    let wait = r.json()["retryAfterSeconds"].as_i64().unwrap();
+    assert!(wait > 0 && wait <= 60, "{wait}");
+    s.clock.advance(wait);
+    other.start_setup(&s.code()).await;
+    assert_eq!(s.codes.lock().unwrap().len(), 2);
+}
+
+/// L1: once set up, setup code attempts are refused without being counted.
+#[tokio::test]
+async fn completed_setup_does_not_count_setup_code_attempts() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let scope = wemailit_server::throttle::Scope::SetupIpAttempts;
+    let before = s.state.throttle().len(scope, s.clock.now());
+    let mut c = s.client();
+    c.ip = "198.51.100.44:1".parse().unwrap();
+    for _ in 0..20 {
+        let r = c
+            .post(
+                "/api/v1/setup/session",
+                &json!({ "setupCode": "AAAA-AAAA-AAAA" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+        assert_eq!(r.code(), "setup_completed");
+    }
+    assert_eq!(
+        s.state.throttle().len(scope, s.clock.now()),
+        before,
+        "no new address is tracked"
+    );
 }
 
 #[tokio::test]

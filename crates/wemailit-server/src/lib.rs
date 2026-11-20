@@ -17,6 +17,7 @@
 //! - [`throttle`]: sign-in and setup-code throttling.
 //! - [`net`]: client IP resolution and trusted proxies.
 //! - [`headers`]: security headers on every response.
+//! - [`serve`]: the connection loop (header timeout, connection cap).
 
 pub mod api;
 pub mod clock;
@@ -25,18 +26,23 @@ pub mod crypto;
 pub mod headers;
 pub mod net;
 pub mod password;
+pub mod serve;
 pub mod settings;
 pub mod setup_code;
 pub mod store;
 pub mod throttle;
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::Router;
+use axum::{http::StatusCode, Router};
 use tower_http::{
+    classify::ServerErrorsFailureClass,
     services::{ServeDir, ServeFile},
+    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
 use wemailit_core::Engine;
@@ -44,13 +50,10 @@ use wemailit_core::Engine;
 use crate::clock::Clock;
 use crate::crypto::Keyring;
 use crate::net::TrustedProxies;
-use crate::password::Hasher;
+use crate::password::{HashLimits, Hasher};
 use crate::setup_code::SetupCodeSink;
-use crate::store::Db;
+use crate::store::{AuditLimits, Db};
 use crate::throttle::{Policies, Throttle};
-
-/// How many Argon2 computations may run at once.
-pub const HASH_CONCURRENCY: usize = 4;
 
 /// Everything [`AppState::open`] needs besides the key ring.
 #[derive(Clone)]
@@ -70,6 +73,10 @@ pub struct ServerOptions {
     pub throttle: Policies,
     /// Where new setup codes go.
     pub setup_code_sink: SetupCodeSink,
+    /// Password hashing lanes.
+    pub hash_limits: HashLimits,
+    /// Audit log size and age limits.
+    pub audit_limits: AuditLimits,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -95,6 +102,8 @@ impl ServerOptions {
             clock: Clock::system(),
             throttle: Policies::default(),
             setup_code_sink: setup_code::log_sink(),
+            hash_limits: HashLimits::default(),
+            audit_limits: AuditLimits::default(),
         }
     }
 }
@@ -110,6 +119,8 @@ struct Inner {
     public_origin: Option<String>,
     setup_code_sink: SetupCodeSink,
     data_dir: PathBuf,
+    untrusted_proxy_seen: AtomicBool,
+    setup_code_paused_until: AtomicI64,
 }
 
 /// Shared state handed to request handlers.
@@ -138,17 +149,18 @@ impl AppState {
     /// sealed with a key that is not in `keys`.
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
-        let db = Db::open(&options.data_dir)?;
+        let db = Db::open_with(&options.data_dir, options.audit_limits)?;
         let now = options.clock.now();
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
         db.call_sync(|conn| store::purge_expired(conn, now))?;
+        db.call_sync(|conn| store::prune_audit(conn, now))?;
 
         let state = Self {
             engine: Engine::default(),
             inner: Arc::new(Inner {
                 db,
-                hasher: Hasher::new(HASH_CONCURRENCY)?,
+                hasher: Hasher::new(options.hash_limits)?,
                 keys,
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
@@ -157,6 +169,8 @@ impl AppState {
                 public_origin: options.public_origin,
                 setup_code_sink: options.setup_code_sink,
                 data_dir: options.data_dir,
+                untrusted_proxy_seen: AtomicBool::new(false),
+                setup_code_paused_until: AtomicI64::new(0),
             }),
         };
 
@@ -221,17 +235,52 @@ impl AppState {
     pub fn announce_setup_code(&self, code: &str) {
         (self.inner.setup_code_sink)(code);
     }
+
+    /// Notes a request from `peer` that looks like it came through a reverse proxy
+    /// not listed in `WEMAILIT_TRUSTED_PROXIES` (see [`net::looks_like_untrusted_proxy`])
+    /// and logs a warning the first time.
+    pub fn note_untrusted_proxy(&self, peer: IpAddr) {
+        if !self.inner.untrusted_proxy_seen.swap(true, Ordering::SeqCst) {
+            tracing::warn!(
+                peer = %peer,
+                "a request from {peer} carried X-Forwarded-For/Forwarded headers, but {peer} is not \
+                 listed in WEMAILIT_TRUSTED_PROXIES. If a reverse proxy runs in front of WeMailIt, add \
+                 its address: until then every client shares the proxy's sign-in limits, so one \
+                 attacker can slow down or block sign-in for everyone. This warning is shown once."
+            );
+        }
+    }
+
+    /// Whether [`AppState::note_untrusted_proxy`] has been triggered.
+    pub fn untrusted_proxy_seen(&self) -> bool {
+        self.inner.untrusted_proxy_seen.load(Ordering::SeqCst)
+    }
+
+    /// Until when (Unix seconds) setup codes are not checked after a replacement.
+    pub fn setup_code_paused_until(&self) -> i64 {
+        self.inner.setup_code_paused_until.load(Ordering::SeqCst)
+    }
+
+    /// Pauses setup code checks until `until`.
+    pub fn pause_setup_code(&self, until: i64) {
+        self.inner
+            .setup_code_paused_until
+            .fetch_max(until, Ordering::SeqCst);
+    }
 }
 
 /// Creates the data directory if it is missing: owner-only (`0700`) on Unix, with a
 /// `.gitignore` that ignores everything in it, so a development data directory inside
-/// a checkout (the default `data`) cannot be committed by accident.
+/// a checkout (the default `data`) cannot be committed by accident. An existing
+/// directory that others can read or enter is tightened to owner-only on Unix; if
+/// that fails (for example, it belongs to another user), a warning is logged.
 ///
 /// # Errors
 ///
-/// Fails if the directory cannot be created or restricted.
+/// Fails if the directory cannot be created or a new directory cannot be restricted.
 pub fn create_data_dir(dir: &Path) -> Result<()> {
     if dir.is_dir() {
+        tighten_existing_dir(dir);
         return Ok(());
     }
     std::fs::create_dir_all(dir)
@@ -249,6 +298,37 @@ pub fn create_data_dir(dir: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(unix)]
+fn tighten_existing_dir(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = match std::fs::metadata(dir) {
+        Ok(m) => m.permissions().mode(),
+        Err(err) => {
+            tracing::warn!(dir = %dir.display(), %err, "cannot check the data directory's permissions");
+            return;
+        }
+    };
+    if mode & 0o077 == 0 {
+        return;
+    }
+    match std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & 0o700)) {
+        Ok(()) => tracing::info!(
+            dir = %dir.display(),
+            "restricted the data directory to its owner (it was {:o})",
+            mode & 0o777
+        ),
+        Err(err) => tracing::warn!(
+            dir = %dir.display(),
+            %err,
+            "the data directory is readable by other users and could not be restricted; \
+             run chmod 700 on it"
+        ),
+    }
+}
+
+#[cfg(not(unix))]
+fn tighten_existing_dir(_dir: &Path) {}
 
 /// Refuses to start if a secret was sealed with an unknown key; re-seals secrets
 /// sealed with a previous key under the current one.
@@ -305,15 +385,46 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
 /// - Everything else is served from `web_dir`; unknown paths fall back to
 ///   `index.html` so client-side routing works.
 /// - Every response carries the security headers from [`headers`].
+/// - Every request must be answered within [`serve::REQUEST_TIMEOUT`] (else `408`).
+/// - Responses under `/api/v1` that did not come from the classified route table are
+///   replaced by a `500` ([`api::require_classified`]).
+/// - `5xx` responses are logged at `ERROR`, except the expected `501 not available
+///   yet`, which is logged at `DEBUG`.
 pub fn app(state: &AppState, web_dir: &Path) -> Router {
     let spa = ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
     let secure = state.secure_cookies();
 
+    let trace = TraceLayer::new_for_http().on_failure(
+        |class: ServerErrorsFailureClass, latency: std::time::Duration, _span: &tracing::Span| {
+            let ms = latency.as_millis();
+            match class {
+                ServerErrorsFailureClass::StatusCode(StatusCode::NOT_IMPLEMENTED) => {
+                    tracing::debug!(latency_ms = ms, "answered 501: not available yet");
+                }
+                ServerErrorsFailureClass::StatusCode(status) => {
+                    tracing::error!(latency_ms = ms, %status, "response failed");
+                }
+                ServerErrorsFailureClass::Error(err) => {
+                    tracing::error!(latency_ms = ms, error = %err, "response failed");
+                }
+            }
+        },
+    );
+
+    let api = api::router(state);
     Router::new()
-        .nest("/api/v1", api::router(state))
+        // `nest` does not match the bare trailing slash; send it to the API's own
+        // JSON 404 rather than the web client.
+        .route_service("/api/v1/", api.clone().into_service())
+        .nest("/api/v1", api)
         .fallback_service(spa)
+        .layer(axum::middleware::from_fn(api::require_classified))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            serve::REQUEST_TIMEOUT,
+        ))
         .layer(axum::middleware::from_fn(move |req, next| {
             headers::security_headers(secure, req, next)
         }))
-        .layer(TraceLayer::new_for_http())
+        .layer(trace)
 }

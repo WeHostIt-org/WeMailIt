@@ -34,8 +34,7 @@ use super::extract::{
     clear_cookie, cookie, csrf_header, set_cookie, ApiJson, ClientIp, CookieSpec,
 };
 use crate::crypto::{ct_eq, hash_token, Keyring, Token};
-use crate::net::throttle_key;
-use crate::password::check_policy;
+use crate::password::{check_policy, Lane};
 use crate::settings::{
     normalize_email, parse_host, text, validate_mail_server, validate_sign_in, Errors,
     GeneralSettings, MailServer, MailServerInput, SecretChange, SecretString, SignInConfig,
@@ -100,9 +99,14 @@ fn setup_session_required() -> AppError {
     )
 }
 
+/// After a code is replaced, no code is checked for this many seconds (server-wide),
+/// so wrong codes cannot rotate the code (and end setup sessions) in a tight loop.
+pub const CODE_REPLACED_PAUSE: i64 = 60;
+
 /// Checks a presented setup code (already hashed) in one transaction: opens a setup
 /// session on a match, otherwise counts the failure and replaces the code after
-/// [`setup_code::MAX_FAILURES`].
+/// [`setup_code::MAX_FAILURES`]. A code that is not even well-formed (`None`) is
+/// wrong but not counted.
 fn check_setup_code(
     c: &mut Connection,
     keys: &Keyring,
@@ -135,6 +139,9 @@ fn check_setup_code(
         )?;
         tx.commit()?;
         return Ok(CodeOutcome::Accepted(token, expires_at));
+    }
+    if presented.is_none() {
+        return Ok(CodeOutcome::Wrong);
     }
     let failures = failures + 1;
     if failures >= setup_code::MAX_FAILURES {
@@ -269,8 +276,10 @@ enum CodeOutcome {
 /// Exchange the setup code for a setup session.
 ///
 /// Wrong codes count towards a limit of five per code; the fifth replaces the code
-/// with a new one printed to the server log (`setup_code_replaced`). Also throttled
-/// per client address.
+/// with a new one printed to the server log (`setup_code_replaced`) and ends every
+/// open setup session. Input that cannot be a setup code (wrong length or
+/// characters) is refused without counting. After a replacement no code is checked
+/// for a minute (`rate_limited`). Also throttled per client address.
 #[utoipa::path(
     post,
     path = "/setup/session",
@@ -281,8 +290,8 @@ enum CodeOutcome {
          headers(("Set-Cookie" = String, description = "Setup session cookie"))),
         (status = 401, description = "`invalid_setup_code` or `setup_code_replaced`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
-        (status = 409, description = "`setup_completed`", body = ApiError),
-        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 409, description = "`setup_completed` (checked before any code or attempt is counted)", body = ApiError),
+        (status = 429, description = "`rate_limited`: too many attempts from this address, or codes are not checked for a minute after the code was replaced", body = ApiError),
     )
 )]
 pub async fn create_session(
@@ -291,16 +300,19 @@ pub async fn create_session(
     ApiJson(body): ApiJson<SetupSessionRequest>,
 ) -> ApiResult<Response> {
     let now = state.clock().now();
+    // Once set up, refuse without touching the throttle maps.
+    if state.db().call(|c| store::setup_completed(c)).await? {
+        return Err(AppError::setup_completed());
+    }
     let p = state.throttle().policies;
     state
         .throttle()
-        .hit(
-            Scope::SetupIpAttempts,
-            &throttle_key(ip),
-            p.setup_ip_attempts,
-            now,
-        )
+        .hit_ip(Scope::SetupIpAttempts, ip, p.setup_ip_attempts, now)
         .map_err(|r| AppError::rate_limited(r.0))?;
+    let paused_until = state.setup_code_paused_until();
+    if paused_until > now {
+        return Err(AppError::rate_limited(paused_until - now));
+    }
 
     let normalized = setup_code::normalize(body.setup_code.expose());
     let presented = normalized.as_ref().map(|n| state.keys().setup_code_hash(n));
@@ -333,7 +345,12 @@ pub async fn create_session(
             "That setup code is not correct.",
         )),
         CodeOutcome::Replaced(code) => {
-            tracing::warn!("five wrong setup codes were entered; a new setup code was generated");
+            state.pause_setup_code(now + CODE_REPLACED_PAUSE);
+            tracing::warn!(
+                pause_seconds = CODE_REPLACED_PAUSE,
+                "five wrong setup codes were entered; a new setup code was generated, open setup \
+                 sessions were ended, and codes are not checked for a minute"
+            );
             state.announce_setup_code(&code);
             Err(AppError::new(
                 StatusCode::UNAUTHORIZED,
@@ -584,6 +601,7 @@ fn validate_complete(body: &SetupCompleteRequest) -> ApiResult<Validated> {
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_completed`", body = ApiError),
         (status = 422, description = "`validation_failed`; `fields` lists every problem", body = ApiError),
+        (status = 429, description = "`rate_limited`: the server is busy (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
 pub async fn complete(
@@ -600,7 +618,10 @@ pub async fn complete(
     } = validate_complete(&body)?;
     let admin = &body.administrator;
 
-    let phc = state.hasher().hash(admin.password.to_zeroizing()).await?;
+    let phc = state
+        .hasher()
+        .hash(admin.password.to_zeroizing(), Lane::Authenticated)
+        .await?;
     let now = state.clock().now();
     let st = state.clone();
     let general = body.general;
@@ -652,6 +673,7 @@ pub async fn complete(
                 st.keys(),
                 &user,
                 SessionKind::Standard,
+                store::SESSION_METHOD_LOCAL,
                 Some(ip_text.clone()),
                 None,
                 now,

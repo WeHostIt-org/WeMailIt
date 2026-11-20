@@ -128,3 +128,112 @@ async fn a_forged_session_cookie_is_rejected_everywhere() {
         );
     }
 }
+
+/// Signed-in people who are not administrators get 403 on every administrator route.
+#[tokio::test]
+async fn non_administrators_get_403_on_every_admin_route() {
+    let s = TestServer::new();
+    s.set_up().await;
+    s.add_user("user@example.com", common::USER_PASSWORD).await;
+    let mut u = s.client();
+    assert_eq!(
+        u.login("user@example.com", common::USER_PASSWORD)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let (_, table) = routes(&s.state);
+    let admin_routes: Vec<_> = table
+        .iter()
+        .filter(|r| r.access == Access::Administrator)
+        .collect();
+    assert!(admin_routes.len() >= 8);
+    for r in admin_routes {
+        let body = (r.method != Method::GET).then(|| json!({}));
+        let res = u
+            .send(
+                r.method.clone(),
+                &format!("/api/v1{}", r.path),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{} {} answered {}",
+            r.method,
+            r.path,
+            res.body
+        );
+    }
+    // Nothing was changed or recorded by the refused calls.
+    let mut a = s.client();
+    a.login(common::ADMIN_EMAIL, common::ADMIN_PASSWORD).await;
+    let log = a.get("/api/v1/admin/audit-log?limit=200").await.json();
+    assert!(!log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"].as_str().unwrap().starts_with("settings.")));
+}
+
+/// Every response under `/api/v1` from the fully built application comes from the
+/// classified route table: listed routes, wrong methods and unknown paths alike.
+#[tokio::test]
+async fn every_api_response_of_the_full_app_is_classified() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let mut paths: Vec<String> = table.iter().map(|r| format!("/api/v1{}", r.path)).collect();
+    paths.extend(["/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/admin/x/y"].map(String::from));
+    for phase in ["before setup", "after setup"] {
+        if phase == "after setup" {
+            s.set_up().await;
+        }
+        for path in &paths {
+            for method in [
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::PATCH,
+            ] {
+                let mut c = s.client();
+                let body = (method != Method::GET).then(|| json!({}));
+                let res = c.send(method.clone(), path, body.as_ref(), &[]).await;
+                assert_ne!(
+                    res.status,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{phase}: {method} {path}: {}",
+                    res.body
+                );
+            }
+        }
+    }
+}
+
+/// A route mounted under `/api/v1` outside the route table (so without an access
+/// class) is refused by the application-wide check.
+#[tokio::test]
+async fn a_route_outside_the_table_is_refused() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+    let rogue = axum::Router::new()
+        .route("/api/v1/rogue", axum::routing::get(|| async { "secret" }))
+        .route("/elsewhere", axum::routing::get(|| async { "fine" }))
+        .layer(axum::middleware::from_fn(
+            wemailit_server::api::require_classified,
+        ));
+    let res = rogue
+        .clone()
+        .oneshot(Request::get("/api/v1/rogue").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let res = rogue
+        .oneshot(Request::get("/elsewhere").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}

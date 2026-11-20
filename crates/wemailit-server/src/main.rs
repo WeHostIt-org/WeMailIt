@@ -20,6 +20,7 @@ use wemailit_server::{
     api,
     config::{Config, LogFormat},
     crypto::{KeyOrigin, Keyring},
+    serve::ServeLimits,
     AppState, ServerOptions,
 };
 
@@ -37,6 +38,8 @@ Configuration is read from environment variables:
   WEMAILIT_INSECURE_DEV_COOKIES  true only for local development over plain HTTP
   WEMAILIT_LOG                   log filter               (default info)
   WEMAILIT_LOG_FORMAT            text | json              (default text)
+  WEMAILIT_AUDIT_MAX_ROWS        audit log entries kept   (default 100000)
+  WEMAILIT_AUDIT_RETENTION_DAYS  audit log age limit      (default 365; 0: none)
 ";
 
 fn main() -> ExitCode {
@@ -103,6 +106,15 @@ async fn serve(config: Config) -> Result<()> {
              Use this only for local development over plain HTTP."
         );
     }
+    if config.proxy_setup_unclear() {
+        tracing::warn!(
+            bind = %config.bind,
+            "WEMAILIT_TRUSTED_PROXIES is not set while listening on a non-loopback address. \
+             WeMailIt must run behind a reverse proxy; if one is in front of it, set \
+             WEMAILIT_TRUSTED_PROXIES to the address it connects from, or every client will \
+             share the proxy's sign-in limits. Exposing WeMailIt directly is not supported."
+        );
+    }
     // Before the key: a generated key file goes into the data directory.
     wemailit_server::create_data_dir(&config.data_dir)?;
     let keys = Keyring::load(&|k| std::env::var(k).ok(), &config.data_dir)?;
@@ -118,26 +130,25 @@ async fn serve(config: Config) -> Result<()> {
     options.secure_cookies = config.secure_cookies;
     options.trusted_proxies = config.trusted_proxies.clone();
     options.public_origin = config.public_origin.clone();
+    options.audit_limits = config.audit_limits;
     let state = AppState::open(options, keys)?;
 
     let app = wemailit_server::app(&state, &config.web_dir);
     let listener = tokio::net::TcpListener::bind(config.bind)
         .await
         .with_context(|| format!("binding {}", config.bind))?;
+    let limits = ServeLimits::default();
     tracing::info!(
         addr = %listener.local_addr()?,
         web_dir = %config.web_dir.display(),
         data_dir = %config.data_dir.display(),
         version = wemailit_core::VERSION,
+        max_connections = limits.max_connections,
         "wemailit-server listening"
     );
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
-    .context("server error")?;
+    wemailit_server::serve::serve(listener, app, limits, shutdown_signal())
+        .await
+        .context("server error")?;
     tracing::info!("shut down cleanly");
     Ok(())
 }

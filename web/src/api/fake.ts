@@ -69,6 +69,8 @@ const DEFAULT_SIGN_IN: FakeSignIn = {
 /** The real server's numbers (src/throttle.rs). */
 const MAX_CODE_FAILURES = 5;
 const SETUP_ATTEMPTS_PER_WINDOW = 10;
+/** Seconds without code checks after a replacement (src/api/setup.rs). */
+const CODE_REPLACED_PAUSE = 60;
 const LOGIN = { free: 5, base: 30 };
 const RECOVERY = { free: 3, base: 60 };
 const STANDARD_LIFETIME = 7 * 24 * 3600;
@@ -115,6 +117,8 @@ const err = (
 const ok = (body: unknown): Answer => ({ status: 200, body });
 
 const normaliseCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
+/** Twelve characters from the setup code alphabet (src/setup_code.rs). */
+const isWellFormedCode = (code: string) => /^[A-HJ-NP-Z2-9]{12}$/.test(normaliseCode(code));
 const normaliseEmail = (email: string) => email.trim().toLowerCase();
 const isEmail = (email: string) => /^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(email.trim());
 const isHost = (host: string) => /^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(host.trim());
@@ -167,6 +171,7 @@ export class FakeServer implements ApiClients {
     setup: null,
   };
   private codeFailures = 0;
+  private codePausedUntil = 0;
   private setupAttempts = 0;
   private readonly loginLockout = new Lockout(LOGIN);
   private readonly recoveryLockout = new Lockout(RECOVERY);
@@ -327,17 +332,28 @@ export class FakeServer implements ApiClients {
   private startSetup(body: unknown): Answer {
     if (!isObject(body) || typeof body.setupCode !== "string")
       return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    // Once set up, attempts are refused without being counted.
+    if (!this.setupRequired) return err(409, "setup_completed", "This server is already set up.");
     this.setupAttempts += 1;
     if (this.setupAttempts > SETUP_ATTEMPTS_PER_WINDOW)
       return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
         retryAfterSeconds: 900,
       });
-    if (!this.setupRequired) return err(409, "setup_completed", "This server is already set up.");
+    if (this.codePausedUntil > this.now)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: this.codePausedUntil - this.now,
+      });
+    // Input that cannot be a code is refused without counting towards replacement.
+    if (!isWellFormedCode(body.setupCode))
+      return err(401, "invalid_setup_code", "That setup code is not correct.");
     if (normaliseCode(body.setupCode) !== normaliseCode(FAKE_SETUP_CODE)) {
       this.codeFailures += 1;
       if (this.codeFailures >= MAX_CODE_FAILURES) {
-        // The real server prints a new code; the fake keeps the same one.
+        // The real server prints a new code; the fake keeps the same one. Open setup
+        // sessions end and codes are not checked for a minute.
         this.codeFailures = 0;
+        this.setupSessions.clear();
+        this.codePausedUntil = this.now + CODE_REPLACED_PAUSE;
         return err(
           401,
           "setup_code_replaced",

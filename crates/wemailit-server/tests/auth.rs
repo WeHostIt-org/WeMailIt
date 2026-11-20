@@ -162,12 +162,12 @@ async fn account_lockout_backs_off_and_is_uniform() {
         StatusCode::TOO_MANY_REQUESTS
     );
 
-    // Another IP is locked out of this account as well.
+    // The lock is for this address only: another address still gets in.
     let mut other = s.client();
     other.ip = "198.51.100.200:1".parse().unwrap();
     assert_eq!(
         other.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
-        StatusCode::TOO_MANY_REQUESTS
+        StatusCode::OK
     );
 
     s.clock.advance(31);
@@ -198,6 +198,142 @@ async fn account_lockout_backs_off_and_is_uniform() {
         .unwrap()
         .iter()
         .any(|e| e["action"] == "auth.account_locked"));
+}
+
+/// M1: wrong passwords from one address never lock the real person out from another
+/// address, for normal sign-in and for the administrator's recovery sign-in.
+#[tokio::test]
+async fn an_attacker_cannot_lock_the_real_person_out() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut atk = s.client();
+    atk.ip = "198.51.100.66:1".parse().unwrap();
+    for _ in 0..12 {
+        let r = atk.login(ADMIN_EMAIL, "Wrong-Password-123").await;
+        assert!(
+            matches!(
+                r.status,
+                StatusCode::UNAUTHORIZED | StatusCode::TOO_MANY_REQUESTS
+            ),
+            "{}",
+            r.body
+        );
+    }
+    // The attacker's own address is locked out of this account, even with the right
+    // password (it cannot tell whether a guess was right).
+    let r = atk.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    // ... and an unknown address behaves exactly the same.
+    for _ in 0..5 {
+        atk.login("ghost@example.com", "Wrong-Password-123").await;
+    }
+    let ghost = atk.login("ghost@example.com", "x").await;
+    assert_eq!(ghost.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(ghost.body, r.body);
+
+    // The real person, from their own address, signs in.
+    let mut me = s.client();
+    me.ip = "203.0.113.50:1".parse().unwrap();
+    let r = me.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Recovery: an attacker cannot keep it locked either.
+    for _ in 0..6 {
+        atk.post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": "Wrong-Password-123" }),
+        )
+        .await;
+    }
+    let mut rec = s.client();
+    rec.ip = "192.0.2.77:1".parse().unwrap();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// M1: guessing from many addresses is limited per account; addresses the person has
+/// signed in from before still get through.
+#[tokio::test]
+async fn guessing_from_many_addresses_is_limited_per_account() {
+    let s = TestServer::new();
+    s.set_up().await;
+    // The administrator has signed in from this address before.
+    let mut home = s.client();
+    home.ip = "203.0.113.80:1".parse().unwrap();
+    assert_eq!(
+        home.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+
+    // Twenty addresses, one wrong guess each, use up the account's budget.
+    for i in 0..20 {
+        let mut c = s.client();
+        c.ip = format!("198.51.100.{i}:1").parse().unwrap();
+        let r = c.login(ADMIN_EMAIL, "Wrong-Password-123").await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "guess {i}: {}", r.body);
+    }
+    let mut fresh = s.client();
+    fresh.ip = "198.51.100.200:1".parse().unwrap();
+    let r = fresh.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    let wait = r.json()["retryAfterSeconds"].as_i64().unwrap();
+    assert!(wait > 0 && wait <= 180, "{wait}");
+
+    // A known address is still verified.
+    assert_eq!(
+        home.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    // The budget refills slowly.
+    s.clock.advance(wait);
+    assert_eq!(
+        fresh.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+}
+
+/// M1: anonymous failures cannot block an authenticated password change; wrong
+/// current passwords are limited per user instead.
+#[tokio::test]
+async fn password_change_is_not_blocked_by_anonymous_failures() {
+    let s = TestServer::new();
+    let mut admin = s.set_up().await;
+    // The attacker shares the administrator's address (same NAT or proxy bucket).
+    let mut atk = s.client();
+    for _ in 0..10 {
+        atk.login(ADMIN_EMAIL, "Wrong-Password-123").await;
+    }
+    let r = admin
+        .post(
+            "/api/v1/auth/password",
+            &json!({ "currentPassword": ADMIN_PASSWORD, "newPassword": "New-Pa55phrase-Moss-Tide" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    admin.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+
+    // Wrong current passwords from the session itself are limited.
+    for _ in 0..5 {
+        let r = admin
+            .post(
+                "/api/v1/auth/password",
+                &json!({ "currentPassword": "Wrong-Password-1", "newPassword": "Other-Pa55phrase-Moss" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let r = admin
+        .post(
+            "/api/v1/auth/password",
+            &json!({ "currentPassword": "New-Pa55phrase-Moss-Tide", "newPassword": "Other-Pa55phrase-Moss" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
@@ -522,4 +658,345 @@ async fn methods_endpoint_is_honest_and_contains_nothing_sensitive() {
     ] {
         assert!(!r.body.contains(needle), "{needle} leaked: {}", r.body);
     }
+}
+
+/// M4: a full sign-in hashing lane fails fast instead of queueing without bound,
+/// and recovery and password changes have capacity of their own.
+#[tokio::test]
+async fn busy_sign_in_lane_fails_fast_and_leaves_room_for_recovery_and_password_changes() {
+    use wemailit_server::password::{HashLimits, Lane, LaneLimits};
+    let s = TestServer::builder()
+        .hash_limits(HashLimits {
+            login: LaneLimits {
+                permits: 1,
+                max_waiters: 1,
+            },
+            max_wait: Duration::from_secs(60),
+            ..HashLimits::default()
+        })
+        .build();
+    let mut admin = s.set_up().await;
+
+    // Simulate a flood: the only sign-in permit is taken and one request waits.
+    let held = s.state.hasher().reserve(Lane::Login).await.unwrap();
+    let hasher = s.state.hasher().clone();
+    let waiter = tokio::spawn(async move { hasher.reserve(Lane::Login).await.map(drop) });
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut c = s.client();
+    c.ip = "198.51.100.30:1".parse().unwrap();
+    let r = tokio::time::timeout(Duration::from_secs(5), c.login(ADMIN_EMAIL, ADMIN_PASSWORD))
+        .await
+        .expect("a full lane must answer at once, not queue");
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert_eq!(r.code(), "rate_limited");
+    assert_eq!(r.headers["retry-after"], "2");
+
+    // Recovery and password changes are not affected.
+    let mut rec = s.client();
+    rec.ip = "192.0.2.40:1".parse().unwrap();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = tokio::time::timeout(
+        Duration::from_secs(5),
+        admin.post(
+            "/api/v1/auth/password",
+            &json!({ "currentPassword": ADMIN_PASSWORD, "newPassword": "New-Pa55phrase-Moss-Tide" }),
+        ),
+    )
+    .await
+    .expect("password changes do not wait for the sign-in lane");
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // When the flood ends, sign-in works again.
+    drop(held);
+    waiter.await.unwrap().unwrap();
+    assert_eq!(
+        c.login(ADMIN_EMAIL, "New-Pa55phrase-Moss-Tide")
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+/// M4: a server-wide ceiling on anonymous password checks; an address that signed
+/// in to an account before still gets through.
+#[tokio::test]
+async fn anonymous_password_checks_have_a_server_wide_ceiling() {
+    let mut p = wemailit_server::throttle::Policies::default();
+    p.unauthenticated_verifications.max = 3;
+    let s = TestServer::builder().throttle(p).build();
+    s.set_up().await;
+    let mut home = s.client();
+    home.ip = "203.0.113.80:1".parse().unwrap();
+    assert_eq!(
+        home.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    for i in 0..2 {
+        let mut c = s.client();
+        c.ip = format!("198.51.100.{i}:1").parse().unwrap();
+        let r = c
+            .login(&format!("g{i}@example.com"), "Wrong-Password-1")
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    let mut c = s.client();
+    c.ip = "198.51.100.77:1".parse().unwrap();
+    let r = c.login("someone@example.com", "Wrong-Password-1").await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        home.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    s.clock.advance(60);
+    assert_eq!(
+        c.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+}
+
+/// M4: IPv6 clients are also counted per /48, so many /64s do not multiply limits.
+#[tokio::test]
+async fn ipv6_failures_are_also_counted_per_48() {
+    let mut p = wemailit_server::throttle::Policies::default();
+    p.login_ip_failures.max = 2;
+    p.ipv6_wide_factor = 3;
+    let s = TestServer::builder().throttle(p).build();
+    s.set_up().await;
+    // Three /64s in one /48, two failures each: the /48 allows 2 * 3.
+    for net in 0..3 {
+        let mut c = s.client();
+        c.ip = format!("[2001:db8:7:{net}::1]:1").parse().unwrap();
+        for i in 0..2 {
+            let r = c.login(&format!("g{net}-{i}@example.com"), "Wrong-1").await;
+            assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        }
+    }
+    let mut c = s.client();
+    c.ip = "[2001:db8:7:ff::1]:1".parse().unwrap();
+    assert_eq!(
+        c.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    c.ip = "[2001:db8:8::1]:1".parse().unwrap();
+    assert_eq!(
+        c.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+}
+
+/// M2: a request through a reverse proxy that is not trusted is noticed (and logged
+/// once); requests from public addresses or trusted proxies are not.
+#[tokio::test]
+async fn an_untrusted_reverse_proxy_is_detected() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let login = json!({ "email": "a@example.com", "password": "x" });
+    let mut public = s.client();
+    public.ip = "198.51.100.3:1".parse().unwrap();
+    public
+        .send(
+            Method::POST,
+            "/api/v1/auth/login",
+            Some(&login),
+            &[("x-forwarded-for", "203.0.113.1")],
+        )
+        .await;
+    assert!(
+        !s.state.untrusted_proxy_seen(),
+        "a client may send anything"
+    );
+    let mut proxy = s.client();
+    proxy.ip = "172.18.0.1:1".parse().unwrap();
+    proxy
+        .send(Method::POST, "/api/v1/auth/login", Some(&login), &[])
+        .await;
+    assert!(!s.state.untrusted_proxy_seen(), "no forwarding header");
+    proxy
+        .send(
+            Method::POST,
+            "/api/v1/auth/login",
+            Some(&login),
+            &[("x-forwarded-for", "203.0.113.1")],
+        )
+        .await;
+    assert!(s.state.untrusted_proxy_seen());
+
+    let t = TestServer::builder()
+        .trusted_proxies("172.16.0.0/12")
+        .build();
+    t.set_up().await;
+    let mut proxy = t.client();
+    proxy.ip = "172.18.0.1:1".parse().unwrap();
+    proxy
+        .send(
+            Method::POST,
+            "/api/v1/auth/login",
+            Some(&login),
+            &[("x-forwarded-for", "203.0.113.1")],
+        )
+        .await;
+    assert!(!t.state.untrusted_proxy_seen());
+}
+
+/// L2: anonymous events have a fixed actor, a cleaned and shortened target,
+/// repeats are merged, and the table has a size cap and a retention period.
+#[tokio::test]
+async fn anonymous_audit_events_are_bounded() {
+    let s = TestServer::builder()
+        .audit_limits(wemailit_server::store::AuditLimits {
+            max_rows: 20,
+            retention_days: 30,
+        })
+        .build();
+    let mut admin = s.set_up().await;
+    let evil = format!("evil\u{1b}[31m\n{}@example.com", "x".repeat(250));
+    for i in 0..3 {
+        let mut c = s.client();
+        c.ip = format!("198.51.100.{i}:1").parse().unwrap();
+        let r = c
+            .post(
+                "/api/v1/auth/recovery",
+                &json!({ "email": evil, "password": "Wrong-Password-1" }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    }
+    let log = admin.get("/api/v1/admin/audit-log?limit=200").await.json();
+    let failed: Vec<&serde_json::Value> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "auth.recovery_failed")
+        .collect();
+    assert_eq!(failed.len(), 1, "repeats are merged: {failed:#?}");
+    let e = failed[0];
+    assert_eq!(e["actor"], "anonymous");
+    assert_eq!(e["details"]["count"], 3);
+    let target = e["details"]["target"].as_str().unwrap();
+    assert!(target.chars().count() <= 100, "{target}");
+    assert!(!target.chars().any(char::is_control), "{target:?}");
+
+    // Many different targets: anonymous entries use at most half the cap, and the
+    // table never exceeds it.
+    for i in 0..30 {
+        let mut c = s.client();
+        c.ip = format!("192.0.2.{i}:1").parse().unwrap();
+        c.post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": format!("t{i}@example.com"), "password": "Wrong-Password-1" }),
+        )
+        .await;
+    }
+    let count = |s: &TestServer| {
+        let db = s.state.db().clone();
+        async move {
+            db.call(|c| {
+                Ok((
+                    wemailit_server::store::audit_count(c)?,
+                    c.query_row(
+                        "SELECT COUNT(*) FROM audit_log WHERE actor = 'anonymous'",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                ))
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let (all, anonymous) = count(&s).await;
+    assert!(all <= 20, "{all}");
+    assert!(anonymous <= 10, "{anonymous}");
+    // Administrator actions still have room.
+    let r = admin
+        .put(
+            "/api/v1/admin/settings/general",
+            &json!({ "language": "fr", "theme": "dark" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let log = admin.get("/api/v1/admin/audit-log?limit=200").await.json();
+    assert!(log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"] == "settings.general.updated"));
+
+    // Entries older than the retention period are deleted.
+    s.clock.advance(31 * 86_400);
+    let mut again = s.client();
+    assert_eq!(
+        again.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let (all, _) = count(&s).await;
+    assert_eq!(all, 1, "only the new sign-in remains");
+}
+
+/// Turning a sign-in method off ends the sessions signed in with it, except the
+/// administrator's own session and recovery sessions.
+#[tokio::test]
+async fn turning_local_accounts_off_ends_password_sessions() {
+    let s = TestServer::new();
+    let mut admin = s.set_up().await;
+    s.add_user("user@example.com", USER_PASSWORD).await;
+    let mut user = s.client();
+    assert_eq!(
+        user.login("user@example.com", USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let mut other_admin = s.client();
+    other_admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let mut rec = s.client();
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
+    let pid = si["singleSignOn"]["providers"][0]["id"].clone();
+    let body = json!({
+        "localAccounts": { "enabled": false },
+        "mailboxLogin": { "enabled": true, "allowedDomains": ["example.com"] },
+        "singleSignOn": { "enabled": true, "providers": [{
+            "id": pid, "type": "authentik", "buttonName": "Example SSO",
+            "issuer": "https://sso.example.com/application/o/wemailit/", "clientId": "wemailit" }] }
+    });
+    let r = admin.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    assert_eq!(
+        user.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        other_admin.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        admin.get("/api/v1/auth/session").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(rec.get("/api/v1/auth/session").await.status, StatusCode::OK);
+    let log = admin.get("/api/v1/admin/audit-log?limit=5").await.json();
+    let entry = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "settings.sign_in.updated")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["details"]["sessionsRevoked"], 2);
 }

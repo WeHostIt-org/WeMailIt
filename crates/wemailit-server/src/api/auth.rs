@@ -21,7 +21,25 @@
 //! Unknown address, wrong password, disabled account, account without a password,
 //! and (for recovery) a non-administrator all produce the same `401
 //! invalid_credentials` after a full Argon2 verification (against a dummy hash when
-//! there is no account), and count against the same per-address throttle.
+//! there is no account), and count against the same throttles.
+//!
+//! # Throttling (see [`crate::throttle`] for the numbers)
+//!
+//! In order, before the password is checked:
+//!
+//! 1. attempts per client address (and, for IPv6, per /48);
+//! 2. failures per client address (normal sign-in only);
+//! 3. the lock for this (account, client address) pair, which starts after repeated
+//!    failures from that address. The account itself is never locked: the real
+//!    person on another address is still let in;
+//! 4. if this address has not signed in to this account before: the account's slow
+//!    verification budget and the server-wide ceiling on anonymous password checks;
+//! 5. a permit in the sign-in (or recovery) hashing lane, with a bounded queue.
+//!
+//! All refusals are `429 rate_limited` with `Retry-After`, the same for unknown and
+//! existing accounts. Changing the password (`POST /auth/password`) is limited only
+//! per signed-in user and uses its own hashing lane, so anonymous failures cannot
+//! block it.
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -42,7 +60,7 @@ use super::extract::{
 };
 use crate::crypto::{hash_token, Keyring, Token};
 use crate::net::throttle_key;
-use crate::password::{self, check_policy};
+use crate::password::{self, check_policy, Lane};
 use crate::settings::{normalize_email, Errors, SecretString, SsoProviderType};
 use crate::store::{self, NewAudit, NewSession, Role, Session, SessionKind, User};
 use crate::throttle::Scope;
@@ -232,11 +250,13 @@ fn session_response(keys: &Keyring, session: &Session, token: &str) -> SessionRe
 /// # Errors
 ///
 /// Database or random number generator failures.
+#[allow(clippy::too_many_arguments)]
 pub fn start_session(
     conn: &rusqlite::Connection,
     keys: &Keyring,
     user: &User,
     kind: SessionKind,
+    method: &str,
     client_ip: Option<String>,
     replaces: Option<[u8; 32]>,
     now: i64,
@@ -248,6 +268,11 @@ pub fn start_session(
         SessionKind::Standard => (STANDARD_IDLE, STANDARD_ABSOLUTE),
         SessionKind::Recovery => (RECOVERY_IDLE, RECOVERY_ABSOLUTE),
     };
+    let method = if kind == SessionKind::Recovery {
+        store::SESSION_METHOD_RECOVERY
+    } else {
+        method
+    };
     let token = Token::generate()?;
     store::insert_session(
         conn,
@@ -258,6 +283,7 @@ pub fn start_session(
             idle_timeout: idle,
             expires_at: now + absolute,
             client_ip,
+            method,
         },
         now,
     )?;
@@ -491,7 +517,7 @@ enum Mode {
         (status = 401, description = "`invalid_credentials`", body = ApiError),
         (status = 403, description = "`method_disabled` (Local Accounts is off) or `csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_required`", body = ApiError),
-        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 429, description = "`rate_limited`: too many attempts from this address or for this account, too many password checks on the server, or the server is busy (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
 pub async fn login(
@@ -519,7 +545,7 @@ pub async fn login(
         (status = 401, description = "`invalid_credentials`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_required`", body = ApiError),
-        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 429, description = "`rate_limited`: too many attempts from this address or for this account, or the server is busy (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
 pub async fn recovery(
@@ -541,6 +567,64 @@ fn throttled(r: Result<(), crate::throttle::RetryAfter>) -> ApiResult<()> {
 fn account_key(email: &str) -> String {
     normalize_email(email)
         .unwrap_or_else(|| email.trim().to_lowercase().chars().take(320).collect())
+}
+
+/// Longest `details.target` in the audit log.
+pub const AUDIT_TARGET_MAX: usize = 100;
+
+/// What an anonymous request named, safe to store and show: control characters
+/// replaced by `?`, at most [`AUDIT_TARGET_MAX`] characters.
+pub fn audit_target(typed: &str) -> String {
+    typed
+        .chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .take(AUDIT_TARGET_MAX)
+        .collect()
+}
+
+/// The throttle scopes and numbers of one sign-in mode.
+struct ModeRules {
+    pair_scope: Scope,
+    pair: crate::throttle::BackoffPolicy,
+    budget_scope: Scope,
+    budget: crate::throttle::BucketPolicy,
+    lane: Lane,
+    method: &'static str,
+}
+
+fn rules(state: &AppState, mode: Mode) -> ModeRules {
+    let p = state.throttle().policies;
+    match mode {
+        Mode::Standard => ModeRules {
+            pair_scope: Scope::LoginPair,
+            pair: p.login_pair,
+            budget_scope: Scope::LoginAccountBudget,
+            budget: p.login_account_budget,
+            lane: Lane::Login,
+            method: "password",
+        },
+        Mode::Recovery => ModeRules {
+            pair_scope: Scope::RecoveryPair,
+            pair: p.recovery_pair,
+            budget_scope: Scope::RecoveryAccountBudget,
+            budget: p.recovery_account_budget,
+            lane: Lane::Recovery,
+            method: "recovery",
+        },
+    }
+}
+
+/// The per-request throttling state of one sign-in attempt.
+struct Attempt {
+    ip: std::net::IpAddr,
+    ip_text: String,
+    account: String,
+    /// `account` and the client address's throttle key.
+    pair: String,
+    /// The pair signed in successfully before: budget and ceiling do not apply.
+    known: bool,
+    /// A budget token was taken (and is given back on success).
+    took_token: bool,
 }
 
 async fn sign_in(
@@ -566,9 +650,8 @@ async fn sign_in(
         ));
     }
 
-    let ip_key = throttle_key(ip);
-    let account = account_key(&body.email);
-    let account_scope = check_throttles(state, mode, &ip_key, &account, now)?;
+    let r = rules(state, mode);
+    let mut attempt = check_throttles(state, mode, &r, ip, &body.email, now).await?;
 
     let lookup = normalize_email(&body.email);
     let found = match lookup {
@@ -581,30 +664,63 @@ async fn sign_in(
         None => None,
     };
     let phc = found.as_ref().and_then(|(_, p)| p.clone());
-    let verified = state
+    let verified = match state
         .hasher()
-        .verify(body.password.to_zeroizing(), phc.clone())
-        .await?;
+        .verify(body.password.to_zeroizing(), phc.clone(), r.lane)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            // Not checked: give the budget token back.
+            if attempt.took_token {
+                state
+                    .throttle()
+                    .refund(r.budget_scope, &attempt.account, now);
+            }
+            return Err(e.into());
+        }
+    };
     let user = found.map(|(u, _)| u).filter(|u| {
         verified && !u.disabled && (mode == Mode::Standard || u.role == Role::Administrator)
     });
-    let ip_text = ip.to_string();
 
     let Some(user) = user else {
-        record_failure(state, mode, &ip_key, account_scope, &account, &ip_text, now).await?;
+        record_failure(state, mode, &r, &attempt, now).await?;
         return Err(AppError::invalid_credentials());
     };
 
-    state.throttle().account_success(account_scope, &account);
+    let throttle = state.throttle();
+    throttle.success(r.pair_scope, &attempt.pair, now);
+    throttle.mark_known(&attempt.pair, now);
+    if attempt.took_token {
+        throttle.refund(r.budget_scope, &attempt.account, now);
+        attempt.took_token = false;
+    }
 
     // Upgrade the hash if the parameters changed since it was made.
     let rehash = match &phc {
-        Some(h) if password::needs_rehash(h) => {
-            Some(state.hasher().hash(body.password.to_zeroizing()).await?)
-        }
+        Some(h) if password::needs_rehash(h) => Some(
+            state
+                .hasher()
+                .hash(body.password.to_zeroizing(), Lane::Authenticated)
+                .await?,
+        ),
         _ => None,
     };
+    open_session(state, headers, mode, user, rehash, attempt.ip_text, now).await
+}
 
+/// Stores the session (and an upgraded hash) for a successful sign-in, records it in
+/// the audit log and builds the response.
+async fn open_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    mode: Mode,
+    user: store::User,
+    rehash: Option<String>,
+    ip_text: String,
+    now: i64,
+) -> ApiResult<Response> {
     let old = cookie(headers, session_cookie(state).name).map(|t| hash_token(&t));
     let kind = match mode {
         Mode::Standard => SessionKind::Standard,
@@ -618,7 +734,16 @@ async fn sign_in(
             if let Some(h) = &rehash {
                 store::set_password(&tx, user.id, h, now)?;
             }
-            let out = start_session(&tx, st.keys(), &user, kind, Some(ip_text.clone()), old, now)?;
+            let out = start_session(
+                &tx,
+                st.keys(),
+                &user,
+                kind,
+                store::SESSION_METHOD_LOCAL,
+                Some(ip_text.clone()),
+                old,
+                now,
+            )?;
             store::audit(
                 &tx,
                 &NewAudit {
@@ -641,102 +766,144 @@ async fn sign_in(
     Ok(signed_in_response(state, &token, body, None))
 }
 
-/// Refuses the attempt if the client address or the account is throttled, and
-/// counts it. Returns the per-account scope for this mode.
-fn check_throttles(
+/// Applies the throttles in the order given in the module docs and counts the
+/// attempt. Refusals by the account budget are recorded in the audit log.
+async fn check_throttles(
     state: &AppState,
     mode: Mode,
-    ip_key: &str,
-    account: &str,
+    r: &ModeRules,
+    ip: std::net::IpAddr,
+    typed_email: &str,
     now: i64,
-) -> ApiResult<Scope> {
+) -> ApiResult<Attempt> {
     let throttle = state.throttle();
     let p = throttle.policies;
-    let account_scope = match mode {
+    match mode {
         Mode::Standard => {
-            throttled(throttle.hit(Scope::LoginIpAttempts, ip_key, p.login_ip_attempts, now))?;
-            throttled(throttle.check(Scope::LoginIpFailures, ip_key, p.login_ip_failures, now))?;
-            Scope::LoginAccount
+            throttled(throttle.hit_ip(Scope::LoginIpAttempts, ip, p.login_ip_attempts, now))?;
+            throttled(throttle.check_ip(Scope::LoginIpFailures, ip, p.login_ip_failures, now))?;
         }
         Mode::Recovery => {
-            throttled(throttle.hit(
-                Scope::RecoveryIpAttempts,
-                ip_key,
-                p.recovery_ip_attempts,
-                now,
-            ))?;
-            Scope::RecoveryAccount
+            throttled(throttle.hit_ip(Scope::RecoveryIpAttempts, ip, p.recovery_ip_attempts, now))?;
         }
-    };
-    throttled(throttle.check_account(account_scope, account, now))?;
-    Ok(account_scope)
+    }
+    let account = account_key(typed_email);
+    let pair = format!("{account}\n{}", throttle_key(ip));
+    throttled(throttle.check_lock(r.pair_scope, &pair, now))?;
+    let known = throttle.is_known(&pair, now);
+    let mut took_token = false;
+    if !known {
+        if let Err(retry) = throttle.take(r.budget_scope, &account, r.budget, now) {
+            audit_anonymous(
+                state,
+                "auth.account_throttled",
+                &account,
+                &ip.to_string(),
+                serde_json::json!({ "method": r.method, "retryAfterSeconds": retry.0 }),
+                now,
+            )
+            .await?;
+            return Err(AppError::rate_limited(retry.0));
+        }
+        took_token = true;
+        if let Err(retry) = throttle.hit(
+            Scope::UnauthenticatedVerifications,
+            "*",
+            p.unauthenticated_verifications,
+            now,
+        ) {
+            throttle.refund(r.budget_scope, &account, now);
+            return Err(AppError::rate_limited(retry.0));
+        }
+    }
+    Ok(Attempt {
+        ip,
+        ip_text: ip.to_string(),
+        account,
+        pair,
+        known,
+        took_token,
+    })
 }
 
-/// Counts a failed sign-in against the client address and the account, and records
-/// recovery failures and new lockouts in the audit log.
+/// Records an event caused by an anonymous request: fixed actor, the cleaned target
+/// in `details.target`, repeats merged (see [`store::audit_coalesced`]).
+async fn audit_anonymous(
+    state: &AppState,
+    action: &'static str,
+    typed_target: &str,
+    ip_text: &str,
+    mut details: serde_json::Value,
+    now: i64,
+) -> ApiResult<()> {
+    let target = audit_target(typed_target);
+    if let Some(obj) = details.as_object_mut() {
+        obj.insert("target".to_owned(), target.clone().into());
+    }
+    let ip_text = ip_text.to_owned();
+    state
+        .db()
+        .call(move |c| {
+            store::audit_coalesced(
+                c,
+                &NewAudit {
+                    actor_user_id: None,
+                    actor: store::ANONYMOUS_ACTOR,
+                    action,
+                    client_ip: Some(&ip_text),
+                    details,
+                },
+                &target,
+                now,
+            )
+        })
+        .await?;
+    Ok(())
+}
+
+/// Counts a failed sign-in against the client address and the (account, address)
+/// pair, and records recovery failures and new locks in the audit log.
 async fn record_failure(
     state: &AppState,
     mode: Mode,
-    ip_key: &str,
-    account_scope: Scope,
-    account: &str,
-    ip_text: &str,
+    r: &ModeRules,
+    attempt: &Attempt,
     now: i64,
 ) -> ApiResult<()> {
     let throttle = state.throttle();
     let p = throttle.policies;
-    let policy = match mode {
-        Mode::Standard => {
-            let _ = throttle.hit(Scope::LoginIpFailures, ip_key, p.login_ip_failures, now);
-            p.login_account
-        }
-        Mode::Recovery => p.recovery_account,
-    };
-    let locked = throttle.account_failure(account_scope, account, policy, now);
-    let method = if mode == Mode::Recovery {
-        "recovery"
-    } else {
-        "password"
-    };
-    let mut events = Vec::new();
+    if mode == Mode::Standard {
+        throttle.count_ip(Scope::LoginIpFailures, attempt.ip, p.login_ip_failures, now);
+    }
+    let locked = throttle.failure(r.pair_scope, &attempt.pair, r.pair, now);
     if mode == Mode::Recovery {
-        events.push(("auth.recovery_failed", serde_json::json!({})));
+        audit_anonymous(
+            state,
+            "auth.recovery_failed",
+            &attempt.account,
+            &attempt.ip_text,
+            serde_json::json!({}),
+            now,
+        )
+        .await?;
     }
     if let Some(secs) = locked {
         tracing::warn!(
-            method,
+            method = r.method,
             lock_seconds = secs,
-            "sign-in locked after repeated failures"
+            known_address = attempt.known,
+            "sign-in locked for one address after repeated failures"
         );
-        events.push((
+        audit_anonymous(
+            state,
             "auth.account_locked",
-            serde_json::json!({ "method": method, "lockSeconds": secs }),
-        ));
-    }
-    if events.is_empty() {
-        return Ok(());
-    }
-    let ip_text = ip_text.to_owned();
-    let actor = account.to_owned();
-    state
-        .db()
-        .call(move |c| {
-            for (action, details) in events {
-                store::audit(
-                    c,
-                    &NewAudit {
-                        actor_user_id: None,
-                        actor: &actor,
-                        action,
-                        client_ip: Some(&ip_text),
-                        details,
-                    },
-                    now,
-                )?;
-            }
-            Ok(())
-        })
+            &attempt.account,
+            &attempt.ip_text,
+            serde_json::json!({ "method": r.method, "lockSeconds": secs, "scope": "address" }),
+            now,
+        )
         .await?;
+    }
     Ok(())
 }
 
@@ -824,7 +991,7 @@ pub struct ChangePasswordRequest {
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 422, description = "`validation_failed`: wrong current password (`currentPassword`, code `incorrect`) or new password breaks the policy (`newPassword`)", body = ApiError),
-        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 429, description = "`rate_limited`: too many wrong current passwords for this person, or the server is busy (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
 pub async fn change_password(
@@ -837,19 +1004,22 @@ pub async fn change_password(
     let user = current.session.user.clone();
     let throttle = state.throttle();
     let p = throttle.policies;
-    let ip_key = throttle_key(ip);
-    throttled(throttle.check_account(Scope::LoginAccount, &user.email, now))?;
-    throttled(throttle.check(Scope::LoginIpFailures, &ip_key, p.login_ip_failures, now))?;
+    // Keyed on the signed-in user only: anonymous sign-in failures never count here.
+    let user_key = user.id.to_string();
+    throttled(throttle.check_lock(Scope::PasswordChange, &user_key, now))?;
 
     let uid = user.id;
     let phc = state.db().call(move |c| store::password_of(c, uid)).await?;
     let ok = state
         .hasher()
-        .verify(body.current_password.to_zeroizing(), phc)
+        .verify(
+            body.current_password.to_zeroizing(),
+            phc,
+            Lane::Authenticated,
+        )
         .await?;
     if !ok {
-        let _ = throttle.hit(Scope::LoginIpFailures, &ip_key, p.login_ip_failures, now);
-        throttle.account_failure(Scope::LoginAccount, &user.email, p.login_account, now);
+        throttle.failure(Scope::PasswordChange, &user_key, p.password_change, now);
         let mut e = Errors::default();
         e.add(
             "currentPassword",
@@ -858,7 +1028,7 @@ pub async fn change_password(
         );
         return Err(AppError::validation(e.into_vec()));
     }
-    throttle.account_success(Scope::LoginAccount, &user.email);
+    throttle.success(Scope::PasswordChange, &user_key, now);
     if let Err(v) = check_policy(body.new_password.expose(), &user.email) {
         let mut e = Errors::default();
         e.add("newPassword", "policy", v.message());
@@ -866,15 +1036,18 @@ pub async fn change_password(
     }
     let phc = state
         .hasher()
-        .hash(body.new_password.to_zeroizing())
+        .hash(body.new_password.to_zeroizing(), Lane::Authenticated)
         .await?;
     let st = state.clone();
     let kind = current.session.kind;
     let ip_text = ip.to_string();
+    let current_hash = current.token_hash;
     let (token, resp) = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            let method = store::session_method(&tx, &current_hash)?
+                .unwrap_or_else(|| store::SESSION_METHOD_LOCAL.to_owned());
             store::set_password(&tx, user.id, &phc, now)?;
             store::delete_user_sessions(&tx, user.id)?;
             let out = start_session(
@@ -882,6 +1055,7 @@ pub async fn change_password(
                 st.keys(),
                 &user,
                 kind,
+                &method,
                 Some(ip_text.clone()),
                 None,
                 now,

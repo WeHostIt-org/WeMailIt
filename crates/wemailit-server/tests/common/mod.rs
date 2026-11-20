@@ -75,9 +75,33 @@ pub struct Builder {
     sink_to_log: bool,
     dir: Option<TempDir>,
     public_origin: Option<String>,
+    throttle: Option<wemailit_server::throttle::Policies>,
+    hash_limits: Option<wemailit_server::password::HashLimits>,
+    audit_limits: Option<wemailit_server::store::AuditLimits>,
+    trusted_proxies: Option<&'static str>,
 }
 
 impl Builder {
+    pub fn throttle(mut self, p: wemailit_server::throttle::Policies) -> Self {
+        self.throttle = Some(p);
+        self
+    }
+
+    pub fn hash_limits(mut self, l: wemailit_server::password::HashLimits) -> Self {
+        self.hash_limits = Some(l);
+        self
+    }
+
+    pub fn audit_limits(mut self, l: wemailit_server::store::AuditLimits) -> Self {
+        self.audit_limits = Some(l);
+        self
+    }
+
+    pub fn trusted_proxies(mut self, list: &'static str) -> Self {
+        self.trusted_proxies = Some(list);
+        self
+    }
+
     pub fn insecure_cookies(mut self) -> Self {
         self.secure = false;
         self
@@ -108,6 +132,18 @@ impl Builder {
         options.secure_cookies = self.secure;
         options.clock = clock.clone();
         options.public_origin = self.public_origin;
+        if let Some(p) = self.throttle {
+            options.throttle = p;
+        }
+        if let Some(l) = self.hash_limits {
+            options.hash_limits = l;
+        }
+        if let Some(l) = self.audit_limits {
+            options.audit_limits = l;
+        }
+        if let Some(t) = self.trusted_proxies {
+            options.trusted_proxies = wemailit_server::net::TrustedProxies::parse(t).unwrap();
+        }
         if !self.sink_to_log {
             let c = codes.clone();
             options.setup_code_sink =
@@ -168,6 +204,10 @@ impl TestServer {
             sink_to_log: false,
             dir: None,
             public_origin: None,
+            throttle: None,
+            hash_limits: None,
+            audit_limits: None,
+            trusted_proxies: None,
         }
     }
 
@@ -212,7 +252,10 @@ impl TestServer {
         let phc = self
             .state
             .hasher()
-            .hash(zeroize::Zeroizing::new(password.to_owned()))
+            .hash(
+                zeroize::Zeroizing::new(password.to_owned()),
+                wemailit_server::password::Lane::Authenticated,
+            )
             .await
             .unwrap();
         let email = email.to_owned();
@@ -285,10 +328,10 @@ impl Client<'_> {
         body: Option<&Value>,
         extra: &[(&str, &str)],
     ) -> Res {
-        let mut req = Request::builder()
-            .method(method.clone())
-            .uri(uri)
-            .header(header::HOST, "webmail.example.com");
+        let mut req = Request::builder().method(method.clone()).uri(uri);
+        if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+            req = req.header(header::HOST, "webmail.example.com");
+        }
         if !self.cookies.is_empty() {
             let c: Vec<String> = self
                 .cookies

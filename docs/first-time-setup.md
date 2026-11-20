@@ -38,12 +38,21 @@ whoever can read the server log is trusted to set up the server. The code:
 - is 12 capital letters and digits without look-alikes (no `0`, `O`, `1` or `I`), shown
   as `XXXX-XXXX-XXXX`. Dashes, spaces and lower case are accepted;
 - is new on every start while setup is incomplete (the previous one stops working);
-- is replaced by a new one, printed to the log, after **5 wrong entries**;
+- is replaced by a new one, printed to the log, after **5 wrong entries**. Only
+  entries that could be a code (12 characters from the code alphabet) count; typos
+  of the wrong length or with other characters are refused without counting, so
+  random junk cannot fill the log with new codes;
 - is stored only as a keyed hash, never in plain text;
 - stops working for good once setup is complete.
 
+When the code is replaced, every open setup session ends (anyone part-way through the
+wizard must enter the new code). For **one minute** after a replacement no code is
+checked at all; entries get "wait and try again". This stops someone from replacing the
+code over and over.
+
 Entering the code is also limited to 10 attempts per 15 minutes per client address; the
-wizard says how long to wait.
+wizard says how long to wait. Once setup is complete, attempts are refused straight away
+(`409 setup_completed`) and are not counted.
 
 A correct code opens a **setup session** for one hour (an `HttpOnly`, `SameSite=Strict`
 cookie). Everything else in setup needs it. If it runs out before you finish, Finish

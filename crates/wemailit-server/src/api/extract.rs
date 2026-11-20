@@ -111,11 +111,17 @@ impl FromRequestParts<AppState> for ClientIp {
 
 /// Resolves the client address. Without connection info (which `main` always
 /// provides) every request shares one throttling bucket, which only errs on the side
-/// of throttling more.
+/// of throttling more. A request that looks like it came through an unlisted reverse
+/// proxy is reported once (see [`crate::net::looks_like_untrusted_proxy`]).
 pub async fn client_ip(parts: &mut Parts, state: &AppState) -> IpAddr {
     let peer = ConnectInfo::<SocketAddr>::from_request_parts(parts, state)
         .await
         .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |ConnectInfo(a)| a.ip());
+    if !state.untrusted_proxy_seen()
+        && crate::net::looks_like_untrusted_proxy(state.trusted_proxies(), peer, &parts.headers)
+    {
+        state.note_untrusted_proxy(peer.to_canonical());
+    }
     state.trusted_proxies().client_ip(peer, &parts.headers)
 }
 

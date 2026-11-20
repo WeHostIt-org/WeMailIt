@@ -150,6 +150,109 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
     assert!(!log.to_string().contains(CLIENT_SECRET));
 }
 
+/// M3: a stored secret is never kept when the address it is sent to changes.
+#[tokio::test]
+async fn changing_where_a_secret_is_sent_requires_the_secret_again() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    let si = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let id = si["singleSignOn"]["providers"][0]["id"].clone();
+    let body = |issuer: &str, secret: Option<&str>| {
+        let mut p = json!({ "id": id, "type": "authentik", "buttonName": "Example SSO",
+            "issuer": issuer, "clientId": "wemailit" });
+        if let Some(sec) = secret {
+            p["clientSecret"] = json!(sec);
+        }
+        json!({
+            "localAccounts": { "enabled": true },
+            "mailboxLogin": { "enabled": false },
+            "singleSignOn": { "enabled": true, "providers": [p] }
+        })
+    };
+    // Same issuer (after normalisation), no secret: kept.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/sign-in",
+            &body(
+                "https://sso.example.com/application/o/wemailit/.well-known/openid-configuration",
+                None,
+            ),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // New issuer without the secret: refused, naming the field.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/sign-in",
+            &body("https://evil.example.net/", None),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(
+        r.field_errors(),
+        vec!["singleSignOn.providers[0].clientSecret".to_owned()]
+    );
+    assert_eq!(r.json()["fields"][0]["code"], "resend_required");
+    // With the secret: saved and audited.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/sign-in",
+            &body("https://sso2.example.com/", Some("new-secret-value")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let log = a.get("/api/v1/admin/audit-log").await.json();
+    let entry = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "settings.sign_in.updated")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        entry["details"]["providers"]["issuerChanged"],
+        json!([id.clone()])
+    );
+
+    // Mailcow: a new host needs the API key again.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "evil.example.net" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), vec!["apiKey".to_owned()]);
+    assert_eq!(r.json()["fields"][0]["code"], "resend_required");
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "mx.example.com", "apiKey": "k2" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Without a stored key, a host change needs nothing.
+    a.put(
+        "/api/v1/admin/settings/mail-server",
+        &json!({ "kind": "mailcow", "host": "mx.example.com", "apiKey": null }),
+    )
+    .await;
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "mailcow", "host": "mx2.example.com" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let log = a.get("/api/v1/admin/audit-log?limit=5").await.json();
+    assert!(log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"] == "settings.mail_server.updated"
+            && e["details"]["hostChanged"] == true));
+}
+
 #[tokio::test]
 async fn disabling_every_method_is_refused() {
     let s = TestServer::new();
@@ -174,18 +277,29 @@ async fn mail_server_api_key_semantics_and_removal_guard() {
     let s = TestServer::new();
     let mut a = s.set_up().await;
 
-    // Omitted key: kept.
+    // Omitted key, same host (normalised): kept.
     let r = a
         .put(
             "/api/v1/admin/settings/mail-server",
-            &json!({ "kind": "mailcow", "host": "mx.example.com" }),
+            &json!({ "kind": "mailcow", "host": " MAIL.Example.com. " }),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(
         r.json()["mailServer"],
-        json!({ "kind": "mailcow", "host": "mx.example.com", "apiKeySet": true })
+        json!({ "kind": "mailcow", "host": "mail.example.com", "apiKeySet": true })
     );
+    // Host names that resolvers read as numeric addresses are refused.
+    for host in ["1234", "127.1", "0x7f000001"] {
+        let r = a
+            .put(
+                "/api/v1/admin/settings/mail-server",
+                &json!({ "kind": "mailcow", "host": host, "apiKey": null }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{host}");
+        assert_eq!(r.field_errors(), vec!["host".to_owned()], "{host}");
+    }
     // Null: removed.
     let r = a
         .put(

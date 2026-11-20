@@ -1,27 +1,45 @@
-//! In-memory throttling of sign-in and setup-code attempts.
+//! In-memory throttling of sign-in, password-change and setup-code attempts.
 //!
-//! Two mechanisms:
+//! Four mechanisms, each in its own namespace ([`Scope`]):
 //!
-//! - **Per-IP fixed windows** ([`WindowLimit`]): at most `max` events per window per
-//!   client address (IPv6 grouped by /64).
-//! - **Per-account backoff** ([`BackoffPolicy`]): after `free_failures` consecutive
-//!   failed passwords for one email address, that address is locked for
-//!   `base * 2^(extra failures)` seconds, capped at `max`. Attempts while locked are
-//!   refused without checking the password and do not extend the lock. A success
-//!   clears the counter; failures are forgotten after `forget_after` seconds.
-//!   Accounts are keyed by the normalised email address *as typed*, whether or not
-//!   such an account exists, so the lock behaves identically for unknown addresses.
+//! - **Fixed windows** ([`WindowLimit`]): at most `max` events per window per key
+//!   (a client address, or `"*"` for a server-wide ceiling). Client addresses are
+//!   counted twice for IPv6: per /64 with the limit as given, and per /48 with the
+//!   limit multiplied by [`Policies::ipv6_wide_factor`] (see [`crate::net`]).
+//! - **Backoff locks** ([`BackoffPolicy`]): after `free_failures` consecutive
+//!   failures for one key, the key is locked for `base * 2^(extra failures)` seconds,
+//!   capped at `max`. Sign-in locks are keyed on the *pair* (account, client
+//!   address), never on the account alone, so wrong passwords from one address never
+//!   lock the real person out on another. A success clears the counter; failures are
+//!   forgotten after `forget_after` seconds.
+//! - **Token buckets** ([`BucketPolicy`]): a slow per-account verification budget.
+//!   Every password check for an account from an address that has not signed in to
+//!   it before takes a token (given back on success); when the bucket is empty such
+//!   checks are refused until a token refills. Guessing from many addresses is thus
+//!   limited per account, while known addresses are still verified.
+//! - **Known addresses**: (account, address) pairs that signed in successfully, kept
+//!   for [`Policies::known_address_ttl`] seconds.
+//!
+//! Accounts are keyed by the normalised email address *as typed*, whether or not
+//! such an account exists, so every rule behaves identically for unknown addresses.
 //!
 //! The numbers live in [`Policies::default`]. State is per process and resets on
-//! restart; WeMailIt runs as a single instance. Each map is capped at
-//! [`MAX_ENTRIES`]; when full, expired entries are dropped first and then entries
-//! that are not currently locked.
+//! restart; WeMailIt runs as a single instance. Each scope's map is capped at
+//! [`Policies::max_entries`]: when full, expired entries are dropped and then the
+//! entries closest to expiry (a tenth of the map at once). Expired entries are also
+//! swept from every map once a minute.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Mutex;
 
-/// Upper bound on tracked keys per map.
+use crate::net::{throttle_key, wide_throttle_key};
+
+/// Default upper bound on tracked keys per scope.
 pub const MAX_ENTRIES: usize = 100_000;
+
+/// Seconds between sweeps of expired entries.
+pub const SWEEP_INTERVAL: i64 = 60;
 
 /// At most `max` events per `window` seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,21 +74,46 @@ impl BackoffPolicy {
     }
 }
 
+/// A token bucket: `capacity` tokens, one more every `refill_every` seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BucketPolicy {
+    /// Tokens when full.
+    pub capacity: u32,
+    /// Seconds per refilled token.
+    pub refill_every: i64,
+}
+
 /// The throttling numbers for every protected operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policies {
-    /// `POST /auth/login`: all attempts per IP.
+    /// `POST /auth/login`: all attempts per client address.
     pub login_ip_attempts: WindowLimit,
-    /// `POST /auth/login` and `POST /auth/password`: failed attempts per IP.
+    /// `POST /auth/login`: failed attempts per client address.
     pub login_ip_failures: WindowLimit,
-    /// Per-account lockout for normal sign-in and password changes.
-    pub login_account: BackoffPolicy,
-    /// `POST /auth/recovery`: all attempts per IP.
+    /// `POST /auth/login`: lock per (account, client address).
+    pub login_pair: BackoffPolicy,
+    /// `POST /auth/login`: per-account budget for addresses not known for the account.
+    pub login_account_budget: BucketPolicy,
+    /// `POST /auth/recovery`: all attempts per client address.
     pub recovery_ip_attempts: WindowLimit,
-    /// Per-account lockout for the recovery sign-in.
-    pub recovery_account: BackoffPolicy,
-    /// `POST /setup/session`: all attempts per IP.
+    /// `POST /auth/recovery`: lock per (account, client address).
+    pub recovery_pair: BackoffPolicy,
+    /// `POST /auth/recovery`: per-account budget for unknown addresses.
+    pub recovery_account_budget: BucketPolicy,
+    /// `POST /auth/password`: wrong current passwords per signed-in user. Anonymous
+    /// failures never count here.
+    pub password_change: BackoffPolicy,
+    /// Server-wide ceiling on password checks for anonymous requests (sign-in and
+    /// recovery) from addresses not known for the account.
+    pub unauthenticated_verifications: WindowLimit,
+    /// `POST /setup/session`: all attempts per client address.
     pub setup_ip_attempts: WindowLimit,
+    /// IPv6 limits for the /48 network are this many times the /64 ones.
+    pub ipv6_wide_factor: u32,
+    /// How long a successful (account, address) pair stays known, in seconds.
+    pub known_address_ttl: i64,
+    /// Upper bound on tracked keys per scope.
+    pub max_entries: usize,
 }
 
 impl Default for Policies {
@@ -84,51 +127,94 @@ impl Default for Policies {
                 max: 30,
                 window: 15 * 60,
             },
-            login_account: BackoffPolicy {
+            login_pair: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
                 max: 15 * 60,
                 forget_after: 24 * 3600,
             },
+            login_account_budget: BucketPolicy {
+                capacity: 20,
+                refill_every: 180,
+            },
             recovery_ip_attempts: WindowLimit {
                 max: 10,
                 window: 15 * 60,
             },
-            recovery_account: BackoffPolicy {
+            recovery_pair: BackoffPolicy {
                 free_failures: 3,
                 base: 60,
                 max: 60 * 60,
                 forget_after: 24 * 3600,
             },
+            recovery_account_budget: BucketPolicy {
+                capacity: 10,
+                refill_every: 360,
+            },
+            password_change: BackoffPolicy {
+                free_failures: 5,
+                base: 30,
+                max: 15 * 60,
+                forget_after: 24 * 3600,
+            },
+            unauthenticated_verifications: WindowLimit {
+                max: 300,
+                window: 60,
+            },
             setup_ip_attempts: WindowLimit {
                 max: 10,
                 window: 15 * 60,
             },
+            ipv6_wide_factor: 8,
+            known_address_ttl: 30 * 24 * 3600,
+            max_entries: MAX_ENTRIES,
         }
     }
 }
 
-/// Which counter a key belongs to. Each scope has its own namespace.
+/// Which counter a key belongs to. Each scope has its own map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Scope {
-    /// Sign-in attempts per IP.
+    /// Sign-in attempts per address.
     LoginIpAttempts,
-    /// Failed sign-ins per IP.
+    /// Failed sign-ins per address.
     LoginIpFailures,
-    /// Failed sign-ins per account.
-    LoginAccount,
-    /// Recovery attempts per IP.
+    /// Failed sign-ins per (account, address).
+    LoginPair,
+    /// Sign-in budget per account.
+    LoginAccountBudget,
+    /// Recovery attempts per address.
     RecoveryIpAttempts,
-    /// Failed recovery sign-ins per account.
-    RecoveryAccount,
-    /// Setup code attempts per IP.
+    /// Failed recovery sign-ins per (account, address).
+    RecoveryPair,
+    /// Recovery budget per account.
+    RecoveryAccountBudget,
+    /// Wrong current passwords per signed-in user.
+    PasswordChange,
+    /// Server-wide anonymous password checks.
+    UnauthenticatedVerifications,
+    /// Setup code attempts per address.
     SetupIpAttempts,
+    /// (account, address) pairs with a successful sign-in.
+    KnownAddress,
+}
+
+/// Something stored in a throttle map that stops mattering at some point.
+trait Expiring {
+    fn expires_at(&self) -> i64;
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Window {
     start: i64,
     count: u32,
+    span: i64,
+}
+
+impl Expiring for Window {
+    fn expires_at(&self) -> i64 {
+        self.start + self.span
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -136,12 +222,127 @@ struct Backoff {
     failures: u32,
     last_failure: i64,
     locked_until: i64,
+    forget_after: i64,
+}
+
+impl Expiring for Backoff {
+    fn expires_at(&self) -> i64 {
+        self.locked_until.max(self.last_failure + self.forget_after)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bucket {
+    tokens: u32,
+    /// Time up to which refills have been credited.
+    credited: i64,
+    policy: BucketPolicy,
+}
+
+impl Bucket {
+    fn refill(&mut self, now: i64) {
+        let every = self.policy.refill_every.max(1);
+        let elapsed = (now - self.credited).max(0);
+        let add = elapsed / every;
+        let room = i64::from(self.policy.capacity.saturating_sub(self.tokens));
+        if add >= room {
+            self.tokens = self.policy.capacity;
+            self.credited = now;
+        } else {
+            // `add < room <= u32::MAX`.
+            self.tokens += u32::try_from(add).unwrap_or(0);
+            self.credited += add * every;
+        }
+    }
+}
+
+impl Expiring for Bucket {
+    fn expires_at(&self) -> i64 {
+        // Once full again, the entry carries no information.
+        let missing = i64::from(self.policy.capacity.saturating_sub(self.tokens));
+        self.credited + missing * self.policy.refill_every
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Known {
+    until: i64,
+}
+
+impl Expiring for Known {
+    fn expires_at(&self) -> i64 {
+        self.until
+    }
+}
+
+/// One scope's entries.
+#[derive(Debug)]
+struct Table<T> {
+    map: HashMap<String, T>,
+}
+
+impl<T> Default for Table<T> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Expiring> Table<T> {
+    fn sweep(&mut self, now: i64) {
+        self.map.retain(|_, e| e.expires_at() > now);
+    }
+
+    /// Makes room for one more key: drops expired entries, then the tenth of the
+    /// entries closest to expiry. Never clears the map.
+    fn make_room(&mut self, key: &str, cap: usize, now: i64) {
+        if self.map.len() < cap || self.map.contains_key(key) {
+            return;
+        }
+        self.sweep(now);
+        if self.map.len() < cap {
+            return;
+        }
+        let mut expiries: Vec<i64> = self.map.values().map(Expiring::expires_at).collect();
+        let n = (cap / 10).max(1).min(expiries.len());
+        let (_, cutoff, _) = expiries.select_nth_unstable(n - 1);
+        let cutoff = *cutoff;
+        let mut removed = 0;
+        self.map.retain(|_, e| {
+            if removed < n && e.expires_at() <= cutoff {
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 #[derive(Debug, Default)]
 struct State {
-    windows: HashMap<(Scope, String), Window>,
-    backoffs: HashMap<(Scope, String), Backoff>,
+    windows: HashMap<Scope, Table<Window>>,
+    backoffs: HashMap<Scope, Table<Backoff>>,
+    buckets: HashMap<Scope, Table<Bucket>>,
+    known: Table<Known>,
+    last_sweep: i64,
+}
+
+impl State {
+    fn sweep(&mut self, now: i64) {
+        for t in self.windows.values_mut() {
+            t.sweep(now);
+        }
+        for t in self.backoffs.values_mut() {
+            t.sweep(now);
+        }
+        for t in self.buckets.values_mut() {
+            t.sweep(now);
+        }
+        self.known.sweep(now);
+        self.last_sweep = now;
+    }
 }
 
 /// Seconds the client should wait before retrying.
@@ -165,15 +366,79 @@ impl Throttle {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+    /// Locks the state and sweeps expired entries if a sweep is due.
+    fn lock(&self, now: i64) -> std::sync::MutexGuard<'_, State> {
         // A poisoned lock only means another request panicked while holding it; the
         // counters are still usable.
-        self.state
+        let mut st = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if now - st.last_sweep >= SWEEP_INTERVAL {
+            st.sweep(now);
+        }
+        st
     }
 
-    /// Counts one event against `limit` and refuses it if the window is full.
+    fn cap(&self) -> usize {
+        self.policies.max_entries.max(1)
+    }
+
+    /// Number of tracked keys in `scope` (for tests and diagnostics).
+    pub fn len(&self, scope: Scope, now: i64) -> usize {
+        let st = self.lock(now);
+        match scope {
+            Scope::KnownAddress => st.known.map.len(),
+            s => {
+                st.windows.get(&s).map_or(0, |t| t.map.len())
+                    + st.backoffs.get(&s).map_or(0, |t| t.map.len())
+                    + st.buckets.get(&s).map_or(0, |t| t.map.len())
+            }
+        }
+    }
+
+    /// Whether nothing is tracked in `scope`.
+    pub fn is_empty(&self, scope: Scope, now: i64) -> bool {
+        self.len(scope, now) == 0
+    }
+
+    /// Refuses if the window for `key` is full.
+    fn window_check(
+        st: &State,
+        scope: Scope,
+        key: &str,
+        limit: WindowLimit,
+        now: i64,
+    ) -> Result<(), RetryAfter> {
+        match st.windows.get(&scope).and_then(|t| t.map.get(key)) {
+            Some(w) if now - w.start < limit.window && w.count >= limit.max => {
+                Err(RetryAfter((w.start + limit.window - now).max(1)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn window_count(&self, st: &mut State, scope: Scope, key: &str, limit: WindowLimit, now: i64) {
+        let cap = self.cap();
+        let table = st.windows.entry(scope).or_default();
+        table.make_room(key, cap, now);
+        let w = table.map.entry(key.to_owned()).or_insert(Window {
+            start: now,
+            count: 0,
+            span: limit.window,
+        });
+        if now - w.start >= limit.window {
+            *w = Window {
+                start: now,
+                count: 0,
+                span: limit.window,
+            };
+        }
+        w.count = w.count.saturating_add(1);
+    }
+
+    /// Counts one event against `limit` for `key` and refuses it if the window is
+    /// full (refused events are not counted).
     ///
     /// # Errors
     ///
@@ -185,27 +450,9 @@ impl Throttle {
         limit: WindowLimit,
         now: i64,
     ) -> Result<(), RetryAfter> {
-        let mut st = self.lock();
-        if st.windows.len() >= MAX_ENTRIES {
-            st.windows.retain(|_, w| now - w.start < limit.window);
-            if st.windows.len() >= MAX_ENTRIES {
-                st.windows.clear();
-            }
-        }
-        let w = st.windows.entry((scope, key.to_owned())).or_insert(Window {
-            start: now,
-            count: 0,
-        });
-        if now - w.start >= limit.window {
-            *w = Window {
-                start: now,
-                count: 0,
-            };
-        }
-        if w.count >= limit.max {
-            return Err(RetryAfter((w.start + limit.window - now).max(1)));
-        }
-        w.count += 1;
+        let mut st = self.lock(now);
+        Self::window_check(&st, scope, key, limit, now)?;
+        self.window_count(&mut st, scope, key, limit, now);
         Ok(())
     }
 
@@ -221,53 +468,105 @@ impl Throttle {
         limit: WindowLimit,
         now: i64,
     ) -> Result<(), RetryAfter> {
-        let st = self.lock();
-        match st.windows.get(&(scope, key.to_owned())) {
-            Some(w) if now - w.start < limit.window && w.count >= limit.max => {
-                Err(RetryAfter((w.start + limit.window - now).max(1)))
-            }
-            _ => Ok(()),
+        let st = self.lock(now);
+        Self::window_check(&st, scope, key, limit, now)
+    }
+
+    fn ip_keys(&self, ip: IpAddr, limit: WindowLimit) -> Vec<(String, WindowLimit)> {
+        let mut keys = vec![(throttle_key(ip), limit)];
+        if let Some(wide) = wide_throttle_key(ip) {
+            keys.push((
+                wide,
+                WindowLimit {
+                    max: limit
+                        .max
+                        .saturating_mul(self.policies.ipv6_wide_factor.max(1)),
+                    window: limit.window,
+                },
+            ));
+        }
+        keys
+    }
+
+    /// [`Throttle::hit`] for a client address: its /64 (or IPv4 address) and, for
+    /// IPv6, its /48 with the wider limit.
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] when either limit is reached.
+    pub fn hit_ip(
+        &self,
+        scope: Scope,
+        ip: IpAddr,
+        limit: WindowLimit,
+        now: i64,
+    ) -> Result<(), RetryAfter> {
+        let keys = self.ip_keys(ip, limit);
+        let mut st = self.lock(now);
+        for (k, l) in &keys {
+            Self::window_check(&st, scope, k, *l, now)?;
+        }
+        for (k, l) in &keys {
+            self.window_count(&mut st, scope, k, *l, now);
+        }
+        Ok(())
+    }
+
+    /// Counts an event for a client address without refusing it.
+    pub fn count_ip(&self, scope: Scope, ip: IpAddr, limit: WindowLimit, now: i64) {
+        let keys = self.ip_keys(ip, limit);
+        let mut st = self.lock(now);
+        for (k, l) in &keys {
+            self.window_count(&mut st, scope, k, *l, now);
         }
     }
 
-    /// Refuses the attempt if the account is locked.
+    /// [`Throttle::check`] for a client address.
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] when either limit is reached.
+    pub fn check_ip(
+        &self,
+        scope: Scope,
+        ip: IpAddr,
+        limit: WindowLimit,
+        now: i64,
+    ) -> Result<(), RetryAfter> {
+        let keys = self.ip_keys(ip, limit);
+        let st = self.lock(now);
+        for (k, l) in &keys {
+            Self::window_check(&st, scope, k, *l, now)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses while `key` is locked.
     ///
     /// # Errors
     ///
     /// [`RetryAfter`] while locked.
-    pub fn check_account(&self, scope: Scope, key: &str, now: i64) -> Result<(), RetryAfter> {
-        let st = self.lock();
-        match st.backoffs.get(&(scope, key.to_owned())) {
+    pub fn check_lock(&self, scope: Scope, key: &str, now: i64) -> Result<(), RetryAfter> {
+        let st = self.lock(now);
+        match st.backoffs.get(&scope).and_then(|t| t.map.get(key)) {
             Some(b) if b.locked_until > now => Err(RetryAfter(b.locked_until - now)),
             _ => Ok(()),
         }
     }
 
-    /// Records a failed password for an account. Returns the lock length in seconds
-    /// if this failure started a lock.
-    pub fn account_failure(
-        &self,
-        scope: Scope,
-        key: &str,
-        policy: BackoffPolicy,
-        now: i64,
-    ) -> Option<i64> {
-        let mut st = self.lock();
-        if st.backoffs.len() >= MAX_ENTRIES {
-            st.backoffs
-                .retain(|_, b| b.locked_until > now || now - b.last_failure < policy.forget_after);
-            if st.backoffs.len() >= MAX_ENTRIES {
-                st.backoffs.retain(|_, b| b.locked_until > now);
-            }
-        }
-        let b = st
-            .backoffs
-            .entry((scope, key.to_owned()))
-            .or_insert(Backoff {
-                failures: 0,
-                last_failure: now,
-                locked_until: 0,
-            });
+    /// Records a failure for `key`. Returns the lock length in seconds if this
+    /// failure started a lock.
+    pub fn failure(&self, scope: Scope, key: &str, policy: BackoffPolicy, now: i64) -> Option<i64> {
+        let cap = self.cap();
+        let mut st = self.lock(now);
+        let table = st.backoffs.entry(scope).or_default();
+        table.make_room(key, cap, now);
+        let b = table.map.entry(key.to_owned()).or_insert(Backoff {
+            failures: 0,
+            last_failure: now,
+            locked_until: 0,
+            forget_after: policy.forget_after,
+        });
         if now - b.last_failure >= policy.forget_after {
             b.failures = 0;
         }
@@ -282,9 +581,70 @@ impl Throttle {
         }
     }
 
-    /// Clears an account's failure counter after a successful sign-in.
-    pub fn account_success(&self, scope: Scope, key: &str) {
-        self.lock().backoffs.remove(&(scope, key.to_owned()));
+    /// Clears `key`'s failure counter after a success.
+    pub fn success(&self, scope: Scope, key: &str, now: i64) {
+        let mut st = self.lock(now);
+        if let Some(t) = st.backoffs.get_mut(&scope) {
+            t.map.remove(key);
+        }
+    }
+
+    /// Takes a token from `key`'s bucket.
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] (until the next token) when the bucket is empty.
+    pub fn take(
+        &self,
+        scope: Scope,
+        key: &str,
+        policy: BucketPolicy,
+        now: i64,
+    ) -> Result<(), RetryAfter> {
+        let cap = self.cap();
+        let mut st = self.lock(now);
+        let table = st.buckets.entry(scope).or_default();
+        table.make_room(key, cap, now);
+        let b = table.map.entry(key.to_owned()).or_insert(Bucket {
+            tokens: policy.capacity,
+            credited: now,
+            policy,
+        });
+        b.refill(now);
+        if b.tokens == 0 {
+            return Err(RetryAfter((b.credited + policy.refill_every - now).max(1)));
+        }
+        b.tokens -= 1;
+        Ok(())
+    }
+
+    /// Gives back a token taken with [`Throttle::take`].
+    pub fn refund(&self, scope: Scope, key: &str, now: i64) {
+        let mut st = self.lock(now);
+        if let Some(b) = st.buckets.get_mut(&scope).and_then(|t| t.map.get_mut(key)) {
+            b.refill(now);
+            b.tokens = (b.tokens + 1).min(b.policy.capacity);
+        }
+    }
+
+    /// Whether `key` (an account and address pair) signed in successfully recently.
+    pub fn is_known(&self, key: &str, now: i64) -> bool {
+        self.lock(now)
+            .known
+            .map
+            .get(key)
+            .is_some_and(|k| k.until > now)
+    }
+
+    /// Remembers a successful sign-in for `key`.
+    pub fn mark_known(&self, key: &str, now: i64) {
+        let cap = self.cap();
+        let ttl = self.policies.known_address_ttl;
+        let mut st = self.lock(now);
+        st.known.make_room(key, cap, now);
+        st.known
+            .map
+            .insert(key.to_owned(), Known { until: now + ttl });
     }
 }
 
@@ -313,8 +673,27 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_is_also_counted_per_48() {
+        let t = Throttle::new(Policies {
+            ipv6_wide_factor: 2,
+            ..Policies::default()
+        });
+        let limit = WindowLimit { max: 2, window: 60 };
+        // Four different /64s inside one /48: the /48 allows 2 * 2 events.
+        for i in 0..4 {
+            let ip: IpAddr = format!("2001:db8:1:{i}::1").parse().unwrap();
+            t.hit_ip(Scope::LoginIpAttempts, ip, limit, 100).unwrap();
+        }
+        let ip: IpAddr = "2001:db8:1:99::1".parse().unwrap();
+        assert!(t.hit_ip(Scope::LoginIpAttempts, ip, limit, 100).is_err());
+        // Another /48 is unaffected.
+        let other: IpAddr = "2001:db8:2::1".parse().unwrap();
+        t.hit_ip(Scope::LoginIpAttempts, other, limit, 100).unwrap();
+    }
+
+    #[test]
     fn backoff_doubles_and_caps() {
-        let p = Policies::default().login_account;
+        let p = Policies::default().login_pair;
         assert_eq!(p.lock_seconds(4), 0);
         assert_eq!(p.lock_seconds(5), 30);
         assert_eq!(p.lock_seconds(6), 60);
@@ -324,39 +703,95 @@ mod tests {
     }
 
     #[test]
-    fn account_lock_lifecycle() {
+    fn lock_lifecycle() {
         let t = Throttle::default();
-        let p = Policies::default().login_account;
+        let p = Policies::default().login_pair;
         for i in 0..4 {
-            assert_eq!(
-                t.account_failure(Scope::LoginAccount, "x", p, 1000 + i),
-                None
-            );
+            assert_eq!(t.failure(Scope::LoginPair, "x", p, 1000 + i), None);
         }
+        assert_eq!(t.failure(Scope::LoginPair, "x", p, 1004), Some(30));
         assert_eq!(
-            t.account_failure(Scope::LoginAccount, "x", p, 1004),
-            Some(30)
-        );
-        assert_eq!(
-            t.check_account(Scope::LoginAccount, "x", 1010),
+            t.check_lock(Scope::LoginPair, "x", 1010),
             Err(RetryAfter(24))
         );
-        assert!(t.check_account(Scope::LoginAccount, "x", 1034).is_ok());
-        assert_eq!(
-            t.account_failure(Scope::LoginAccount, "x", p, 1040),
-            Some(60)
-        );
-        t.account_success(Scope::LoginAccount, "x");
-        assert!(t.check_account(Scope::LoginAccount, "x", 1041).is_ok());
-        assert_eq!(t.account_failure(Scope::LoginAccount, "x", p, 1042), None);
-        // Forgotten after a day.
+        assert!(t.check_lock(Scope::LoginPair, "x", 1034).is_ok());
+        assert_eq!(t.failure(Scope::LoginPair, "x", p, 1040), Some(60));
+        t.success(Scope::LoginPair, "x", 1041);
+        assert!(t.check_lock(Scope::LoginPair, "x", 1041).is_ok());
+        assert_eq!(t.failure(Scope::LoginPair, "x", p, 1042), None);
         for i in 0..3 {
-            t.account_failure(Scope::LoginAccount, "x", p, 1043 + i);
+            t.failure(Scope::LoginPair, "x", p, 1043 + i);
         }
         // The last failure was at 1045; a day later the counter starts over.
+        assert_eq!(t.failure(Scope::LoginPair, "x", p, 1045 + 86_400), None);
+    }
+
+    #[test]
+    fn bucket_refills_slowly_and_refunds() {
+        let t = Throttle::default();
+        let p = BucketPolicy {
+            capacity: 2,
+            refill_every: 100,
+        };
+        t.take(Scope::LoginAccountBudget, "a", p, 0).unwrap();
+        t.take(Scope::LoginAccountBudget, "a", p, 10).unwrap();
         assert_eq!(
-            t.account_failure(Scope::LoginAccount, "x", p, 1045 + 86_400),
-            None
+            t.take(Scope::LoginAccountBudget, "a", p, 50),
+            Err(RetryAfter(50))
         );
+        t.refund(Scope::LoginAccountBudget, "a", 60);
+        t.take(Scope::LoginAccountBudget, "a", p, 60).unwrap();
+        assert!(t.take(Scope::LoginAccountBudget, "a", p, 99).is_err());
+        t.take(Scope::LoginAccountBudget, "a", p, 100).unwrap();
+        // Full again after long enough: the entry is swept.
+        assert!(!t.is_empty(Scope::LoginAccountBudget, 150));
+        assert!(t.is_empty(Scope::LoginAccountBudget, 1000));
+    }
+
+    #[test]
+    fn full_maps_evict_the_oldest_instead_of_clearing() {
+        let t = Throttle::new(Policies {
+            max_entries: 10,
+            ..Policies::default()
+        });
+        let lock = BackoffPolicy {
+            free_failures: 1,
+            base: 1000,
+            max: 1000,
+            forget_after: 10_000,
+        };
+        // Lock "victim-0" first, then fill the map with newer keys.
+        t.failure(Scope::LoginPair, "victim-0", lock, 0);
+        for i in 1..30 {
+            t.failure(Scope::LoginPair, &format!("k{i}"), lock, i);
+        }
+        assert!(t.len(Scope::LoginPair, 30) <= 10);
+        // The newest entries are still locked: the map was never cleared.
+        assert!(t.check_lock(Scope::LoginPair, "k29", 31).is_err());
+        assert!(t.check_lock(Scope::LoginPair, "k28", 31).is_err());
+        // Other scopes have their own maps.
+        t.hit(Scope::SetupIpAttempts, "a", LIMIT, 31).unwrap();
+        assert_eq!(t.len(Scope::SetupIpAttempts, 31), 1);
+    }
+
+    #[test]
+    fn expired_entries_are_swept_periodically() {
+        let t = Throttle::default();
+        for i in 0..50 {
+            t.hit(Scope::LoginIpAttempts, &format!("ip{i}"), LIMIT, 1000)
+                .unwrap();
+        }
+        assert_eq!(t.len(Scope::LoginIpAttempts, 1000), 50);
+        // A minute and a window later, any call sweeps them.
+        assert_eq!(t.len(Scope::LoginIpAttempts, 1000 + 61), 0);
+    }
+
+    #[test]
+    fn known_addresses_expire() {
+        let t = Throttle::default();
+        t.mark_known("a\nb", 0);
+        assert!(t.is_known("a\nb", 10));
+        assert!(!t.is_known("a\nc", 10));
+        assert!(!t.is_known("a\nb", Policies::default().known_address_ttl));
     }
 }

@@ -223,6 +223,19 @@ describe("contract with api/openapi.json", () => {
     ]);
   });
 
+  it("setup code replacement: malformed codes do not count, then checks pause", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    await setup.startSession("not a code"); // 401, not counted
+    for (let i = 0; i < 5; i++) await setup.startSession("AAAA-AAAA-AAAA");
+    await setup.startSession(FAKE_SETUP_CODE); // 429: paused after the replacement
+    fake.now += 60;
+    await setup.startSession(FAKE_SETUP_CODE);
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([401, 401, 401, 401, 401, 401, 429, 200]);
+    expect(fake.exchanges[5]?.response).toMatchObject({ code: "setup_code_replaced" });
+  });
+
   it("other wizard shapes match the request schema", () => {
     const s = fullState();
     const shapes: WebSetupState[] = [

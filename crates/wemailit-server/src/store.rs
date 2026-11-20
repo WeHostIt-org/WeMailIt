@@ -9,13 +9,13 @@
 //! | `setup_sessions` | Hashes of setup-session tokens and their expiry |
 //! | `users` | People: public id, email, name, role, disabled, pending two-step set-up |
 //! | `password_credentials` | Argon2id PHC strings, one per user with a local password |
-//! | `sessions` | Hashes of session tokens, kind, created / last seen / absolute expiry |
+//! | `sessions` | Hashes of session tokens, kind, sign-in method, created / last seen / absolute expiry |
 //! | `server_settings` | One row: default language and theme |
 //! | `mail_server` | One row when a mail server is configured |
 //! | `sign_in_methods` | One row per method with its settings as JSON |
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
-//! | `audit_log` | Security-relevant events; never contains secrets |
+//! | `audit_log` | Security-relevant events; never contains secrets; capped by [`AuditLimits`] |
 //!
 //! The connection uses `foreign_keys=ON` and `secure_delete=ON` (deleted rows are
 //! overwritten, so replaced secrets and hashes do not linger in free pages).
@@ -39,7 +39,8 @@ use crate::settings::{
 pub const DB_FILE_NAME: &str = "server.db";
 
 /// Versioned schema migrations. Entry `i` upgrades `user_version` `i` to `i + 1`.
-pub const MIGRATIONS: &[&str] = &[r"
+pub const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE setup_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     code_hash BLOB,
@@ -144,7 +145,44 @@ CREATE TABLE audit_log (
     client_ip TEXT,
     details TEXT NOT NULL
 ) STRICT;
-"];
+",
+    r"
+ALTER TABLE sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'local_accounts';
+UPDATE sessions SET method = 'recovery' WHERE kind = 'recovery';
+CREATE INDEX sessions_by_method ON sessions (method);
+CREATE INDEX audit_log_at ON audit_log (at);
+CREATE INDEX audit_log_actor ON audit_log (actor, id);
+",
+];
+
+/// Limits on the audit log, applied whenever an entry is written and at start-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditLimits {
+    /// At most this many entries are kept (the oldest are deleted). Entries from
+    /// anonymous requests may use at most half of them.
+    pub max_rows: u32,
+    /// Entries older than this many days are deleted. 0 keeps entries until
+    /// `max_rows` pushes them out.
+    pub retention_days: u32,
+}
+
+impl Default for AuditLimits {
+    fn default() -> Self {
+        Self {
+            max_rows: 100_000,
+            retention_days: 365,
+        }
+    }
+}
+
+/// The actor recorded for events caused by requests without a session. What the
+/// request named (for example the email address typed) goes into `details.target`,
+/// cleaned and shortened.
+pub const ANONYMOUS_ACTOR: &str = "anonymous";
+
+/// Anonymous events with the same action and target within this many seconds are
+/// merged into one entry with a `count`.
+pub const AUDIT_COALESCE_SECONDS: i64 = 15 * 60;
 
 /// Shared handle to the database. SQL runs on Tokio's blocking pool under a mutex
 /// (one connection; the server's write volume is tiny).
@@ -166,6 +204,15 @@ impl Db {
     ///
     /// I/O or SQLite errors, or a database newer than this server.
     pub fn open(data_dir: &Path) -> Result<Self> {
+        Self::open_with(data_dir, AuditLimits::default())
+    }
+
+    /// [`Db::open`] with explicit audit log limits.
+    ///
+    /// # Errors
+    ///
+    /// I/O or SQLite errors, or a database newer than this server.
+    pub fn open_with(data_dir: &Path, audit_limits: AuditLimits) -> Result<Self> {
         let path = data_dir.join(DB_FILE_NAME);
         if !path.exists() {
             create_private_file(&path)
@@ -180,6 +227,20 @@ impl Db {
              PRAGMA temp_store = MEMORY;",
         )?;
         migrate(&mut conn)?;
+        // The limits live in a per-connection temporary table so `audit` can apply
+        // them without every caller passing them along.
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS audit_config (
+                 max_rows INTEGER NOT NULL, retention INTEGER
+             );
+             DELETE FROM temp.audit_config;",
+        )?;
+        let retention = (audit_limits.retention_days > 0)
+            .then(|| i64::from(audit_limits.retention_days) * 86_400);
+        conn.execute(
+            "INSERT INTO temp.audit_config (max_rows, retention) VALUES (?1, ?2)",
+            params![i64::from(audit_limits.max_rows.max(2)), retention],
+        )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -281,7 +342,8 @@ pub fn setup_code(conn: &Connection) -> Result<Option<(Vec<u8>, u32)>> {
         .optional()?)
 }
 
-/// Replaces the setup code hash and resets the wrong-attempt counter.
+/// Replaces the setup code hash, resets the wrong-attempt counter and ends every
+/// setup session: a setup session never outlives the code it was opened with.
 ///
 /// # Errors
 ///
@@ -292,6 +354,7 @@ pub fn set_setup_code(conn: &Connection, hash: &[u8], now: i64) -> Result<()> {
          WHERE id = 1 AND completed_at IS NULL",
         params![hash, now],
     )?;
+    conn.execute("DELETE FROM setup_sessions", [])?;
     Ok(())
 }
 
@@ -590,6 +653,22 @@ pub struct NewSession<'a> {
     pub expires_at: i64,
     /// Client address.
     pub client_ip: Option<String>,
+    /// The sign-in method the session came from (see [`SESSION_METHOD_LOCAL`]).
+    pub method: &'a str,
+}
+
+/// Session method of a password sign-in with Local Accounts (and of the session
+/// started by setup).
+pub const SESSION_METHOD_LOCAL: &str = "local_accounts";
+/// Session method of the administrator recovery sign-in.
+pub const SESSION_METHOD_RECOVERY: &str = "recovery";
+/// Session method of Mailbox Login (not available yet).
+pub const SESSION_METHOD_MAILBOX: &str = "mailbox_login";
+
+/// Session method of a Single Sign-On sign-in through one provider (not available
+/// yet).
+pub fn session_method_sso(provider_public_id: &str) -> String {
+    format!("sso:{provider_public_id}")
 }
 
 /// Maximum sessions per user; the oldest are removed beyond this.
@@ -603,9 +682,9 @@ pub const MAX_SESSIONS_PER_USER: i64 = 20;
 /// SQLite errors.
 pub fn insert_session(conn: &Connection, s: &NewSession<'_>, now: i64) -> Result<()> {
     conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout, expires_at, client_ip)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)",
-        params![s.token_hash, s.user_id, s.kind.as_str(), now, s.idle_timeout, s.expires_at, s.client_ip],
+        "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout, expires_at, client_ip, method)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)",
+        params![s.token_hash, s.user_id, s.kind.as_str(), now, s.idle_timeout, s.expires_at, s.client_ip, s.method],
     )?;
     conn.execute(
         "DELETE FROM sessions WHERE user_id = ?1 AND token_hash NOT IN (
@@ -686,6 +765,48 @@ pub fn delete_session(conn: &Connection, hash: &[u8]) -> Result<()> {
 pub fn delete_user_sessions(conn: &Connection, user_id: i64) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
     Ok(())
+}
+
+/// The sign-in method of a session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn session_method(conn: &Connection, hash: &[u8]) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT method FROM sessions WHERE token_hash = ?1",
+            params![hash],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Deletes every session that was signed in with `method` (an exact method, or with
+/// `prefix = true` every method starting with it), except the session `keep`.
+/// Returns how many were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_method_sessions(
+    conn: &Connection,
+    method: &str,
+    prefix: bool,
+    keep: &[u8],
+) -> Result<usize> {
+    let n = if prefix {
+        conn.execute(
+            "DELETE FROM sessions WHERE substr(method, 1, length(?1)) = ?1 AND token_hash != ?2",
+            params![method, keep],
+        )?
+    } else {
+        conn.execute(
+            "DELETE FROM sessions WHERE method = ?1 AND token_hash != ?2",
+            params![method, keep],
+        )?
+    };
+    Ok(n)
 }
 
 // ---------------------------------------------------------------------------
@@ -1131,7 +1252,8 @@ pub struct AuditEntry {
     pub id: i64,
     /// When, in Unix seconds.
     pub at: i64,
-    /// Who: an email address, `setup` or `system`.
+    /// Who: an email address, `setup`, `system`, or `anonymous` for requests without
+    /// a session (what they named is in `details.target`).
     pub actor: String,
     /// What happened, e.g. `setup.completed`, `settings.sign_in.updated`.
     pub action: String,
@@ -1157,7 +1279,7 @@ pub struct NewAudit<'a> {
     pub details: serde_json::Value,
 }
 
-/// Appends an audit entry.
+/// Appends an audit entry, then applies the [`AuditLimits`] given to [`Db::open_with`].
 ///
 /// # Errors
 ///
@@ -1175,7 +1297,86 @@ pub fn audit(conn: &Connection, e: &NewAudit<'_>, now: i64) -> Result<()> {
             serde_json::to_string(&e.details)?
         ],
     )?;
+    prune_audit(conn, now)
+}
+
+/// Records an anonymous event, merging it into a recent entry with the same action
+/// and `target` (within [`AUDIT_COALESCE_SECONDS`]): that entry's `details.count`
+/// goes up and `details.lastAt` / `details.lastClientIp` are updated. The details
+/// should contain `target`.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn audit_coalesced(conn: &Connection, e: &NewAudit<'_>, target: &str, now: i64) -> Result<()> {
+    let found: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT id, details FROM audit_log
+             WHERE at >= ?1 AND action = ?2 AND actor = ?3
+               AND json_extract(details, '$.target') = ?4
+             ORDER BY id DESC LIMIT 1",
+            params![now - AUDIT_COALESCE_SECONDS, e.action, e.actor, target],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, details)) = found else {
+        let mut details = e.details.clone();
+        if let Some(obj) = details.as_object_mut() {
+            obj.insert("count".to_owned(), 1.into());
+        }
+        return audit(conn, &NewAudit { details, ..*e }, now);
+    };
+    let mut details: serde_json::Value = serde_json::from_str(&details)?;
+    if let Some(obj) = details.as_object_mut() {
+        let count = obj
+            .get("count")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(1);
+        obj.insert("count".to_owned(), (count + 1).into());
+        obj.insert("lastAt".to_owned(), now.into());
+        if let Some(ip) = e.client_ip {
+            obj.insert("lastClientIp".to_owned(), ip.into());
+        }
+    }
+    conn.execute(
+        "UPDATE audit_log SET details = ?2 WHERE id = ?1",
+        params![id, serde_json::to_string(&details)?],
+    )?;
     Ok(())
+}
+
+/// Deletes audit entries beyond the configured age and count, and anonymous entries
+/// beyond half the count.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn prune_audit(conn: &Connection, now: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM audit_log WHERE at < ?1 - (SELECT retention FROM temp.audit_config)",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM audit_log WHERE id <=
+             (SELECT MAX(id) FROM audit_log) - (SELECT max_rows FROM temp.audit_config)",
+        [],
+    )?;
+    conn.execute(
+        "DELETE FROM audit_log WHERE actor = ?1 AND id <= (
+             SELECT id FROM audit_log WHERE actor = ?1 ORDER BY id DESC
+             LIMIT 1 OFFSET COALESCE((SELECT max_rows / 2 FROM temp.audit_config), 9223372036854775807))",
+        params![ANONYMOUS_ACTOR],
+    )?;
+    Ok(())
+}
+
+/// Number of audit entries.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn audit_count(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?)
 }
 
 /// Audit entries, newest first.

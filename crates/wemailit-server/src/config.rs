@@ -14,15 +14,30 @@
 //! | `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | Local development over plain HTTP only: drop `Secure` and HSTS |
 //! | `WEMAILIT_LOG` | `info` | Log filter (`tracing` `EnvFilter` syntax) |
 //! | `WEMAILIT_LOG_FORMAT` | `text` | `text` or `json` |
+//! | `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log entries kept (at least 1000) |
+//! | `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log entries older than this are deleted; `0` keeps them until the row limit |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
+//!
+//! # `WEMAILIT_PUBLIC_URL` without `WEMAILIT_TRUSTED_PROXIES`
+//!
+//! An `https://` public URL means TLS ends in front of WeMailIt, so a reverse proxy
+//! (or TLS terminator) connects to it. Without `WEMAILIT_TRUSTED_PROXIES`, every
+//! request then appears to come from that proxy and all clients share one set of
+//! per-address sign-in limits: a single attacker can slow down or block sign-in for
+//! everyone. This combination is therefore refused at start with an explanation.
+//! It never affects the local quick start (no public URL), an `http://` public URL
+//! (local development) only gets a warning, and the fix is always available: list
+//! the address the proxy connects from (harmless even if the proxy sends no
+//! `X-Forwarded-For`).
 
 use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{bail, Context, Result};
 
 use crate::net::TrustedProxies;
+use crate::store::AuditLimits;
 
 /// Log output format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +67,25 @@ pub struct Config {
     pub log_filter: String,
     /// Log output format.
     pub log_format: LogFormat,
+    /// Audit log limits.
+    pub audit_limits: AuditLimits,
+}
+
+impl Config {
+    /// Whether the configuration suggests clients may reach the server through a
+    /// proxy that is not trusted: no trusted proxies and a non-loopback bind address.
+    pub fn proxy_setup_unclear(&self) -> bool {
+        self.trusted_proxies.is_empty() && !self.bind.ip().is_loopback()
+    }
+}
+
+fn parse_number<T: std::str::FromStr>(name: &str, value: Option<&str>, default: T) -> Result<T> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(default),
+        Some(v) => v
+            .parse()
+            .map_err(|_| anyhow::anyhow!("{name} must be a whole number, got {v:?}")),
+    }
 }
 
 fn parse_bool(name: &str, value: Option<&str>) -> Result<bool> {
@@ -117,6 +151,35 @@ impl Config {
             Some("json") => LogFormat::Json,
             Some(other) => bail!("WEMAILIT_LOG_FORMAT must be 'text' or 'json', got {other:?}"),
         };
+        if public_origin
+            .as_deref()
+            .is_some_and(|o| o.starts_with("https://"))
+            && trusted_proxies.is_empty()
+        {
+            bail!(
+                "WEMAILIT_PUBLIC_URL is an https:// address, so a reverse proxy runs in front of \
+                 WeMailIt, but WEMAILIT_TRUSTED_PROXIES is not set. Without it every client shares \
+                 the proxy's sign-in limits and one attacker can block sign-in for everyone. Set \
+                 WEMAILIT_TRUSTED_PROXIES to the address (or range) the proxy connects from, e.g. \
+                 127.0.0.1 for a proxy on the same host or 172.16.0.0/12 for Docker networks."
+            );
+        }
+        let defaults = AuditLimits::default();
+        let audit_limits = AuditLimits {
+            max_rows: parse_number(
+                "WEMAILIT_AUDIT_MAX_ROWS",
+                lookup("WEMAILIT_AUDIT_MAX_ROWS").as_deref(),
+                defaults.max_rows,
+            )?,
+            retention_days: parse_number(
+                "WEMAILIT_AUDIT_RETENTION_DAYS",
+                lookup("WEMAILIT_AUDIT_RETENTION_DAYS").as_deref(),
+                defaults.retention_days,
+            )?,
+        };
+        if audit_limits.max_rows < 1000 {
+            bail!("WEMAILIT_AUDIT_MAX_ROWS must be at least 1000");
+        }
         Ok(Self {
             bind,
             web_dir,
@@ -126,6 +189,7 @@ impl Config {
             secure_cookies,
             log_filter,
             log_format,
+            audit_limits,
         })
     }
 }
@@ -177,5 +241,63 @@ mod tests {
         assert!(bad("WEMAILIT_TRUSTED_PROXIES", "everyone"));
         assert!(bad("WEMAILIT_PUBLIC_URL", "https://example.com/webmail"));
         assert!(bad("WEMAILIT_PUBLIC_URL", "ftp://example.com"));
+        assert!(bad("WEMAILIT_AUDIT_MAX_ROWS", "999"));
+        assert!(bad("WEMAILIT_AUDIT_RETENTION_DAYS", "forever"));
+    }
+
+    /// M2: an https public URL behind a proxy that is not trusted is refused; the
+    /// local quick start and http development URLs are not.
+    #[test]
+    fn https_public_url_requires_trusted_proxies() {
+        let with = |vars: &'static [(&'static str, &'static str)]| {
+            Config::from_lookup(move |k| {
+                vars.iter()
+                    .find(|(name, _)| *name == k)
+                    .map(|(_, v)| (*v).to_owned())
+            })
+        };
+        let err = with(&[("WEMAILIT_PUBLIC_URL", "https://webmail.example.com")])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("WEMAILIT_TRUSTED_PROXIES"), "{err}");
+        assert!(with(&[
+            ("WEMAILIT_PUBLIC_URL", "https://webmail.example.com"),
+            ("WEMAILIT_TRUSTED_PROXIES", "127.0.0.1")
+        ])
+        .is_ok());
+        assert!(with(&[("WEMAILIT_PUBLIC_URL", "http://localhost:8080")]).is_ok());
+        let quick = with(&[]).unwrap();
+        assert!(!quick.proxy_setup_unclear(), "loopback bind");
+        let container = with(&[("WEMAILIT_BIND", "0.0.0.0:8080")]).unwrap();
+        assert!(container.proxy_setup_unclear());
+    }
+
+    /// The default in `compose.yaml` parses and trusts the Docker gateway, but not
+    /// public addresses.
+    #[test]
+    fn compose_trusted_proxies_default_is_valid() {
+        let compose = include_str!("../../../compose.yaml");
+        let line = compose
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("WEMAILIT_TRUSTED_PROXIES:"))
+            .expect("compose.yaml sets WEMAILIT_TRUSTED_PROXIES");
+        let value = line
+            .trim_start_matches("WEMAILIT_TRUSTED_PROXIES:")
+            .trim()
+            .trim_matches('"');
+        let list = crate::net::TrustedProxies::parse(value).unwrap();
+        for ip in [
+            "172.17.0.1",
+            "172.18.0.1",
+            "127.0.0.1",
+            "::1",
+            "192.168.65.1",
+        ] {
+            assert!(list.trusts(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["203.0.113.1", "8.8.8.8", "2001:db8::1"] {
+            assert!(!list.trusts(ip.parse().unwrap()), "{ip}");
+        }
     }
 }

@@ -61,10 +61,12 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     for _ in 0..5 {
         c.post(
             "/api/v1/setup/session",
-            &json!({ "setupCode": "WRONG-WRONG-WRNG" }),
+            &json!({ "setupCode": "AAAA-AAAA-AAAA" }),
         )
         .await;
     }
+    // Codes are not checked for a minute after a replacement.
+    s.clock.advance(61);
     let second_line = capture
         .text()
         .lines()
@@ -82,6 +84,14 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     assert_ne!(code, code2);
 
     c.start_setup(&code2).await;
+    // The expected "not available yet" answer is not logged as an error.
+    let r = c
+        .post(
+            "/api/v1/setup/mail-server/detect",
+            &json!({ "host": "mail.example.com" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED);
     let r = c.post("/api/v1/setup/complete", &default_setup()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     c.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
@@ -105,6 +115,12 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
 
     let logs = capture.text();
     assert!(logs.contains("sign-in locked"), "lockouts are logged");
+    assert!(
+        logs.contains("answered 501"),
+        "the 501 is logged at a lower level"
+    );
+    let errors: Vec<&str> = logs.lines().filter(|l| l.contains(" ERROR ")).collect();
+    assert!(errors.is_empty(), "unexpected ERROR lines: {errors:#?}");
     for secret in [
         ADMIN_PASSWORD,
         "Wrong-Password-For-Logs",

@@ -10,6 +10,14 @@
 //!
 //! The resolved address is used for throttling and the audit log, never for
 //! authorisation decisions.
+//!
+//! # Detecting a missing proxy configuration
+//!
+//! If a request arrives from a private or loopback peer that is *not* trusted and
+//! carries forwarding headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`), a
+//! reverse proxy is almost certainly in front of WeMailIt without being listed: every
+//! client then shares the proxy's per-address limits. [`looks_like_untrusted_proxy`]
+//! detects this; the server logs a warning the first time it happens.
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
@@ -96,7 +104,8 @@ impl TrustedProxies {
         self.0.is_empty()
     }
 
-    fn trusts(&self, ip: IpAddr) -> bool {
+    /// Whether `ip` is one of the trusted proxies.
+    pub fn trusts(&self, ip: IpAddr) -> bool {
         self.0.iter().any(|n| n.contains(ip))
     }
 
@@ -145,6 +154,53 @@ pub fn throttle_key(ip: IpAddr) -> String {
             format!("{}/64", Ipv6Addr::from(masked))
         }
     }
+}
+
+/// The coarser IPv6 throttling key: the /48 network, so a client with a routed
+/// prefix (65 536 /64s in a /48) cannot multiply its limits. `None` for IPv4.
+pub fn wide_throttle_key(ip: IpAddr) -> Option<String> {
+    match ip.to_canonical() {
+        IpAddr::V4(_) => None,
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & (u128::MAX << 80);
+            Some(format!("{}/48", Ipv6Addr::from(masked)))
+        }
+    }
+}
+
+/// Loopback, private (RFC 1918), shared (RFC 6598), link-local or unique-local
+/// addresses: where a reverse proxy on the same host or network connects from.
+pub fn is_private_peer(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Request headers a reverse proxy adds to name the client.
+pub const FORWARDING_HEADERS: [&str; 3] = ["x-forwarded-for", "forwarded", "x-real-ip"];
+
+/// Whether a request from `peer` looks like it came through a reverse proxy that is
+/// not listed in `trusted`: the peer is private or loopback, not trusted, and the
+/// request carries forwarding headers.
+pub fn looks_like_untrusted_proxy(
+    trusted: &TrustedProxies,
+    peer: IpAddr,
+    headers: &HeaderMap,
+) -> bool {
+    let peer = peer.to_canonical();
+    is_private_peer(peer)
+        && !trusted.trusts(peer)
+        && FORWARDING_HEADERS.iter().any(|h| headers.contains_key(*h))
 }
 
 #[cfg(test)]
@@ -222,7 +278,32 @@ mod tests {
     }
 
     #[test]
+    fn untrusted_proxy_detection() {
+        let none = TrustedProxies::default();
+        let fwd = headers(&["203.0.113.9"]);
+        assert!(looks_like_untrusted_proxy(&none, ip("172.18.0.1"), &fwd));
+        assert!(looks_like_untrusted_proxy(&none, ip("::1"), &fwd));
+        assert!(looks_like_untrusted_proxy(&none, ip("fd00::5"), &fwd));
+        // No forwarding headers, a public peer (could be any client), or a trusted
+        // proxy: nothing to report.
+        assert!(!looks_like_untrusted_proxy(
+            &none,
+            ip("172.18.0.1"),
+            &HeaderMap::new()
+        ));
+        assert!(!looks_like_untrusted_proxy(&none, ip("198.51.100.1"), &fwd));
+        let t = TrustedProxies::parse("172.16.0.0/12").unwrap();
+        assert!(!looks_like_untrusted_proxy(&t, ip("172.18.0.1"), &fwd));
+        assert!(looks_like_untrusted_proxy(&t, ip("10.0.0.2"), &fwd));
+    }
+
+    #[test]
     fn throttle_keys_group_ipv6_by_64() {
+        assert_eq!(
+            wide_throttle_key(ip("2001:db8:1:2:3:4:5:6")).as_deref(),
+            Some("2001:db8:1::/48")
+        );
+        assert_eq!(wide_throttle_key(ip("192.0.2.1")), None);
         assert_eq!(throttle_key(ip("192.0.2.1")), "192.0.2.1");
         assert_eq!(
             throttle_key(ip("2001:db8:1:2:3:4:5:6")),

@@ -35,7 +35,8 @@ pub enum ErrorCode {
     Forbidden,
     /// Missing or wrong `X-CSRF-Token`, or a cross-site request (403).
     CsrfRejected,
-    /// Too many attempts; see `retryAfterSeconds` and the `Retry-After` header (429).
+    /// Too many attempts, or the server is too busy checking passwords right now; see
+    /// `retryAfterSeconds` and the `Retry-After` header (429).
     RateLimited,
     /// The server has not been set up yet (409).
     SetupRequired,
@@ -171,6 +172,23 @@ impl AppError {
             ErrorCode::SetupRequired,
             "This server has not been set up yet.",
         )
+    }
+}
+
+impl From<crate::password::HashError> for AppError {
+    fn from(err: crate::password::HashError) -> Self {
+        match err {
+            crate::password::HashError::Busy => Self::Api {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: ApiError {
+                    code: ErrorCode::RateLimited,
+                    message: "The server is busy. Wait a moment and try again.".to_owned(),
+                    fields: None,
+                    retry_after_seconds: Some(crate::password::BUSY_RETRY_AFTER),
+                },
+            },
+            crate::password::HashError::Failed(e) => Self::Internal(e),
+        }
     }
 }
 

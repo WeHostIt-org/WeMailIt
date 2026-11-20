@@ -77,20 +77,21 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 
 | Module | What it does |
 |---|---|
-| `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`) |
-| `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code) and `app()` (router, security headers, tracing) |
-| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`) and wrapped in the matching guard; the same-origin check; the OpenAPI document |
-| `api/setup.rs` | `/setup/*`: status, setup code → setup session, the not-yet-available detect/test endpoints, `complete` |
-| `api/auth.rs` | `/auth/*`: methods, login, recovery, session, logout, password change; session cookies and the session guard |
-| `api/admin.rs` | `/admin/*`: general settings, sign-in methods, mail server, audit log |
+| `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies |
+| `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
+| `serve.rs` | Accepting connections: header read timeout, connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
+| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
+| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
+| `api/auth.rs` | `/auth/*`: methods, login, recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
+| `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, audit log |
 | `api/extract.rs` | `ApiJson` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
-| `settings.rs` | Request types and server-side validation for every setting; `SecretString` (write-only, redacted `Debug`) |
-| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL |
+| `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
+| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL, audit log limits and coalescing |
 | `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
-| `password.rs` | Password rules and Argon2id hashing on the blocking pool |
-| `throttle.rs` | In-memory per-address limits and per-account lockouts |
-| `net.rs` | Trusted proxies and the client address |
+| `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
+| `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
+| `net.rs` | Trusted proxies, the client address, untrusted-proxy detection |
 | `headers.rs` | Security headers (CSP, HSTS, `nosniff`, frame and referrer policies) |
 | `setup_code.rs` | Setup code generation, normalisation and the log sink |
 | `clock.rs` | Wall clock, replaceable in tests |
@@ -100,7 +101,11 @@ Security rules for this code, which reviews should check:
 - **Every route has an access class.** Routes are added only through `Routes::add`,
   which wraps the handler in the guard for its class. `tests/routes.rs` fails if the
   public routes differ from its reviewed list, if a route is missing from the OpenAPI
-  document, or if a non-public route answers an anonymous request.
+  document, if a non-public route answers an anonymous request, or if an administrator
+  route answers a non-administrator with anything but `403`. Responses from the route
+  table carry a marker; `app()` turns any `/api/v1` response without it into a `500`,
+  so a route mounted outside the table cannot serve anything (also tested over the
+  fully built app).
 - **Secrets are write-only.** Passwords, SSO client secrets and the Mailcow API key
   are `SecretString`s: deserialised, never serialised, redacted in `Debug`. Responses
   say only whether a secret is set. Stored secrets are AES-256-GCM encrypted with the
@@ -115,8 +120,23 @@ Security rules for this code, which reviews should check:
   `application/json` (which a plain HTML form cannot send).
 - **Sign-in failures are uniform**: same status, body and Argon2 work for unknown
   users, wrong passwords, disabled users and (for recovery) non-administrators.
+- **Anonymous requests cannot lock real people out.** Locks are per (account, client
+  address); per-account limits are budgets that only apply to addresses that never
+  signed in to the account. Password changes are throttled per person, never by
+  anonymous failures. Throttle state lives in `throttle.rs`, with numbers in
+  `Policies`, documented in [Sign-In](sign-in.md#wrong-passwords-and-lockouts).
+- **Argon2 work is bounded.** Every hash goes through a `password::Lane` with its own
+  permits and bounded queue; a full queue answers `429` with `Retry-After` at once.
+  Use `Lane::Login`/`Lane::Recovery` only for anonymous sign-in, `Lane::Authenticated`
+  for everything behind a session or setup session.
+- **Anonymous audit events** go through `audit_anonymous`: fixed actor `anonymous`,
+  cleaned and shortened `details.target`, repeats merged. The audit table is pruned on
+  every write.
+- **Changing where a stored secret is sent** (an SSO issuer, the Mailcow host)
+  requires the secret to be sent again.
 - **No switches that weaken security** other than `WEMAILIT_INSECURE_DEV_COOKIES`.
-- Request bodies are limited to 64 KiB.
+- Request bodies are limited to 64 KiB; header and request timeouts and the connection
+  cap are in `serve.rs`. Direct exposure without a reverse proxy is unsupported.
 
 To test:
 
@@ -126,7 +146,9 @@ cargo test -p wemailit-server
 
 The integration tests (`tests/*.rs`, harness in `tests/common/mod.rs`) drive the
 router in-process with a manual clock, a temporary data directory and a cookie-keeping
-client.
+client. The builder can set smaller throttle policies, hashing lanes, audit limits and
+trusted proxies. `tests/serve.rs` uses paused Tokio time for the request timeout and a
+real loopback socket for the header timeout and connection cap.
 
 ### Web UI Structure
 

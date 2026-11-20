@@ -142,13 +142,34 @@ pub fn text(errors: &mut Errors, field: &str, value: &str, max: usize) -> String
     v.to_owned()
 }
 
-/// A DNS host name (lowercased, trailing dot removed) or an IP address.
+/// A DNS host name (lowercased, trailing dot removed) or an IP address (in its
+/// canonical form, e.g. `::ffff:10.0.0.1` becomes `10.0.0.1`).
+///
+/// Names that resolvers would treat as numeric IPv4 addresses are refused, because
+/// they would bypass checks that look at the text: a last label of only digits
+/// (`1234`, `127.1`, `10.0.0.010`) or a name made only of numbers and `0x` hex
+/// numbers (`0x7f000001`). Real top-level domains are never numeric. Where these
+/// hosts are later connected to, the engine's connection policy vets the resolved
+/// addresses; this only keeps the stored text unambiguous.
 pub fn parse_host(value: &str) -> Option<String> {
     let v = value.trim().trim_end_matches('.').to_ascii_lowercase();
-    if v.parse::<IpAddr>().is_ok() {
-        return Some(v);
+    if let Ok(ip) = v.parse::<IpAddr>() {
+        return Some(ip.to_canonical().to_string());
     }
-    is_dns_name(&v).then_some(v)
+    (is_dns_name(&v) && !looks_numeric(&v)).then_some(v)
+}
+
+/// Whether a host name would be read as a number by `inet_aton`-style resolvers.
+fn looks_numeric(v: &str) -> bool {
+    let number = |l: &str| {
+        let hex = l.strip_prefix("0x");
+        match hex {
+            Some(h) => h.bytes().all(|b| b.is_ascii_hexdigit()),
+            None => !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()),
+        }
+    };
+    let last = v.rsplit('.').next().unwrap_or("");
+    last.bytes().all(|b| b.is_ascii_digit()) || v.split('.').all(number)
 }
 
 fn is_dns_name(v: &str) -> bool {
@@ -1146,6 +1167,24 @@ mod tests {
         assert_eq!(parse_host("https://mail.example.com"), None);
         assert_eq!(parse_host("mail.example.com/path"), None);
         assert_eq!(parse_host("-bad.example.com"), None);
+        for numeric in [
+            "1234",
+            "127.1",
+            "0x7f000001",
+            "0x7f.1",
+            "10.0.0.010",
+            "0X7F.0.0.1",
+        ] {
+            assert_eq!(parse_host(numeric), None, "{numeric}");
+        }
+        assert_eq!(parse_host("::FFFF:10.0.0.1").as_deref(), Some("10.0.0.1"));
+        assert_eq!(parse_host("2001:DB8::1").as_deref(), Some("2001:db8::1"));
+        assert_eq!(parse_host("mailserver").as_deref(), Some("mailserver"));
+        assert_eq!(parse_host("1e100.net").as_deref(), Some("1e100.net"));
+        assert_eq!(
+            parse_host("0xcafe.example.com").as_deref(),
+            Some("0xcafe.example.com")
+        );
         assert_eq!(parse_domain("@Example.org").as_deref(), Some("example.org"));
         assert_eq!(parse_domain("localhost"), None);
         assert_eq!(parse_domain("1.2.3.4"), None);

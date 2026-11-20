@@ -64,6 +64,43 @@ pub struct ProviderChanges {
     pub removed: Vec<String>,
     /// Ids of providers whose client secret was replaced.
     pub secrets_replaced: Vec<String>,
+    /// Ids of providers whose issuer (where the secret is sent) changed.
+    pub issuer_changed: Vec<String>,
+}
+
+/// Issuers compared for "did the address the secret goes to change": ignoring a
+/// trailing `/`, which `/.well-known/openid-configuration` removal can drop.
+fn same_issuer(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/') == b.trim_end_matches('/')
+}
+
+/// Adds `resend_required` errors for existing providers whose issuer changes while
+/// no new client secret is sent: a stored secret is never sent to a new address
+/// unless the administrator enters it again.
+fn check_provider_secrets(
+    conn: &Connection,
+    errors: &mut Errors,
+    cfg: &SignInConfig,
+) -> anyhow::Result<()> {
+    let stored = store::providers(conn)?;
+    for (i, p) in cfg.providers.iter().enumerate() {
+        let (Some(id), None) = (&p.existing_id, &p.client_secret) else {
+            continue;
+        };
+        let Some(old) = stored.iter().find(|s| &s.public_id == id) else {
+            continue;
+        };
+        if !same_issuer(&old.issuer, &p.issuer)
+            && store::secret_exists(conn, &store::sso_secret_name(id))?
+        {
+            errors.add(
+                format!("singleSignOn.providers[{i}].clientSecret"),
+                "resend_required",
+                "The issuer changed. Enter the client secret again; the stored one is not sent to a new address.",
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Saves validated sign-in settings and providers (inside the caller's transaction).
@@ -106,12 +143,14 @@ pub fn apply_sign_in(
     }
     for (position, p) in cfg.providers.iter().enumerate() {
         let (public_id, slug) = if let Some(id) = &p.existing_id {
-            let slug = existing
+            let old = existing
                 .iter()
                 .find(|e| &e.public_id == id)
-                .map(|e| e.slug.clone())
                 .ok_or_else(|| anyhow::anyhow!("provider {id} vanished"))?;
-            (id.clone(), slug)
+            if !same_issuer(&old.issuer, &p.issuer) {
+                changes.issuer_changed.push(id.clone());
+            }
+            (id.clone(), old.slug.clone())
         } else {
             let id = new_public_id()?;
             changes.added.push(id.clone());
@@ -359,9 +398,14 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 /// Replace the sign-in method configuration.
 ///
 /// Providers are matched by `id`: listed ids are updated (omit `clientSecret` to
-/// keep the stored one), entries without `id` are added (secret required), and
-/// stored providers not listed are deleted. A provider's slug, and so its redirect
-/// URL, never changes after it is created.
+/// keep the stored one, unless the issuer changes: then the secret must be sent
+/// again, otherwise `422` with code `resend_required` on `clientSecret`), entries
+/// without `id` are added (secret required), and stored providers not listed are
+/// deleted. A provider's slug, and so its redirect URL, never changes after it is
+/// created.
+///
+/// Turning a method off ends the sessions signed in with it (except recovery
+/// sessions and the caller's own session); so does removing an SSO provider.
 #[utoipa::path(
     put,
     path = "/admin/settings/sign-in",
@@ -396,6 +440,7 @@ pub async fn put_sign_in(
                 .collect();
             let mut errors = Errors::default();
             let cfg = validate_sign_in(&mut errors, "", &body, mail_configured, &existing);
+            check_provider_secrets(&tx, &mut errors, &cfg)?;
             if !errors.is_empty() {
                 // Field paths were built with an empty prefix; drop the leading dot.
                 let fields = errors
@@ -425,6 +470,8 @@ pub async fn put_sign_in(
             {
                 sections.push("singleSignOn");
             }
+            let revoked =
+                revoke_disabled_method_sessions(&tx, &before, &after, &changes, &current)?;
             audit_admin(
                 &tx,
                 &current,
@@ -436,6 +483,7 @@ pub async fn put_sign_in(
                     "mailboxLoginEnabled": after.mailbox_login.enabled,
                     "singleSignOnEnabled": after.single_sign_on.enabled,
                     "providers": changes,
+                    "sessionsRevoked": revoked,
                 }),
                 now,
             )?;
@@ -444,6 +492,36 @@ pub async fn put_sign_in(
         })
         .await?;
     Ok(Json(result?))
+}
+
+/// Ends the sessions that were signed in with a method that is now off: Local
+/// Accounts turned off ends password sessions, Mailbox Login turned off ends its
+/// sessions, Single Sign-On turned off ends all SSO sessions and a removed provider
+/// ends that provider's sessions. Recovery sessions and the session making the
+/// change are kept. Returns how many sessions were ended.
+fn revoke_disabled_method_sessions(
+    conn: &Connection,
+    before: &SignInMethodsView,
+    after: &SignInMethodsView,
+    changes: &ProviderChanges,
+    current: &CurrentSession,
+) -> anyhow::Result<usize> {
+    let keep = &current.token_hash;
+    let mut n = 0;
+    if before.local_accounts.enabled && !after.local_accounts.enabled {
+        n += store::delete_method_sessions(conn, store::SESSION_METHOD_LOCAL, false, keep)?;
+    }
+    if before.mailbox_login.enabled && !after.mailbox_login.enabled {
+        n += store::delete_method_sessions(conn, store::SESSION_METHOD_MAILBOX, false, keep)?;
+    }
+    if before.single_sign_on.enabled && !after.single_sign_on.enabled {
+        n += store::delete_method_sessions(conn, &store::session_method_sso(""), true, keep)?;
+    } else {
+        for id in &changes.removed {
+            n += store::delete_method_sessions(conn, &store::session_method_sso(id), false, keep)?;
+        }
+    }
+    Ok(n)
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +554,9 @@ pub async fn get_mail_server(State(state): State<AppState>) -> ApiResult<Json<Ma
 }
 
 /// Set the mail server. For Mailcow, `apiKey` omitted keeps the stored key, `null`
-/// removes it, a string replaces it. Switching to `other` removes the key.
+/// removes it, a string replaces it. Switching to `other` removes the key. Changing
+/// the Mailcow host while a key is stored requires `apiKey` (a new key or `null`):
+/// otherwise `422` with field `apiKey`, code `resend_required`.
 #[utoipa::path(
     put,
     path = "/admin/settings/mail-server",
@@ -513,11 +593,23 @@ pub async fn put_mail_server(
     let now = state.clock().now();
     let st = state.clone();
     let ip = ip.to_string();
-    let view = state
+    let result = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
             let had_key = store::secret_exists(&tx, store::MAILCOW_API_KEY)?;
+            let old_host = store::mail_server(&tx)?.map(|m| mail_host(&m).to_owned());
+            let host_changed = old_host.as_deref().is_some_and(|h| h != mail_host(&mail.0));
+            // A stored API key is never sent to a new host unless it is entered again.
+            if host_changed && had_key && matches!(mail.1, SecretChange::Keep) {
+                let mut e = Errors::default();
+                e.add(
+                    "apiKey",
+                    "resend_required",
+                    "The host changed. Enter the API key again (or remove it); the stored key is not sent to a new host.",
+                );
+                return Ok(Err(AppError::validation(e.into_vec())));
+            }
             apply_mail_server(&tx, st.keys(), Some(&mail), now)?;
             let api_key = match (&mail.1, had_key) {
                 (SecretChange::Set(_), _) => "replaced",
@@ -533,15 +625,25 @@ pub async fn put_mail_server(
                 &current,
                 &ip,
                 "settings.mail_server.updated",
-                serde_json::json!({ "kind": kind, "apiKey": api_key }),
+                serde_json::json!({ "kind": kind, "apiKey": api_key, "hostChanged": host_changed }),
                 now,
             )?;
             let view = mail_server_view(&tx)?;
             tx.commit()?;
-            Ok(view)
+            Ok(Ok(view))
         })
         .await?;
-    Ok(Json(MailServerResponse { mail_server: view }))
+    Ok(Json(MailServerResponse {
+        mail_server: result?,
+    }))
+}
+
+/// The host a mail server's credentials go to: the Mailcow host, or the IMAP host.
+fn mail_host(m: &MailServer) -> &str {
+    match m {
+        MailServer::Mailcow { host } => host,
+        MailServer::Other { imap, .. } => &imap.host,
+    }
 }
 
 /// Remove the mail server (and its API key). Refused with `409 conflict` while

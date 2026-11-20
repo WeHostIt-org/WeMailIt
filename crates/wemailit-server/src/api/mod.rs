@@ -6,9 +6,15 @@
 //! # Access control
 //!
 //! Routes can only be added through [`Routes::add`], which requires an [`Access`]
-//! class and wraps the handler in [`guard`]. There is no way to add an unclassified
-//! route, and `tests/routes.rs` checks the full table: which routes are public, and
-//! that every non-public route refuses requests without a session.
+//! class and wraps the handler in [`guard`]. `tests/routes.rs` checks the full table:
+//! which routes are public, that every non-public route refuses requests without a
+//! session, and that every administrator route refuses other people.
+//!
+//! Every response produced by the table (including its 404 and 405 answers and the
+//! cross-site refusal) carries a [`Classified`] marker. [`require_classified`], applied
+//! by [`crate::app`] around the whole application, replaces any `/api/v1` response
+//! without it by a `500`, so a route attached to the router anywhere else (for
+//! example directly in `app`) cannot answer.
 //!
 //! # CSRF
 //!
@@ -17,7 +23,9 @@
 //! 1. **Cross-site check** ([`same_origin`]) on every unsafe request (anything but
 //!    `GET`/`HEAD`/`OPTIONS`): refused if `Sec-Fetch-Site` is present and not
 //!    `same-origin`/`none`, or if `Origin` is present and does not match the public
-//!    origin (`WEMAILIT_PUBLIC_URL`) or, without one, the `Host` header. This also
+//!    origin (`WEMAILIT_PUBLIC_URL`) or, without one, the `Host` header and the
+//!    expected scheme (`https`; `http` only for `localhost`/loopback hosts, which
+//!    browsers treat as secure, or with `WEMAILIT_INSECURE_DEV_COOKIES`). This also
 //!    covers the sign-in and setup-code endpoints, which have no session yet (login
 //!    CSRF).
 //! 2. **Synchronizer token** for every unsafe request on a session or setup session:
@@ -133,7 +141,9 @@ impl Routes {
     fn finish(self) -> (Router, Vec<RouteInfo>) {
         let mut router = Router::new();
         for (path, mr) in self.paths {
-            router = router.route(path, mr);
+            // `layer` (unlike `route_layer`) also covers the method router's 405
+            // answer, so every response for a table path is marked.
+            router = router.route(path, mr.layer(axum::middleware::from_fn(mark_classified)));
         }
         let router = router
             .fallback(not_found)
@@ -256,6 +266,38 @@ fn is_unsafe(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
+/// Marks a response as produced by the classified route table (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Classified;
+
+fn marked(mut res: Response) -> Response {
+    res.extensions_mut().insert(Classified);
+    res
+}
+
+async fn mark_classified(req: Request, next: Next) -> Response {
+    marked(next.run(req).await)
+}
+
+/// Refuses (with `500 internal`) any response under `/api/v1` that did not come from
+/// the classified route table. Applied by [`crate::app`] to the whole application.
+pub async fn require_classified(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let api = path == "/api/v1" || path.starts_with("/api/v1/");
+    let method = req.method().clone();
+    let shown_path = path.chars().take(200).collect::<String>();
+    let res = next.run(req).await;
+    if !api || res.extensions().get::<Classified>().is_some() {
+        return res;
+    }
+    tracing::error!(
+        %method,
+        path = %shown_path,
+        "refused a response from an API route that is not in the classified route table"
+    );
+    AppError::Internal(anyhow::anyhow!("unclassified API route")).into_response()
+}
+
 /// Enforces a route's [`Access`] class, including the CSRF token for unsafe methods.
 async fn guard(
     access: Access,
@@ -278,9 +320,22 @@ async fn guard(
 /// Refuses cross-site unsafe requests (see the module docs).
 async fn same_origin(State(state): State<AppState>, req: Request, next: Next) -> Response {
     if is_unsafe(req.method()) && !is_same_origin(&state, &req) {
-        return AppError::csrf().into_response();
+        return marked(AppError::csrf().into_response());
     }
     next.run(req).await
+}
+
+/// Whether `host` is `localhost` (or below it) or a loopback address: origins that
+/// browsers treat as secure even over `http://`.
+fn is_loopback_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(d) => {
+            let d = d.to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        url::Host::Ipv4(a) => a.is_loopback(),
+        url::Host::Ipv6(a) => a.is_loopback(),
+    }
 }
 
 fn is_same_origin(state: &AppState, req: &Request) -> bool {
@@ -304,12 +359,21 @@ fn is_same_origin(state: &AppState, req: &Request) -> bool {
     let Ok(url) = url::Url::parse(origin) else {
         return false; // includes the opaque origin "null"
     };
-    let Some(host) = url.host_str() else {
+    let Some(host) = url.host() else {
         return false;
     };
-    let origin_authority = match url.port() {
-        Some(p) => format!("{host}:{p}"),
-        None => host.to_owned(),
+    // Without a configured public URL the request's own scheme is unknown (TLS ends
+    // at the proxy), so require the scheme the deployment must use.
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => !state.secure_cookies() || is_loopback_host(&host),
+        _ => false,
+    };
+    if !scheme_ok {
+        return false;
+    }
+    let Some(origin_port) = url.port_or_known_default() else {
+        return false;
     };
     let request_authority = headers
         .get(header::HOST)
@@ -319,14 +383,19 @@ fn is_same_origin(state: &AppState, req: &Request) -> bool {
     let Some(request_authority) = request_authority else {
         return false;
     };
-    // Compare without default ports, case-insensitively.
-    let strip = |a: &str| -> String {
-        let a = a.to_ascii_lowercase();
-        a.strip_suffix(":80")
-            .or_else(|| a.strip_suffix(":443"))
-            .map_or_else(|| a.clone(), str::to_owned)
+    // Parse the Host header the same way, with the origin's scheme for its default
+    // port, and compare host and port.
+    let Ok(request) = url::Url::parse(&format!("{}://{request_authority}", url.scheme())) else {
+        return false;
     };
-    strip(&origin_authority) == strip(&request_authority)
+    let same_host = match (request.host_str(), url.host_str()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    };
+    same_host
+        && request.port_or_known_default() == Some(origin_port)
+        && request.path() == "/"
+        && request.username().is_empty()
 }
 
 // ---------------------------------------------------------------------------
@@ -374,11 +443,14 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
 
-async fn not_found() -> impl IntoResponse {
-    AppError::new(
-        axum::http::StatusCode::NOT_FOUND,
-        ErrorCode::NotFound,
-        "No such API endpoint",
+async fn not_found() -> Response {
+    marked(
+        AppError::new(
+            axum::http::StatusCode::NOT_FOUND,
+            ErrorCode::NotFound,
+            "No such API endpoint",
+        )
+        .into_response(),
     )
 }
 
