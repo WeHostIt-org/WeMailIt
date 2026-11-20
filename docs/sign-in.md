@@ -6,7 +6,8 @@ For the first start, see [First Time Setup](first-time-setup.md); for what peopl
 the sign-in page, see [Signing In](signing-in.md).
 
 > **What works today.** Local accounts with passwords, Mailbox Login, sessions, the
-> sign-in page, the recovery sign-in page, reading your own mail (read-only) and the
+> sign-in page, the recovery sign-in page, reading and sending your own mail
+> ([Sending Mail](sending.md)) and the
 > administrator settings API. There are no settings pages in the web UI yet. Single
 > Sign-On can be configured but **does not work yet**; see
 > [Not Available Yet](#not-available-yet).
@@ -58,9 +59,10 @@ engine's [connection policy](#mail-servers-and-the-connection-policy).
    is not contacted**.
 3. The address must be valid and at an allowed domain, and a password given; otherwise
    the uniform failure below, without contacting any server.
-4. A free slot among the Mailbox Login checks running server-wide
+4. At most 2 checks running or waiting per client address (`429` "The server is busy"
+   beyond that), then a free slot among the Mailbox Login checks running server-wide
    (`WEMAILIT_MAILBOX_LOGIN_CONCURRENCY`, default 4; waiting at most 5 seconds, else
-   `429` "The server is busy").
+   `429`). Checks use their own pool of 8 mail server connections, separate from sync.
 5. The IMAP login, within 15 seconds.
 
 **Every failure looks the same:** `401 invalid_credentials` with the same body, for a
@@ -68,9 +70,31 @@ wrong password, an unknown mailbox, a disallowed domain, a malformed address, th
 server being unreachable or too slow, and a mailbox whose WeMailIt person is an
 administrator or disabled. No WeMailIt account is looked up until the mail server has
 accepted the password, so the time taken does not reveal whether a WeMailIt account
-exists. A refused password counts against the limits like a wrong WeMailIt password; an
-unreachable mail server does not (it is recorded as `auth.mailbox_check_unavailable`).
-The real cause is in the server log, without the address or password.
+exists. The real cause is in the server log, without the address or password.
+
+**What counts as a guess.** Once the password has been sent to the mail server, the
+attempt counts against the limits like a wrong WeMailIt password, unless the mail
+server clearly said it could not check it:
+
+| Outcome | Counts |
+|---|---|
+| `NO [AUTHENTICATIONFAILED]`, `NO [ALERT]` or a `NO` with no response code | yes (wrong password) |
+| No answer within the time limit after the password was sent, or the connection dropped then | yes (the mail server may have checked it) |
+| Any other `NO` (for example `NO [UNAVAILABLE]`, `[SERVERBUG]`), `BAD`, an unexpected reply | no (recorded as `auth.mailbox_check_unavailable`) |
+| A failure before the password was sent: name lookup, connection, TLS, greeting | no (recorded as `auth.mailbox_check_unavailable`) |
+| Busy (`429`), or the limit on people created reached | no |
+
+For SMTP (used when sending), only `535` is a wrong password; `454`, `534` and other
+`4xx` replies are temporary failures (`502 mail_server_unavailable`) and never delete a
+stored password. Even a `535` from the outgoing server only fails that send
+(`422 send_sign_in_rejected`): the stored password is kept and no session ends, because
+the outgoing server may need a permission the mailbox password alone does not give.
+Only a refusal by the IMAP server (sign-in, sync, message download) deletes it.
+
+**A limit on people created.** Mailbox Login creates at most
+`WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` people (default 1000). Beyond that, a mailbox whose
+person does not exist yet gets the uniform `401`, recorded as
+`auth.mailbox_people_limit`; people already created keep signing in.
 
 **Mailbox Login and WeMailIt accounts.** The sign-in page (the client) chooses the
 method; the server never tries the other password. People are matched by email address:
@@ -91,11 +115,49 @@ undoing the sign-in.
 
 **When the mailbox password changes.** The mail server does not tell WeMailIt. The next
 sync or message download that the mail server refuses with the stored password deletes
-the stored password and ends **every Mailbox Login session** of that person; the
-request answers `401` for a Mailbox Login session (the person signs in again with the
-new password, which stores it again), or `422 mail_authentication_failed` for a session
-started with a WeMailIt password, which stays signed in. This is recorded in the audit
-log as `mail.password_rejected`.
+**that** stored password and ends the person's Mailbox Login sessions that started
+before it was stored; the request answers `401` for a Mailbox Login session (the person
+signs in again with the new password, which stores it again), or
+`422 mail_authentication_failed` for a session started with a WeMailIt password, which
+stays signed in. Each stored password has a version: if the person signed in again
+with a new password while the refused request was still running, the newer password
+and the session that stored it are kept. This is recorded in the audit log as
+`mail.password_rejected`.
+
+### Whose Mail a Session Opens
+
+Whoever controls the server that checks Mailbox Login passwords could otherwise sign in
+as anyone. So a Mailbox Login session can only open mail from the server that checked
+its password:
+
+- Each Mailbox Login session records the IMAP server that checked the password (its
+  security, host and port). The session sees only that person's mail accounts whose
+  IMAP server is that same server. Other accounts, and the mail cached from them,
+  answer `404` exactly like ids that do not exist, and such a session cannot add an
+  account at another IMAP server. The same holds for sending: such a session sends
+  only from those accounts, cannot see what became of sends from the others (their
+  Sent-copy outcomes), and a reply or forward cannot refer to a message in them (the
+  same answer as for a message that does not exist).
+- A session started with a WeMailIt password sees, and sends from, all of that
+  person's accounts.
+- A single sign-on session cannot open or send mail yet (`403` on every mail route,
+  the sending limits included). A recovery session cannot either. When SSO gets mail, its
+  sessions will get the accounts the person adds themselves, like WeMailIt password
+  sessions.
+- **When the checking server changes** (Mailbox Login set to a custom IMAP server or
+  back, the custom server changed, or the Mail Server changed while Mailbox Login uses
+  it), in the same transaction as the change: every Mailbox Login session ends, and
+  every stored mailbox password checked by the old server is deleted. The Mail Server
+  changing also deletes the passwords stored for it. Recorded as `mail.trust_withdrawn`
+  with `mailboxSessionsEnded` and `mailPasswordsDeleted`. Accounts at the old server
+  stop syncing and sending (no password, and the connection policy no longer allows
+  the server; a send answers `422 mail_authentication_failed` without contacting any
+  server);
+  their cached mail stays in `mail.db` but is not shown to sessions checked elsewhere.
+  An automatically added mailbox at the new server is a new account; the old one is
+  left untouched.
+
+A recovery session cannot change any of this (see [Recovery Sign-In](#recovery-sign-in)).
 
 ### Stored Mailbox Passwords
 
@@ -113,7 +175,12 @@ person, mail account and kind of password:
   - when the mail account is removed (all of the account's rows, in one transaction);
   - when the person is deleted (the rows reference the person) or disabled (a database
     trigger);
-  - when the mail server refuses the stored password (see above).
+  - when the mail server refuses the stored password, if it is still the version
+    that was refused (see above);
+  - when the server that checks Mailbox Login passwords or the Mail Server changes,
+    for the passwords checked by or stored for the old one (see
+    [Whose Mail a Session Opens](#whose-mail-a-session-opens)).
+- Each row also records the IMAP server it was checked against and a version number.
 
 The mail itself (accounts, folders, messages, cached message text) is in a separate
 file, `mail.db`, which never contains passwords. See [Data and Backups](#data-and-backups).
@@ -121,11 +188,15 @@ file, `mail.db`, which never contains passwords. See [Data and Backups](#data-an
 ### Mail Servers and the Connection Policy
 
 The server's mail engine connects only to the mail servers the administrator configured:
-the Mail Server's IMAP and SMTP host and port, and Mailbox Login's custom IMAP server.
-On top of that, it refuses loopback, private and other internal addresses unless one of
-those configured hosts is such an address (for example a mail server on the local
-network). The list is rebuilt at start and whenever the Mail Server or the sign-in
-settings change, so mail accounts stop reaching a server the administrator removed.
+exactly the (host, port) pairs of the Mail Server's IMAP and SMTP side and of Mailbox
+Login's custom IMAP server. On top of that, it refuses loopback, private and other
+internal addresses, with two exceptions: a configured host given as an IP address may
+be exactly that address, and a configured host **name** may resolve to a private
+address only when the administrator stated that the mail server is on a private network
+(`"privateNetwork": true` on the Mail Server, default off; see
+[Install](install.md#mail-limits)). Cloud metadata addresses are always refused. The
+list is rebuilt at start and whenever the Mail Server or the sign-in settings change,
+so mail accounts stop reaching a server the administrator removed.
 
 ## Passwords
 
@@ -166,6 +237,18 @@ unknown email addresses.
 | Failed sign-ins for one email address **from one client address** | after 5 in a row: that address is locked out of that account for 30 seconds, doubling with each further failure up to 15 minutes; forgotten after a day without failures |
 | Password checks per email address from addresses that never signed in to it | 20 at once, then one more every 3 minutes (about 20 per hour) |
 | Password checks for sign-ins from addresses that never signed in to that account, whole server | 300 per minute |
+
+**Attempts are counted when they start.** The failure limits (the lock for one email
+address from one client address, the failed sign-ins per client address, and the
+per-account budget) count an attempt as failed **as it starts**, in the same step as
+the check, and give it back on success or when the password was never checked. So
+parallel requests see each other: with one guess left before a lock, a burst of
+parallel guesses gets one check and `429` for the rest. This applies to WeMailIt
+password sign-in, recovery sign-in and Mailbox Login. An attempt cut short (for
+example the client disconnects) stays counted.
+
+**Email addresses are compared normalised**: case is ignored and a `+tag` before the
+`@` is removed, so `Ada+x@Example.com` and `ada@example.com` share one set of limits.
 
 **Locks are per address, so an attacker cannot lock you out.** Wrong passwords from
 one place lock out only that place. Someone guessing your password from elsewhere does
@@ -236,6 +319,15 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   slow your use of it from a new address, as described above.
 - Every failed attempt, every lockout and every recovery sign-in is recorded in the
   audit log.
+- **It cannot change whose mail can be read.** From a recovery session the server
+  refuses (`403 forbidden`) changing the Mail Server (including removing it) and
+  changing Mailbox Login, except turning Mailbox Login off. It can still repair Local
+  Accounts and Single Sign-On, which is what it is for. To change the Mail Server or
+  Mailbox Login, sign in normally afterwards. Why refuse rather than ask for the
+  password again: the recovery session was opened with that same password moments
+  ago, so asking again would prove nothing; a stolen administrator password would
+  pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
+  off, from becoming a way to read people's mail.
 
 ## Administrator Settings and Audit Log
 
@@ -311,11 +403,13 @@ The server protects against getting this wrong:
 - The first request that arrives from a private or loopback address with a forwarding
   header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`), while that address is not
   trusted, logs one warning naming the address.
+- Each trusted range that covers a whole private block or more (IPv4 `/16` or
+  shorter, IPv6 `/48` or shorter) logs a warning at start.
 
-The `compose.yaml` in the repository trusts loopback and private ranges, which is
-right for a proxy on the same machine or in another container while the port is
-published on `127.0.0.1` only. If you publish the port on other interfaces, list only
-your proxy's address.
+The `compose.yaml` in the repository trusts exactly `10.252.57.1`, the gateway of its
+own `wemailit` network, which is where a reverse proxy on the same machine connecting
+to `127.0.0.1:8080` arrives from. Other layouts are in
+[Install: Reverse Proxy Layouts](install.md#reverse-proxy-layouts).
 
 The cookies are `Secure` and the server sends `Strict-Transport-Security`, so the site
 must be served over `https://`. Chrome, Edge and Firefox also accept these cookies on
@@ -419,17 +513,18 @@ filesystem is otherwise read-only.
 - **A deleted or disabled person's mail stays in `mail.db`.** Their stored mailbox
   passwords are deleted at once, so nothing more is fetched, but the mail already
   synced is not purged from `mail.db` yet.
-- **Mail server ports are allowed for every configured host.** The connection policy
-  allows the configured hosts and the configured ports, but not each host only with its
-  own port.
+- **Mail from an earlier Mail Server stays in `mail.db`.** After the Mail Server (or
+  the server that checks Mailbox Login passwords) changes, accounts at the old server
+  stop syncing and are hidden from Mailbox Login sessions checked elsewhere, but their
+  synced mail is not purged yet.
 
 ## Not Available Yet
 
 - Settings pages in the web UI (use the administrator settings API).
 - Single Sign-On sign-in (its settings are saved and validated; `GET /auth/methods`
   reports providers with `available: false`).
-- Writing and sending mail, adding or removing mail accounts yourself, and
-  downloading attachments (the mail API is read-only apart from Sync).
+- Adding or removing mail accounts yourself, changing stored mail (moving, flagging,
+  deleting) and downloading attachments (the mail API only reads, syncs and sends).
 - Detecting mail server settings and testing an SSO provider during setup (the server
   answers `501 not_available_yet`).
 - Two-step verification, self-registration, and adding more users through the web

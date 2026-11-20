@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
 import type { SessionUser } from "../../api/types.ts";
@@ -85,10 +85,14 @@ export function WebSetup({ prefs, chip, host, onContinue }: WebSetupProps) {
   const [busy, setBusy] = useState(false);
   const [signedIn, setSignedIn] = useState<SessionUser | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  /** Where focus goes after the next render: "heading" or a field id. */
+  /**
+   * Where focus goes after the next render: "heading" or a field id. Moved in a layout
+   * effect, in the same commit that shows the step or the error, so focus and the new
+   * content arrive together (a passive effect could run after the error is visible).
+   */
   const focusNext = useRef<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const target = focusNext.current;
     if (!target) return;
     focusNext.current = null;

@@ -47,6 +47,8 @@ pub(crate) struct FakeSmtpConfig {
     /// Stall the reply to the message data (after recording the message) until
     /// released.
     pub hold_after_data: Option<crate::imap::fake::Hold>,
+    /// Reply to an `AUTH` with credentials instead of checking them.
+    pub auth_reply: Option<String>,
 }
 
 impl Default for FakeSmtpConfig {
@@ -66,6 +68,7 @@ impl Default for FakeSmtpConfig {
             data_reply: None,
             drop_after_data: false,
             hold_after_data: None,
+            auth_reply: None,
         }
     }
 }
@@ -331,6 +334,9 @@ async fn session<S: Io>(
                 };
                 match credentials {
                     None => "504 5.5.4 Unrecognized authentication type\r\n".into(),
+                    Some(_) if config.auth_reply.is_some() => {
+                        format!("{}\r\n", config.auth_reply.as_deref().unwrap_or_default())
+                    }
                     Some((u, p))
                         if (u == config.user.as_bytes() && p == config.password.as_bytes())
                             || config

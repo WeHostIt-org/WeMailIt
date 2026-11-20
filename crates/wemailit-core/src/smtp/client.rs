@@ -415,16 +415,22 @@ fn b64(data: &[u8]) -> Zeroizing<String> {
     Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(data))
 }
 
+/// The error for a failed `AUTH` reply. Only `535` (authentication credentials
+/// invalid, RFC 4954) means a wrong user name or password. `454` (temporary
+/// authentication failure), every other `4xx` and `534` (mechanism too weak) mean
+/// the server could not check the password: not a rejection, so stored passwords
+/// are kept. Other `5xx` replies are a refusal of the command.
 fn auth_failed(reply: &Reply) -> Error {
-    if reply.code == 535 || reply.code == 534 {
-        let text = reply.text();
-        Error::AuthenticationFailed(if text.is_empty() {
-            "rejected by the server".into()
-        } else {
-            text
-        })
+    let text = reply.text();
+    let text = if text.is_empty() {
+        "rejected by the server".to_owned()
     } else {
-        reply.rejected("AUTH")
+        text
+    };
+    match reply.code {
+        535 => Error::AuthenticationFailed(text),
+        534 | 400..=499 => Error::AuthUnavailable(format!("{} {text}", reply.code)),
+        _ => reply.rejected("AUTH"),
     }
 }
 
@@ -517,7 +523,8 @@ impl SmtpSession {
                 .await?;
             return self.finish_auth(&reply).await;
         }
-        Err(Error::AuthenticationFailed(if self.ext.auth.is_empty() {
+        // A server configuration problem, not a wrong password.
+        Err(Error::AuthUnavailable(if self.ext.auth.is_empty() {
             "the SMTP server offers no authentication".into()
         } else {
             "the SMTP server offers no supported mechanism (PLAIN or LOGIN)".into()
@@ -685,5 +692,28 @@ mod unit_tests {
     #[test]
     fn ehlo_name_is_a_fixed_address_literal() {
         assert_eq!(EHLO_NAME, "[127.0.0.1]");
+    }
+
+    /// Only 535 is a wrong password; temporary and server-side replies are not.
+    #[test]
+    fn only_535_is_a_rejected_password() {
+        let reply = |code| Reply {
+            code,
+            lines: vec!["5.7.8 text".into()],
+        };
+        assert!(matches!(
+            auth_failed(&reply(535)),
+            Error::AuthenticationFailed(_)
+        ));
+        for code in [454, 421, 450, 534] {
+            assert!(
+                matches!(auth_failed(&reply(code)), Error::AuthUnavailable(_)),
+                "{code}"
+            );
+        }
+        assert!(matches!(
+            auth_failed(&reply(504)),
+            Error::SmtpRejected { code: 504, .. }
+        ));
     }
 }

@@ -96,7 +96,7 @@ async fn happy_path_signs_in_administrator_and_closes_setup() {
     let r = c.get("/api/v1/admin/settings/mail-server").await;
     assert_eq!(
         r.json(),
-        json!({ "mailServer": { "kind": "mailcow", "host": "mail.example.com", "apiKeySet": true } })
+        json!({ "mailServer": { "kind": "mailcow", "host": "mail.example.com", "apiKeySet": true, "privateNetwork": false } })
     );
 
     // Setup is closed for good.

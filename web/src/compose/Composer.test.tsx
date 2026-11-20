@@ -195,6 +195,7 @@ describe("the composer", () => {
     ["signInRejected", "Not Sent: Sign-In Failed"],
     ["unavailable", "Not Sent: Could Not Connect"],
     ["tooLarge", "Not Sent: The Message Is Too Large"],
+    ["noStoredPassword", "Not Sent"],
   ] as const)("shows %s as not sent and keeps the message", async (trouble, heading) => {
     const fake = await openServerMail();
     fake.nextSends.push(trouble);

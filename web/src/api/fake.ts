@@ -51,7 +51,14 @@ export type FakeStart = "setupRequired" | "signedOut" | "signedIn" | "unreachabl
 
 /** See `FakeServer.nextSends`. */
 export type FakeSendTrouble =
-  "lost" | "busy" | "throttled" | "unavailable" | "signInRejected" | "tooLarge" | "proxyError";
+  | "lost"
+  | "busy"
+  | "throttled"
+  | "unavailable"
+  | "signInRejected"
+  | "tooLarge"
+  | "proxyError"
+  | "noStoredPassword";
 
 const MIB = 1024 * 1024;
 
@@ -214,7 +221,9 @@ export class FakeServer implements ApiClients {
    * `lost` sends the message but loses the answer (a network failure for the browser),
    * `busy` is `429 mail_busy`, `throttled` `429 rate_limited`, `unavailable` `502`,
    * `signInRejected` `422 send_sign_in_rejected`, `tooLarge` the mail server's `413`,
-   * `proxyError` a `502` page without a WeMailIt body (nothing sent).
+   * `proxyError` a `502` page without a WeMailIt body (nothing sent), `noStoredPassword`
+   * `422 mail_authentication_failed` (no mailbox password stored for the account, for
+   * example after the administrator changed the mail server).
    */
   readonly nextSends: FakeSendTrouble[] = [];
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
@@ -738,6 +747,8 @@ export class FakeServer implements ApiClients {
         retryAfterSeconds: 120,
       });
     if (trouble === "proxyError") return { status: 502 };
+    if (trouble === "noStoredPassword")
+      return err(422, "mail_authentication_failed", "No mailbox password is stored.");
     const problems: FieldProblem[] = [];
     const add = (field: string, code: string, message: string) => {
       problems.push({ field, code, message });

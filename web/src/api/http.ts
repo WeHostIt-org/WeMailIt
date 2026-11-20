@@ -496,6 +496,12 @@ function sendResult(reply: Reply): SendResult {
           })),
         };
       if (code === "send_sign_in_rejected") return { kind: "signInRejected" };
+      if (code === "mail_authentication_failed")
+        return {
+          kind: "failed",
+          message:
+            "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
+        };
       return { kind: "invalid", fields: errorFields(reply.body) };
     case 429:
       return code === "mail_busy"

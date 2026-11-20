@@ -633,10 +633,19 @@ pub(super) fn throttled(r: Result<(), crate::throttle::RetryAfter>) -> ApiResult
 
 /// The throttling key for an email address as typed: normalised when valid,
 /// otherwise trimmed, lowercased and truncated, so unknown and malformed addresses
-/// are throttled exactly like real ones.
+/// are throttled exactly like real ones. A `+detail` in the local part is
+/// dropped (`ada+x@example.org` counts as `ada@example.org`): most mail servers
+/// deliver such aliases to the same mailbox, so they must share its budget.
 fn account_key(email: &str) -> String {
-    normalize_email(email)
-        .unwrap_or_else(|| email.trim().to_lowercase().chars().take(320).collect())
+    let key = normalize_email(email)
+        .unwrap_or_else(|| email.trim().to_lowercase().chars().take(320).collect());
+    match key.rsplit_once('@') {
+        Some((local, domain)) => match local.split_once('+') {
+            Some((base, _)) if !base.is_empty() => format!("{base}@{domain}"),
+            _ => key,
+        },
+        None => key,
+    }
 }
 
 /// Longest `details.target` in the audit log.
@@ -695,6 +704,54 @@ pub(super) struct Attempt {
     known: bool,
     /// A budget token was taken (and is given back on success).
     pub(super) took_token: bool,
+    /// The failure counted in advance against the client address (standard
+    /// sign-in only); given back on success or when the password was not checked.
+    ip_failure: Option<crate::throttle::ReservedEvent>,
+    /// The failure counted in advance against the (account, address) pair.
+    pair_failure: Option<crate::throttle::ReservedFailure>,
+}
+
+/// Gives back everything an attempt counted in advance (budget token, address
+/// and pair failures): for an attempt whose password was never checked. Without
+/// this call every reservation stands, so an attempt that is cut short (the
+/// client went away, an internal error) still counts.
+pub(super) fn release(
+    state: &AppState,
+    mode: Mode,
+    r: &ModeRules,
+    attempt: &mut Attempt,
+    now: i64,
+) {
+    let throttle = state.throttle();
+    if attempt.took_token {
+        throttle.refund(r.budget_scope, &attempt.account, now);
+        attempt.took_token = false;
+    }
+    if let Some(reserved) = attempt.ip_failure.take() {
+        if mode == Mode::Standard {
+            let limit = throttle.policies.login_ip_failures;
+            throttle.release_ip(Scope::LoginIpFailures, attempt.ip, limit, reserved, now);
+        }
+    }
+    if let Some(reserved) = attempt.pair_failure.take() {
+        throttle.release_failure(r.pair_scope, &attempt.pair, reserved, r.pair, now);
+    }
+}
+
+/// A successful sign-in: clears the pair's failures, remembers the pair, gives
+/// back the budget token and the address failure counted in advance.
+pub(super) fn succeeded(
+    state: &AppState,
+    mode: Mode,
+    r: &ModeRules,
+    attempt: &mut Attempt,
+    now: i64,
+) {
+    let throttle = state.throttle();
+    throttle.success(r.pair_scope, &attempt.pair, now);
+    throttle.mark_known(&attempt.pair, now);
+    attempt.pair_failure = None;
+    release(state, mode, r, attempt, now);
 }
 
 async fn sign_in(
@@ -742,12 +799,8 @@ async fn sign_in(
     {
         Ok(v) => v,
         Err(e) => {
-            // Not checked: give the budget token back.
-            if attempt.took_token {
-                state
-                    .throttle()
-                    .refund(r.budget_scope, &attempt.account, now);
-            }
+            // Not checked: give back what was counted in advance.
+            release(state, mode, &r, &mut attempt, now);
             return Err(e.into());
         }
     };
@@ -756,17 +809,11 @@ async fn sign_in(
     });
 
     let Some(user) = user else {
-        record_failure(state, mode, &r, &attempt, now).await?;
+        record_failure(state, mode, &r, &mut attempt, now).await?;
         return Err(AppError::invalid_credentials());
     };
 
-    let throttle = state.throttle();
-    throttle.success(r.pair_scope, &attempt.pair, now);
-    throttle.mark_known(&attempt.pair, now);
-    if attempt.took_token {
-        throttle.refund(r.budget_scope, &attempt.account, now);
-        attempt.took_token = false;
-    }
+    succeeded(state, mode, &r, &mut attempt, now);
 
     // Upgrade the hash if the parameters changed since it was made.
     let rehash = match &phc {
@@ -838,7 +885,12 @@ async fn open_session(
 }
 
 /// Applies the throttles in the order given in the module docs and counts the
-/// attempt. Refusals by the account budget are recorded in the audit log.
+/// attempt. Every limit is checked and counted in one step under the throttle's
+/// lock, at the start: the attempt is counted as a failure against the client
+/// address and the (account, address) pair, and takes a budget token, **before**
+/// the password is checked; [`succeeded`] or [`release`] give back what does
+/// not apply. So concurrent attempts each see the ones still running. Refusals
+/// by the account budget are recorded in the audit log.
 pub(super) async fn check_throttles(
     state: &AppState,
     mode: Mode,
@@ -849,26 +901,47 @@ pub(super) async fn check_throttles(
 ) -> ApiResult<Attempt> {
     let throttle = state.throttle();
     let p = throttle.policies;
-    match mode {
+    let ip_failure = match mode {
         Mode::Standard => {
             throttled(throttle.hit_ip(Scope::LoginIpAttempts, ip, p.login_ip_attempts, now))?;
-            throttled(throttle.check_ip(Scope::LoginIpFailures, ip, p.login_ip_failures, now))?;
+            Some(
+                throttle
+                    .reserve_ip(Scope::LoginIpFailures, ip, p.login_ip_failures, now)
+                    .map_err(|crate::throttle::RetryAfter(s)| AppError::rate_limited(s))?,
+            )
         }
         Mode::Recovery => {
             throttled(throttle.hit_ip(Scope::RecoveryIpAttempts, ip, p.recovery_ip_attempts, now))?;
+            None
         }
-    }
+    };
     let account = account_key(typed_email);
     let pair = format!("{account}\n{}", throttle_key(ip));
-    throttled(throttle.check_lock(r.pair_scope, &pair, now))?;
-    let known = throttle.is_known(&pair, now);
-    let mut took_token = false;
-    if !known {
-        if let Err(retry) = throttle.take(r.budget_scope, &account, r.budget, now) {
+    let mut attempt = Attempt {
+        ip,
+        ip_text: ip.to_string(),
+        account,
+        pair,
+        known: false,
+        took_token: false,
+        ip_failure,
+        pair_failure: None,
+    };
+    match throttle.reserve_failure(r.pair_scope, &attempt.pair, r.pair, now) {
+        Ok(reserved) => attempt.pair_failure = Some(reserved),
+        Err(retry) => {
+            release(state, mode, r, &mut attempt, now);
+            return Err(AppError::rate_limited(retry.0));
+        }
+    }
+    attempt.known = throttle.is_known(&attempt.pair, now);
+    if !attempt.known {
+        if let Err(retry) = throttle.take(r.budget_scope, &attempt.account, r.budget, now) {
+            release(state, mode, r, &mut attempt, now);
             audit_anonymous(
                 state,
                 "auth.account_throttled",
-                &account,
+                &attempt.account,
                 &ip.to_string(),
                 serde_json::json!({ "method": r.method, "retryAfterSeconds": retry.0 }),
                 now,
@@ -876,25 +949,18 @@ pub(super) async fn check_throttles(
             .await?;
             return Err(AppError::rate_limited(retry.0));
         }
-        took_token = true;
+        attempt.took_token = true;
         if let Err(retry) = throttle.hit(
             Scope::UnauthenticatedVerifications,
             "*",
             p.unauthenticated_verifications,
             now,
         ) {
-            throttle.refund(r.budget_scope, &account, now);
+            release(state, mode, r, &mut attempt, now);
             return Err(AppError::rate_limited(retry.0));
         }
     }
-    Ok(Attempt {
-        ip,
-        ip_text: ip.to_string(),
-        account,
-        pair,
-        known,
-        took_token,
-    })
+    Ok(attempt)
 }
 
 /// Records an event caused by an anonymous request: fixed actor, the cleaned target
@@ -932,21 +998,19 @@ pub(super) async fn audit_anonymous(
     Ok(())
 }
 
-/// Counts a failed sign-in against the client address and the (account, address)
-/// pair, and records recovery failures and new locks in the audit log.
+/// A failed sign-in: keeps the failures counted in advance against the client
+/// address and the (account, address) pair (and the budget token), and records
+/// recovery failures and new locks in the audit log.
 pub(super) async fn record_failure(
     state: &AppState,
     mode: Mode,
     r: &ModeRules,
-    attempt: &Attempt,
+    attempt: &mut Attempt,
     now: i64,
 ) -> ApiResult<()> {
-    let throttle = state.throttle();
-    let p = throttle.policies;
-    if mode == Mode::Standard {
-        throttle.count_ip(Scope::LoginIpFailures, attempt.ip, p.login_ip_failures, now);
-    }
-    let locked = throttle.failure(r.pair_scope, &attempt.pair, r.pair, now);
+    attempt.ip_failure = None;
+    attempt.took_token = false;
+    let locked = attempt.pair_failure.take().and_then(|f| f.lock);
     if mode == Mode::Recovery {
         audit_anonymous(
             state,
@@ -1117,8 +1181,10 @@ pub async fn change_password(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let method = store::session_method(&tx, &current_hash)?
-                .unwrap_or_else(|| store::SESSION_METHOD_LOCAL.to_owned());
+            let origin = store::session_origin(&tx, &current_hash)?;
+            let method = origin
+                .as_ref()
+                .map_or(store::SESSION_METHOD_LOCAL, |o| o.method.as_str());
             store::set_password(&tx, user.id, &phc, now)?;
             store::delete_user_sessions(&tx, user.id)?;
             let out = start_session(
@@ -1126,11 +1192,14 @@ pub async fn change_password(
                 st.keys(),
                 &user,
                 kind,
-                &method,
+                method,
                 Some(ip_text.clone()),
                 None,
                 now,
             )?;
+            // The new session opens exactly the mail the old one could.
+            let verified = origin.as_ref().and_then(|o| o.verified_endpoint.as_deref());
+            store::set_session_verified_endpoint(&tx, &hash_token(&out.0), verified)?;
             store::audit(
                 &tx,
                 &NewAudit {

@@ -86,13 +86,19 @@ export interface Endpoint {
 
 /** Wire: `MailServerInput`. */
 export type MailServerInput =
-  | { kind: "mailcow"; host: string; apiKey?: string | null }
+  | { kind: "mailcow"; host: string; apiKey?: string | null; privateNetwork?: boolean }
   | {
       kind: "other";
       imap: Endpoint;
       smtp: Endpoint;
       sieveHost?: string | null;
       davUrl?: string | null;
+      /**
+       * The administrator states that the mail servers are on a private network (host
+       * names may resolve to private addresses). The server's default is `false`; the
+       * web client never sends it.
+       */
+      privateNetwork?: boolean;
     };
 
 /** Wire: `TwoStepPolicy`. */

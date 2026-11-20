@@ -287,7 +287,7 @@ async fn mail_server_api_key_semantics_and_removal_guard() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(
         r.json()["mailServer"],
-        json!({ "kind": "mailcow", "host": "mail.example.com", "apiKeySet": true })
+        json!({ "kind": "mailcow", "host": "mail.example.com", "apiKeySet": true, "privateNetwork": false })
     );
     // Host names that resolvers read as numeric addresses are refused.
     for host in ["1234", "127.1", "0x7f000001"] {

@@ -805,6 +805,66 @@ async fn references_are_capped() {
 
 // ------------------------------------------------------------------- TLS paths
 
+/// `verify_login_within` says how far a failed check got, so a host can count
+/// exactly the attempts whose password may have been checked: a rejection and a
+/// timeout after the password was sent count, a failure before it was sent and a
+/// server that says it cannot check passwords now do not.
+#[tokio::test]
+async fn password_checks_report_how_far_they_got() {
+    use crate::engine::VerifyFailureKind as Kind;
+    let cert = TestCert::new(&["127.0.0.1"]);
+    let config = FakeConfig {
+        tls: FakeTls::Implicit(cert.server_config.clone()),
+        ..FakeConfig::default()
+    };
+    let (user, password) = (config.user.clone(), config.password.clone());
+    let server = FakeServer::start(config).await;
+    let engine = tls_engine(&cert);
+    let imap = ServerEndpoint::new("127.0.0.1", server.port, TransportSecurity::Tls);
+    let limit = Some(Duration::from_millis(500));
+    let check = |pw: &str| {
+        let (engine, imap, user, pw) = (engine.clone(), imap.clone(), user.clone(), pw.to_owned());
+        async move {
+            engine
+                .verify_login_within(&imap, &user, &Secret::from(pw.as_str()), limit)
+                .await
+                .map_err(|f| f.kind)
+        }
+    };
+
+    assert_eq!(check(&password).await, Ok(()));
+    assert_eq!(check("wrong").await, Err(Kind::Rejected));
+
+    server.with(|s| s.login_reply = Some("NO [UNAVAILABLE] Try again later".into()));
+    assert_eq!(check(&password).await, Err(Kind::Unavailable));
+    // A NO without a code is a rejection; other codes are not.
+    server.with(|s| s.login_reply = Some("NO Login failed".into()));
+    assert_eq!(check(&password).await, Err(Kind::Rejected));
+    server.with(|s| s.login_reply = Some("NO [SERVERBUG] oops".into()));
+    assert_eq!(check(&password).await, Err(Kind::Unavailable));
+    server.with(|s| s.login_reply = Some("BAD what".into()));
+    assert_eq!(check(&password).await, Err(Kind::Unavailable));
+    server.with(|s| s.login_reply = None);
+
+    // The password was sent and the answer never came: it may have been checked.
+    server.with(|s| s.hold = Some(Hold::new("AUTHENTICATE")));
+    assert_eq!(check("guess").await, Err(Kind::NoAnswer));
+
+    // Nothing listening: the password never left.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let nowhere = ServerEndpoint::new("127.0.0.1", closed, TransportSecurity::Tls);
+    let failure = engine
+        .verify_login_within(&nowhere, &user, &Secret::from("guess"), limit)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, Kind::BeforeCredentials);
+    assert!(!failure.kind.may_have_been_checked());
+    assert!(Kind::NoAnswer.may_have_been_checked());
+}
+
 fn tls_engine(cert: &TestCert) -> Scope {
     let config = config_with_roots(vec![cert.cert.clone()]).unwrap();
     Engine::with_connector(Connector::for_tests(TlsSource::Fixed(config), false))

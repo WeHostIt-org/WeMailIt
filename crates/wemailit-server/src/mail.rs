@@ -61,6 +61,14 @@ pub struct MailOptions {
     /// `pending` (the save continues; ask again with `GET
     /// /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`).
     pub sent_copy_wait: Duration,
+    /// Mailbox Login checks one client address (its throttle key) may have running
+    /// or waiting at once; more are refused with `429` at once, so one client
+    /// cannot fill the server-wide pool.
+    pub verify_per_client: usize,
+    /// Most people Mailbox Login creates. When reached, sign-ins of mailboxes
+    /// without a WeMailIt person fail with the uniform `401` (recorded in the
+    /// audit log); people who exist are unaffected.
+    pub max_mailbox_people: u32,
     /// Test hooks; empty (and inert) in every production build.
     pub test_hooks: TestHooks,
 }
@@ -75,6 +83,8 @@ impl Default for MailOptions {
             auto_add_wait: Duration::from_secs(8),
             send_concurrency: 4,
             sent_copy_wait: Duration::from_secs(5),
+            verify_per_client: 2,
+            max_mailbox_people: 1000,
             test_hooks: TestHooks::default(),
         }
     }
@@ -164,9 +174,21 @@ impl SecretStore for MailSecrets {
             .seal(&key_name(key), secret.expose().as_bytes())
             .map_err(store_error("sealing a mail password"))?;
         let now = self.clock.now();
+        let version = crate::crypto::random_bytes::<8>()
+            .map(i64::from_le_bytes)
+            .map_err(store_error("making a mail password version"))?;
         let stored = self
             .db
-            .call_sync(|c| store::put_mail_secret(c, &row, &sealed, now))
+            .call_sync(|c| {
+                // Tagged with the Mail Server it can only have been checked against:
+                // passwords are stored only for accounts at the Mail Server.
+                let stamp = store::MailSecretStamp {
+                    verified_endpoint: store::mail_server(c)?
+                        .map(|s| mail_server_endpoints(&s).0.fingerprint()),
+                    version,
+                };
+                store::put_mail_secret(c, &row, &sealed, &stamp, now)
+            })
             .map_err(store_error("storing a mail password"))?;
         if stored {
             Ok(())
@@ -279,9 +301,24 @@ pub fn mailbox_imap(
     }
 }
 
+/// The fingerprint ([`ServerEndpoint::fingerprint`]) of the IMAP server that
+/// checks Mailbox Login passwords under these settings, whether or not Mailbox
+/// Login is on. A Mailbox Login session opens only accounts at this server.
+pub fn verifier_fingerprint(
+    server: Option<&MailServer>,
+    settings: Option<&MailboxLoginSettings>,
+) -> Option<String> {
+    settings
+        .and_then(|s| mailbox_imap(server, s))
+        .map(|e| e.fingerprint())
+}
+
 /// The connect policy for the current settings: [`ConnectPolicy::server`], plus
-/// each configured host (whatever its addresses, cloud metadata excepted) and each
-/// configured port. Nothing else is added.
+/// exactly each configured (host, port) pair ([`ConnectPolicy::allow_endpoint`]).
+/// An IP address allows that address. A host name must resolve to public
+/// addresses, unless `private_network` is set (the administrator stated that the
+/// mail servers are on a private network): then it may also resolve to private
+/// ones (never to cloud metadata addresses). Nothing else is added.
 ///
 /// # Errors
 ///
@@ -289,6 +326,7 @@ pub fn mailbox_imap(
 pub fn connect_policy(
     server: Option<&MailServer>,
     mailbox: Option<&MailboxLoginSettings>,
+    private_network: bool,
 ) -> Result<ConnectPolicy> {
     let mut endpoints = Vec::new();
     if let Some(s) = server {
@@ -304,10 +342,8 @@ pub fn connect_policy(
     let mut policy = ConnectPolicy::server();
     for e in endpoints {
         policy = policy
-            .allow_host(&e.host)
-            .with_context(|| format!("mail server host {:?}", e.host))?
-            .allow_port(e.port)
-            .with_context(|| format!("mail server port {}", e.port))?;
+            .allow_endpoint(&e.host, e.port, private_network)
+            .with_context(|| format!("mail server {:?} port {}", e.host, e.port))?;
     }
     Ok(policy)
 }
@@ -320,7 +356,12 @@ pub fn connect_policy(
 pub fn stored_connect_policy(conn: &rusqlite::Connection) -> Result<ConnectPolicy> {
     let server = store::mail_server(conn)?;
     let sign_in = store::sign_in(conn)?;
-    connect_policy(server.as_ref(), sign_in.as_ref().map(|s| &s.mailbox))
+    let private_network = store::mail_server_private_network(conn)?;
+    connect_policy(
+        server.as_ref(),
+        sign_in.as_ref().map(|s| &s.mailbox),
+        private_network,
+    )
 }
 
 #[cfg(test)]
@@ -361,18 +402,25 @@ mod tests {
             sieve_host: None,
             dav_url: None,
         };
-        let policy = connect_policy(Some(&other), None).unwrap();
+        let policy = connect_policy(Some(&other), None, false).unwrap();
         let expected = ConnectPolicy::server()
-            .allow_host("10.0.0.5")
+            .allow_endpoint("10.0.0.5", 1993, false)
             .unwrap()
-            .allow_port(1993)
-            .unwrap()
-            .allow_host("smtp.internal.example")
-            .unwrap()
-            .allow_port(587)
+            .allow_endpoint("smtp.internal.example", 587, false)
             .unwrap();
         assert_eq!(policy, expected);
-        assert_eq!(connect_policy(None, None).unwrap(), ConnectPolicy::server());
-        assert!(connect_policy(None, None).unwrap().is_server());
+        // The private-network statement is passed on, and only for these pairs.
+        let private = connect_policy(Some(&other), None, true).unwrap();
+        let expected = ConnectPolicy::server()
+            .allow_endpoint("10.0.0.5", 1993, true)
+            .unwrap()
+            .allow_endpoint("smtp.internal.example", 587, true)
+            .unwrap();
+        assert_eq!(private, expected);
+        assert_eq!(
+            connect_policy(None, None, false).unwrap(),
+            ConnectPolicy::server()
+        );
+        assert!(connect_policy(None, None, true).unwrap().is_server());
     }
 }

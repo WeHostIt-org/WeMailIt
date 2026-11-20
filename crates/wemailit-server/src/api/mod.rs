@@ -353,7 +353,7 @@ fn is_unsafe(method: &Method) -> bool {
 
 /// Marks a response as produced by the classified route table (see the module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Classified;
+struct Classified;
 
 fn marked(mut res: Response) -> Response {
     res.extensions_mut().insert(Classified);

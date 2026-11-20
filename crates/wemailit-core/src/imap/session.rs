@@ -353,6 +353,16 @@ fn too_many_results() -> Error {
     Error::protocol("the server returned too many SEARCH results")
 }
 
+/// Whether a failed `LOGIN`/`AUTHENTICATE` completion means "wrong user name or
+/// password": `NO` with no response code, `NO [AUTHENTICATIONFAILED]` (RFC 5530), or
+/// `NO [ALERT]` (a notice for the user that some servers send instead of a code).
+/// Every other code (`UNAVAILABLE`, `SERVERBUG`, `CONTACTADMIN`, `EXPIRED`, …) and
+/// `BAD` mean the server could not check the password: a temporary or server-side
+/// problem, which must not delete stored passwords or count as a wrong guess.
+pub(crate) fn login_rejected(status: TaggedStatus, code: Option<&str>) -> bool {
+    status == TaggedStatus::No && matches!(code, None | Some("AUTHENTICATIONFAILED" | "ALERT"))
+}
+
 /// Parses an untagged `SEARCH` or `ESEARCH` response that `imap-proto` rejected:
 /// `* SEARCH 2 5 (MODSEQ 917)` (CONDSTORE) and `* ESEARCH (TAG "W3") UID ALL 1:3,7`
 /// (RFC 4731). Returns `Ok(false)` if `raw` is not a search response.
@@ -564,7 +574,8 @@ impl Session {
                     .await?
             }
         } else if self.has("LOGINDISABLED") {
-            return Err(Error::AuthenticationFailed(
+            // A server configuration problem, not a wrong password.
+            return Err(Error::AuthUnavailable(
                 "the server disabled LOGIN and offers no supported mechanism (AUTH=PLAIN)".into(),
             ));
         } else {
@@ -576,11 +587,16 @@ impl Session {
             self.conn.run(&cmd, literal_plus, &[], |_| {}).await?
         };
         if done.status != TaggedStatus::Ok {
-            return Err(Error::AuthenticationFailed(if done.text.is_empty() {
-                "rejected by the server".into()
+            let text = if done.text.is_empty() {
+                "rejected by the server".to_owned()
             } else {
                 done.text
-            }));
+            };
+            return Err(if login_rejected(done.status, done.code.as_deref()) {
+                Error::AuthenticationFailed(text)
+            } else {
+                Error::AuthUnavailable(text)
+            });
         }
         match done.capabilities {
             Some(caps) => self.set_caps(caps),

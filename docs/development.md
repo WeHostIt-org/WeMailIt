@@ -79,12 +79,12 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 |---|---|
 | `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies |
 | `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
-| `serve.rs` | Accepting connections: header read timeout, connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
+| `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
 | `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
 | `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
-| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the read-only mail views, sync (one at a time, rate limited), the `MailError` → status table, deleting a stored password the mail server refused |
+| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, audit log |
@@ -143,10 +143,18 @@ Security rules for this code, which reviews should check:
   only way to the engine is the `MailAccess` extractor, which the guard
   (`api::mail::authorize`) builds from the authenticated session. It holds an
   `OwnerHandle` for `user:<public id>` of that session's user and nothing else, so no
-  owner can come from a path, query or body. Recovery sessions get `403`.
-  Administrators have no extra mail access. The engine looks every id up within that
-  owner, so another person's id, a missing id and a malformed id are the same `404`.
-  The engine itself is private to `AppState` (`pub(crate)` accessor).
+  owner can come from a path, query or body. Recovery sessions get `403`, and so does
+  any session that is neither a WeMailIt-password nor a Mailbox Login sign-in (single
+  sign-on, once it exists). A Mailbox Login session's handle is
+  `restricted_to_imap(<the IMAP server that checked its password>)` (`MailScope`), so
+  it opens, syncs and **sends from** only accounts at that server. This covers every
+  `Access::Mail` route, sending included: the send route finds the account, resolves a
+  reply or forward link and saves the Sent copy through the same handle, and the
+  Sent-copy route answers only for accounts the session sees (the registry itself is
+  keyed by person, not session). Administrators have no extra mail access. The engine
+  looks every id up within that owner and scope, so another person's id, an account
+  of the person the session does not see, a missing id and a malformed id are the same
+  `404`. The engine itself is private to `AppState` (`pub(crate)` accessor).
 - **Mail errors** map to fixed client messages, never the engine's or the mail
   server's text:
 
@@ -154,7 +162,7 @@ Security rules for this code, which reviews should check:
   |---|---|
   | `not_found` | `404 not_found` |
   | `invalid_input` | `422 validation_failed` |
-  | `authentication_failed` | `422 mail_authentication_failed` (stored password deleted; `401` for a Mailbox Login session, whose sessions end) |
+  | `authentication_failed` | `422 mail_authentication_failed` (the stored password is deleted if it is still the version the request started with; Mailbox Login sessions older than the password still stored end; `401` for a Mailbox Login session that was ended) |
   | `too_large` | `413 message_too_large` |
   | `busy` | `429 rate_limited`, `Retry-After: 5` |
   | `timeout` | `504 mail_server_timeout` |
@@ -178,19 +186,37 @@ Security rules for this code, which reviews should check:
   | `not_found` for the linked message, or a link to another person's / account's / a missing message | `422 validation_failed`, `link.messageId`, code `not_found` (identical in every case) |
   | `invalid_input` | `422 validation_failed`, field `message` |
   | `connection_failed`, other `server_rejected` | `502 mail_server_unavailable` |
-  | `authentication_failed` (the outgoing server refused the sign-in) | `422 send_sign_in_rejected`: the stored password is **not** deleted and no session ends, because a refused SMTP sign-in alone may be temporary |
+  | `authentication_failed` (the outgoing server answered `AUTH` with `535`) | `422 send_sign_in_rejected`: the stored password is **not** deleted and no session ends (see below) |
+  | the outgoing server could not check the password (`454`, other `4xx`, `534`, no usable mechanism: the engine's `AuthUnavailable`, a `server_rejected`) | `502 mail_server_unavailable`; nothing deleted, no session ends |
+  | no mailbox password stored for the account (deleted after a rejection, or because the administrator changed the server it was checked against) | `422 mail_authentication_failed`, before the body is read or any server is contacted; nothing is deleted |
   | `timeout`, other `not_found` | as above |
+
+  **Why a `535` on send stays a send-only error.** The stored password is the IMAP
+  one; sign-in and sync check it and handle its rejection (with the password-version
+  guard). Some mail servers require a separate permission or an app password for
+  submission, so a `535` from the outgoing server alone does not prove the mailbox
+  password is wrong, and deleting it there would sign the person out of mail they can
+  still read. The next sync with a really wrong password deletes it the usual way.
 
 - **Mailbox passwords** are written by the engine through `MailSecrets` only (only
   for an existing, active user, only after a successful IMAP login), sealed with the
   row's owner, account and kind as associated data, and deleted per account in one
   statement, by `ON DELETE CASCADE` with the user, by a trigger when the user is
-  disabled, and when the mail server refuses them.
+  disabled, when the mail server refuses them (only the version that was used), and
+  when the administrator changes the server they were checked against
+  (`mail.trust_withdrawn`, which also ends every Mailbox Login session when the
+  checking server changes). An account without a stored password still shows its
+  cached mail to a WeMailIt-password session but cannot sync or send; a Mailbox Login
+  stores the password again only for accounts at the current Mail Server, so an
+  account at a replaced mail server stays read-only.
 - **No switches that weaken security** other than `WEMAILIT_INSECURE_DEV_COOKIES`.
   There is none for TLS or the connect policy: tests reach the engine's fake IMAP and
   SMTP servers through the `test-support` feature (below).
-- Request bodies are limited to 64 KiB; header and request timeouts and the connection
-  cap are in `serve.rs`. Direct exposure without a reverse proxy is unsupported.
+- Request bodies are limited to 64 KiB; header, request and write timeouts and the
+  connection cap are in `serve.rs`. The write timeout (30 s) closes a connection only
+  when the client accepts no response data for that long; it never measures how long
+  a request or response takes, so the send route's long upload and its wait for the
+  mail server are unaffected. Direct exposure without a reverse proxy is unsupported.
 - **Sending is the one exception to the body limit, and is bounded instead**
   (`api/send.rs`): the body may be up to `maxRequestBytes` = 2 × the engine's
   `max_draft_size` + 1 MiB (51 MiB by default), refused early on a larger
@@ -229,7 +255,9 @@ The integration tests (`tests/*.rs`, harness in `tests/common/mod.rs`) drive the
 router in-process with a manual clock, a temporary data directory and a cookie-keeping
 client. The builder can set smaller throttle policies, hashing lanes, audit limits and
 trusted proxies. `tests/serve.rs` uses paused Tokio time for the request timeout and a
-real loopback socket for the header timeout and connection cap.
+real loopback socket for the header timeout, the connection cap and a slow, large send
+that outlasts small write and header timeouts (the write timeout's own tests are in
+`serve.rs`).
 
 **Mail tests.** `tests/mail.rs` (and `tests/mail_logs.rs`, a single test with a global
 log subscriber) run Mailbox Login and the mail routes against the engine's fake IMAP
@@ -264,7 +292,21 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   missing and malformed message ids give the identical `422`, another person's
   account the same `404` as a missing one; `GET /mail/limits`; a 1 MiB attachment
   passes while other routes keep the 64 KiB limit; request and draft size limits;
-  the rate limits (repeats are not refused) and one send at a time per person.
+  the rate limits (repeats are not refused) and one send at a time per person; an
+  SMTP `535` is `send_sign_in_rejected` and `454`, `421` and `534` are
+  `mail_server_unavailable`, and neither changes the stored password or the session
+  (the fake's `auth_reply` option).
+- **The mail-path security review** (`tests/mail_security.rs`) runs the review's
+  attacks against two fake server pairs, the real one and one an administrator
+  controls: re-pointing Mailbox Login or the Mail Server opens none of the victim's
+  mail and **sends nothing from the victim's account** (every id-taking `Mail` route,
+  send and Sent-copy outcomes included, answers the body of a missing id; a reply
+  link to the victim's mail is refused like a missing message; nothing reaches the
+  victim's outgoing server); a WeMailIt-password session's send from an account
+  whose trust was withdrawn is refused without contacting any server; recovery and
+  single sign-on sessions get `403` on every `Mail` route; plus guesses, reserved
+  throttles, check and people caps and late rejections. `tests/migrations.rs` checks
+  that a `server.db` from before migration 4 upgrades cleanly.
 
 `tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
 the mail routes are a reviewed list (reading, sync and sending; nothing changes stored
@@ -642,6 +684,13 @@ reserved for it; store migration 3 gave every existing account this owner).
 - `owner_tests.rs` enumerates every operation through a macro-generated `Operation`
   list and matches on it exhaustively: a new `OwnerHandle` method does not compile
   until the cross-owner test covers it.
+- `OwnerHandle::restricted_to_imap(fingerprint)` narrows a handle to the owner's
+  accounts whose IMAP endpoint has that `ServerEndpoint::fingerprint()`
+  (`security://host:port`, host lowercased without a trailing dot). Other accounts
+  answer `not_found` exactly like missing ids, on every operation, including cached
+  bodies; `add_account` at another IMAP server is refused (`invalid_input`, field
+  `imap`). The server gives a Mailbox Login session a handle restricted to the server
+  that checked its password (see [Sign-In](sign-in.md#whose-mail-a-session-opens)).
 
 ### Connect Policy
 
@@ -665,7 +714,14 @@ An administrator overrides the `server` rules with `allow_host(entry)` and
 `allow_port(port)`. An entry is a host name (all its addresses are allowed), an IP
 address, or a CIDR network. Cloud metadata addresses are only allowed by an entry for
 exactly that address, never by a host name or a network; unspecified, multicast and
-broadcast are never allowed. There is no other switch.
+broadcast are never allowed.
+
+`allow_endpoint(host, port, private_network)` allows one (host, port) pair only, which
+is what the server uses for its configured mail servers: the port is allowed for that
+host and no other. An IP-address host allows exactly that address. A host name is
+still vetted like any other unless `private_network` is set, in which case it may
+resolve to non-public addresses other than cloud metadata (the administrator's
+explicit `privateNetwork` statement). There is no other switch.
 
 ### Client Errors
 
@@ -757,6 +813,7 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
 | `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
 | `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
+| `max_verify_connections` | 8 | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other. |
 | `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
@@ -805,11 +862,22 @@ dropping or holding the answer after the message, message and connection counter
 and `TestHooks::trust_roots`, which makes an `Engine` trust those certificates. Enable
 the feature only from `[dev-dependencies]`; it does not compile without
 `debug_assertions`. Without it, `TestHooks` is an empty struct and changes nothing.
+With it, `wemailit_core::TEST_SUPPORT` holds a marker string, and `wemailit-server`
+refuses to start (`serve`) when it is set, whatever the build profile. CI job
+`rust:release-has-no-test-code` builds the release server and fails if the binary
+contains the marker.
 
-`Engine::verify_login` checks a mailbox password with one IMAP login (no account is
-stored, under an internal owner's connection limit) for the server's Mailbox Login,
-and `Engine::set_policy` replaces the connect policy at run time (the mode cannot
-change), so the server can follow the administrator's mail server settings.
+`Engine::verify_login_within` checks a mailbox password with one IMAP login (no account
+is stored; its own connection pool, `max_verify_connections`) for the server's Mailbox
+Login, and reports how far it got on failure (`VerifyFailureKind`):
+`BeforeCredentials` (lookup, connect, TLS, greeting), `Rejected` (`NO` with
+`AUTHENTICATIONFAILED`, `ALERT` or no code), `Unavailable` (any other refusal) or
+`NoAnswer` (timeout or disconnect after the password was sent).
+`may_have_been_checked()` is true for `Rejected` and `NoAnswer`, the outcomes the
+server counts as guesses. Server-supplied refusal text is logged only at `debug`, sanitised and
+at most 200 characters. `Engine::set_policy` replaces the connect policy at run time
+(the mode cannot change), so the server can follow the administrator's mail server
+settings.
 
 Sending is tested with `smtp/fake.rs`, an in-process SMTP submission server with
 switchable implicit TLS / STARTTLS (offering `AUTH` only after TLS, like Postfix on

@@ -78,6 +78,13 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     AuthenticationFailed(String),
 
+    /// The server could not check the credentials right now: a temporary outage or
+    /// a problem on the server (IMAP `NO [UNAVAILABLE]`, `[SERVERBUG]`,
+    /// `[CONTACTADMIN]`, `BAD`, `LOGINDISABLED` without a usable mechanism; SMTP
+    /// `4xx`, `534`). Not a wrong password: stored passwords are kept.
+    #[error("authentication unavailable: {0}")]
+    AuthUnavailable(String),
+
     /// The server answered a command with `NO` or `BAD`.
     #[error("IMAP {command} failed: {reason}")]
     CommandFailed {
@@ -392,6 +399,10 @@ impl MailError {
                     },
                 )
             }
+            Error::AuthUnavailable(_) => Self::new(
+                C::ServerRejected,
+                "The mail server cannot check the password right now. Try again later.",
+            ),
             Error::Connect { source, .. } => {
                 let hint = if detailed_connect {
                     match source.as_ref() {

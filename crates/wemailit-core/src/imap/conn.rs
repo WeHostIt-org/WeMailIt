@@ -207,6 +207,9 @@ pub(crate) struct Tagged {
     pub status: TaggedStatus,
     /// Capabilities from a `[CAPABILITY ...]` response code, if present.
     pub capabilities: Option<Vec<String>>,
+    /// The response code's name, upper case (`AUTHENTICATIONFAILED` for
+    /// `NO [AUTHENTICATIONFAILED] ...`), if the completion has one.
+    pub code: Option<String>,
     /// Human-readable text (sanitised).
     pub text: String,
 }
@@ -758,6 +761,7 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
         return Ok(Some(Tagged {
             status,
             capabilities,
+            code: response_code(rest),
             text,
         }));
     }
@@ -773,8 +777,23 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
     Ok(Some(Tagged {
         status,
         capabilities: None,
+        code: response_code(rest),
         text: server_text(words.next().unwrap_or("")),
     }))
+}
+
+/// The name of the response code in a completion after its tag (`NO [UNAVAILABLE]
+/// text` gives `UNAVAILABLE`), upper case and at most 64 characters, if there is one.
+fn response_code(rest: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(rest);
+    let after_status = text.split_once(' ')?.1.trim_start();
+    let inner = after_status.strip_prefix('[')?;
+    let name: String = inner
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.')
+        .take(64)
+        .collect();
+    (!name.is_empty()).then(|| name.to_ascii_uppercase())
 }
 
 /// If the line ends with a literal announcement `{n}` (CRLF terminated), returns the
@@ -839,6 +858,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(t.status, TaggedStatus::No);
+        assert_eq!(t.code.as_deref(), Some("AUTHENTICATIONFAILED"));
+        let t = parse_tagged(b"W1 no [unavailable] later\r\n", "W1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(t.code.as_deref(), Some("UNAVAILABLE"));
+        let t = parse_tagged(b"W1 NO wrong\r\n", "W1").unwrap().unwrap();
+        assert_eq!(t.code, None);
     }
 
     #[tokio::test]

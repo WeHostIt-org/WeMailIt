@@ -304,6 +304,30 @@ pub struct ConnectPolicy {
     extra_ports: BTreeSet<u16>,
     allowed_hosts: BTreeSet<String>,
     allowed_networks: Vec<Network>,
+    endpoints: BTreeSet<AllowedEndpoint>,
+}
+
+/// One entry of [`ConnectPolicy::allow_endpoint`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AllowedEndpoint {
+    /// Normalised host name, or an IP address in its canonical text form.
+    host: String,
+    port: u16,
+    /// Whether a host name may resolve to private addresses.
+    private_network: bool,
+}
+
+/// `host` normalised for comparing with [`AllowedEndpoint::host`]: an IP address
+/// (also in brackets) in canonical form, else a lower-case name without a
+/// trailing dot.
+fn endpoint_host(host: &str) -> String {
+    let trimmed = host.trim();
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    bare.parse::<IpAddr>()
+        .map_or_else(|_| normalize_host(bare), |ip| ip.to_string())
 }
 
 impl fmt::Debug for ConnectPolicy {
@@ -312,6 +336,7 @@ impl fmt::Debug for ConnectPolicy {
             .field("mode", &self.mode)
             .field("extra_ports", &self.extra_ports)
             .field("allowed_hosts", &self.allowed_hosts)
+            .field("endpoints", &self.endpoints)
             .field(
                 "allowed_networks",
                 &self
@@ -344,6 +369,7 @@ impl ConnectPolicy {
             extra_ports: BTreeSet::new(),
             allowed_hosts: BTreeSet::new(),
             allowed_networks: Vec::new(),
+            endpoints: BTreeSet::new(),
         }
     }
 
@@ -420,6 +446,96 @@ impl ConnectPolicy {
         }
         self.extra_ports.insert(port);
         Ok(self)
+    }
+
+    /// Allows exactly `host` on `port` (`server` preset): the narrow allow-list
+    /// for a mail server an administrator configured, which opens nothing for any
+    /// other host or port.
+    ///
+    /// - The port is allowed for this host only.
+    /// - An IP address (`10.0.0.5`, `[fd12::5]`) allows exactly that address.
+    /// - A host name is vetted like any other unless `private_network` is set: it
+    ///   must resolve to public addresses only, so a public name that suddenly
+    ///   resolves to a private address is refused. With `private_network` (the
+    ///   administrator stated that the server is on a private network), it may
+    ///   also resolve to private, loopback, link-local and other non-public
+    ///   addresses, never to cloud metadata, unspecified, multicast or broadcast
+    ///   ones.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for port 0 or a malformed host.
+    pub fn allow_endpoint(mut self, host: &str, port: u16, private_network: bool) -> Result<Self> {
+        if port == 0 {
+            return Err(Error::invalid_config(
+                "connect_policy.endpoints",
+                "port must not be 0",
+            ));
+        }
+        let host = endpoint_host(host);
+        if host.is_empty()
+            || host.len() > 253
+            || (host.parse::<IpAddr>().is_err()
+                && !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
+        {
+            return Err(Error::invalid_config(
+                "connect_policy.endpoints",
+                "not a host name or address",
+            ));
+        }
+        self.endpoints.insert(AllowedEndpoint {
+            host,
+            port,
+            private_network,
+        });
+        Ok(self)
+    }
+
+    /// The [`ConnectPolicy::allow_endpoint`] entries for `host` on `port`.
+    fn endpoint_entries(&self, host: &str, port: u16) -> impl Iterator<Item = &AllowedEndpoint> {
+        let host = endpoint_host(host);
+        self.endpoints
+            .iter()
+            .filter(move |e| e.port == port && e.host == host)
+    }
+
+    /// Checks the port for `host`: allowed by [`ConnectPolicy::check_port`] or by an
+    /// endpoint entry for exactly this host and port.
+    pub(crate) fn check_endpoint_port(&self, host: &str, port: u16) -> Result<()> {
+        if port != 0 && self.endpoint_entries(host, port).next().is_some() {
+            return Ok(());
+        }
+        self.check_port(port)
+    }
+
+    /// Checks one resolved address of `host` connected to on `port`: allowed by
+    /// [`ConnectPolicy::check_address`] or by an endpoint entry for exactly this
+    /// host and port.
+    pub(crate) fn check_endpoint_address(&self, host: &str, port: u16, ip: IpAddr) -> Result<()> {
+        let class = classify(ip);
+        if self.mode == Mode::Server && !class.never_allowed() {
+            let literal = host
+                .trim()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+                .ok();
+            let allowed = self.endpoint_entries(host, port).any(|e| match literal {
+                // The administrator named exactly this address.
+                Some(named) => named == ip,
+                None => {
+                    e.private_network
+                        && class != AddressClass::Metadata
+                        && class != AddressClass::Public
+                }
+            });
+            if allowed {
+                return Ok(());
+            }
+        }
+        self.check_address(host, ip)
     }
 
     /// Checks the port. Done before resolving, so a refused port costs no lookup.
@@ -613,7 +729,7 @@ impl Dialer {
     async fn vet_until(&self, host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>> {
         // One policy for the whole connection, even if it is replaced meanwhile.
         let policy = self.policy();
-        policy.check_port(port)?;
+        policy.check_endpoint_port(host, port)?;
         let mut addrs = tokio::time::timeout_at(deadline, self.resolver.resolve(host, port))
             .await
             .map_err(|_| Error::Timeout("resolving the server name"))??;
@@ -627,7 +743,7 @@ impl Dialer {
         }
         // All or nothing: one refused address refuses the host.
         for addr in &addrs {
-            policy.check_address(host, addr.ip())?;
+            policy.check_endpoint_address(host, port, addr.ip())?;
         }
         Ok(addrs)
     }

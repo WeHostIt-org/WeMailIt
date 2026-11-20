@@ -64,7 +64,10 @@ pub enum ErrorCode {
     /// The mail server no longer accepts the stored mailbox password (it was
     /// probably changed). The stored password has been deleted; sign in with the
     /// Mail Account again to store the new one (422; `401 unauthenticated` instead
-    /// when the session itself came from Mailbox Login and was ended).
+    /// when the session itself came from Mailbox Login and was ended). Sending
+    /// answers it, before anything is read or contacted, when no mailbox password
+    /// is stored for the account (deleted earlier, or because the administrator
+    /// changed the mail server it was checked against); nothing is deleted then.
     MailAuthenticationFailed,
     /// The mail server could not be reached or answered unexpectedly (502).
     /// Details are only in the server log.
@@ -90,9 +93,11 @@ pub enum ErrorCode {
     /// repeating the request with the same idempotency key returns this answer
     /// again and never sends.
     SendOutcomeUnknown,
-    /// Sending: the outgoing mail server did not accept the sign-in, so nothing was
-    /// sent (422). Unlike `mail_authentication_failed`, the stored password is kept
-    /// and no session is ended: a refused SMTP sign-in may be temporary.
+    /// Sending: the outgoing mail server rejected the sign-in (SMTP `535`), so
+    /// nothing was sent (422). Unlike `mail_authentication_failed`, the stored
+    /// password is kept and no session is ended: the outgoing server may require a
+    /// permission the mailbox password alone does not give. A temporary failure
+    /// (`454` and other `4xx`, `534`) is `mail_server_unavailable` instead.
     SendSignInRejected,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,

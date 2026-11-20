@@ -15,14 +15,15 @@ services:
     environment:
       WEMAILIT_LOG: info
       WEMAILIT_LOG_FORMAT: json
-      # Who may tell WeMailIt the real client address (X-Forwarded-For). A reverse
-      # proxy on this machine reaches the container from the Docker network's
-      # gateway (a private address), and a proxy container from its own private
-      # address, so private and loopback ranges are trusted. This is correct while
-      # the port above is published on 127.0.0.1 only. If you publish it on all
-      # interfaces, replace this with your proxy's exact address, or anyone on your
-      # network could fake their address and dodge per-address limits.
-      WEMAILIT_TRUSTED_PROXIES: "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
+      # Who may tell WeMailIt the real client address (X-Forwarded-For). The
+      # documented layout: a reverse proxy on this machine connects to
+      # 127.0.0.1:8080, and Docker hands the connection to the container from the
+      # gateway of the "wemailit" network below, 10.252.57.1. Only that address is
+      # trusted. Other layouts (a proxy container, Docker Desktop, another host)
+      # connect from another address: see "Reverse proxy layouts" in
+      # docs/install.md, and never trust a whole private range (the server warns at
+      # start if you do): every host in it could fake its address.
+      WEMAILIT_TRUSTED_PROXIES: "10.252.57.1"
       # Behind a reverse proxy, also set the public address. An https:// public URL
       # requires WEMAILIT_TRUSTED_PROXIES (the server refuses to start without it).
       # WEMAILIT_PUBLIC_URL: https://webmail.example.com
@@ -34,11 +35,24 @@ services:
     volumes:
       # server.db and, unless a key is configured above, the generated secret.key.
       - wemailit-data:/var/lib/wemailit
+    networks:
+      - wemailit
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
+
+networks:
+  # A network of its own with a fixed gateway, so the trusted proxy address
+  # above is known. If 10.252.57.0/28 is already used on this machine, pick
+  # another small private subnet and change WEMAILIT_TRUSTED_PROXIES to its
+  # gateway.
+  wemailit:
+    ipam:
+      config:
+        - subnet: 10.252.57.0/28
+          gateway: 10.252.57.1
 
 volumes:
   wemailit-data:

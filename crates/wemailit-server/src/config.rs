@@ -22,6 +22,7 @@
 //! | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person |
 //! | `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
 //! | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once (server-wide) |
+//! | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates (1–1000000) |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -94,6 +95,8 @@ pub struct MailLimits {
     pub max_message_mb: usize,
     /// Mailbox Login checks at once, server-wide.
     pub mailbox_login_concurrency: usize,
+    /// Most people Mailbox Login creates.
+    pub mailbox_login_max_people: u32,
 }
 
 impl Default for MailLimits {
@@ -106,6 +109,7 @@ impl Default for MailLimits {
             max_connections_per_user: engine.max_connections_per_owner,
             max_message_mb: engine.max_body_size / (1024 * 1024),
             mailbox_login_concurrency: crate::mail::MailOptions::default().verify_concurrency,
+            mailbox_login_max_people: crate::mail::MailOptions::default().max_mailbox_people,
         }
     }
 }
@@ -120,6 +124,7 @@ impl MailLimits {
         options.limits.max_connections_per_owner = self.max_connections_per_user;
         options.limits.max_body_size = self.max_message_mb * 1024 * 1024;
         options.verify_concurrency = self.mailbox_login_concurrency;
+        options.max_mailbox_people = self.mailbox_login_max_people;
         options
     }
 
@@ -157,7 +162,15 @@ impl MailLimits {
                 get("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY").as_deref(),
                 d.mailbox_login_concurrency,
             )?,
+            mailbox_login_max_people: parse_number(
+                "WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE",
+                get("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE").as_deref(),
+                d.mailbox_login_max_people,
+            )?,
         };
+        if !(1..=1_000_000).contains(&limits.mailbox_login_max_people) {
+            bail!("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE must be 1 to 1000000");
+        }
         if limits.max_accounts_per_user == 0 || limits.max_messages_per_account == 0 {
             bail!("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER and WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT must be at least 1");
         }
@@ -268,8 +281,9 @@ impl Config {
                 "WEMAILIT_PUBLIC_URL is an https:// address, so a reverse proxy runs in front of \
                  WeMailIt, but WEMAILIT_TRUSTED_PROXIES is not set. Without it every client shares \
                  the proxy's sign-in limits and one attacker can block sign-in for everyone. Set \
-                 WEMAILIT_TRUSTED_PROXIES to the address (or range) the proxy connects from, e.g. \
-                 127.0.0.1 for a proxy on the same host or 172.16.0.0/12 for Docker networks."
+                 WEMAILIT_TRUSTED_PROXIES to the address the proxy connects from, e.g. \
+                 127.0.0.1 for a proxy on the same host, or the gateway of WeMailIt's Docker \
+                 network (10.252.57.1 with the shipped compose.yaml)."
             );
         }
         let defaults = AuditLimits::default();
@@ -357,6 +371,7 @@ mod tests {
         assert!(bad("WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER", "100"));
         assert!(bad("WEMAILIT_MAIL_MAX_MESSAGE_MB", "1000"));
         assert!(bad("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY", "0"));
+        assert!(bad("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE", "0"));
         assert!(bad("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER", "lots"));
     }
 
@@ -371,6 +386,7 @@ mod tests {
             "WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER" => Some("3".into()),
             "WEMAILIT_MAIL_MAX_MESSAGE_MB" => Some("10".into()),
             "WEMAILIT_MAILBOX_LOGIN_CONCURRENCY" => Some("2".into()),
+            "WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE" => Some("50".into()),
             _ => None,
         })
         .unwrap();
@@ -378,6 +394,8 @@ mod tests {
         assert_eq!(o.limits.max_accounts_per_owner, 3);
         assert_eq!(o.limits.max_body_size, 10 * 1024 * 1024);
         assert_eq!(o.verify_concurrency, 2);
+        assert_eq!(o.max_mailbox_people, 50);
+        assert_eq!(MailLimits::default().options().max_mailbox_people, 1000);
     }
 
     /// M2: an https public URL behind a proxy that is not trusted is refused; the
@@ -407,8 +425,10 @@ mod tests {
         assert!(container.proxy_setup_unclear());
     }
 
-    /// The default in `compose.yaml` parses and trusts the Docker gateway, but not
-    /// public addresses.
+    /// The default in `compose.yaml` trusts exactly the gateway of WeMailIt's own
+    /// Docker network (where a reverse proxy on the host connects from through
+    /// the published port), nothing broad, no other private or public address,
+    /// and that gateway is the one the network in `compose.yaml` defines.
     #[test]
     fn compose_trusted_proxies_default_is_valid() {
         let compose = include_str!("../../../compose.yaml");
@@ -422,17 +442,27 @@ mod tests {
             .trim()
             .trim_matches('"');
         let list = crate::net::TrustedProxies::parse(value).unwrap();
+        assert_eq!(value, "10.252.57.1");
+        assert!(list.trusts("10.252.57.1".parse().unwrap()));
+        assert_eq!(list.broad_entries(), Vec::<String>::new());
         for ip in [
+            "10.252.57.2",
+            "10.0.0.1",
             "172.17.0.1",
             "172.18.0.1",
-            "127.0.0.1",
-            "::1",
             "192.168.65.1",
+            "203.0.113.1",
+            "8.8.8.8",
+            "2001:db8::1",
+            "fd00::1",
         ] {
-            assert!(list.trusts(ip.parse().unwrap()), "{ip}");
-        }
-        for ip in ["203.0.113.1", "8.8.8.8", "2001:db8::1"] {
             assert!(!list.trusts(ip.parse().unwrap()), "{ip}");
         }
+        // The network that makes 10.252.57.1 the gateway is defined in the file.
+        assert!(
+            compose.contains("subnet: 10.252.57.0/28"),
+            "compose network"
+        );
+        assert!(compose.contains("gateway: 10.252.57.1"), "compose gateway");
     }
 }

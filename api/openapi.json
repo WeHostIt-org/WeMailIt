@@ -1083,7 +1083,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent) or `send_sign_in_rejected` (the outgoing server refused the sign-in; nothing sent; the stored password is kept)",
+            "description": "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent), `send_sign_in_rejected` (the outgoing server refused the sign-in with `535`; nothing sent; the stored password is kept) or `mail_authentication_failed` (no mailbox password is stored for the account, for example after the administrator changed the mail server; sign in with it again; nothing sent)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3172,6 +3172,10 @@
                 "enum": [
                   "mailcow"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "The administrator states that the mail server is on a private network:\nits host name may resolve to private addresses. Default `false`: a host\nname must resolve to public addresses only (an IP address entered as\nthe host is always allowed exactly)."
               }
             }
           },
@@ -3200,6 +3204,10 @@
                 "enum": [
                   "other"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "The administrator states that the mail servers are on a private\nnetwork: their host names may resolve to private addresses. Default\n`false`: host names must resolve to public addresses only (an IP\naddress entered as a host is always allowed exactly)."
               },
               "sieveHost": {
                 "type": [
@@ -3242,6 +3250,7 @@
             "required": [
               "host",
               "apiKeySet",
+              "privateNetwork",
               "kind"
             ],
             "properties": {
@@ -3258,6 +3267,10 @@
                 "enum": [
                   "mailcow"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "Whether the administrator stated that the server is on a private\nnetwork."
               }
             }
           },
@@ -3267,6 +3280,7 @@
             "required": [
               "imap",
               "smtp",
+              "privateNetwork",
               "kind"
             ],
             "properties": {
@@ -3286,6 +3300,10 @@
                 "enum": [
                   "other"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "Whether the administrator stated that the servers are on a private\nnetwork."
               },
               "sieveHost": {
                 "type": [

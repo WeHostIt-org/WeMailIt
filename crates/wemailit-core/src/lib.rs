@@ -57,7 +57,7 @@ pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{
     Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, OwnerHandle, SendOutcome,
-    SentCopyHandle, StoreLocation, TestHooks,
+    SentCopyHandle, StoreLocation, TestHooks, VerifyFailure, VerifyFailureKind,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -71,6 +71,22 @@ compile_error!(
 
 #[cfg(feature = "test-support")]
 pub mod testing;
+
+/// `Some(marker)` when this crate was built with the `test-support` feature
+/// (test hooks such as trusting a fixed certificate are compiled in), `None`
+/// otherwise. A host binary refuses to run when it is `Some`, whatever the build
+/// profile; the marker text exists only in such builds, so CI can check that a
+/// release binary does not contain it.
+#[cfg(feature = "test-support")]
+pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
+
+/// `Some(marker)` when this crate was built with the `test-support` feature
+/// (test hooks such as trusting a fixed certificate are compiled in), `None`
+/// otherwise. A host binary refuses to run when it is `Some`, whatever the build
+/// profile; the marker text exists only in such builds, so CI can check that a
+/// release binary does not contain it.
+#[cfg(not(feature = "test-support"))]
+pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{Error, ErrorCode, MailError, Result};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, Conversation, ConversationId,

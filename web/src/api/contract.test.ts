@@ -35,6 +35,7 @@ import {
   FakeServer,
   type Exchange,
 } from "./fake.ts";
+import type { MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -306,11 +307,25 @@ describe("contract with api/openapi.json", () => {
       kind: "invalid",
       fields: [{ field: "from.address" }, { field: "to[0].address" }, { field: "link.messageId" }],
     });
-    fake.nextSends.push("busy", "throttled", "unavailable", "signInRejected", "tooLarge");
+    fake.nextSends.push(
+      "busy",
+      "throttled",
+      "unavailable",
+      "signInRejected",
+      "tooLarge",
+      "noStoredPassword",
+    );
     const kinds = [];
-    for (let i = 0; i < 5; i++)
+    for (let i = 0; i < 6; i++)
       kinds.push((await mail.send(accountId, { ...base, idempotencyKey: `t${String(i)}` })).kind);
-    expect(kinds).toEqual(["busy", "throttled", "unavailable", "signInRejected", "tooLarge"]);
+    expect(kinds).toEqual([
+      "busy",
+      "throttled",
+      "unavailable",
+      "signInRejected",
+      "tooLarge",
+      "failed",
+    ]);
     fake.sentCopyMode = "pending";
     expect(await mail.send(accountId, { ...base, idempotencyKey: "k6" })).toMatchObject({
       sentCopy: { status: "pending" },
@@ -471,6 +486,20 @@ describe("contract with api/openapi.json", () => {
       ?.schema as Schema;
     for (const shape of shapes)
       expect(check(buildCompleteRequest(shape, "system"), schema, "request", true)).toEqual([]);
+  });
+
+  it("the optional private-network statement is in the mail server input, unsent", () => {
+    const schema = spec.components.schemas.MailServerInput as Schema;
+    const endpoint = { host: "10.0.0.5", port: 993, security: "tls" } as const;
+    const inputs: MailServerInput[] = [
+      { kind: "mailcow", host: "mail.example.test", privateNetwork: true },
+      { kind: "other", imap: endpoint, smtp: endpoint, privateNetwork: false },
+    ];
+    for (const input of inputs) expect(check(input, schema, "input", true)).toEqual([]);
+    // The wizard has no control for it: the server's default (off) applies.
+    expect(JSON.stringify(buildCompleteRequest(fullState(), "system"))).not.toContain(
+      "privateNetwork",
+    );
   });
 
   it("sign-in, throttling, recovery and sign-out: every request and answer matches", async () => {

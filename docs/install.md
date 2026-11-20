@@ -25,9 +25,12 @@ curl http://localhost:8080/api/v1/health
 By default the container only listens on `127.0.0.1`. To reach it from other machines,
 put a reverse proxy with TLS (for example the one in front of your Mailcow) in front of
 it and set `WEMAILIT_PUBLIC_URL` (see
-[Behind a Reverse Proxy](sign-in.md#behind-a-reverse-proxy)). `compose.yaml` already
-sets `WEMAILIT_TRUSTED_PROXIES` to loopback and private ranges, which suits a proxy on
-the same machine or in another container. The server refuses to start with an
+[Behind a Reverse Proxy](sign-in.md#behind-a-reverse-proxy)). `compose.yaml` trusts
+exactly one address, `10.252.57.1`: the documented layout is a reverse proxy **on the
+same machine** connecting to `127.0.0.1:8080`, and Docker hands that connection to the
+container from the gateway of the `wemailit` network defined in `compose.yaml`
+(`10.252.57.0/28`, gateway `10.252.57.1`). For other layouts see
+[Reverse Proxy Layouts](#reverse-proxy-layouts). The server refuses to start with an
 `https://` public URL and no trusted proxies.
 
 **Exposing WeMailIt directly to the internet or a LAN is not supported.** Always put a
@@ -37,14 +40,60 @@ clients. The server's own protections are a backstop, not a replacement:
 - A client must send a complete request head within 10 seconds, also between requests
   on a kept-alive connection; otherwise the connection is closed.
 - Reading the body and answering must finish within 30 seconds, or the answer is
-  `408 Request Timeout`.
+  `408 Request Timeout`. Sending mail is the one exception: its request may carry
+  attachments (up to about 51 MB by default) and wait for the mail server, so it may
+  take up to 10 minutes; its body must still arrive within 15 seconds plus one second
+  per 128 KiB. Let your reverse proxy allow such bodies and timeouts on
+  `POST /api/v1/mail/accounts/{id}/send`.
+- A write to a client that stops reading must make progress within 30 seconds;
+  otherwise the connection is closed. This measures only stalls: a long upload or a
+  long wait for the mail server does not trigger it.
 - At most 1024 connections are open at once; further connections wait until one
   closes.
 - Request bodies are limited to 64 KiB.
 
-If you change `ports` to listen on all interfaces anyway, also narrow
-`WEMAILIT_TRUSTED_PROXIES` to your proxy's address. Otherwise anyone on your network
-could fake their client address.
+### Reverse Proxy Layouts
+
+`WEMAILIT_TRUSTED_PROXIES` must name the address the proxy's connections **arrive
+from, as seen inside the container**, and nothing else: every address in it can claim
+to be any client, which defeats the per-address sign-in limits. Find the address in the
+server log: a request with `X-Forwarded-For` from an untrusted private address logs one
+warning naming it.
+
+| Layout | What to trust |
+|---|---|
+| Proxy on the Docker host (nginx, Caddy, Traefik as a host service) connecting to `127.0.0.1:8080` | The `wemailit` network's gateway, `10.252.57.1` (the `compose.yaml` default). If that subnet is taken on your machine, change the subnet, the gateway and `WEMAILIT_TRUSTED_PROXIES` together. |
+| Proxy in another container (for example Mailcow's nginx or a Traefik container) | Attach the proxy to the `wemailit` network with a fixed address (`ipv4_address`, for example `10.252.57.2`), let it connect to `wemailit:8080`, and trust that one address instead of the gateway. |
+| Docker Desktop (Windows, macOS) | Connections from the host arrive from Docker Desktop's own forwarding address, not the gateway. Read it from the warning in the log and trust that single address. Docker Desktop is for trying WeMailIt, not for production. |
+| Proxy on another machine | Publish the port on the interface the proxy reaches (not `0.0.0.0` if you can avoid it), firewall it to the proxy, and trust the address the proxy's connections arrive from (with Docker's port publishing this is usually the network gateway, not the proxy's own address; check the log). |
+
+At start the server logs a warning for every trusted range that covers a whole private
+block or more (an IPv4 prefix of `/16` or shorter, an IPv6 prefix of `/48` or shorter),
+for example `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`. Trust single addresses or
+small ranges instead.
+
+If you change `ports` to listen on all interfaces, keep `WEMAILIT_TRUSTED_PROXIES`
+limited to your proxy's address. Otherwise anyone on your network could fake their
+client address.
+
+### Mail Server Brute-Force Protection
+
+Every Mailbox Login check is an IMAP login **from the WeMailIt server's address**, for
+whoever is signing in. Mail servers that block an address after repeated failed logins
+(Dovecot's `auth_penalty`, Mailcow's netfilter container, fail2ban) would then block
+WeMailIt itself after a few wrong passwords from any one person, and with it Mailbox
+Login and mail sync for everyone. Add the address WeMailIt connects from to the mail
+server's allow-list:
+
+- Mailcow: add it to the netfilter whitelist (**System → Configuration → Options →
+  Fail2ban parameters → Whitelisted networks/hosts**).
+- Dovecot: add it to `login_trusted_networks` (which also exempts it from
+  `auth_penalty`), or turn the penalty off for it.
+- fail2ban: add it to `ignoreip` in the jail for the IMAP server.
+
+WeMailIt then does the per-person limiting itself: Mailbox Login has the same limits as
+a WeMailIt password sign-in, keyed on the person's client address and email address
+(see [Wrong Passwords and Lockouts](sign-in.md#wrong-passwords-and-lockouts)).
 
 ### First Start
 
@@ -74,7 +123,7 @@ Set these environment variables in `compose.yaml`:
 | `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Server database (`server.db`), mail database (`mail.db`) and generated master key (a volume) |
 | `WEMAILIT_SECRET_KEY`, `WEMAILIT_SECRET_KEY_FILE` | unset (a key is generated in the data directory) | Master key for stored secrets |
 | `WEMAILIT_PUBLIC_URL` | unset | Public address, e.g. `https://webmail.example.com` |
-| `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets loopback and private ranges | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. |
+| `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets `10.252.57.1` | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. See [Reverse Proxy Layouts](#reverse-proxy-layouts). |
 | `WEMAILIT_AUDIT_MAX_ROWS`, `WEMAILIT_AUDIT_RETENTION_DAYS` | `100000`, `365` | Audit log size and age limits |
 | `WEMAILIT_LOG` | `info` | Log level filter, e.g. `debug` or `wemailit_server=debug,info` |
 | `WEMAILIT_LOG_FORMAT` | `json` | `json` or `text` |
@@ -97,10 +146,26 @@ start with a message naming the variable.
 | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person (at most the server-wide value) |
 | `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
 | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, whole server (1–64) |
+| `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates automatically (1–1000000). When reached, a Mailbox Login for a new address gets the usual `401` and an `auth.mailbox_people_limit` audit entry; people already created keep signing in. |
 
 Other mail limits (time limits, cache sizes) use the engine's built-in values and
-cannot be changed. There is no setting that turns off TLS certificate checks or the
-mail server connection policy.
+cannot be changed. Two of them matter for planning: Mailbox Login checks also wait for
+their own pool of 8 mail server connections (separate from the connections used for
+sync, so a busy sync cannot stop sign-in and a flood of sign-ins cannot stop sync), and
+one client address can have at most 2 checks running or waiting at a time (more get
+`429`). There is no setting that turns off TLS certificate checks or the mail server
+connection policy.
+
+**A mail server on a private network.** The connection policy allows exactly the
+configured (host, port) pairs. A Mail Server given as a private IP address (for
+example `10.0.0.5`) is allowed as it is. A Mail Server given as a **host name** that
+resolves to a private address (for example Mailcow on the same LAN, reached as
+`mail.example.com` through local DNS) is refused, unless the administrator states that
+the mail server is on a private network: send `"privateNetwork": true` with the Mail
+Server through `PUT /api/v1/admin/settings/mail-server` (there is no settings page for
+it yet; default `false`). The statement applies to all configured mail endpoints
+(including Mailbox Login's custom IMAP server), and only to those (host, port) pairs;
+cloud metadata addresses (such as `169.254.169.254`) stay refused even then.
 
 #### Data and Backups
 

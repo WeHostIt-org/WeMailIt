@@ -618,11 +618,13 @@ async fn a_refused_smtp_sign_in_keeps_the_password_and_the_session() {
     let (fakes, s) = mailfake::start_with_smtp(smtp, |o| o).await;
     let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
     let account = account_of(&mut a).await;
+    let stored = stored_password_versions(&s).await;
 
     let r = send(&mut a, &account, &draft("press-auth", &[BEA])).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
     assert_eq!(r.code(), "send_sign_in_rejected", "{}", r.body);
     assert_eq!(fakes.smtp.messages().len(), 0, "nothing was sent");
+    assert_eq!(stored_password_versions(&s).await, stored, "password kept");
 
     // The Mailbox Login session goes on and the stored password still syncs.
     let r = a
@@ -634,4 +636,57 @@ async fn a_refused_smtp_sign_in_keeps_the_password_and_the_session() {
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// The stored mail password versions (to see that one was neither deleted nor
+/// replaced).
+async fn stored_password_versions(s: &TestServer) -> Vec<i64> {
+    s.state
+        .db()
+        .call(|c| {
+            let mut stmt = c.prepare("SELECT version FROM mail_secrets ORDER BY version")?;
+            let rows = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap()
+}
+
+/// Only an SMTP `535` is a rejected sign-in. A temporary failure (`454`, other
+/// `4xx`) or `534` is `502 mail_server_unavailable`: nothing is sent, the stored
+/// password is kept and the session goes on.
+#[tokio::test]
+async fn a_temporary_smtp_sign_in_failure_is_not_a_rejection() {
+    for reply in [
+        "454 4.7.0 Temporary authentication failure",
+        "421 4.3.0 Try again later",
+        "534 5.7.9 Authentication mechanism is too weak",
+    ] {
+        let smtp = FakeSmtpOptions {
+            auth_reply: Some(reply.to_owned()),
+            ..FakeSmtpOptions::default()
+        };
+        let (fakes, s) = mailfake::start_with_smtp(smtp, |o| o).await;
+        let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+        let account = account_of(&mut a).await;
+        let stored = stored_password_versions(&s).await;
+        assert_eq!(stored.len(), 1);
+
+        let r = send(&mut a, &account, &draft("press-temp", &[BEA])).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::BAD_GATEWAY, "mail_server_unavailable"),
+            "{reply}: {}",
+            r.body
+        );
+        assert_eq!(fakes.smtp.messages().len(), 0, "{reply}: nothing was sent");
+        assert_eq!(stored_password_versions(&s).await, stored, "{reply}");
+        assert_eq!(
+            a.get("/api/v1/auth/session").await.status,
+            StatusCode::OK,
+            "{reply}: the session goes on"
+        );
+    }
 }

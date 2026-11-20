@@ -134,6 +134,14 @@ impl FakeImap {
     pub fn connections(&self) -> u32 {
         self.server.with(|s| s.connections)
     }
+
+    /// From now on answers every login with `reply` (for example
+    /// `NO [UNAVAILABLE] Try again later`), whatever the credentials; `None`
+    /// checks them again.
+    pub fn set_login_reply(&self, reply: Option<&str>) {
+        let reply = reply.map(str::to_owned);
+        self.server.with(|s| s.login_reply = reply);
+    }
 }
 
 /// What a [`FakeSmtp`] does besides accepting mail.
@@ -153,6 +161,9 @@ pub struct FakeSmtpOptions {
     /// Stall the answer to the message data (after recording it) until released;
     /// see [`FakeSmtp::held`].
     pub hold_after_data: bool,
+    /// Reply to every `AUTH` that carries credentials instead of checking them,
+    /// for example `"454 4.7.0 Temporary authentication failure"`.
+    pub auth_reply: Option<String>,
 }
 
 /// A message a [`FakeSmtp`] accepted.
@@ -210,6 +221,7 @@ impl FakeSmtp {
             reject: options.reject,
             drop_after_data: options.drop_after_data,
             hold_after_data: hold,
+            auth_reply: options.auth_reply,
             ..FakeSmtpConfig::default()
         };
         let server = FakeSmtpServer::start(config).await;

@@ -8,6 +8,27 @@
 //! [`MailAccess`]. A person can only send from their own accounts, and only as
 //! the account's own address.
 //!
+//! The guard's scope rules ([`super::mail::MailScope`]) apply to sending exactly as
+//! to reading, because every step goes through the session's restricted engine
+//! handle: a Mailbox Login session sends only from accounts at the IMAP server that
+//! checked its password (any other account, its Sent-copy outcomes and a reply or
+//! forward link to one of its messages answer exactly like a missing id), a
+//! single sign-on or recovery session gets `403`. An account whose trust was
+//! withdrawn (the administrator changed the Mail Server or the server that checks
+//! Mailbox Login passwords) has no stored password any more: a send from it
+//! answers `422 mail_authentication_failed` before the body is read or any server
+//! is contacted (and its old servers are no longer in the connect policy anyway).
+//!
+//! # SMTP sign-in rejections
+//!
+//! Only an SMTP `535` counts as a rejected sign-in (`422 send_sign_in_rejected`);
+//! a temporary failure (`454`, other `4xx`, a broken connection) is
+//! `mail_server_unavailable` or `mail_server_timeout`. Neither deletes the stored
+//! password or ends sessions: the stored password is the IMAP one (checked by
+//! sign-in and sync, which handle its rejection with the password-version guard),
+//! and a mail server may require a different or extra permission for submission,
+//! so a refused SMTP sign-in alone is not proof that the password is wrong.
+//!
 //! # Limits
 //!
 //! - **Draft limits** are the engine's ([`wemailit_core::EngineLimits`]): at most
@@ -742,6 +763,19 @@ fn attachment_too_large(i: usize, limits: &EngineLimits) -> FieldError {
     }
 }
 
+/// `422 mail_authentication_failed`: no mailbox password is stored for the
+/// account, so nothing can be sent from it. Signing in with the mailbox password
+/// stores it again for accounts at the current Mail Server; an account at a mail
+/// server the administrator replaced stays without one.
+fn no_stored_password() -> AppError {
+    AppError::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        ErrorCode::MailAuthenticationFailed,
+        "No mailbox password is stored for this account: the mail server refused it, or the \
+         administrator changed the mail server. Nothing was sent.",
+    )
+}
+
 fn link_not_found() -> AppError {
     let mut e = Errors::default();
     e.add(
@@ -773,8 +807,10 @@ fn send_error(err: &MailError, recipients: &[(String, String)], has_link: bool) 
             ErrorCode::MessageTooLarge,
             "The mail server refused the message because it is too large.",
         ),
-        // Deliberately not `password_rejected`: a refused SMTP sign-in alone must not
-        // delete the stored password or end sessions (it may be temporary).
+        // Only an SMTP 535 (or a password missing meanwhile) arrives here; a
+        // temporary refusal is `ServerRejected`, below. Deliberately not
+        // `password_rejected`: a refused SMTP sign-in alone must not delete the
+        // stored password or end sessions (see the module docs).
         MailCode::AuthenticationFailed => AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             ErrorCode::SendSignInRejected,
@@ -989,7 +1025,7 @@ async fn resolve_link(
         (status = 408, description = "The body did not arrive in time (no body)"),
         (status = 413, description = "`payload_too_large` (the request body is over `maxRequestBytes`) or `message_too_large` (the draft is over the limits, or the mail server refused its size)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent) or `send_sign_in_rejected` (the outgoing server refused the sign-in; nothing sent; the stored password is kept)", body = ApiError),
+        (status = 422, description = "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent), `send_sign_in_rejected` (the outgoing server refused the sign-in with `535`; nothing sent; the stored password is kept) or `mail_authentication_failed` (no mailbox password is stored for the account, for example after the administrator changed the mail server; sign in with it again; nothing sent)", body = ApiError),
         (status = 429, description = "`mail_busy` (retry with the same idempotency key) or `rate_limited`", body = ApiError),
         (status = 502, description = "`send_outcome_unknown` (may have been sent: do not resend) or `mail_server_unavailable` (not sent)", body = ApiError),
         (status = 504, description = "`mail_server_timeout` (not sent)", body = ApiError),
@@ -1009,6 +1045,11 @@ pub async fn send(
         .into_iter()
         .find(|a| a.id == account_id)
         .ok_or_else(not_found)?;
+    if !mail.has_stored_password(account_id) {
+        // Trust withdrawn (the checking server changed) or rejected earlier:
+        // refuse before the body is read and before any server is contacted.
+        return Err(no_stored_password());
+    }
     let (parts, body) = req.into_parts();
     require_json(&parts.headers)?;
     let limits = mail.limits();
@@ -1109,6 +1150,20 @@ pub async fn sent_copy(
     Path((account, key)): Path<(String, String)>,
 ) -> ApiResult<Json<SentCopyView>> {
     let id = AccountId(parse_id(&account)?);
+    // The registry is keyed by person, not by session: an account this session
+    // does not see (a Mailbox Login session sees only accounts at the server that
+    // checked it) answers like a missing one, even if a send from another session
+    // of the person recorded something under it.
+    if !mail
+        .mail()
+        .accounts()
+        .await
+        .map_err(|e| mail_error(&e))?
+        .iter()
+        .any(|a| a.id == id)
+    {
+        return Err(not_found());
+    }
     match mail.sent_copy(id, &key) {
         Some(Recorded::Copy(view)) => Ok(Json(view)),
         _ => Err(not_found()),

@@ -78,7 +78,9 @@ of the composer. What happens when a message is sent, and the limits, are descri
 [Sending Mail](sending.md).
 
 - **From**: choose which of your mailboxes sends the message. It is always sent from
-  that mailbox's own address.
+  that mailbox's own address. The list has the mailboxes the window shows: after a
+  Mail Account sign-in, only those at the mail server that checked your password (see
+  [Signing In](signing-in.md#when-the-mail-server-changes)).
 - **To, Cc, Bcc**: type addresses and end each with a comma, semicolon, Enter or Tab;
   each becomes a chip. Suggestions come from people in your mail ("From Your Mail").
   An incomplete address stays as a red chip and blocks sending; select it to edit it.
@@ -112,7 +114,7 @@ be edited meanwhile. Then:
 |---|---|
 | Message Sent / Reply Sent | The mail server accepted it for every recipient. The note says whether the copy is in Sent. |
 | Sent To 2 Of 4 Recipients | Some recipients were refused; the card lists each recipient with the server's reason. Nothing more is sent automatically. |
-| Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy). Your message stays in the composer; fix it and press Send again. |
+| Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy, or no password is saved for the mailbox because the mail server refused it or the administrator changed the mail server). Your message stays in the composer; fix it and press Send again. |
 | May Have Been Sent | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again. |
 
 ## What Works Today

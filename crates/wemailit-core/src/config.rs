@@ -41,6 +41,20 @@ impl ServerEndpoint {
         }
     }
 
+    /// A stable text form of the endpoint for comparing and storing which server
+    /// something belongs to: `<security>://<host>:<port>`, with the host lower case
+    /// and without surrounding spaces or a trailing dot (`tls://mail.example.org:993`).
+    /// Two endpoints with the same fingerprint are the same server.
+    pub fn fingerprint(&self) -> String {
+        let security = match self.security {
+            TransportSecurity::Tls => "tls",
+            TransportSecurity::StartTls => "starttls",
+            TransportSecurity::None => "none",
+        };
+        let host = self.host.trim().trim_end_matches('.').to_ascii_lowercase();
+        format!("{security}://{host}:{}", self.port)
+    }
+
     fn validate(&self, host_field: &'static str, port_field: &'static str) -> Result<()> {
         let host = self.host.trim();
         if host.is_empty() {
@@ -217,6 +231,16 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn fingerprints_ignore_case_and_trailing_dots_but_not_port_or_security() {
+        let a = ServerEndpoint::new(" Mail.Example.org. ", 993, TransportSecurity::Tls);
+        assert_eq!(a.fingerprint(), "tls://mail.example.org:993");
+        let b = ServerEndpoint::new("mail.example.org", 143, TransportSecurity::StartTls);
+        assert_eq!(b.fingerprint(), "starttls://mail.example.org:143");
+        let c = ServerEndpoint::new("mail.example.org", 993, TransportSecurity::StartTls);
+        assert_ne!(a.fingerprint(), c.fingerprint());
     }
 
     #[test]

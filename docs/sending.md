@@ -59,9 +59,12 @@ cannot send yet.
   still cannot tell, the composer says **May Have Been Sent** and offers no way to send
   the message again: look in *Sent* first.
 - **A refused sign-in for sending is not treated as a wrong password.** If the
-  outgoing server refuses the sign-in, the message is not sent and the composer says
-  so, but your saved password is kept and you stay signed in, because such a refusal
-  can be temporary.
+  outgoing server rejects the sign-in (SMTP code 535), the message is not sent and the
+  composer says so, but your saved password is kept and you stay signed in: some mail
+  servers need a separate permission or password for sending, so the refusal does not
+  prove that your mailbox password is wrong. If the outgoing server only cannot check
+  the password right now (a temporary failure such as code 454), WeMailIt reports that
+  the mail server is unavailable; nothing is sent and you can try again.
 - **Limits per person** on a shared WeMailIt server: at most 20 messages in 10 minutes
   and 200 recipients in an hour, one message at a time. Repeats of a send (same key) do
   not count.
@@ -71,7 +74,20 @@ cannot send yet.
 - **On a shared WeMailIt server** the same protections as for
   [mail sync](mail-sync.md#on-a-shared-wemailit-server) apply: only your own accounts
   can send, a reply can only refer to your own messages, and the sending server must
-  be a public mail server unless the administrator allows it.
+  be a public mail server unless the administrator stated that the mail servers are on
+  a private network. Who can send from which account follows who can read it (see
+  [Whose Mail a Session Opens](sign-in.md#whose-mail-a-session-opens)):
+  - signed in with your **WeMailIt password**: from all of your accounts;
+  - signed in with your **mailbox password** (Mailbox Login): only from accounts at
+    the mail server that checked that password. Your other accounts, their sends and
+    their messages behave as if they did not exist, so a reply can only refer to mail
+    in an account you can see;
+  - a **recovery** or **single sign-on** session cannot send (or read) mail at all.
+- **When the administrator changes the mail server**, the mailbox passwords checked
+  by the old server are deleted and Mailbox Login sessions end. Your accounts at the
+  old server can no longer send: WeMailIt says that no mailbox password is stored for
+  the account and contacts no server. Sign in with your mailbox password to get an
+  account at the new server.
 
 ## Your Password
 

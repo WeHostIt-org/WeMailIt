@@ -70,6 +70,22 @@ rust:test:
   script:
     - cargo test --workspace --exclude wemailit-desktop --locked
 
+# The release server must not contain the engine's test hooks (the
+# `test-support` feature, which trusts test certificates). The marker string is
+# defined only by test-support code (wemailit_core::TEST_SUPPORT); the server
+# also refuses to start if it is present.
+rust:release-has-no-test-code:
+  extends: .rust
+  stage: test
+  script:
+    - cargo build --release --locked -p wemailit-server
+    - test -f target/release/wemailit-server
+    - |
+      if grep -a -q 'WEMAILIT-TEST-SUPPORT-BUILD-7c1e' target/release/wemailit-server; then
+        echo "the release server contains test-support code" >&2
+        exit 1
+      fi
+
 .web:
   image: node:24-trixie-slim
   variables:
