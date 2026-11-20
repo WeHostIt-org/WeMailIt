@@ -5,14 +5,16 @@ import type {
   ConversationQuery,
   MailboxOverview,
   Message,
+  MessageBody,
 } from "./model.ts";
 
 /**
  * Where the mail view gets its data.
  *
- * Components depend on this interface only. Today the app uses `SampleMailSource`
- * (built-in sample data); a source backed by the WeMailIt engine (Tauri `invoke` on the
- * desktop, `/api/v1` in the browser) will implement the same interface.
+ * Components depend on this interface only. The browser, once signed in, uses
+ * `ServerMailSource` (the server's `/api/v1/mail` routes, through `api/http.ts`); the
+ * desktop app and tests use `SampleMailSource` (built-in sample data) until the desktop
+ * engine is connected.
  *
  * All methods are asynchronous because a real source talks to the engine.
  */
@@ -31,6 +33,9 @@ export interface MailSource {
 
   /** The messages of one conversation, oldest first. */
   getMessages(conversationId: string): Promise<Message[]>;
+
+  /** The body of a message whose `bodyText` is null. Plain text only. */
+  getBody(messageId: string): Promise<MessageBody>;
 
   /** Address book entry for an address, or null when there is none. */
   getContact(address: string): Promise<Contact | null>;

@@ -644,7 +644,9 @@ async fn methods_endpoint_is_honest_and_contains_nothing_sensitive() {
         json!({ "enabled": true, "available": true, "selfRegistration": { "enabled": false, "available": false } })
     );
     assert_eq!(m["mailboxLogin"]["enabled"], true);
-    assert_eq!(m["mailboxLogin"]["available"], false);
+    // Mailbox Login works once the Mail Server's IMAP endpoint is set (the default
+    // setup sets one); `tests/mail.rs` covers the unavailable cases.
+    assert_eq!(m["mailboxLogin"]["available"], true);
     assert_eq!(
         m["singleSignOn"]["providers"],
         json!([{ "slug": "example-sso", "buttonName": "Example SSO", "type": "authentik", "available": false }])

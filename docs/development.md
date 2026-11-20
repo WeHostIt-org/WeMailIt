@@ -80,14 +80,17 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies |
 | `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
 | `serve.rs` | Accepting connections: header read timeout, connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
-| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
+| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
 | `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
-| `api/auth.rs` | `/auth/*`: methods, login, recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
+| `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
+| `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
+| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the read-only mail views, sync (one at a time, rate limited), the `MailError` → status table, deleting a stored password the mail server refused |
+| `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, audit log |
 | `api/extract.rs` | `ApiJson` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
-| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL, audit log limits and coalescing |
+| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL (including `mail_secrets` and its disable trigger), audit log limits and coalescing |
 | `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
 | `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
 | `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
@@ -134,7 +137,39 @@ Security rules for this code, which reviews should check:
   every write.
 - **Changing where a stored secret is sent** (an SSO issuer, the Mailcow host)
   requires the secret to be sent again.
+- **Mail is reached only through `Access::Mail`.** Mail routes are registered with
+  `Routes::mail`, whose handlers get no application state (`with_state(())`): their
+  only way to the engine is the `MailAccess` extractor, which the guard
+  (`api::mail::authorize`) builds from the authenticated session. It holds an
+  `OwnerHandle` for `user:<public id>` of that session's user and nothing else, so no
+  owner can come from a path, query or body. Recovery sessions get `403`.
+  Administrators have no extra mail access. The engine looks every id up within that
+  owner, so another person's id, a missing id and a malformed id are the same `404`.
+  The engine itself is private to `AppState` (`pub(crate)` accessor).
+- **Mail errors** map to fixed client messages, never the engine's or the mail
+  server's text:
+
+  | `MailError` code | Status (`code`) |
+  |---|---|
+  | `not_found` | `404 not_found` |
+  | `invalid_input` | `422 validation_failed` |
+  | `authentication_failed` | `422 mail_authentication_failed` (stored password deleted; `401` for a Mailbox Login session, whose sessions end) |
+  | `too_large` | `413 message_too_large` |
+  | `busy` | `429 rate_limited`, `Retry-After: 5` |
+  | `timeout` | `504 mail_server_timeout` |
+  | `connection_failed`, `server_rejected`, `outcome_unknown` | `502 mail_server_unavailable` |
+  | anything else | `500 internal` (logged) |
+
+  A second sync of the same person is `409 sync_in_progress`; a sync not finished in
+  20 seconds answers `202` with `status: running` and continues.
+- **Mailbox passwords** are written by the engine through `MailSecrets` only (only
+  for an existing, active user, only after a successful IMAP login), sealed with the
+  row's owner, account and kind as associated data, and deleted per account in one
+  statement, by `ON DELETE CASCADE` with the user, by a trigger when the user is
+  disabled, and when the mail server refuses them.
 - **No switches that weaken security** other than `WEMAILIT_INSECURE_DEV_COOKIES`.
+  There is none for TLS or the connect policy: tests reach the engine's fake IMAP
+  server through the `test-support` feature (below).
 - Request bodies are limited to 64 KiB; header and request timeouts and the connection
   cap are in `serve.rs`. Direct exposure without a reverse proxy is unsupported.
 
@@ -150,6 +185,32 @@ client. The builder can set smaller throttle policies, hashing lanes, audit limi
 trusted proxies. `tests/serve.rs` uses paused Tokio time for the request timeout and a
 real loopback socket for the header timeout and connection cap.
 
+**Mail tests.** `tests/mail.rs` (and `tests/mail_logs.rs`, a single test with a global
+log subscriber) run Mailbox Login and the mail routes against the engine's fake IMAP
+server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
+
+- The fake comes from `wemailit_core::testing::FakeImap`, compiled only with the core
+  crate's **`test-support`** feature. The server enables that feature **only in its
+  `[dev-dependencies]`**, so `cargo build --release -p wemailit-server` does not
+  include it (Cargo's feature resolver 2 keeps dev-dependency features out of normal
+  builds; check with `cargo tree -p wemailit-server -e normal,features -i
+  wemailit-core`). The core crate also refuses to compile the feature without
+  `debug_assertions`, so an optimised build with it fails.
+- The engine trusts the fake's freshly generated certificate through
+  `MailOptions::test_hooks` (empty and inert without the feature). Everything else is
+  production code: the administrator sets the Mail Server to `127.0.0.1:<port>`
+  through the API, which puts exactly that host and port on the connect policy.
+- They cover: another person's ids give the same `404` as missing ids on every mail
+  route of the route table; administrators and recovery sessions cannot read others'
+  mail; every Mailbox Login failure is the same `401`, a disallowed domain contacts no
+  server, and throttles refuse before the fake sees a login; mailbox passwords are
+  absent from responses, the log and both database files; ciphertexts moved to another
+  row do not open; every deletion path; key rotation; one sync at a time.
+
+`tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
+the mail routes are a reviewed list (no send route), and that recovery sessions get
+`403` on all of them.
+
 ### Web UI Structure
 
 The UI is the main mail window from the approved mockup
@@ -162,7 +223,8 @@ The UI is the main mail window from the approved mockup
 | `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
 | `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
 | `mail/source.ts` | The `MailSource` interface: everything the mail view reads |
-| `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup |
+| `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests) |
+| `mail/serverSource.ts` | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()` |
 | `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
 | `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar |
 | `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes |
@@ -172,7 +234,7 @@ The UI is the main mail window from the approved mockup
 | `ui/` | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`) |
 | `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
 | `styles/forms.css` | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in |
-| `api/` | The only code that talks to the server for setup and sign-in: `types.ts` (`SetupClient`, `AuthClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
+| `api/` | The only code that talks to the server: `types.ts` (`SetupClient`, `AuthClient`, `MailClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
 | `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
 | `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
 | `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
@@ -181,11 +243,14 @@ The UI is the main mail window from the approved mockup
 
 **Data.** Components never import the sample data. They call `useMailSource()` and use
 the `MailSource` interface (`getOverview`, `listConversations`, `getMessages`,
-`getContact`, `getAgenda`, `getRecentConversations`, `now`). To connect real mail,
-implement `MailSource` on top of the engine (Tauri `invoke` on the desktop, `/api/v1` in
-the browser) and pass it to `App` instead of `SampleMailSource`. While the source's
-`kind` is `"sample"` and its status `state` is `"sample"`, the UI labels everything as
-sample data.
+`getBody`, `getContact`, `getAgenda`, `getRecentConversations`, `now`). In the
+browser, `App` gives a signed-in person a `ServerMailSource` (kind `"engine"`, status
+`state: "server"`); the desktop app uses `SampleMailSource` until the engine is
+connected there. Only while the source's `kind` is `"sample"` does the UI label
+anything as sample data. After **Sync**, `App` makes a new `ServerMailSource`, so every
+view reloads. Bodies of server mail are loaded per message (`bodyText: null`, then
+`getBody`) and rendered as React text nodes only; the server never sends HTML.
+`renderApp()` in tests uses the sample source unless given `source: "server"`.
 
 **Unbuilt features.** Controls for features that do not exist yet use `InertButton` or
 `inertProps(label)`: they stay focusable, carry `aria-disabled="true"` and an
@@ -247,8 +312,9 @@ true, so `pnpm build` never contains it, whatever the variables say.
 The fake answers HTTP like the real server (same paths, status codes, bodies, cookies,
 CSRF check, lockouts and the `422` field list), and the UI reaches it through the real
 `http.ts`, so the UI tests exercise the HTTP client too. `src/api/contract.test.ts`
-drives the client against the fake through setup, sign-in, throttling, recovery and
-sign-out, and checks every request and answer against `api/openapi.json` (paths,
+drives the client against the fake through setup, sign-in, throttling, recovery,
+sign-out, Mailbox Login and reading and syncing mail, and checks every request and
+answer against `api/openapi.json` (paths,
 methods, listed status codes, and request and response schemas, with unknown fields
 failing). After the server's API changes and `api/openapi.json` is regenerated, that
 test fails until `types.ts`, `http.ts` and `fake.ts` are updated.
@@ -607,6 +673,18 @@ can stall a command (`FakeState::hold`) and records offered passwords
 (`FakeState::passwords`), which the account-removal race test uses. Timing tests on
 in-memory streams use Tokio's paused clock (`start_paused`).
 
+Other crates' tests reach the same fake through the **`test-support`** feature:
+`wemailit_core::testing::FakeImap` (implicit TLS on `127.0.0.1` with a fresh
+certificate, users, messages, `hold`, login and connection counters) and
+`TestHooks::trust_roots`, which makes an `Engine` trust that one certificate. Enable
+the feature only from `[dev-dependencies]`; it does not compile without
+`debug_assertions`. Without it, `TestHooks` is an empty struct and changes nothing.
+
+`Engine::verify_login` checks a mailbox password with one IMAP login (no account is
+stored, under an internal owner's connection limit) for the server's Mailbox Login,
+and `Engine::set_policy` replaces the connect policy at run time (the mode cannot
+change), so the server can follow the administrator's mail server settings.
+
 Sending is tested with `smtp/fake.rs`, an in-process SMTP submission server with
 switchable implicit TLS / STARTTLS (offering `AUTH` only after TLS, like Postfix on
 Mailcow), `AUTH PLAIN` / `LOGIN`, `SIZE`, `SMTPUTF8`, per-recipient rejections, and
@@ -698,6 +776,11 @@ Notes:
 - With `WEMAILIT_TEST_SMTP_SECURITY=plain` the client does not use TLS, so GreenMail
   exercises the SMTP protocol, `AUTH` and the Sent copy, not the TLS paths; those are
   covered by the fake server tests.
+- **The web server cannot use GreenMail for Mailbox Login or sync**, by design: it
+  accepts only TLS with a certificate that verifies (IMAPS 3993 fails with
+  `UnknownIssuer`), and plain 3143 offers no STARTTLS, so it is refused. Both end in the
+  uniform `401`, with the cause in the server log. There is no switch to relax this;
+  `tests/mail.rs` covers the successful path against the engine's fake server instead.
 
 ## API Contract
 

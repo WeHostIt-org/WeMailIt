@@ -1,5 +1,5 @@
 /**
- * The setup and sign-in clients over HTTP, following the server's contract in
+ * The setup, sign-in and mail clients over HTTP, following the server's contract in
  * `api/openapi.json`: JSON under `/api/v1`, `HttpOnly` cookie sessions, and the
  * `X-CSRF-Token` header on every POST with a session or setup session.
  *
@@ -14,7 +14,8 @@
  * page reload `GET /auth/session` (which the app calls at start) returns the token again.
  *
  * Nothing here logs, caches or stores request bodies: they can hold passwords, the client
- * secret, the Mailcow API key or the Setup Code.
+ * secret, the Mailcow API key or the Setup Code. Mail is fetched with `cache: "no-store"`
+ * like every request and kept only in component state; message bodies are plain text.
  */
 
 import {
@@ -26,7 +27,14 @@ import {
   type FieldProblem,
   type LoginKind,
   type LoginResult,
+  type ConversationPageWire,
+  type ConversationWire,
+  type MailAccountWire,
+  type MailClient,
+  type MailFolderWire,
+  type MessageBodyWire,
   type MethodAvailability,
+  type SyncResult,
   type SessionUser,
   type SetupClient,
   type SetupCompleteRequest,
@@ -328,8 +336,11 @@ class HttpAuthClient implements AuthClient {
    * POST /auth/login or /auth/recovery { email, password } → 200 `SessionResponse`;
    * 401 `invalid_credentials`; 403 `method_disabled`; 429 with `retryAfterSeconds`.
    */
-  private async signIn(path: string, email: string, password: string): Promise<LoginResult> {
-    const reply = await this.http.request("POST", path, "none", { email, password });
+  private async signIn(
+    path: string,
+    body: { email: string; password: string; method?: "mailbox_login" },
+  ): Promise<LoginResult> {
+    const reply = await this.http.request("POST", path, "none", body);
     if (reply.status === 200) {
       const user = parseSession(reply.body);
       if (!user) throw unexpected(reply, "Signing in");
@@ -344,16 +355,19 @@ class HttpAuthClient implements AuthClient {
   }
 
   /**
-   * Local Accounts sign in through POST /auth/login. The server has no Mailbox Login
-   * endpoint yet (it reports `available: false`), so a mailbox sign-in is not sent.
+   * Both kinds sign in through POST /auth/login. A mailbox sign-in says so with
+   * `method: "mailbox_login"`: the server checks the password with the mail server and
+   * never falls back to the WeMailIt password (nor the other way round). Every failure
+   * of a mailbox sign-in is the same 401.
    */
   login(kind: LoginKind, email: string, password: string): Promise<LoginResult> {
-    if (kind === "mailbox") return Promise.resolve({ kind: "notAvailable" });
-    return this.signIn("/auth/login", email, password);
+    return kind === "mailbox"
+      ? this.signIn("/auth/login", { email, password, method: "mailbox_login" })
+      : this.signIn("/auth/login", { email, password });
   }
 
   recover(email: string, password: string): Promise<LoginResult> {
-    return this.signIn("/auth/recovery", email, password);
+    return this.signIn("/auth/recovery", { email, password });
   }
 
   /** POST /auth/logout → 204 (401: already signed out, also fine). */
@@ -367,10 +381,148 @@ class HttpAuthClient implements AuthClient {
   }
 }
 
+/**
+ * A failed mail request as an `ApiError` with a message that can be shown as it is. The
+ * server's own texts are not shown: they are fixed, but the client keeps its wording in
+ * one place.
+ */
+function mailFailure(reply: Reply, what: string): ApiError {
+  const code = errorCode(reply.body);
+  const text = ((): string => {
+    switch (reply.status) {
+      case 401:
+        return "Your session has ended. Sign in again.";
+      case 403:
+        return "The recovery sign-in cannot open mail. Sign out and sign in normally to read your mail.";
+      case 404:
+        return "This item is no longer available. Sync to bring the list up to date.";
+      case 413:
+        return "This message is too large to show.";
+      case 422:
+        return code === "mail_authentication_failed"
+          ? "The mail server no longer accepts the saved password. Sign out and sign in with your Mail Account again."
+          : `${what} failed: the server refused the request.`;
+      case 429:
+        return "Too many requests. Wait a moment and try again.";
+      case 502:
+        return "The mail server cannot be reached right now. Try again later.";
+      case 504:
+        return "The mail server did not answer in time. Try again later.";
+      default:
+        return `${what} failed with HTTP ${String(reply.status)}.`;
+    }
+  })();
+  return new ApiError(text, reply.status, code);
+}
+
+/** `body` when it is an array of objects (their fields are the contract's), else null. */
+function objects(body: unknown): Json[] | null {
+  return Array.isArray(body) && body.every(isObject) ? body : null;
+}
+
+class HttpMailClient implements MailClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  private async get(path: string, what: string): Promise<unknown> {
+    const reply = await this.http.request("GET", path, "none");
+    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, what);
+    return reply.body;
+  }
+
+  /** GET /mail/accounts → 200 `MailAccountView[]`. */
+  async accounts(): Promise<MailAccountWire[]> {
+    const list = objects(await this.get("/mail/accounts", "Loading accounts")) as
+      MailAccountWire[] | null;
+    if (!list) throw new ApiError("Unexpected accounts from the server", 200);
+    return list;
+  }
+
+  /** GET /mail/accounts/{id}/folders → 200 `MailFolderView[]`; 404 not yours or gone. */
+  async folders(accountId: string): Promise<MailFolderWire[]> {
+    const body = await this.get(
+      `/mail/accounts/${encodeURIComponent(accountId)}/folders`,
+      "Loading folders",
+    );
+    const list = objects(body) as MailFolderWire[] | null;
+    if (!list) throw new ApiError("Unexpected folders from the server", 200);
+    return list;
+  }
+
+  /** GET /mail/folders/{id}/conversations?offset&limit → 200 `ConversationPageView`. */
+  async conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+  ): Promise<ConversationPageWire> {
+    const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
+    const body = await this.get(
+      `/mail/folders/${encodeURIComponent(folderId)}/conversations?${query}`,
+      "Loading conversations",
+    );
+    if (!isObject(body) || objects(body.items) === null)
+      throw new ApiError("Unexpected conversations from the server", 200);
+    return body as unknown as ConversationPageWire;
+  }
+
+  /** GET /mail/conversations/{id} → 200 `ConversationView`. */
+  async conversation(conversationId: string): Promise<ConversationWire> {
+    const body = await this.get(
+      `/mail/conversations/${encodeURIComponent(conversationId)}`,
+      "Loading the conversation",
+    );
+    if (!isObject(body) || objects(body.messages) === null)
+      throw new ApiError("Unexpected conversation from the server", 200);
+    return body as unknown as ConversationWire;
+  }
+
+  /** GET /mail/messages/{id}/body → 200 `MessageBodyView` (text only, never HTML). */
+  async body(messageId: string): Promise<MessageBodyWire> {
+    const body = await this.get(
+      `/mail/messages/${encodeURIComponent(messageId)}/body`,
+      "Loading the message",
+    );
+    if (!isObject(body) || typeof body.hasHtml !== "boolean")
+      throw new ApiError("Unexpected message from the server", 200);
+    return body as unknown as MessageBodyWire;
+  }
+
+  /**
+   * POST /mail/accounts/{id}/sync → 200 `SyncResultView` (completed) or 202 (still
+   * running); 409 `sync_in_progress`; 429; 422/502/504 the mail server's answer.
+   */
+  async syncAccount(accountId: string): Promise<SyncResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/sync`,
+      "session",
+    );
+    const body = isObject(reply.body) ? reply.body : {};
+    if (reply.status === 202 || (reply.status === 200 && body.status === "running"))
+      return { kind: "running" };
+    if (reply.status === 200)
+      return {
+        kind: "completed",
+        newMessages: typeof body.newMessages === "number" ? body.newMessages : 0,
+        failedFolders: typeof body.failedFolders === "number" ? body.failedFolders : 0,
+        partial: body.partial === true,
+      };
+    if (reply.status === 409 && errorCode(reply.body) === "sync_in_progress")
+      return { kind: "busy" };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    if ([422, 502, 504].includes(reply.status))
+      return { kind: "failed", message: mailFailure(reply, "Syncing").message };
+    throw mailFailure(reply, "Syncing");
+  }
+}
+
 export function createHttpClients(options: HttpOptions = {}): ApiClients {
   const transport = new Transport(options.fetch ?? ((input, init) => fetch(input, init)));
   return {
     setup: new HttpSetupClient(transport, options.origin ?? window.location.origin),
     auth: new HttpAuthClient(transport),
+    mail: new HttpMailClient(transport),
   };
 }

@@ -269,12 +269,84 @@ describe("HTTP auth client", () => {
     });
   });
 
-  it("does not send Mailbox Login, which the server cannot do yet", async () => {
-    const { clients, fetchMock } = setup(() => json(500, {}));
-    await expect(clients.auth.login("mailbox", "a@x.test", "pw")).resolves.toEqual({
-      kind: "notAvailable",
+  it("sends Mailbox Login as its own method, and maps its uniform failure", async () => {
+    let reply = json(200, session("standard", "user"));
+    const { clients, fetchMock } = setup(() => reply.clone());
+    await expect(clients.auth.login("mailbox", "a@x.test", "pw")).resolves.toMatchObject({
+      kind: "ok",
+      user: { administrator: false },
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/auth/login");
+    expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
+      email: "a@x.test",
+      password: "pw",
+      method: "mailbox_login",
+    });
+    // A local sign-in does not name a method (the server's default).
+    await clients.auth.login("local", "a@x.test", "pw");
+    expect(JSON.parse(fetchMock.mock.calls[1]?.[1]?.body as string)).toEqual({
+      email: "a@x.test",
+      password: "pw",
+    });
+    reply = apiError(401, "invalid_credentials");
+    await expect(clients.auth.login("mailbox", "a@x.test", "pw")).resolves.toEqual({
+      kind: "invalid",
+    });
+  });
+
+  it("reads mail and maps the mail errors to plain words", async () => {
+    let reply: Response = json(200, [{ id: "1", email: "a@x.test", displayName: "A" }]);
+    const { clients, fetchMock } = setup(() => reply.clone());
+    await expect(clients.mail.accounts()).resolves.toHaveLength(1);
+    reply = json(200, {
+      items: [],
+      total: 0,
+      offset: 50,
+      limit: 25,
+    });
+    await clients.mail.conversations("f/1", { offset: 50, limit: 25 });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "/api/v1/mail/folders/f%2F1/conversations?offset=50&limit=25",
+    );
+    for (const [status, code, text] of [
+      [401, "unauthenticated", /session has ended/],
+      [403, "forbidden", /recovery sign-in cannot open mail/],
+      [404, "not_found", /no longer available/],
+      [413, "message_too_large", /too large/],
+      [422, "mail_authentication_failed", /no longer accepts the saved password/],
+      [502, "mail_server_unavailable", /cannot be reached/],
+      [504, "mail_server_timeout", /did not answer in time/],
+    ] as const) {
+      reply = apiError(status, code);
+      await expect(clients.mail.body("1")).rejects.toMatchObject({ status, message: text });
+    }
+  });
+
+  it("syncs with the session's CSRF token and reports every outcome", async () => {
+    let reply: Response = json(200, session());
+    const { clients, fetchMock } = setup(() => reply.clone());
+    await clients.auth.getSession();
+    reply = json(200, { status: "completed", newMessages: 3, failedFolders: 0, partial: false });
+    await expect(clients.mail.syncAccount("1")).resolves.toEqual({
+      kind: "completed",
+      newMessages: 3,
+      failedFolders: 0,
+      partial: false,
+    });
+    expect(header(fetchMock.mock.calls[1]?.[1], "X-CSRF-Token")).toBe("csrf-session");
+    reply = json(202, { status: "running", newMessages: 0, failedFolders: 0, partial: false });
+    await expect(clients.mail.syncAccount("1")).resolves.toEqual({ kind: "running" });
+    reply = apiError(409, "sync_in_progress");
+    await expect(clients.mail.syncAccount("1")).resolves.toEqual({ kind: "busy" });
+    reply = apiError(429, "rate_limited", { retryAfterSeconds: 30 });
+    await expect(clients.mail.syncAccount("1")).resolves.toEqual({
+      kind: "throttled",
+      retryAfterSeconds: 30,
+    });
+    reply = apiError(502, "mail_server_unavailable");
+    await expect(clients.mail.syncAccount("1")).resolves.toMatchObject({ kind: "failed" });
+    reply = apiError(401, "unauthenticated");
+    await expect(clients.mail.syncAccount("1")).rejects.toBeInstanceOf(ApiError);
   });
 
   it("uses the recovery endpoint for the recovery sign-in", async () => {

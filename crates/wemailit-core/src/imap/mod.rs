@@ -14,5 +14,9 @@ pub(crate) mod conn;
 pub(crate) mod session;
 pub(crate) mod utf7;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, clippy::unwrap_used, clippy::missing_panics_doc)
+)]
 pub(crate) mod fake;

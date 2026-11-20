@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../App.tsx";
-import { FAKE_ADMIN, FAKE_USER, FakeServer, type FakeOptions } from "../api/fake.ts";
+import { FAKE_ADMIN, FAKE_MAILBOX, FAKE_USER, FakeServer, type FakeOptions } from "../api/fake.ts";
 import { engineOk } from "../test/renderApp.tsx";
 
 async function renderSignIn(options: FakeOptions = {}) {
@@ -22,9 +22,9 @@ const submit = () => {
 
 describe("sign-in page", () => {
   it("offers what the server reports, with methods not available yet inert", async () => {
-    await renderSignIn();
+    await renderSignIn({ mailboxAvailable: false });
     expect(screen.getByRole("group", { name: "Account Type" })).toBeInTheDocument();
-    // Mailbox Login is on but not available yet, so WeMailIt Account is chosen.
+    // Mailbox Login is on but not available (no IMAP server), so WeMailIt Account is chosen.
     expect(screen.getByRole("button", { name: "WeMailIt Account" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -50,7 +50,7 @@ describe("sign-in page", () => {
   });
 
   it("does not guess Mail Account while Mailbox Login is not available", async () => {
-    await renderSignIn();
+    await renderSignIn({ mailboxAvailable: false });
     type("Email Address", "someone@example.test");
     expect(screen.getByRole("button", { name: "WeMailIt Account" })).toHaveAttribute(
       "aria-pressed",
@@ -70,9 +70,12 @@ describe("sign-in page", () => {
   it("signs in and opens the mail window, then signs out", async () => {
     const fake = await renderSignIn();
     type("Email Address", FAKE_ADMIN.email);
+    fireEvent.click(screen.getByRole("button", { name: "WeMailIt Account" }));
     type("Password", FAKE_ADMIN.password);
     submit();
-    expect(await screen.findByRole("listbox", { name: "Conversations" })).toBeInTheDocument();
+    // The administrator has no mailbox: the window says so instead of showing sample mail.
+    expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
+    expect(screen.queryByText("Sample Data")).not.toBeInTheDocument();
     expect(fake.sent("/auth/login")).toEqual([
       { email: FAKE_ADMIN.email, password: FAKE_ADMIN.password },
     ]);
@@ -90,6 +93,7 @@ describe("sign-in page", () => {
   it("says when the password is wrong, then throttles like the server", async () => {
     await renderSignIn();
     type("Email Address", FAKE_USER.email);
+    fireEvent.click(screen.getByRole("button", { name: "WeMailIt Account" }));
     // The server allows five failures; the fifth starts a 30-second lock.
     for (let i = 0; i < 5; i++) {
       type("Password", "wrong password");
@@ -112,10 +116,53 @@ describe("sign-in page", () => {
   it("says when Local Accounts is off on the server", async () => {
     await renderSignIn({
       signIn: { local: false, mailbox: true, mailboxDomains: [], sso: [] },
+      mailboxAvailable: false,
     });
-    // Only Mailbox Login is on, and it is not available yet.
+    // Only Mailbox Login is on, and it is not available (no IMAP server).
     expect(screen.queryByRole("group", { name: "Account Type" })).not.toBeInTheDocument();
     expect(screen.getByText("Mail Account sign-in is not available yet.")).toBeInTheDocument();
+  });
+
+  it("signs in with a Mail Account and reads the server's mail as text", async () => {
+    const fake = await renderSignIn();
+    type("Email Address", FAKE_MAILBOX.email);
+    // The domain is a Mailbox Login domain, so Mail Account is chosen.
+    expect(screen.getByRole("button", { name: "Mail Account" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    type("Password", "wrong password");
+    submit();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The email address or mailbox password is not right.",
+    );
+    type("Password", FAKE_MAILBOX.password);
+    submit();
+    expect(fake.sent("/auth/login").at(-1)).toEqual({
+      email: FAKE_MAILBOX.email,
+      password: FAKE_MAILBOX.password,
+      method: "mailbox_login",
+    });
+
+    // Nothing is synced yet: the window says so, and the chip is the Sync button.
+    expect(await screen.findByRole("heading", { name: "Not Synced Yet" })).toBeInTheDocument();
+    expect(screen.queryByText("Sample Data")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Sample Data · Not Synced/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Mail Synced by WeMailIt Server/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Sync Now\. Not Synced Yet/ }));
+    const list = await screen.findByRole("listbox", { name: "Conversations" });
+    expect(screen.getByRole("button", { name: /^Sync Now\. Synced · / })).toBeInTheDocument();
+    expect(within(list).getByText("Welcome to the Test Mailbox")).toBeInTheDocument();
+
+    // Bodies are text: markup in a message stays visible text, never elements.
+    expect(await screen.findByText("<b>Tags stay text</b>")).toBeInTheDocument();
+    expect(document.querySelector(".mail-body b")).toBeNull();
+    // A message that is HTML only says so instead of rendering it.
+    expect(
+      await screen.findByText(/formatted \(HTML\) only\. Showing formatted messages/),
+    ).toBeInTheDocument();
+    // The sync went out with the session's CSRF token, which the fake checks.
+    expect(fake.exchanges.find((e) => e.path === "/mail/accounts/a1/sync")?.status).toBe(200);
   });
 
   it("shows only single sign-on when no form method is on", async () => {

@@ -5,11 +5,11 @@ administrator gets back in when something breaks, and where the server keeps its
 For the first start, see [First Time Setup](first-time-setup.md); for what people see on
 the sign-in page, see [Signing In](signing-in.md).
 
-> **What works today.** Local accounts with passwords, sessions, the sign-in page, the
-> recovery sign-in page and the administrator settings API. There are no settings pages
-> in the web UI yet, and signing in does not give access to mail yet (the mail window
-> shows sample mail). Mailbox Login and Single Sign-On can be configured but **do not
-> work yet**; see [Not Available Yet](#not-available-yet).
+> **What works today.** Local accounts with passwords, Mailbox Login, sessions, the
+> sign-in page, the recovery sign-in page, reading your own mail (read-only) and the
+> administrator settings API. There are no settings pages in the web UI yet. Single
+> Sign-On can be configured but **does not work yet**; see
+> [Not Available Yet](#not-available-yet).
 
 ## Sign-In Methods
 
@@ -19,7 +19,7 @@ one method must stay on.
 | Method | What it means | Status |
 |---|---|---|
 | **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in works. Self-registration and two-step verification are not available yet. |
-| **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Settings are saved; signing in this way is not available yet. |
+| **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
 | **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Settings are saved; signing in this way is not available yet. |
 
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
@@ -36,6 +36,96 @@ That answer is public and contains only what a sign-in page needs: which methods
 on, whether they work in this version, provider button names, and the domains allowed
 for Mailbox Login and self-registration. It never contains client ids, secrets or
 server addresses.
+
+## Mailbox Login
+
+A Mailbox Login is `POST /api/v1/auth/login` with `"method": "mailbox_login"`; the
+sign-in page sends it when **Mail Account** is chosen. WeMailIt asks the mail server
+whether the password is right by logging in over IMAP, and keeps no WeMailIt password
+for the person.
+
+**Which server checks the password.** Only the IMAP server the administrator
+configured: the Mail Server's (the default) or the custom IMAP server set for Mailbox
+Login. Never a host taken from the email address or the request. The connection must
+use TLS (implicit TLS or STARTTLS) with a valid certificate, and goes through the mail
+engine's [connection policy](#mail-servers-and-the-connection-policy).
+
+**Order of checks.**
+
+1. Setup must be complete (`409`), and Mailbox Login on (`403 method_disabled`).
+2. The **same limits as a WeMailIt password sign-in** ([below](#wrong-passwords-and-lockouts)),
+   with the same keys: a locked or throttled attempt gets `429` and **the mail server
+   is not contacted**.
+3. The address must be valid and at an allowed domain, and a password given; otherwise
+   the uniform failure below, without contacting any server.
+4. A free slot among the Mailbox Login checks running server-wide
+   (`WEMAILIT_MAILBOX_LOGIN_CONCURRENCY`, default 4; waiting at most 5 seconds, else
+   `429` "The server is busy").
+5. The IMAP login, within 15 seconds.
+
+**Every failure looks the same:** `401 invalid_credentials` with the same body, for a
+wrong password, an unknown mailbox, a disallowed domain, a malformed address, the mail
+server being unreachable or too slow, and a mailbox whose WeMailIt person is an
+administrator or disabled. No WeMailIt account is looked up until the mail server has
+accepted the password, so the time taken does not reveal whether a WeMailIt account
+exists. A refused password counts against the limits like a wrong WeMailIt password; an
+unreachable mail server does not (it is recorded as `auth.mailbox_check_unavailable`).
+The real cause is in the server log, without the address or password.
+
+**Mailbox Login and WeMailIt accounts.** The sign-in page (the client) chooses the
+method; the server never tries the other password. People are matched by email address:
+a successful Mailbox Login signs in the person with that address, or creates one with
+the role **user**. If that person is an **administrator**, the sign-in is refused (the
+uniform `401`): administrators always sign in with their WeMailIt password, so whoever
+controls the mail server cannot become a WeMailIt administrator. A person who has both
+a WeMailIt password and a mailbox can use either; the session records which.
+
+**What is stored, and when.** Nothing for a failed attempt. After a successful one,
+when "add the mailbox automatically" is on **and** the password was checked by the Mail
+Server (not a custom IMAP server, whose sending side WeMailIt does not know), the
+mailbox is added to the person's mail and the mailbox password is stored encrypted (see
+[Stored Mailbox Passwords](#stored-mailbox-passwords)). If the mailbox was added before,
+only its stored password is replaced. Adding it runs for at most 8 seconds before the
+sign-in answers; it then finishes in the background, and a failure is logged without
+undoing the sign-in.
+
+**When the mailbox password changes.** The mail server does not tell WeMailIt. The next
+sync or message download that the mail server refuses with the stored password deletes
+the stored password and ends **every Mailbox Login session** of that person; the
+request answers `401` for a Mailbox Login session (the person signs in again with the
+new password, which stores it again), or `422 mail_authentication_failed` for a session
+started with a WeMailIt password, which stays signed in. This is recorded in the audit
+log as `mail.password_rejected`.
+
+### Stored Mailbox Passwords
+
+Mailbox passwords are stored in the `mail_secrets` table of `server.db`, one row per
+person, mail account and kind of password:
+
+- Encrypted with the master key (AES-256-GCM). The associated data names the owner,
+  account and kind (`mail_account_secret/owner/user:<id>/account/<id>/<kind>`), so an
+  encrypted value copied to another row, person or account does not decrypt.
+- Each row records the id of the key that encrypted it; changing the master key
+  re-encrypts them at start with the other stored secrets.
+- Written only after the mail server accepted the password, and only for an existing,
+  active person.
+- Deleted:
+  - when the mail account is removed (all of the account's rows, in one transaction);
+  - when the person is deleted (the rows reference the person) or disabled (a database
+    trigger);
+  - when the mail server refuses the stored password (see above).
+
+The mail itself (accounts, folders, messages, cached message text) is in a separate
+file, `mail.db`, which never contains passwords. See [Data and Backups](#data-and-backups).
+
+### Mail Servers and the Connection Policy
+
+The server's mail engine connects only to the mail servers the administrator configured:
+the Mail Server's IMAP and SMTP host and port, and Mailbox Login's custom IMAP server.
+On top of that, it refuses loopback, private and other internal addresses unless one of
+those configured hosts is such an address (for example a mail server on the local
+network). The list is rebuilt at start and whenever the Mail Server or the sign-in
+settings change, so mail accounts stop reaching a server the administrator removed.
 
 ## Passwords
 
@@ -246,6 +336,8 @@ with `WEMAILIT_INSECURE_DEV_COOKIES`); the scheme, host and port must all match.
 | `WEMAILIT_TRUSTED_PROXIES` | unset (set in `compose.yaml`) | Comma-separated proxy IP addresses or CIDR ranges. Required with an `https://` public URL. |
 | `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log size limit; see [above](#administrator-settings-and-audit-log) |
 | `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log retention; `0` = no age limit |
+| `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, server-wide (1–64) |
+| `WEMAILIT_MAIL_*` | see [Install](install.md#mail-limits) | Mail engine limits |
 | `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | **Local development only.** Drops `Secure` from cookies (and the `__Host-` prefix) and turns off HSTS so sign-in works over plain `http://` on another host name. Never set it on a server others use. |
 
 The other variables (`WEMAILIT_BIND`, `WEMAILIT_WEB_DIR`, `WEMAILIT_LOG`,
@@ -254,8 +346,8 @@ setting to turn off CSRF checks, rate limits or password rules.
 
 ### The Master Key
 
-The master key encrypts the stored secrets (SSO client secrets, the Mailcow API key)
-with AES-256-GCM, and keys the setup code hash and the CSRF tokens. If no key is
+The master key encrypts the stored secrets (SSO client secrets, the Mailcow API key,
+mailbox passwords) with AES-256-GCM, and keys the setup code hash and the CSRF tokens. If no key is
 configured, the server generates one on first start and saves it as
 `<data dir>/secret.key` (readable only by the server's user on Linux), and logs a
 warning saying so.
@@ -279,7 +371,8 @@ The data directory contains:
 
 | File | Contents |
 |---|---|
-| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, settings, encrypted secrets, audit log |
+| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, settings, encrypted secrets (including mailbox passwords), audit log |
+| `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. |
 | `secret.key` | The generated master key, if you did not configure one |
 | `.gitignore` | Created with a new data directory so it is never committed by accident |
 
@@ -293,7 +386,14 @@ snapshot while it runs:
 
 ```sh
 sqlite3 /var/lib/wemailit/server.db ".backup '/backup/server.db'"
+sqlite3 /var/lib/wemailit/mail.db ".backup '/backup/mail.db'"
 ```
+
+`mail.db` holds people's mail, so protect its backups like the mail server's. It can
+be left out of a backup: after a restore without it, people press Sync to fetch their
+mail again, but mailboxes added automatically are then missing until each person signs
+in with their Mail Account again. Restore `server.db` and `mail.db` from the same time
+when you can.
 
 With Docker Compose the data lives in the named volume `wemailit-data`. The container's
 filesystem is otherwise read-only.
@@ -316,13 +416,21 @@ filesystem is otherwise read-only.
   `docker inspect`). Prefer `WEMAILIT_SECRET_KEY_FILE` with a Docker secret or a file
   readable only by the server's user.
 
+- **A deleted or disabled person's mail stays in `mail.db`.** Their stored mailbox
+  passwords are deleted at once, so nothing more is fetched, but the mail already
+  synced is not purged from `mail.db` yet.
+- **Mail server ports are allowed for every configured host.** The connection policy
+  allows the configured hosts and the configured ports, but not each host only with its
+  own port.
+
 ## Not Available Yet
 
 - Settings pages in the web UI (use the administrator settings API).
-- Using mail after signing in (sessions exist, but the mail API is not built).
-- Mailbox Login and Single Sign-On sign-in (their settings are saved and validated;
-  `GET /auth/methods` reports them with `available: false`).
+- Single Sign-On sign-in (its settings are saved and validated; `GET /auth/methods`
+  reports providers with `available: false`).
+- Writing and sending mail, adding or removing mail accounts yourself, and
+  downloading attachments (the mail API is read-only apart from Sync).
 - Detecting mail server settings and testing an SSO provider during setup (the server
   answers `501 not_available_yet`).
-- Two-step verification, self-registration, adding more users through the web, and
-  linking mailboxes to users.
+- Two-step verification, self-registration, and adding more users through the web
+  (people who use Mailbox Login are created when they first sign in).

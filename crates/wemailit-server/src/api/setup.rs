@@ -704,6 +704,7 @@ pub async fn complete(
         .await?;
     let (token, resp): (Zeroizing<String>, SessionResponse) = result?;
     tracing::info!("first-time setup completed; the setup code no longer works");
+    state.refresh_mail_policy().await?;
     Ok(signed_in_response(
         &state,
         &token,

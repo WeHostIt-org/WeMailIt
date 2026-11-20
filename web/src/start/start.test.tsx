@@ -31,7 +31,8 @@ describe("start gating (web)", () => {
 
   it("shows the mail window when signed in", async () => {
     renderWeb("signedIn");
-    expect(await screen.findByRole("listbox", { name: "Conversations" })).toBeInTheDocument();
+    // The administrator has no mailbox: the window says so instead of showing sample mail.
+    expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Account: Test Administrator" })).toBeInTheDocument();
   });
 

@@ -71,7 +71,7 @@ Set these environment variables in `compose.yaml`:
 |---|---|---|
 | `WEMAILIT_BIND` | `0.0.0.0:8080` | Address and port inside the container |
 | `WEMAILIT_WEB_DIR` | `/usr/share/wemailit/web` | Location of the built web UI |
-| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Server database and generated master key (a volume) |
+| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Server database (`server.db`), mail database (`mail.db`) and generated master key (a volume) |
 | `WEMAILIT_SECRET_KEY`, `WEMAILIT_SECRET_KEY_FILE` | unset (a key is generated in the data directory) | Master key for stored secrets |
 | `WEMAILIT_PUBLIC_URL` | unset | Public address, e.g. `https://webmail.example.com` |
 | `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets loopback and private ranges | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. |
@@ -82,10 +82,37 @@ Set these environment variables in `compose.yaml`:
 All sign-in and key variables, including key changes, are described in
 [Sign-In: Configuration](sign-in.md#configuration).
 
+#### Mail Limits
+
+The server syncs each person's mail with the mail server (see [Mail sync](mail-sync.md)).
+These limits protect the server from heavy use and from misbehaving mail servers; the
+defaults suit most installations. A value outside the allowed range stops the server at
+start with a message naming the variable.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one person may have |
+| `WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT` | `250000` | Messages stored per mail account |
+| `WEMAILIT_MAIL_MAX_CONNECTIONS` | `64` | Mail server connections open at once, whole server (1–10000) |
+| `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person (at most the server-wide value) |
+| `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
+| `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, whole server (1–64) |
+
+Other mail limits (time limits, cache sizes) use the engine's built-in values and
+cannot be changed. There is no setting that turns off TLS certificate checks or the
+mail server connection policy.
+
+#### Data and Backups
+
+The data volume holds `server.db` (people, settings, encrypted secrets including
+mailbox passwords, audit log), `mail.db` (each person's synced mail, no passwords) and,
+unless you configured one, the master key `secret.key`.
+
 The container runs as an unprivileged user (UID 10001) with a read-only filesystem and
 has a built-in health check (`wemailit-server --healthcheck`). Its only writable
 location is the data volume (`wemailit-data` in `compose.yaml`, mounted at
-`/var/lib/wemailit`). Back it up: see [Data and Backups](sign-in.md#data-and-backups).
+`/var/lib/wemailit`). Back it up, `server.db` and `mail.db` from the same time, together
+with the master key: see [Data and Backups](sign-in.md#data-and-backups).
 
 ## Desktop App
 

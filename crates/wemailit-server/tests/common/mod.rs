@@ -3,6 +3,8 @@
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
+pub mod mailfake;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -32,6 +34,21 @@ pub const ADMIN_EMAIL: &str = "dana@example.com";
 pub const CLIENT_SECRET: &str = "Client-Secret-Value-7f3a9b";
 pub const API_KEY: &str = "Mailcow-Api-Key-Value-0c1d2e";
 pub const USER_PASSWORD: &str = "User-Pa55phrase-Otter-Lamp";
+
+/// The request path for a route-table path: `/api/v1` plus the path with every
+/// `{param}` replaced by `value`.
+pub fn concrete(path: &str, value: &str) -> String {
+    let mut out = String::from("/api/v1");
+    let mut rest = path;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').expect("closing brace") + open;
+        out.push_str(value);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
 
 /// A temporary directory removed on drop.
 pub struct TempDir(PathBuf);
@@ -79,9 +96,16 @@ pub struct Builder {
     hash_limits: Option<wemailit_server::password::HashLimits>,
     audit_limits: Option<wemailit_server::store::AuditLimits>,
     trusted_proxies: Option<&'static str>,
+    mail: Option<wemailit_server::mail::MailOptions>,
 }
 
 impl Builder {
+    /// Mail engine options (for example test hooks that trust a fake IMAP server).
+    pub fn mail(mut self, m: wemailit_server::mail::MailOptions) -> Self {
+        self.mail = Some(m);
+        self
+    }
+
     pub fn throttle(mut self, p: wemailit_server::throttle::Policies) -> Self {
         self.throttle = Some(p);
         self
@@ -143,6 +167,9 @@ impl Builder {
         }
         if let Some(t) = self.trusted_proxies {
             options.trusted_proxies = wemailit_server::net::TrustedProxies::parse(t).unwrap();
+        }
+        if let Some(m) = self.mail {
+            options.mail = m;
         }
         if !self.sink_to_log {
             let c = codes.clone();
@@ -208,6 +235,7 @@ impl TestServer {
             hash_limits: None,
             audit_limits: None,
             trusted_proxies: None,
+            mail: None,
         }
     }
 
@@ -265,7 +293,8 @@ impl TestServer {
                 let id = wemailit_server::store::insert_user(
                     c,
                     &wemailit_server::store::NewUser {
-                        public_id: &format!("u-{email}"),
+                        // Like generated ids, only characters an owner id allows.
+                        public_id: &format!("u-{}", email.replace(['@', '.'], "-")),
                         email: &email,
                         name: "Test User",
                         role: wemailit_server::store::Role::User,
@@ -421,6 +450,20 @@ impl Client<'_> {
             .post(
                 "/api/v1/auth/login",
                 &json!({ "email": email, "password": password }),
+            )
+            .await;
+        if r.status == StatusCode::OK {
+            self.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+        }
+        r
+    }
+
+    /// Signs in with Mailbox Login and keeps the CSRF token. Returns the response.
+    pub async fn login_mailbox(&mut self, email: &str, password: &str) -> Res {
+        let r = self
+            .post(
+                "/api/v1/auth/login",
+                &json!({ "email": email, "password": password, "method": "mailbox_login" }),
             )
             .await;
         if r.status == StatusCode::OK {

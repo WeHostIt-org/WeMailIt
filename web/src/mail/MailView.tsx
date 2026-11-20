@@ -61,6 +61,37 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
   }
 }
 
+/** Why the list is empty, in the words that are true for this source. */
+function EmptyList({
+  overview,
+  filtered,
+  sample,
+}: {
+  overview: MailboxOverview;
+  filtered: boolean;
+  sample: boolean;
+}) {
+  let title = "No Conversations";
+  let text = "This folder is empty.";
+  if (filtered) text = "Nothing here matches this filter.";
+  else if (sample) text = "The sample data has nothing in this folder.";
+  else if (overview.accounts.length === 0) {
+    title = "No Mailbox Yet";
+    text =
+      "No mailbox is connected to your WeMailIt account. A mailbox is added when you sign in with your Mail Account, if your administrator allows it.";
+  } else if (overview.status.lastSync === null) {
+    title = "Not Synced Yet";
+    text = "Press Sync at the top to fetch your mail from the mail server.";
+  }
+  return (
+    <div className="pane-empty">
+      <Icon name="inbox" size="lg" />
+      <h3 className="pane-empty__title">{title}</h3>
+      <p className="pane-empty__text">{text}</p>
+    </div>
+  );
+}
+
 export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewProps) {
   const source = useMailSource();
   const [view, setView] = useState<MailboxView>({ kind: "unified-inbox" });
@@ -165,17 +196,11 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
             ) : !ready && conversations.length === 0 ? (
               <div className="msg-scroll" aria-busy="true" />
             ) : conversations.length === 0 ? (
-              <div className="pane-empty">
-                <Icon name="inbox" size="lg" />
-                <h3 className="pane-empty__title">No Conversations</h3>
-                <p className="pane-empty__text">
-                  {filter !== "all"
-                    ? "Nothing here matches this filter."
-                    : source.kind === "sample"
-                      ? "The sample data has nothing in this folder."
-                      : "This folder is empty."}
-                </p>
-              </div>
+              <EmptyList
+                overview={overview}
+                filtered={filter !== "all"}
+                sample={source.kind === "sample"}
+              />
             ) : (
               <MessageList
                 conversations={conversations}

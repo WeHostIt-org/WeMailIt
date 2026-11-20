@@ -9,7 +9,7 @@ import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
 import { AccountMenu } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
-import { SyncChip } from "./SyncChip.tsx";
+import { SyncChip, type SyncControl } from "./SyncChip.tsx";
 
 interface TopBarProps {
   overview: MailboxOverview | undefined;
@@ -17,6 +17,8 @@ interface TopBarProps {
   searchRef: RefObject<HTMLInputElement | null>;
   /** The signed-in person on the web; the avatar then opens a menu with Sign Out. */
   account?: AccountProps | undefined;
+  /** The server's mail: the sync chip is then the Sync button. */
+  sync?: SyncControl | undefined;
 }
 
 export interface AccountProps {
@@ -24,7 +26,7 @@ export interface AccountProps {
   onSignOut: () => Promise<void>;
 }
 
-export function TopBar({ overview, prefs, searchRef, account }: TopBarProps) {
+export function TopBar({ overview, prefs, searchRef, account, sync }: TopBarProps) {
   return (
     <header className="topbar">
       <InertButton label="New Message" className="btn btn-primary new-msg">
@@ -52,7 +54,7 @@ export function TopBar({ overview, prefs, searchRef, account }: TopBarProps) {
 
       <div className="topbar-spacer" />
 
-      {overview && <SyncChip status={overview.status} />}
+      {overview && <SyncChip status={overview.status} {...(sync ? { sync } : {})} />}
 
       <div className="segmented" role="group" aria-label="Density">
         {(["comfortable", "compact"] as const).map((d) => (

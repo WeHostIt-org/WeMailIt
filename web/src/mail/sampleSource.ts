@@ -7,6 +7,7 @@ import type {
   MailboxOverview,
   MailboxView,
   Message,
+  MessageBody,
 } from "./model.ts";
 import * as data from "./sampleData.ts";
 import type { MailSource } from "./source.ts";
@@ -113,6 +114,17 @@ export class SampleMailSource implements MailSource {
 
   getMessages(conversationId: string): Promise<Message[]> {
     return Promise.resolve(this.messages.get(conversationId) ?? []);
+  }
+
+  /** Sample messages carry their bodies; this answers for them anyway. */
+  getBody(messageId: string): Promise<MessageBody> {
+    const message = [...this.messages.values()].flat().find((m) => m.id === messageId);
+    if (!message) return Promise.reject(new Error("No such sample message"));
+    return Promise.resolve({
+      text: message.bodyText,
+      hasHtml: false,
+      attachments: message.attachments,
+    });
   }
 
   getContact(address: string): Promise<Contact | null> {

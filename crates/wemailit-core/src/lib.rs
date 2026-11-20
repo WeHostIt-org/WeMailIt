@@ -57,8 +57,20 @@ pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{
     Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, OwnerHandle, SendOutcome,
-    SentCopyHandle, StoreLocation,
+    SentCopyHandle, StoreLocation, TestHooks,
 };
+
+// The `test-support` feature exists for other crates' tests only (it is enabled
+// from `[dev-dependencies]`). Refuse to build it optimised, so no release binary
+// can ever contain the fake server or the test trust roots.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "the `test-support` feature of wemailit-core is for tests only and must not be \
+     enabled in a release build"
+);
+
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub use error::{Error, ErrorCode, MailError, Result};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, Conversation, ConversationId,

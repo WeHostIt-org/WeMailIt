@@ -25,7 +25,14 @@ import {
   newProvider,
   type WebSetupState,
 } from "../setup/web/model.ts";
-import { FAKE_ADMIN, FAKE_SETUP_CODE, FAKE_USER, FakeServer, type Exchange } from "./fake.ts";
+import {
+  FAKE_ADMIN,
+  FAKE_MAILBOX,
+  FAKE_SETUP_CODE,
+  FAKE_USER,
+  FakeServer,
+  type Exchange,
+} from "./fake.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -104,8 +111,24 @@ function check(value: unknown, schemaIn: Schema, path: string, strict: boolean):
   return problems;
 }
 
+/** The contract's path for a concrete one: `/mail/folders/f1/conversations?limit=1` →
+ * `/mail/folders/{folderId}/conversations`. */
+function templateOf(concrete: string): string {
+  const path = concrete.split("?")[0] ?? concrete;
+  if (spec.paths[path]) return path;
+  const segments = path.split("/");
+  const match = Object.keys(spec.paths).find((template) => {
+    const parts = template.split("/");
+    return (
+      parts.length === segments.length &&
+      parts.every((p, i) => (p.startsWith("{") && p.endsWith("}")) || p === segments[i])
+    );
+  });
+  return match ?? path;
+}
+
 function operation(exchange: Exchange): Operation {
-  const op = spec.paths[exchange.path]?.[exchange.method.toLowerCase()];
+  const op = spec.paths[templateOf(exchange.path)]?.[exchange.method.toLowerCase()];
   if (!op) throw new Error(`${exchange.method} ${exchange.path} is not in api/openapi.json`);
   return op;
 }
@@ -191,8 +214,84 @@ describe("contract with api/openapi.json", () => {
       "/auth/recovery",
       "/auth/session",
       "/auth/logout",
+      "/mail/accounts",
+      "/mail/accounts/{accountId}/folders",
+      "/mail/accounts/{accountId}/sync",
+      "/mail/folders/{folderId}/conversations",
+      "/mail/conversations/{conversationId}",
+      "/mail/messages/{messageId}/body",
     ])
       expect(spec.paths[path], path).toBeDefined();
+  });
+
+  it("the contract has no route that sends or changes mail", () => {
+    const mail = Object.entries(spec.paths)
+      .filter(([path]) => path.startsWith("/mail/"))
+      .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
+      .filter((route) => !route.startsWith("GET "));
+    expect(mail.sort()).toEqual([
+      "POST /mail/accounts/{accountId}/sync",
+      "POST /mail/folders/{folderId}/sync",
+    ]);
+  });
+
+  it("mailbox sign-in and reading mail: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    expect(await auth.login("mailbox", FAKE_MAILBOX.email, "wrong password")).toEqual({
+      kind: "invalid",
+    });
+    // A disallowed domain and an administrator get the same answer.
+    expect(await auth.login("mailbox", "someone@elsewhere.test", FAKE_MAILBOX.password)).toEqual({
+      kind: "invalid",
+    });
+    expect(await auth.login("mailbox", FAKE_ADMIN.email, FAKE_ADMIN.password)).toEqual({
+      kind: "invalid",
+    });
+    const signedIn = await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    expect(signedIn).toMatchObject({ kind: "ok", user: { administrator: false } });
+    expect(fake.sent("/auth/login").at(-1)).toEqual({
+      email: FAKE_MAILBOX.email,
+      password: FAKE_MAILBOX.password,
+      method: "mailbox_login",
+    });
+    const accounts = await mail.accounts();
+    expect(accounts).toHaveLength(1);
+    const accountId = accounts[0]?.id ?? "";
+    const before = await mail.folders(accountId);
+    const inbox = before.find((f) => f.role === "inbox")?.id ?? "";
+    expect((await mail.conversations(inbox, { offset: 0, limit: 50 })).items).toEqual([]);
+    expect(await mail.syncAccount(accountId)).toMatchObject({ kind: "completed" });
+    const page = await mail.conversations(inbox, { offset: 0, limit: 50 });
+    const conversation = await mail.conversation(page.items[0]?.id ?? "");
+    for (const m of conversation.messages) await mail.body(m.id);
+    await expect(mail.conversations(inbox, { offset: 0, limit: 0 })).rejects.toThrow();
+    await expect(mail.body("not-mine")).rejects.toMatchObject({ status: 404 });
+    await expect(mail.folders("not-mine")).rejects.toMatchObject({ status: 404 });
+    await auth.logout();
+    await expect(mail.accounts()).rejects.toMatchObject({ status: 401 });
+    // The recovery sign-in cannot open mail.
+    await auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await expect(mail.accounts()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+    // Bodies are text: nothing in any answer is HTML to render.
+    for (const e of fake.exchanges.filter((x) => x.path.endsWith("/body") && x.status === 200))
+      expect(Object.keys(e.response as object).sort()).toEqual([
+        "attachments",
+        "hasHtml",
+        "messageId",
+        "text",
+      ]);
+  });
+
+  it("a server with Mailbox Login off answers method_disabled", async () => {
+    const fake = new FakeServer({
+      signIn: { local: true, mailbox: false, mailboxDomains: [], sso: [] },
+    });
+    expect(await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password)).toEqual({
+      kind: "notAvailable",
+    });
+    expectContract(fake);
   });
 
   it("first-time setup: every request and answer matches", async () => {
@@ -295,8 +394,14 @@ describe("contract with api/openapi.json", () => {
     const schema = spec.paths["/auth/login"]?.post?.requestBody?.content["application/json"]
       ?.schema as Schema;
     expect(check({ email: "a", password: "b" }, schema, "r", true)).toEqual([]);
+    expect(
+      check({ email: "a", password: "b", method: "mailbox_login" }, schema, "r", true),
+    ).toEqual([]);
     expect(check({ email: "a", password: "b", method: "local" }, schema, "r", true)).toEqual([
-      "r.method: not in the contract",
+      'r.method: "local" is not one of ["local_accounts","mailbox_login"]',
+    ]);
+    expect(check({ email: "a", password: "b", server: "x" }, schema, "r", true)).toEqual([
+      "r.server: not in the contract",
     ]);
     expect(check({ email: "a" }, schema, "r", true)).toEqual(["r.password: required"]);
     const error = spec.components.schemas.ApiError as Schema;

@@ -14,7 +14,9 @@ use crate::settings::FieldError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// No such endpoint (404).
+    /// No such endpoint, or (mail routes) no such account, folder, conversation or
+    /// message for the signed-in person: another person's id reads exactly like one
+    /// that does not exist (404).
     NotFound,
     /// The body is not valid JSON or does not match the schema (400). `fields` names
     /// the offending field when known. Submitted values are never echoed.
@@ -55,6 +57,20 @@ pub enum ErrorCode {
     NotAvailableYet,
     /// The change conflicts with other settings (409).
     Conflict,
+    /// A sync started by this person is still running; wait for it (409).
+    SyncInProgress,
+    /// The mail server no longer accepts the stored mailbox password (it was
+    /// probably changed). The stored password has been deleted; sign in with the
+    /// Mail Account again to store the new one (422; `401 unauthenticated` instead
+    /// when the session itself came from Mailbox Login and was ended).
+    MailAuthenticationFailed,
+    /// The mail server could not be reached or answered unexpectedly (502).
+    /// Details are only in the server log.
+    MailServerUnavailable,
+    /// The mail server did not answer in time (504).
+    MailServerTimeout,
+    /// The message is larger than this server downloads (413).
+    MessageTooLarge,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

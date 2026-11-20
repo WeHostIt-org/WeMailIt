@@ -2,8 +2,8 @@
  * Mail domain model used by the UI.
  *
  * These types describe what the interface shows, independent of where the data comes
- * from. Today the only source is built-in sample data (see `sampleSource.ts`); a
- * source backed by the Rust engine will produce the same shapes.
+ * from: built-in sample data (`sampleSource.ts`) or the WeMailIt server's mail routes
+ * (`serverSource.ts`).
  *
  * Dates are `Date` objects; sizes are bytes.
  */
@@ -77,10 +77,24 @@ export interface Message {
   cc: Person[];
   date: Date;
   unread: boolean;
-  /** Plain-text body. Blank lines separate paragraphs; lines starting "- " form lists. */
-  bodyText: string;
+  /**
+   * Plain-text body. Blank lines separate paragraphs; lines starting "- " form lists.
+   * null: not loaded with the conversation; the reading pane asks `MailSource.getBody`.
+   */
+  bodyText: string | null;
+  /** Start of the text, shown while the message is collapsed and its body not loaded. */
+  snippet?: string;
   /** Plain-text signature, shown muted under the body. */
   signature?: string;
+  attachments: Attachment[];
+}
+
+/** A message body loaded on its own. Always plain text: HTML is never shown. */
+export interface MessageBody {
+  /** null: the message has no plain-text part. */
+  text: string | null;
+  /** The message also (or only) has an HTML part, which is not shown. */
+  hasHtml: boolean;
   attachments: Attachment[];
 }
 
@@ -124,14 +138,19 @@ export interface AgendaItem {
 
 /** Connection state as the status bar shows it. */
 export interface SourceStatus {
-  /** "sample" means no server is involved: everything shown is built-in sample data. */
-  state: "sample" | "connected" | "offline";
+  /**
+   * "sample": no server is involved, everything shown is built-in sample data.
+   * "server": mail stored by the WeMailIt server, which syncs it with the mail server.
+   */
+  state: "sample" | "connected" | "offline" | "server";
   server: string;
   serverKind: ServerKind;
   protocolDetail: string;
+  /** Empty when not known. */
   tls: string;
   lastSync: Date | null;
   storageUsedBytes: number;
+  /** 0 when not known; storage is then not shown. */
   storageQuotaBytes: number;
 }
 

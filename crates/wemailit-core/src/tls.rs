@@ -7,7 +7,8 @@
 //! name. There is no switch to disable verification.
 //!
 //! Tests can build a configuration that trusts explicitly given root certificates
-//! instead (`#[cfg(test)]` only).
+//! instead (`#[cfg(test)]`, or the `test-support` feature that only other crates'
+//! dev-dependencies enable and that cannot be compiled into a release build).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -46,8 +47,8 @@ pub(crate) enum TlsSource {
     /// The platform verifier, built on first use and then reused.
     #[default]
     Platform,
-    /// A fixed configuration (tests only).
-    #[cfg(test)]
+    /// A fixed configuration (tests, and the `test-support` feature only).
+    #[cfg(any(test, feature = "test-support"))]
     Fixed(Arc<ClientConfig>),
 }
 
@@ -55,7 +56,7 @@ impl std::fmt::Debug for TlsSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Platform => f.write_str("Platform"),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Fixed(_) => f.write_str("Fixed"),
         }
     }
@@ -69,7 +70,7 @@ pub(crate) struct TlsConfigCache {
 }
 
 impl TlsConfigCache {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(source: TlsSource) -> Self {
         Self {
             source,
@@ -91,7 +92,7 @@ impl TlsConfigCache {
                 *cached = Some(config.clone());
                 Ok(config)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             TlsSource::Fixed(config) => Ok(config.clone()),
         }
     }
@@ -116,8 +117,9 @@ impl TlsConfigCache {
     }
 }
 
-/// A configuration that trusts only the given roots (tests only).
-#[cfg(test)]
+/// A configuration that trusts only the given roots (tests, and the
+/// `test-support` feature only). It still verifies the certificate and host name.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn config_with_roots(
     roots: Vec<rustls::pki_types::CertificateDer<'static>>,
 ) -> Result<Arc<ClientConfig>> {

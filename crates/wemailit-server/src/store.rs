@@ -15,6 +15,7 @@
 //! | `sign_in_methods` | One row per method with its settings as JSON |
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
+//! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
 //! | `audit_log` | Security-relevant events; never contains secrets; capped by [`AuditLimits`] |
 //!
 //! The connection uses `foreign_keys=ON` and `secure_delete=ON` (deleted rows are
@@ -152,6 +153,31 @@ UPDATE sessions SET method = 'recovery' WHERE kind = 'recovery';
 CREATE INDEX sessions_by_method ON sessions (method);
 CREATE INDEX audit_log_at ON audit_log (at);
 CREATE INDEX audit_log_actor ON audit_log (actor, id);
+",
+    // Mail account passwords (the engine's secret store). The row key is the
+    // engine's (owner, account, kind); the AEAD associated data names all three, so
+    // a ciphertext copied to another row does not open. `user_id` ties each row to
+    // its user: deleting the user deletes the rows (cascade), disabling the user
+    // deletes them (trigger).
+    r"
+CREATE TABLE mail_secrets (
+    owner TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    account INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner, account, kind)
+) STRICT;
+CREATE INDEX mail_secrets_by_user ON mail_secrets (user_id);
+CREATE TRIGGER mail_secrets_user_disabled AFTER UPDATE OF disabled ON users
+WHEN NEW.disabled = 1
+BEGIN
+    DELETE FROM mail_secrets WHERE user_id = NEW.id;
+END;
 ",
 ];
 
@@ -546,6 +572,30 @@ pub fn insert_user(conn: &Connection, u: &NewUser<'_>, now: i64) -> Result<i64> 
     Ok(conn.last_insert_rowid())
 }
 
+/// The user with this normalised email, created (role `user`, no WeMailIt
+/// password) if there is none. Returns the user and whether it was created.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn find_or_create_mailbox_user(
+    conn: &Connection,
+    email: &str,
+    new_public_id: &str,
+    name: &str,
+    now: i64,
+) -> Result<(User, bool)> {
+    let created = conn.execute(
+        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'user', 0, ?4, ?4)
+         ON CONFLICT (email) DO NOTHING",
+        params![new_public_id, email, name, now],
+    )? == 1;
+    let (user, _) =
+        user_with_password(conn, email)?.ok_or_else(|| anyhow!("user vanished after insert"))?;
+    Ok((user, created))
+}
+
 /// Stores or replaces a user's password hash.
 ///
 /// # Errors
@@ -765,6 +815,35 @@ pub fn delete_session(conn: &Connection, hash: &[u8]) -> Result<()> {
 pub fn delete_user_sessions(conn: &Connection, user_id: i64) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
     Ok(())
+}
+
+/// Deletes the sessions of one user that were signed in with `method`. Returns how
+/// many were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_user_method_sessions(conn: &Connection, user_id: i64, method: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND method = ?2",
+        params![user_id, method],
+    )?)
+}
+
+/// A user by internal id.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_by_id(conn: &Connection, user_id: i64) -> Result<Option<User>> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {USER_COLS} FROM users u WHERE u.id = ?1"),
+            params![user_id],
+            user_from_row,
+        )
+        .optional()?;
+    row.map(build_user).transpose()
 }
 
 /// The sign-in method of a session.
@@ -1238,6 +1317,172 @@ pub fn secret_key_ids(conn: &Connection) -> Result<Vec<(String, String)>> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Mail account secrets (see `crate::mail::MailSecrets`)
+// ---------------------------------------------------------------------------
+
+/// The row key of a mail account secret: the engine's owner id, account id and
+/// secret kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailSecretRow {
+    /// Owner id (`user:<public id>`).
+    pub owner: String,
+    /// The engine's account id.
+    pub account: i64,
+    /// Secret kind (`imap-password`, `smtp-password`).
+    pub kind: String,
+}
+
+/// Stores a sealed mail secret for `row`, if `row.owner` is an enabled user.
+/// Returns `false` (and stores nothing) when no enabled user has that owner id.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn put_mail_secret(
+    conn: &Connection,
+    row: &MailSecretRow,
+    sealed: &Sealed,
+    now: i64,
+) -> Result<bool> {
+    let n = conn.execute(
+        "INSERT INTO mail_secrets
+             (owner, user_id, account, kind, key_id, algorithm, nonce, ciphertext, updated_at)
+         SELECT ?1, u.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM users u
+          WHERE 'user:' || u.public_id = ?1 AND u.disabled = 0
+         ON CONFLICT (owner, account, kind) DO UPDATE SET
+             user_id = excluded.user_id, key_id = excluded.key_id,
+             algorithm = excluded.algorithm, nonce = excluded.nonce,
+             ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
+        params![
+            row.owner,
+            row.account,
+            row.kind,
+            sealed.key_id,
+            SECRET_ALGORITHM,
+            sealed.nonce,
+            sealed.ciphertext,
+            now
+        ],
+    )?;
+    Ok(n == 1)
+}
+
+/// Loads the sealed mail secret of `row`.
+///
+/// # Errors
+///
+/// SQLite errors, or an unknown algorithm.
+pub fn get_mail_secret(conn: &Connection, row: &MailSecretRow) -> Result<Option<Sealed>> {
+    let found = conn
+        .query_row(
+            "SELECT key_id, algorithm, nonce, ciphertext FROM mail_secrets
+              WHERE owner = ?1 AND account = ?2 AND kind = ?3",
+            params![row.owner, row.account, row.kind],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    found
+        .map(|(key_id, alg, nonce, ciphertext)| {
+            anyhow::ensure!(
+                alg == SECRET_ALGORITHM,
+                "a mail secret uses unknown algorithm {alg}"
+            );
+            Ok(Sealed {
+                key_id,
+                nonce,
+                ciphertext,
+            })
+        })
+        .transpose()
+}
+
+/// Deletes the mail secret of `row`. Missing secrets are not an error.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_mail_secret(conn: &Connection, row: &MailSecretRow) -> Result<()> {
+    conn.execute(
+        "DELETE FROM mail_secrets WHERE owner = ?1 AND account = ?2 AND kind = ?3",
+        params![row.owner, row.account, row.kind],
+    )?;
+    Ok(())
+}
+
+/// Deletes every mail secret of one account of `owner` in one statement (and so
+/// atomically). Returns how many were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_mail_account_secrets(conn: &Connection, owner: &str, account: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM mail_secrets WHERE owner = ?1 AND account = ?2",
+        params![owner, account],
+    )?)
+}
+
+/// Every mail secret row with its key id.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mail_secret_key_ids(conn: &Connection) -> Result<Vec<(MailSecretRow, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT owner, account, kind, key_id FROM mail_secrets ORDER BY owner, account, kind",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                MailSecretRow {
+                    owner: r.get(0)?,
+                    account: r.get(1)?,
+                    kind: r.get(2)?,
+                },
+                r.get(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Replaces the sealed value of an existing mail secret row (key rotation).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn reseal_mail_secret(
+    conn: &Connection,
+    row: &MailSecretRow,
+    sealed: &Sealed,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE mail_secrets SET key_id = ?4, algorithm = ?5, nonce = ?6, ciphertext = ?7,
+                updated_at = ?8
+          WHERE owner = ?1 AND account = ?2 AND kind = ?3",
+        params![
+            row.owner,
+            row.account,
+            row.kind,
+            sealed.key_id,
+            SECRET_ALGORITHM,
+            sealed.nonce,
+            sealed.ciphertext,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

@@ -8,7 +8,9 @@ import type { EngineStatus } from "./engineStatus.ts";
 import { ModuleEmptyState } from "./ModuleEmptyState.tsx";
 import { ModuleRail } from "./ModuleRail.tsx";
 import { MODULES, type ModuleId } from "./modules.ts";
+import type { SyncReport } from "../mail/serverSource.ts";
 import { StatusBar, type ListInfo } from "./StatusBar.tsx";
+import type { SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps } from "./TopBar.tsx";
 
 interface AppShellProps {
@@ -19,6 +21,8 @@ interface AppShellProps {
   initialSidebarOpen?: boolean;
   /** Web only: the signed-in person and Sign Out. */
   account?: AccountProps | undefined;
+  /** The server's mail: syncs every account (the views reload afterwards). */
+  onSync?: (() => Promise<SyncReport>) | undefined;
 }
 
 /** Module rail, top bar, the active module and the status bar. */
@@ -28,9 +32,24 @@ export function AppShell({
   onRetryEngine,
   initialSidebarOpen,
   account,
+  onSync,
 }: AppShellProps) {
   const source = useMailSource();
   const [module, setModule] = useState<ModuleId>("mail");
+  const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" });
+  const runSync = useCallback(() => {
+    if (!onSync) return;
+    setSyncState({ kind: "syncing" });
+    onSync().then(
+      (report) => {
+        setSyncState({ kind: "done", report });
+      },
+      (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        setSyncState({ kind: "done", report: { kind: "failed", message } });
+      },
+    );
+  }, [onSync]);
   const [listInfo, setListInfo] = useState<ListInfo | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -66,7 +85,13 @@ export function AppShell({
   return (
     <div className="app">
       <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-      <TopBar overview={overview} prefs={prefs} searchRef={searchRef} account={account} />
+      <TopBar
+        overview={overview}
+        prefs={prefs}
+        searchRef={searchRef}
+        account={account}
+        sync={onSync ? { state: syncState, onSync: runSync } : undefined}
+      />
 
       {module === "mail" ? (
         overview ? (

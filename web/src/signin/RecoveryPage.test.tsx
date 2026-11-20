@@ -35,7 +35,8 @@ describe("administrator recovery sign-in", () => {
     type("Email Address", FAKE_ADMIN.email);
     type("Password", FAKE_ADMIN.password);
     submit();
-    expect(await screen.findByRole("listbox", { name: "Conversations" })).toBeInTheDocument();
+    // The recovery sign-in cannot open mail: the window says so (the server answers 403).
+    expect(await screen.findByText(/recovery sign-in cannot open mail/)).toBeInTheDocument();
     expect(fake.sent("/auth/recovery")).toEqual([
       { email: FAKE_ADMIN.email, password: FAKE_ADMIN.password },
     ]);

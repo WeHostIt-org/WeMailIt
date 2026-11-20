@@ -552,9 +552,13 @@ impl Resolver {
 }
 
 /// Opens TCP connections to mail servers under a [`ConnectPolicy`].
+///
+/// Clones share the policy: [`Dialer::set_policy`] on one changes it for all of
+/// them (the engine's IMAP and SMTP connectors hold clones of one dialer). Each
+/// connection uses the policy that was current when it started.
 #[derive(Debug, Clone)]
 pub(crate) struct Dialer {
-    policy: Arc<ConnectPolicy>,
+    policy: Arc<std::sync::RwLock<Arc<ConnectPolicy>>>,
     resolver: Resolver,
 }
 
@@ -567,7 +571,7 @@ impl Default for Dialer {
 impl Dialer {
     pub fn new(policy: ConnectPolicy) -> Self {
         Self {
-            policy: Arc::new(policy),
+            policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
             resolver: Resolver::default(),
         }
     }
@@ -575,13 +579,28 @@ impl Dialer {
     #[cfg(test)]
     pub fn with_resolver(policy: ConnectPolicy, resolver: Resolver) -> Self {
         Self {
-            policy: Arc::new(policy),
+            policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
             resolver,
         }
     }
 
-    pub fn policy(&self) -> &ConnectPolicy {
-        &self.policy
+    /// The current policy. Replacing it is a plain assignment that cannot panic, so
+    /// a poisoned lock still holds a complete policy and is used as is.
+    pub fn policy(&self) -> Arc<ConnectPolicy> {
+        match self.policy.read() {
+            Ok(p) => p.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Replaces the policy for connections started from now on, in this dialer and
+    /// all its clones.
+    pub fn set_policy(&self, policy: ConnectPolicy) {
+        let policy = Arc::new(policy);
+        match self.policy.write() {
+            Ok(mut p) => *p = policy,
+            Err(poisoned) => *poisoned.into_inner() = policy,
+        }
     }
 
     /// Checks the port, resolves `host` and vets every address it resolves to,
@@ -592,7 +611,9 @@ impl Dialer {
     }
 
     async fn vet_until(&self, host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>> {
-        self.policy.check_port(port)?;
+        // One policy for the whole connection, even if it is replaced meanwhile.
+        let policy = self.policy();
+        policy.check_port(port)?;
         let mut addrs = tokio::time::timeout_at(deadline, self.resolver.resolve(host, port))
             .await
             .map_err(|_| Error::Timeout("resolving the server name"))??;
@@ -606,7 +627,7 @@ impl Dialer {
         }
         // All or nothing: one refused address refuses the host.
         for addr in &addrs {
-            self.policy.check_address(host, addr.ip())?;
+            policy.check_address(host, addr.ip())?;
         }
         Ok(addrs)
     }

@@ -508,8 +508,8 @@
         "tags": [
           "auth"
         ],
-        "summary": "Sign in with a local account (Local Accounts must be on).",
-        "description": "Sets the session cookie and returns the session. Any previous session cookie on\nthis browser is invalidated.",
+        "summary": "Sign in with a WeMailIt password (Local Accounts) or a mailbox password\n(Mailbox Login), as chosen by `method`.",
+        "description": "Sets the session cookie and returns the session. Any previous session cookie on\nthis browser is invalidated.\n\nMailbox Login checks the password by logging in to the IMAP server the\nadministrator configured, never one derived from the address. Addresses outside\nthe allowed domains are refused without contacting it. Every failure (unknown\nmailbox, wrong password, mail server unreachable, disallowed domain, an\nadministrator or disabled account) is the same `401 invalid_credentials`. On the\nfirst success a person (role `user`) is created; with \"add the mailbox\nautomatically\" the mailbox is added to their mail and its password stored\nencrypted.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -551,7 +551,7 @@
             }
           },
           "403": {
-            "description": "`method_disabled` (Local Accounts is off) or `csrf_rejected`",
+            "description": "`method_disabled` (the chosen method is off) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -735,7 +735,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/LoginRequest"
+                "$ref": "#/components/schemas/RecoveryRequest"
               }
             }
           },
@@ -858,6 +858,666 @@
             }
           }
         }
+      }
+    },
+    "/mail/accounts": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The signed-in person's mail accounts.",
+        "operationId": "accounts",
+        "responses": {
+          "200": {
+            "description": "Accounts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MailAccountView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/accounts/{accountId}/folders": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Folders of one account.",
+        "operationId": "folders",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Folders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MailFolderView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/accounts/{accountId}/sync": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Synchronise every folder of an account with the mail server.",
+        "description": "Waits up to 20 seconds; a longer sync continues in the background (`202`).",
+        "operationId": "sync_account",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResultView"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Still running in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResultView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sync_in_progress`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/conversations/{conversationId}": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "A conversation with its messages (metadata), oldest first.",
+        "operationId": "conversation",
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "description": "Conversation id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The conversation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such conversation of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/folders/{folderId}/conversations": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "One page of conversations in a folder, newest first.",
+        "operationId": "conversations",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "description": "Folder id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Conversations to skip. Default 0.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1–500. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conversations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConversationPageView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: bad `offset` or `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/folders/{folderId}/sync": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Synchronise one folder with the mail server.",
+        "description": "Waits up to 20 seconds; a longer sync continues in the background (`202`).",
+        "operationId": "sync_folder",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "description": "Folder id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResultView"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Still running in the background",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncResultView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sync_in_progress`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/body": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The text of a message (downloaded from the mail server on first use). HTML is\nnot returned.",
+        "operationId": "body",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The message text",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageBodyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`message_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`: the mail server rejected the stored password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: the mail connections are busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/setup/complete": {
@@ -1444,6 +2104,136 @@
         },
         "additionalProperties": false
       },
+      "ConversationPageView": {
+        "type": "object",
+        "description": "A page of conversations, newest first.",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversationSummaryView"
+            },
+            "description": "The conversations."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Page size.",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Skipped.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Conversations in the folder.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConversationSummaryView": {
+        "type": "object",
+        "description": "One conversation in a list.",
+        "required": [
+          "id",
+          "participants",
+          "messageCount",
+          "unreadCount",
+          "flagged",
+          "hasAttachments"
+        ],
+        "properties": {
+          "flagged": {
+            "type": "boolean",
+            "description": "Any message flagged."
+          },
+          "hasAttachments": {
+            "type": "boolean",
+            "description": "Any message with attachments."
+          },
+          "id": {
+            "type": "string",
+            "description": "Conversation id."
+          },
+          "latestDate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Date of the newest message (Unix seconds)."
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages.",
+            "minimum": 0
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "People in it."
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Start of the newest message's text."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject."
+          },
+          "unreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Unread messages.",
+            "minimum": 0
+          }
+        }
+      },
+      "ConversationView": {
+        "type": "object",
+        "description": "A conversation with its messages, oldest first.",
+        "required": [
+          "id",
+          "accountId",
+          "messages"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "id": {
+            "type": "string",
+            "description": "Conversation id."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailMessageView"
+            },
+            "description": "Messages, oldest first."
+          }
+        }
+      },
       "DetectMailServerRequest": {
         "type": "object",
         "description": "A Mailcow host name to detect settings for.",
@@ -1510,6 +2300,11 @@
           "method_disabled",
           "not_available_yet",
           "conflict",
+          "sync_in_progress",
+          "mail_authentication_failed",
+          "mail_server_unavailable",
+          "mail_server_timeout",
+          "message_too_large",
           "internal"
         ]
       },
@@ -1652,9 +2447,17 @@
         },
         "additionalProperties": false
       },
+      "LoginMethod": {
+        "type": "string",
+        "description": "Which password a sign-in checks.",
+        "enum": [
+          "local_accounts",
+          "mailbox_login"
+        ]
+      },
       "LoginRequest": {
         "type": "object",
-        "description": "Email address and password.",
+        "description": "Email address, password and which password it is.",
         "required": [
           "email",
           "password"
@@ -1665,6 +2468,10 @@
             "description": "Email address.",
             "example": "dana@example.com"
           },
+          "method": {
+            "$ref": "#/components/schemas/LoginMethod",
+            "description": "`local_accounts` (default) checks the WeMailIt password; `mailbox_login`\nchecks the mailbox password with the mail server. The server never tries the\nother one: the client chooses."
+          },
           "password": {
             "type": "string",
             "format": "password",
@@ -1673,6 +2480,273 @@
           }
         },
         "additionalProperties": false
+      },
+      "MailAccountView": {
+        "type": "object",
+        "description": "A mail account of the signed-in person.",
+        "required": [
+          "id",
+          "email",
+          "displayName"
+        ],
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "email": {
+            "type": "string",
+            "description": "Email address."
+          },
+          "id": {
+            "type": "string",
+            "description": "Account id.",
+            "example": "1"
+          }
+        }
+      },
+      "MailAddressView": {
+        "type": "object",
+        "description": "An email address with an optional name.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Display name."
+          }
+        }
+      },
+      "MailAttachmentView": {
+        "type": "object",
+        "description": "An attachment (metadata only; downloads are not offered yet).",
+        "required": [
+          "contentType",
+          "size",
+          "inline"
+        ],
+        "properties": {
+          "contentType": {
+            "type": "string",
+            "description": "MIME type."
+          },
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "File name."
+          },
+          "inline": {
+            "type": "boolean",
+            "description": "Shown inline (e.g. an embedded image)."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size in bytes.",
+            "minimum": 0
+          }
+        }
+      },
+      "MailFlagsView": {
+        "type": "object",
+        "description": "Message flags.",
+        "required": [
+          "seen",
+          "answered",
+          "flagged",
+          "draft"
+        ],
+        "properties": {
+          "answered": {
+            "type": "boolean",
+            "description": "Replied to."
+          },
+          "draft": {
+            "type": "boolean",
+            "description": "A draft."
+          },
+          "flagged": {
+            "type": "boolean",
+            "description": "Flagged."
+          },
+          "seen": {
+            "type": "boolean",
+            "description": "Read."
+          }
+        }
+      },
+      "MailFolderRole": {
+        "type": "string",
+        "description": "The special purpose of a folder.",
+        "enum": [
+          "inbox",
+          "sent",
+          "drafts",
+          "trash",
+          "junk",
+          "archive",
+          "all",
+          "flagged"
+        ]
+      },
+      "MailFolderView": {
+        "type": "object",
+        "description": "A folder.",
+        "required": [
+          "id",
+          "accountId",
+          "name",
+          "selectable",
+          "totalCount",
+          "unreadCount"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "delimiter": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Hierarchy delimiter, e.g. `/`."
+          },
+          "id": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "lastSyncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last successful sync (Unix seconds), if any."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full path for display, e.g. `Archive/2024`."
+          },
+          "role": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailFolderRole",
+                "description": "Special purpose, if any."
+              }
+            ]
+          },
+          "selectable": {
+            "type": "boolean",
+            "description": "Whether it can hold messages."
+          },
+          "totalCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages stored for it.",
+            "minimum": 0
+          },
+          "unreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Unread messages stored for it.",
+            "minimum": 0
+          }
+        }
+      },
+      "MailMessageView": {
+        "type": "object",
+        "description": "One message (metadata only).",
+        "required": [
+          "id",
+          "folderId",
+          "from",
+          "to",
+          "cc",
+          "flags",
+          "hasAttachments",
+          "size"
+        ],
+        "properties": {
+          "cc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "Cc."
+          },
+          "date": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Date (Unix seconds)."
+          },
+          "flags": {
+            "$ref": "#/components/schemas/MailFlagsView",
+            "description": "Flags."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "Folder id."
+          },
+          "from": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "Sender(s)."
+          },
+          "hasAttachments": {
+            "type": "boolean",
+            "description": "Has attachments."
+          },
+          "id": {
+            "type": "string",
+            "description": "Message id."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Size in bytes.",
+            "minimum": 0
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Start of the text."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "To."
+          }
+        }
       },
       "MailServerInput": {
         "oneOf": [
@@ -1852,7 +2926,7 @@
           },
           "available": {
             "type": "boolean",
-            "description": "Usable now. Always `false` in this version: Mailbox Login is not implemented\nyet."
+            "description": "Usable now: `enabled`, and the server that checks mailbox passwords (the Mail\nServer, or the custom IMAP server) is configured."
           },
           "enabled": {
             "type": "boolean",
@@ -1912,6 +2986,39 @@
           "custom"
         ]
       },
+      "MessageBodyView": {
+        "type": "object",
+        "description": "The text of a message.",
+        "required": [
+          "messageId",
+          "hasHtml",
+          "attachments"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAttachmentView"
+            },
+            "description": "Attachments."
+          },
+          "hasHtml": {
+            "type": "boolean",
+            "description": "The message also (or only) has an HTML part. It is not returned: HTML is not\nsanitised yet."
+          },
+          "messageId": {
+            "type": "string",
+            "description": "Message id."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The plain-text part, if the message has one. Show it as text, never as HTML."
+          }
+        }
+      },
       "NewPeoplePolicy": {
         "type": "string",
         "description": "What happens when someone signs in through SSO for the first time.",
@@ -1919,6 +3026,28 @@
           "create_automatically",
           "administrator_added_only"
         ]
+      },
+      "RecoveryRequest": {
+        "type": "object",
+        "description": "Email address and password of an administrator (recovery sign-in).",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address.",
+            "example": "dana@example.com"
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "Password. Write-only.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
       },
       "Role": {
         "type": "string",
@@ -2393,6 +3522,46 @@
           }
         }
       },
+      "SyncResultView": {
+        "type": "object",
+        "description": "The result of a sync request.",
+        "required": [
+          "status",
+          "newMessages",
+          "failedFolders",
+          "partial"
+        ],
+        "properties": {
+          "failedFolders": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Folders that failed (they are retried next time).",
+            "minimum": 0
+          },
+          "newMessages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "New messages stored.",
+            "minimum": 0
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "The sync stopped early (time budget or message cap); the next continues."
+          },
+          "status": {
+            "$ref": "#/components/schemas/SyncStatus",
+            "description": "Finished or still running."
+          }
+        }
+      },
+      "SyncStatus": {
+        "type": "string",
+        "description": "Whether a sync finished within the request.",
+        "enum": [
+          "completed",
+          "running"
+        ]
+      },
       "TestSsoRequest": {
         "type": "object",
         "description": "An identity provider to test.",
@@ -2511,6 +3680,10 @@
     {
       "name": "admin",
       "description": "Administration (administrators only)"
+    },
+    {
+      "name": "mail",
+      "description": "The signed-in person's own mail (read-only, plus sync). Not available to recovery sessions; administrators see only their own."
     }
   ]
 }

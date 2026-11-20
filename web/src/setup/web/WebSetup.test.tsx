@@ -348,7 +348,7 @@ describe("web setup: review and finish", () => {
     expect(fake.session?.email).toBe("ada@example.test");
 
     click("Open WeMailIt");
-    expect(await screen.findByRole("listbox", { name: "Conversations" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Account: Ada Admin" })).toBeInTheDocument();
   });
 

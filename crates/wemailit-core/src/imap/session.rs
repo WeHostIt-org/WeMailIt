@@ -73,9 +73,21 @@ impl Connector {
         self
     }
 
-    /// The connect policy this connector applies.
-    pub fn policy(&self) -> &crate::net::ConnectPolicy {
+    /// The connect policy this connector applies right now.
+    pub fn policy(&self) -> std::sync::Arc<crate::net::ConnectPolicy> {
         self.dialer.policy()
+    }
+
+    /// The dialer (shared with the SMTP connector; replacing its policy affects both).
+    pub fn dialer(&self) -> &Dialer {
+        &self.dialer
+    }
+
+    /// Replaces the TLS source (the `test-support` feature: trust a test root).
+    #[cfg(feature = "test-support")]
+    pub fn with_tls(mut self, source: crate::tls::TlsSource) -> Self {
+        self.tls = TlsConfigCache::new(source);
+        self
     }
 
     /// Whether this connector accepts the endpoint's transport security.

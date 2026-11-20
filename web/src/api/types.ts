@@ -1,5 +1,6 @@
 /**
- * What the UI needs from the WeMailIt server for First Time Setup and sign-in.
+ * What the UI needs from the WeMailIt server for First Time Setup, sign-in and reading
+ * mail.
  *
  * Components depend on these interfaces only. `http.ts` implements them over `/api/v1`
  * (the only module that knows URLs, status codes, error bodies and the CSRF header);
@@ -225,7 +226,130 @@ export interface AuthClient {
   logout(): Promise<void>;
 }
 
+// ---------------------------------------------------------------- mail
+
+/**
+ * Wire: the read-only mail routes under `/mail` (access class "mail": the signed-in
+ * person's own mail only). Ids are opaque strings; dates are Unix seconds.
+ */
+export interface MailAccountWire {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+/** Wire: `MailFolderRole`. */
+export type MailFolderRoleWire =
+  "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive" | "all" | "flagged";
+
+/** Wire: `MailFolderView`. */
+export interface MailFolderWire {
+  id: string;
+  accountId: string;
+  name: string;
+  delimiter?: string | null;
+  role?: MailFolderRoleWire | null;
+  selectable: boolean;
+  totalCount: number;
+  unreadCount: number;
+  lastSyncedAt?: number | null;
+}
+
+/** Wire: `MailAddressView`. */
+export interface MailAddressWire {
+  name?: string | null;
+  address: string;
+}
+
+/** Wire: `ConversationSummaryView`. */
+export interface ConversationSummaryWire {
+  id: string;
+  subject?: string | null;
+  participants: MailAddressWire[];
+  messageCount: number;
+  unreadCount: number;
+  flagged: boolean;
+  hasAttachments: boolean;
+  latestDate?: number | null;
+  snippet?: string | null;
+}
+
+/** Wire: `ConversationPageView`. */
+export interface ConversationPageWire {
+  items: ConversationSummaryWire[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** Wire: `MailMessageView` (metadata only). */
+export interface MailMessageWire {
+  id: string;
+  folderId: string;
+  date?: number | null;
+  subject?: string | null;
+  from: MailAddressWire[];
+  to: MailAddressWire[];
+  cc: MailAddressWire[];
+  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean };
+  hasAttachments: boolean;
+  snippet?: string | null;
+  size: number;
+}
+
+/** Wire: `ConversationView`. */
+export interface ConversationWire {
+  id: string;
+  accountId: string;
+  messages: MailMessageWire[];
+}
+
+/** Wire: `MailAttachmentView`. */
+export interface MailAttachmentWire {
+  filename?: string | null;
+  contentType: string;
+  size: number;
+  inline: boolean;
+}
+
+/** Wire: `MessageBodyView`. The server never sends HTML; `hasHtml` says there is some. */
+export interface MessageBodyWire {
+  messageId: string;
+  text?: string | null;
+  hasHtml: boolean;
+  attachments: MailAttachmentWire[];
+}
+
+export type SyncResult =
+  /** Finished within the request. */
+  | { kind: "completed"; newMessages: number; failedFolders: number; partial: boolean }
+  /** Still running on the server; load the lists again later. */
+  | { kind: "running" }
+  /** A sync of this person is already running. */
+  | { kind: "busy" }
+  /** Too many syncs; wait. */
+  | { kind: "throttled"; retryAfterSeconds: number }
+  /** The mail server refused or could not be reached; `message` says which, in plain words. */
+  | { kind: "failed"; message: string };
+
+/**
+ * Reading the signed-in person's mail. Failures other than the sync outcomes above throw
+ * an `ApiError` whose message can be shown as it is.
+ */
+export interface MailClient {
+  accounts(): Promise<MailAccountWire[]>;
+  folders(accountId: string): Promise<MailFolderWire[]>;
+  conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+  ): Promise<ConversationPageWire>;
+  conversation(conversationId: string): Promise<ConversationWire>;
+  body(messageId: string): Promise<MessageBodyWire>;
+  syncAccount(accountId: string): Promise<SyncResult>;
+}
+
 export interface ApiClients {
   setup: SetupClient;
   auth: AuthClient;
+  mail: MailClient;
 }

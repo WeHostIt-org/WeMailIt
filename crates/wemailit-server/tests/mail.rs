@@ -1,0 +1,694 @@
+//! Mailbox Login and the mail routes, against the engine's fake IMAP server over
+//! TLS (see `common/mailfake.rs`).
+
+mod common;
+
+use std::collections::HashMap;
+
+use axum::http::{Method, StatusCode};
+use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
+use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
+use serde_json::json;
+use wemailit_server::api::{routes, Access};
+
+/// Signs in with Mailbox Login and syncs every account; returns the client.
+async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Client<'a> {
+    let mut c = s.client();
+    let r = c.login_mailbox(email, password).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let accounts = c.get("/api/v1/mail/accounts").await;
+    assert_eq!(accounts.status, StatusCode::OK, "{}", accounts.body);
+    for a in accounts.json().as_array().unwrap() {
+        let id = a["id"].as_str().unwrap();
+        let r = c
+            .send(
+                Method::POST,
+                &format!("/api/v1/mail/accounts/{id}/sync"),
+                None,
+                &[],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    c
+}
+
+/// The ids a person can see: account, INBOX folder, first conversation, its first
+/// message, keyed by the route parameter names.
+async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let folders = c
+        .get(&format!("/api/v1/mail/accounts/{account}/folders"))
+        .await
+        .json();
+    let inbox = folders
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["role"] == "inbox")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let conversation = page["items"][0]["id"].as_str().unwrap().to_owned();
+    let conv = c
+        .get(&format!("/api/v1/mail/conversations/{conversation}"))
+        .await
+        .json();
+    let message = conv["messages"][0]["id"].as_str().unwrap().to_owned();
+    HashMap::from([
+        ("accountId", account),
+        ("folderId", inbox),
+        ("conversationId", conversation),
+        ("messageId", message),
+    ])
+}
+
+/// The route-table path with each `{param}` replaced by `ids[param]`.
+fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
+    let mut out = String::from("/api/v1");
+    let mut rest = path;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').unwrap() + open;
+        let name = &rest[open + 1..close];
+        let value = ids
+            .get(name)
+            .unwrap_or_else(|| panic!("no test id for the route parameter {name:?}: add one"));
+        out.push_str(value);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[tokio::test]
+async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
+    let (fake, s) = mailfake::start().await;
+    let methods = s.client().get("/api/v1/auth/methods").await.json();
+    assert_eq!(methods["mailboxLogin"]["available"], true);
+
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let me = c.get("/api/v1/auth/session").await.json();
+    assert_eq!(me["user"]["email"], ADA);
+    assert_eq!(me["user"]["role"], "user");
+
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert_eq!(accounts[0]["email"], ADA);
+    let ids = ids_of(&mut c).await;
+    let conv = c
+        .get(&fill("/mail/conversations/{conversationId}", &ids))
+        .await
+        .json();
+    assert_eq!(conv["messages"][0]["subject"], "Quarterly Numbers");
+    let body = c.get(&fill("/mail/messages/{messageId}/body", &ids)).await;
+    assert_eq!(body.status, StatusCode::OK, "{}", body.body);
+    let body = body.json();
+    assert_eq!(
+        body["text"].as_str().unwrap().trim_end(),
+        "Hello, the numbers are attached."
+    );
+    assert_eq!(body["hasHtml"], false);
+    assert!(body.get("html").is_none(), "HTML is never returned");
+
+    // Paging is validated.
+    let r = c
+        .get(&format!(
+            "{}?limit=0",
+            fill("/mail/folders/{folderId}/conversations", &ids)
+        ))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Logged in to the fake: the check at sign-in, the engine's own check when
+    // adding the account, then sync and body download.
+    assert!(fake.logins() >= 3);
+}
+
+/// User A gets the same 404 as for a missing id on every mail route that takes an
+/// id, for each of user B's ids. Driven by the route table: a new mail route is
+/// covered automatically, and a new kind of id fails until the test knows it.
+#[tokio::test]
+async fn other_peoples_ids_are_not_found_on_every_mail_route() {
+    let (_fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    for (k, v) in &a_ids {
+        assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");
+    }
+    let missing: HashMap<&'static str, String> =
+        a_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
+    let malformed: HashMap<&'static str, String> =
+        a_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
+
+    let (_, table) = routes(&s.state);
+    let mail_routes: Vec<_> = table.iter().filter(|r| r.access == Access::Mail).collect();
+    let mut checked = 0;
+    for r in &mail_routes {
+        if !r.path.contains('{') {
+            continue;
+        }
+        let foreign = a
+            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .await;
+        let absent = a
+            .send(r.method.clone(), &fill(r.path, &missing), None, &[])
+            .await;
+        let bad = a
+            .send(r.method.clone(), &fill(r.path, &malformed), None, &[])
+            .await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{} {}: {}",
+            r.method,
+            r.path,
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{} {}", r.method, r.path);
+        assert_eq!(foreign.body, bad.body, "{} {}", r.method, r.path);
+        assert_eq!(absent.status, StatusCode::NOT_FOUND);
+        assert_eq!(bad.status, StatusCode::NOT_FOUND);
+        // The owner still reaches their own.
+        let own = b
+            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .await;
+        assert!(
+            own.status.is_success(),
+            "{} {}: {}",
+            r.method,
+            r.path,
+            own.body
+        );
+        checked += 1;
+    }
+    assert_eq!(
+        checked,
+        mail_routes.len() - 1,
+        "every route with an id was checked"
+    );
+
+    // The list without ids shows only one's own.
+    let list = a.get("/api/v1/mail/accounts").await.json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["email"], ADA);
+}
+
+/// An administrator (a local account) has no mail of their own here and cannot
+/// read anyone else's; Mailbox Login refuses administrators.
+#[tokio::test]
+async fn administrators_cannot_read_other_peoples_mail() {
+    let (fake, s) = mailfake::start().await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let b_ids = ids_of(&mut b).await;
+
+    let mut admin = s.client();
+    assert_eq!(
+        admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(admin.get("/api/v1/mail/accounts").await.body, "[]");
+    let (_, table) = routes(&s.state);
+    for r in table
+        .iter()
+        .filter(|r| r.access == Access::Mail && r.path.contains('{'))
+    {
+        let res = admin
+            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{} {}", r.method, r.path);
+    }
+
+    // The administrator's address is also a mailbox: Mailbox Login is refused
+    // anyway, with the uniform answer.
+    fake.add_user(ADMIN_EMAIL, "Admin-Mailbox-Password-1");
+    let mut c = s.client();
+    let r = c
+        .login_mailbox(ADMIN_EMAIL, "Admin-Mailbox-Password-1")
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.code(), "invalid_credentials");
+}
+
+/// Unknown mailbox, wrong password, unreachable server and disallowed domain give
+/// the same status and body; a disallowed domain never reaches the mail server.
+#[tokio::test]
+async fn mailbox_login_failures_are_uniform() {
+    let (fake, s) = mailfake::start().await;
+    // A local person with the same address as a mailbox: the answer does not
+    // depend on it.
+    s.add_user("carl@example.com", USER_PASSWORD).await;
+    fake.add_user("carl@example.com", "Carl-Mailbox-Password-1");
+    let mut c = s.client();
+
+    let unknown = c
+        .login_mailbox("nobody@example.com", "Some-Password-1")
+        .await;
+    let wrong = c.login_mailbox(ADA, "Wrong-Mailbox-Password").await;
+    let wrong_local = c.login_mailbox("carl@example.com", USER_PASSWORD).await;
+    let before = fake.connections();
+    let disallowed = c.login_mailbox("ada@elsewhere.net", ADA_PASSWORD).await;
+    let malformed = c.login_mailbox("not an address", ADA_PASSWORD).await;
+    assert_eq!(
+        fake.connections(),
+        before,
+        "no contact for a disallowed domain"
+    );
+
+    mailfake::point_mail_server(&s, mailfake::closed_port()).await;
+    let unreachable = c.login_mailbox(ADA, ADA_PASSWORD).await;
+
+    for r in [
+        &unknown,
+        &wrong,
+        &wrong_local,
+        &disallowed,
+        &malformed,
+        &unreachable,
+    ] {
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+        assert_eq!(r.body, unknown.body);
+        assert_eq!(r.set_cookies(), Vec::<String>::new());
+    }
+    // Nobody was created for the failures.
+    let n: i64 = s
+        .state
+        .db()
+        .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(n, 2, "the administrator and Carl only");
+}
+
+#[tokio::test]
+async fn mailbox_login_is_refused_when_turned_off() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let mut si = a.get("/api/v1/admin/settings/sign-in").await.json();
+    si["mailboxLogin"]["enabled"] = json!(false);
+    let body = json!({
+        "localAccounts": si["localAccounts"],
+        "mailboxLogin": { "enabled": false },
+        "singleSignOn": { "enabled": false, "providers": [] }
+    });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let before = fake.connections();
+    let r = s.client().login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "method_disabled")
+    );
+    assert_eq!(fake.connections(), before);
+    let methods = s.client().get("/api/v1/auth/methods").await.json();
+    assert_eq!(methods["mailboxLogin"]["available"], false);
+}
+
+/// The sign-in throttles apply before the mail server is contacted.
+#[tokio::test]
+async fn throttles_apply_before_the_mail_server_is_contacted() {
+    let fake = wemailit_core::testing::FakeImap::start().await;
+    fake.add_user(ADA, ADA_PASSWORD);
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.login_pair.free_failures = 2;
+    let s = TestServer::builder()
+        .mail(mailfake::options(&fake))
+        .throttle(policies)
+        .build();
+    s.set_up().await;
+    mailfake::point_mail_server(&s, fake.port()).await;
+
+    let mut c = s.client();
+    for _ in 0..2 {
+        let r = c.login_mailbox(ADA, "Wrong-Mailbox-Password").await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    // Locked for this (account, address) pair: refused without contacting the
+    // mail server, even with the right password.
+    let connections = fake.connections();
+    let offered = fake.passwords_offered().len();
+    let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert_eq!(fake.connections(), connections);
+    assert_eq!(fake.passwords_offered().len(), offered);
+    assert!(!fake.passwords_offered().iter().any(|p| p == ADA_PASSWORD));
+
+    // The per-address attempt limit as well.
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.login_ip_attempts.max = 1;
+    let fake2 = wemailit_core::testing::FakeImap::start().await;
+    fake2.add_user(ADA, ADA_PASSWORD);
+    let s2 = TestServer::builder()
+        .mail(mailfake::options(&fake2))
+        .throttle(policies)
+        .build();
+    s2.set_up().await;
+    mailfake::point_mail_server(&s2, fake2.port()).await;
+    let mut c = s2.client();
+    c.ip = std::net::SocketAddr::from(([198, 51, 100, 7], 1));
+    assert_eq!(
+        c.login_mailbox(BEA, "x-Wrong-1").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let connections = fake2.connections();
+    let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(fake2.connections(), connections);
+}
+
+/// The mailbox password never appears in a response or in either database file.
+#[tokio::test]
+async fn mailbox_passwords_are_absent_from_responses_and_both_databases() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut c).await;
+    c.get(&fill("/mail/messages/{messageId}/body", &ids)).await;
+    c.login_mailbox(ADA, "Wrong-Mailbox-Password-7").await;
+    for (i, response) in c.log.iter().enumerate() {
+        for secret in [ADA_PASSWORD, "Wrong-Mailbox-Password-7"] {
+            assert!(
+                !response.contains(secret),
+                "response {i} contains a password"
+            );
+        }
+    }
+    // The stored password is there, sealed.
+    let rows: i64 = s
+        .state
+        .db()
+        .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(s.dir.path()).unwrap() {
+        let p = entry.unwrap().path();
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        if name.starts_with("server.db") || name.starts_with("mail.db") {
+            found.push(name);
+            let bytes = std::fs::read(&p).unwrap();
+            for secret in [ADA_PASSWORD, "Wrong-Mailbox-Password-7"] {
+                assert!(
+                    !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                    "{p:?} contains a mailbox password"
+                );
+            }
+        }
+    }
+    assert!(found.iter().any(|n| n == "server.db"), "{found:?}");
+    assert!(found.iter().any(|n| n == "mail.db"), "{found:?}");
+}
+
+/// When the mail server stops accepting the stored password, it is deleted and
+/// the Mailbox Login sessions end; the next Mailbox Login stores the new one.
+#[tokio::test]
+async fn a_rejected_stored_password_is_deleted_and_mailbox_sessions_end() {
+    let (fake, s) = mailfake::start().await;
+    // Carl has a WeMailIt password too, and a local session next to the mailbox one.
+    s.add_user("carl@example.com", USER_PASSWORD).await;
+    fake.add_user("carl@example.com", "Carl-Mailbox-Old-1");
+    let mut mailbox = mailbox_user(&s, "carl@example.com", "Carl-Mailbox-Old-1").await;
+    let mut local = s.client();
+    assert_eq!(
+        local.login("carl@example.com", USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let ids = ids_of(&mut local).await;
+    let count = |s: &TestServer| {
+        let db = s.state.db().clone();
+        async move {
+            db.call(|c| {
+                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| {
+                    r.get::<_, i64>(0)
+                })?)
+            })
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(count(&s).await, 1);
+
+    // The mailbox password changes on the mail server.
+    fake.add_user("carl@example.com", "Carl-Mailbox-New-2");
+    let sync = fill("/mail/accounts/{accountId}/sync", &ids);
+    let r = mailbox.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::UNAUTHORIZED, "unauthenticated")
+    );
+    assert_eq!(count(&s).await, 0, "the stored password was deleted");
+    assert_eq!(
+        mailbox.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED,
+        "the Mailbox Login session ended"
+    );
+    // The local session stays, and is told what happened.
+    assert_eq!(
+        local.get("/api/v1/auth/session").await.status,
+        StatusCode::OK
+    );
+    let r = local.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "mail_authentication_failed"
+        )
+    );
+
+    // Signing in with the new mailbox password stores it again; sync works.
+    let mut again = s.client();
+    assert_eq!(
+        again
+            .login_mailbox("carl@example.com", "Carl-Mailbox-New-2")
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(count(&s).await, 1);
+    let r = again.send(Method::POST, &sync, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["status"], "completed");
+}
+
+/// A second sync while one runs is refused as such; sync is rate limited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_is_one_at_a_time_and_rate_limited() {
+    let (fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut c).await;
+    let mut second = s.client();
+    second.cookies = c.cookies.clone();
+    second.csrf = c.csrf.clone();
+
+    // A sync stalls on the mail server; a second one is refused meanwhile.
+    let (reached, release) = fake.hold("LIST");
+    let sync = fill("/mail/accounts/{accountId}/sync", &ids);
+    let first = c.send(Method::POST, &sync, None, &[]);
+    let other = async {
+        reached.notified().await;
+        let r = second.send(Method::POST, &sync, None, &[]).await;
+        release.notify_one();
+        r
+    };
+    let (first, other) = tokio::join!(first, other);
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(
+        (other.status, other.code().as_str()),
+        (StatusCode::CONFLICT, "sync_in_progress")
+    );
+
+    let mut limited = false;
+    for _ in 0..25 {
+        let r = c
+            .send(
+                Method::POST,
+                &fill("/mail/folders/{folderId}/sync", &ids),
+                None,
+                &[],
+            )
+            .await;
+        if r.status == StatusCode::TOO_MANY_REQUESTS {
+            limited = true;
+            break;
+        }
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    assert!(limited, "sync requests are rate limited");
+    // POST without the CSRF token is refused.
+    c.csrf = None;
+    let r = c
+        .send(
+            Method::POST,
+            &fill("/mail/folders/{folderId}/sync", &ids),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.code(), "csrf_rejected");
+}
+
+/// A ciphertext moved to another row (another account, kind or owner) does not
+/// open; deleting an account's secrets, the user, or disabling the user removes
+/// them.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario: binding, then each deletion path
+async fn mail_secrets_are_bound_to_their_row_and_deleted_with_their_owner() {
+    use wemailit_core::{AccountId, OwnerId, Secret, SecretKey, SecretKind, SecretStore};
+    let s = TestServer::new();
+    s.set_up().await;
+    s.add_user("eve@example.com", USER_PASSWORD).await;
+    s.add_user("fay@example.com", USER_PASSWORD).await;
+    let keys = std::sync::Arc::new(
+        wemailit_server::crypto::Keyring::load(&|_| None, s.dir.path()).unwrap(),
+    );
+    let store =
+        wemailit_server::mail::MailSecrets::new(s.state.db().clone(), keys, s.clock.clone());
+    let eve = OwnerId::new("user:u-eve-example-com").unwrap();
+    let fay = OwnerId::new("user:u-fay-example-com").unwrap();
+    let key = |o: &OwnerId, a: i64, k: SecretKind| SecretKey::new(o.clone(), AccountId(a), k);
+    let run = |f: Box<dyn FnOnce() + Send>| tokio::task::spawn_blocking(f);
+
+    let st = std::sync::Arc::new(store);
+    let s1 = st.clone();
+    let (e1, e2, f1) = (
+        key(&eve, 1, SecretKind::ImapPassword),
+        key(&eve, 2, SecretKind::ImapPassword),
+        key(&fay, 3, SecretKind::ImapPassword),
+    );
+    let (e1c, e2c, f1c) = (e1.clone(), e2.clone(), f1.clone());
+    run(Box::new(move || {
+        s1.set(&e1c, Secret::new("Eve-Mailbox-1".into())).unwrap();
+        s1.set(&e2c, Secret::new("Eve-Mailbox-2".into())).unwrap();
+        s1.set(&f1c, Secret::new("Fay-Mailbox-3".into())).unwrap();
+        assert_eq!(s1.get(&e1c).unwrap().unwrap().expose(), "Eve-Mailbox-1");
+        // An unknown owner cannot store anything.
+        let ghost = SecretKey::new(
+            OwnerId::new("user:ghost").unwrap(),
+            AccountId(9),
+            SecretKind::ImapPassword,
+        );
+        assert!(s1.set(&ghost, Secret::new("x".into())).is_err());
+    }))
+    .await
+    .unwrap();
+
+    // Copy Eve's account-1 ciphertext over account 2's row and over Fay's row.
+    s.state
+        .db()
+        .call(|c| {
+            c.execute_batch(
+                "UPDATE mail_secrets SET nonce = (SELECT nonce FROM mail_secrets WHERE account = 1),
+                        ciphertext = (SELECT ciphertext FROM mail_secrets WHERE account = 1)
+                  WHERE account IN (2, 3);",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let s2 = st.clone();
+    let (e1c, e2c, f1c) = (e1.clone(), e2.clone(), f1.clone());
+    run(Box::new(move || {
+        assert!(s2.get(&e1c).unwrap().is_some(), "the original still opens");
+        assert!(s2.get(&e2c).is_err(), "moved to another account: refused");
+        assert!(s2.get(&f1c).is_err(), "moved to another owner: refused");
+        // Deleting an account removes all its secrets at once.
+        s2.delete_account(
+            &OwnerId::new("user:u-eve-example-com").unwrap(),
+            AccountId(1),
+        )
+        .unwrap();
+        assert!(s2.get(&e1c).unwrap().is_none());
+    }))
+    .await
+    .unwrap();
+
+    let rows = |db: wemailit_server::store::Db, owner: &'static str| async move {
+        db.call(move |c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM mail_secrets WHERE owner = ?1",
+                [owner],
+                |r| r.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        rows(s.state.db().clone(), "user:u-eve-example-com").await,
+        1
+    );
+    // Disabling Eve deletes hers; deleting Fay deletes hers.
+    s.state
+        .db()
+        .call(|c| {
+            c.execute(
+                "UPDATE users SET disabled = 1 WHERE email = 'eve@example.com'",
+                [],
+            )?;
+            c.execute("DELETE FROM users WHERE email = 'fay@example.com'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rows(s.state.db().clone(), "user:u-eve-example-com").await,
+        0
+    );
+    assert_eq!(
+        rows(s.state.db().clone(), "user:u-fay-example-com").await,
+        0
+    );
+    // And a disabled person cannot get one stored again.
+    let s3 = st.clone();
+    run(Box::new(move || {
+        assert!(s3.set(&e1, Secret::new("again".into())).is_err());
+    }))
+    .await
+    .unwrap();
+}
+
+/// Restarting with the previous key as "previous" re-encrypts mail passwords too.
+#[tokio::test]
+async fn mail_secrets_join_key_rotation() {
+    let (_fake, s) = mailfake::start().await;
+    let _c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let TestServer {
+        dir, state, app, ..
+    } = s;
+    drop(app);
+    drop(state);
+    let old = wemailit_server::crypto::Keyring::load(&|_| None, dir.path()).unwrap();
+    let old_id = old.current_id().to_owned();
+    let text = std::fs::read_to_string(dir.path().join("secret.key")).unwrap();
+    let new_key = wemailit_server::crypto::MasterKey::from_bytes(&[7; 32]).unwrap();
+    let rotated = wemailit_server::crypto::Keyring::new(new_key).with_previous(vec![
+        wemailit_server::crypto::MasterKey::from_base64(&text).unwrap(),
+    ]);
+    let state =
+        wemailit_server::AppState::open(wemailit_server::ServerOptions::new(dir.path()), rotated)
+            .unwrap();
+    let ids: Vec<String> = state
+        .db()
+        .call(|c| {
+            let mut st = c.prepare("SELECT key_id FROM mail_secrets")?;
+            let v = st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(v)
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_ne!(ids[0], old_id);
+}

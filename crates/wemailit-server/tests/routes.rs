@@ -38,7 +38,8 @@ async fn public_routes_are_exactly_the_allow_list() {
         .collect();
     assert_eq!(public, expected);
 
-    // Admin and setup routes are classified by prefix as well.
+    // Admin, setup and mail routes are classified by prefix as well, and the mail
+    // class is used for mail routes only.
     for r in &table {
         if r.path.starts_with("/admin/") {
             assert_eq!(r.access, Access::Administrator, "{} {}", r.method, r.path);
@@ -46,6 +47,73 @@ async fn public_routes_are_exactly_the_allow_list() {
         if r.path.starts_with("/setup/") && r.access != Access::Public {
             assert_eq!(r.access, Access::SetupSession, "{} {}", r.method, r.path);
         }
+        assert_eq!(
+            r.path.starts_with("/mail/"),
+            r.access == Access::Mail,
+            "{} {}",
+            r.method,
+            r.path
+        );
+    }
+}
+
+/// The reviewed list of mail routes. Mail is read-only apart from sync: adding a
+/// route (for example one that sends or changes accounts) means adding it here, in
+/// review, and `tests/mail.rs` covers every route in the table automatically.
+const MAIL: &[(&str, &str)] = &[
+    ("GET", "/mail/accounts"),
+    ("GET", "/mail/accounts/{accountId}/folders"),
+    ("POST", "/mail/accounts/{accountId}/sync"),
+    ("GET", "/mail/folders/{folderId}/conversations"),
+    ("POST", "/mail/folders/{folderId}/sync"),
+    ("GET", "/mail/conversations/{conversationId}"),
+    ("GET", "/mail/messages/{messageId}/body"),
+];
+
+#[tokio::test]
+async fn mail_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let mail: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::Mail)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = MAIL
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(mail, expected);
+}
+
+/// Recovery sessions cannot open mail: 403 on every mail route, before any id is
+/// looked at.
+#[tokio::test]
+async fn recovery_sessions_get_403_on_every_mail_route() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut a = s.client();
+    let r = a
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": common::ADMIN_EMAIL, "password": common::ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let (_, table) = routes(&s.state);
+    for r in table.iter().filter(|r| r.access == Access::Mail) {
+        let res = a
+            .send(r.method.clone(), &common::concrete(r.path, "1"), None, &[])
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{} {} answered {}",
+            r.method,
+            r.path,
+            res.body
+        );
     }
 }
 
@@ -84,7 +152,7 @@ async fn every_non_public_route_refuses_anonymous_requests() {
             let res = c
                 .send(
                     r.method.clone(),
-                    &format!("/api/v1{}", r.path),
+                    &common::concrete(r.path, "1"),
                     body.as_ref(),
                     &[],
                 )
@@ -109,15 +177,17 @@ async fn a_forged_session_cookie_is_rejected_everywhere() {
     let s = TestServer::new();
     s.set_up().await;
     let (_, table) = routes(&s.state);
-    for r in table
-        .iter()
-        .filter(|r| matches!(r.access, Access::SignedIn | Access::Administrator))
-    {
+    for r in table.iter().filter(|r| {
+        matches!(
+            r.access,
+            Access::SignedIn | Access::Administrator | Access::Mail
+        )
+    }) {
         let mut c = s.client();
         c.cookies
             .insert("__Host-wemailit_session".into(), "A".repeat(43));
         let res = c
-            .send(r.method.clone(), &format!("/api/v1{}", r.path), None, &[])
+            .send(r.method.clone(), &common::concrete(r.path, "1"), None, &[])
             .await;
         assert_eq!(
             res.status,
@@ -153,7 +223,7 @@ async fn non_administrators_get_403_on_every_admin_route() {
         let res = u
             .send(
                 r.method.clone(),
-                &format!("/api/v1{}", r.path),
+                &common::concrete(r.path, "1"),
                 body.as_ref(),
                 &[],
             )
@@ -184,7 +254,10 @@ async fn non_administrators_get_403_on_every_admin_route() {
 async fn every_api_response_of_the_full_app_is_classified() {
     let s = TestServer::new();
     let (_, table) = routes(&s.state);
-    let mut paths: Vec<String> = table.iter().map(|r| format!("/api/v1{}", r.path)).collect();
+    let mut paths: Vec<String> = table
+        .iter()
+        .map(|r| common::concrete(r.path, "1"))
+        .collect();
     paths.extend(["/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/admin/x/y"].map(String::from));
     for phase in ["before setup", "after setup"] {
         if phase == "after setup" {

@@ -4,10 +4,10 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
-import { useAsync } from "../ui/useAsync.ts";
+import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
-import type { Conversation, Message, Person, Tag } from "./model.ts";
+import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
 
 interface ReadingPaneProps {
   conversation: Conversation | null;
@@ -209,17 +209,20 @@ interface MessageCardProps {
   onToggle: () => void;
 }
 
+function firstLineOf(text: string): string {
+  const blocks = bodyBlocks(text);
+  return blocks[0]?.kind === "paragraph" ? blocks[0].lines.join(" ") : text;
+}
+
 function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCardProps) {
   const bodyId = `body-${m.id}`;
-  const blocks = bodyBlocks(m.bodyText);
-  const firstLine = blocks[0]?.kind === "paragraph" ? blocks[0].lines.join(" ") : m.bodyText;
+  const firstLine = m.bodyText === null ? (m.snippet ?? "") : firstLineOf(m.bodyText);
   const recipients = [
     m.to.length > 0 ? `To ${names(m.to, owner)}` : "",
     m.cc.length > 0 ? `Cc ${names(m.cc, owner)}` : "",
   ]
     .filter(Boolean)
     .join(" · ");
-  const totalSize = m.attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
 
   return (
     <section
@@ -248,75 +251,145 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
         <span className="when">{messageTime(m.date, now)}</span>
       </button>
 
-      {expanded && (
-        <>
-          <div className="mail-body" id={bodyId}>
-            {blocks.map((block, i) =>
-              block.kind === "list" ? (
-                <ul key={i}>
-                  {block.items.map((item, j) => (
-                    <li key={j}>{item}</li>
-                  ))}
-                </ul>
-              ) : (
-                <p key={i}>
-                  {block.lines.map((line, j) => (
-                    <span key={j}>
-                      {j > 0 && <br />}
-                      {line}
-                    </span>
-                  ))}
-                </p>
-              ),
-            )}
-            {m.signature && (
-              <p className="sig">
-                {m.signature.split("\n").map((line, j) => (
-                  <span key={j}>
-                    {j > 0 && <br />}
-                    {line}
-                  </span>
-                ))}
-              </p>
-            )}
-          </div>
-
-          {m.attachments.length > 0 && (
-            <div className="attachments">
-              <div className="attachments-head">
-                <Icon name="clip" size="sm" />
-                <span>
-                  {m.attachments.length} {m.attachments.length === 1 ? "Attachment" : "Attachments"}{" "}
-                  · {fileSize(totalSize)}
-                </span>
-                <span className="spacer" />
-                <InertButton label="Save All" className="btn btn-ghost">
-                  <Icon name="download" size="sm" />
-                  Save All
-                </InertButton>
-              </div>
-              <div className="attach-strip">
-                {m.attachments.map((a) => {
-                  const badge = fileBadge(a.fileName);
-                  return (
-                    <InertButton
-                      key={a.id}
-                      label={`Open ${a.fileName}, ${fileSize(a.sizeBytes)}`}
-                      className="attach"
-                    >
-                      <span className={`file-badge file-${badge.tone}`}>{badge.label}</span>
-                      <span className="finfo">
-                        <span className="fname">{a.fileName}</span>
-                        <span className="fsize">{fileSize(a.sizeBytes)}</span>
-                      </span>
-                    </InertButton>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </>
-      )}
+      {expanded &&
+        (m.bodyText === null ? (
+          <LoadedContent messageId={m.id} bodyId={bodyId} />
+        ) : (
+          <MessageContent
+            bodyId={bodyId}
+            text={m.bodyText}
+            signature={m.signature}
+            attachments={m.attachments}
+          />
+        ))}
     </section>
+  );
+}
+
+/** A plain-text body with its signature and attachments. */
+function MessageContent({
+  bodyId,
+  text,
+  signature,
+  attachments,
+  note,
+}: {
+  bodyId: string;
+  text: string;
+  signature?: string | undefined;
+  attachments: Attachment[];
+  note?: string | undefined;
+}) {
+  // Plain text only: every line is rendered as a React text node, never as HTML.
+  const blocks = bodyBlocks(text);
+  const totalSize = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
+  return (
+    <>
+      <div className="mail-body" id={bodyId}>
+        {note && <p className="sig">{note}</p>}
+        {blocks.map((block, i) =>
+          block.kind === "list" ? (
+            <ul key={i}>
+              {block.items.map((item, j) => (
+                <li key={j}>{item}</li>
+              ))}
+            </ul>
+          ) : (
+            <p key={i}>
+              {block.lines.map((line, j) => (
+                <span key={j}>
+                  {j > 0 && <br />}
+                  {line}
+                </span>
+              ))}
+            </p>
+          ),
+        )}
+        {signature && (
+          <p className="sig">
+            {signature.split("\n").map((line, j) => (
+              <span key={j}>
+                {j > 0 && <br />}
+                {line}
+              </span>
+            ))}
+          </p>
+        )}
+      </div>
+
+      {attachments.length > 0 && (
+        <div className="attachments">
+          <div className="attachments-head">
+            <Icon name="clip" size="sm" />
+            <span>
+              {attachments.length} {attachments.length === 1 ? "Attachment" : "Attachments"} ·{" "}
+              {fileSize(totalSize)}
+            </span>
+            <span className="spacer" />
+            <InertButton label="Save All" className="btn btn-ghost">
+              <Icon name="download" size="sm" />
+              Save All
+            </InertButton>
+          </div>
+          <div className="attach-strip">
+            {attachments.map((a) => {
+              const badge = fileBadge(a.fileName);
+              return (
+                <InertButton
+                  key={a.id}
+                  label={`Open ${a.fileName}, ${fileSize(a.sizeBytes)}`}
+                  className="attach"
+                >
+                  <span className={`file-badge file-${badge.tone}`}>{badge.label}</span>
+                  <span className="finfo">
+                    <span className="fname">{a.fileName}</span>
+                    <span className="fsize">{fileSize(a.sizeBytes)}</span>
+                  </span>
+                </InertButton>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * A body loaded on its own (the server's mail): plain text only. HTML is never shown;
+ * when a message has only HTML, it says so.
+ */
+function LoadedContent({ messageId, bodyId }: { messageId: string; bodyId: string }) {
+  const source = useMailSource();
+  const load = useCallback(() => source.getBody(messageId), [source, messageId]);
+  const state = useAsync(load);
+  const body = asyncValue(state);
+  if (state.status === "error")
+    return (
+      <div className="mail-body" id={bodyId}>
+        <p className="reader-error" role="alert">
+          Cannot load this message: {state.error}
+        </p>
+      </div>
+    );
+  if (!body)
+    return (
+      <div className="mail-body" id={bodyId} aria-busy="true">
+        <p className="sig">Loading Message…</p>
+      </div>
+    );
+  const note =
+    body.text === null
+      ? body.hasHtml
+        ? "This message is formatted (HTML) only. Showing formatted messages is not available yet."
+        : "This message has no text."
+      : undefined;
+  return (
+    <MessageContent
+      bodyId={bodyId}
+      text={body.text ?? ""}
+      attachments={body.attachments}
+      note={note}
+    />
   );
 }

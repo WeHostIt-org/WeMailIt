@@ -174,34 +174,37 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
         );
       })}
 
-      <Section
-        heading={(expanded, toggle) => (
-          <button
-            type="button"
-            className="folder-heading"
-            aria-expanded={expanded}
-            aria-controls="folders-tags"
-            onClick={toggle}
-          >
-            <Icon name="tag" size="sm" />
-            <span className="acct-addr">Tags</span>
-          </button>
-        )}
-      >
-        <ul id="folders-tags">
-          {overview.tags.map((tag) => (
-            <FolderRow
-              key={tag.id}
-              label={tag.name}
-              icon={<span className={`tag-swatch sw-${tag.color}`} />}
-              count={
-                tag.conversationCount > 0 ? { value: tag.conversationCount, unread: false } : null
-              }
-              {...row({ kind: "tag", tagId: tag.id })}
-            />
-          ))}
-        </ul>
-      </Section>
+      {/* No Tags heading without tags (the server's mail has none yet). */}
+      {overview.tags.length > 0 && (
+        <Section
+          heading={(expanded, toggle) => (
+            <button
+              type="button"
+              className="folder-heading"
+              aria-expanded={expanded}
+              aria-controls="folders-tags"
+              onClick={toggle}
+            >
+              <Icon name="tag" size="sm" />
+              <span className="acct-addr">Tags</span>
+            </button>
+          )}
+        >
+          <ul id="folders-tags">
+            {overview.tags.map((tag) => (
+              <FolderRow
+                key={tag.id}
+                label={tag.name}
+                icon={<span className={`tag-swatch sw-${tag.color}`} />}
+                count={
+                  tag.conversationCount > 0 ? { value: tag.conversationCount, unread: false } : null
+                }
+                {...row({ kind: "tag", tagId: tag.id })}
+              />
+            ))}
+          </ul>
+        </Section>
+      )}
     </nav>
   );
 }

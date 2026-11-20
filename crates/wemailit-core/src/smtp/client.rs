@@ -269,6 +269,13 @@ impl SmtpConnector {
         self
     }
 
+    /// Replaces the TLS source (the `test-support` feature: trust a test root).
+    #[cfg(feature = "test-support")]
+    pub fn with_tls(mut self, source: crate::tls::TlsSource) -> Self {
+        self.tls = TlsConfigCache::new(source);
+        self
+    }
+
     /// Checks the endpoint against the connect policy (port, and every address the
     /// host resolves to) without connecting.
     pub async fn vet(&self, endpoint: &ServerEndpoint) -> Result<()> {

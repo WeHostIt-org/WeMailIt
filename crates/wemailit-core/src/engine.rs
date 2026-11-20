@@ -60,6 +60,10 @@ use crate::smtp::client::SmtpConnector;
 use crate::store::{MessageLocation, RemoteFolder, SendKeyState, Store, MAX_FOLDERS};
 use crate::sync::{sync_folder, SyncBudget};
 
+/// The internal owner [`Engine::verify_login`] counts its connections under. Hosts
+/// must not use it for a real owner (the server's owners are `user:…`).
+const VERIFY_OWNER: &str = "engine:verify-login";
+
 /// Static information about the running engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EngineInfo {
@@ -269,6 +273,9 @@ pub struct EngineOptions {
     /// [`ConnectPolicy::server`]; the desktop app passes
     /// [`ConnectPolicy::desktop`].
     pub policy: ConnectPolicy,
+    /// Test hooks. Without the `test-support` feature (every production build)
+    /// this is an empty value with nothing to set, so it changes nothing.
+    pub test_hooks: TestHooks,
 }
 
 impl EngineOptions {
@@ -280,7 +287,52 @@ impl EngineOptions {
             secrets,
             limits: EngineLimits::default(),
             policy: ConnectPolicy::server(),
+            test_hooks: TestHooks::default(),
         }
+    }
+}
+
+/// Hooks other crates' tests use to point an engine at a fake mail server.
+///
+/// Without the `test-support` cargo feature this type is empty and has no
+/// methods: it exists so a host can carry it through its own options without any
+/// `cfg` of its own, and it cannot change anything. With the feature (enabled only
+/// from `[dev-dependencies]`, and refused in release builds),
+/// [`TestHooks::trust_roots`] replaces the platform trust store with given test
+/// roots. Certificates and host names are still verified, plaintext stays refused
+/// and the [`ConnectPolicy`] still applies.
+#[derive(Clone, Default)]
+pub struct TestHooks {
+    #[cfg(feature = "test-support")]
+    tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+impl fmt::Debug for TestHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(feature = "test-support")]
+        if self.tls.is_some() {
+            return f.write_str("TestHooks(test roots)");
+        }
+        f.write_str("TestHooks(none)")
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl TestHooks {
+    /// Trust only these DER-encoded root certificates instead of the platform
+    /// trust store.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Tls`] if a certificate cannot be used as a root.
+    pub fn trust_roots(roots: &[Vec<u8>]) -> Result<Self> {
+        let roots = roots
+            .iter()
+            .map(|der| rustls::pki_types::CertificateDer::from(der.clone()))
+            .collect();
+        Ok(Self {
+            tls: Some(crate::tls::config_with_roots(roots)?),
+        })
     }
 }
 
@@ -918,12 +970,25 @@ impl Engine {
         options.limits.validate()?;
         let db = Db::new(options.store);
         db.open_now()?;
-        let policy = options.policy;
+        // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
+        let dialer = Dialer::new(options.policy);
+        let connector = Connector::default().with_dialer(dialer.clone());
+        let smtp = SmtpConnector::default().with_dialer(dialer);
+        #[cfg(feature = "test-support")]
+        let (connector, smtp) = match options.test_hooks.tls {
+            Some(tls) => (
+                connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
+                smtp.with_tls(crate::tls::TlsSource::Fixed(tls)),
+            ),
+            None => (connector, smtp),
+        };
+        #[cfg(not(feature = "test-support"))]
+        let TestHooks {} = options.test_hooks;
         Ok(Self::build(
             db,
             options.secrets,
-            Connector::default().with_dialer(Dialer::new(policy.clone())),
-            SmtpConnector::default().with_dialer(Dialer::new(policy)),
+            connector,
+            smtp,
             options.limits,
         ))
     }
@@ -1006,9 +1071,91 @@ impl Engine {
         &self.inner.limits
     }
 
-    /// The engine's connect policy.
-    pub fn policy(&self) -> &ConnectPolicy {
+    /// The engine's current connect policy.
+    pub fn policy(&self) -> Arc<ConnectPolicy> {
         self.inner.connector.policy()
+    }
+
+    /// Replaces the connect policy for connections started from now on (IMAP and
+    /// SMTP). Connections already open are not affected. A host calls this when
+    /// the mail servers its administrator configured change, so the allow-list
+    /// always matches the configuration.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if the new policy is of the other kind (`server`
+    /// versus `desktop`): an engine keeps the kind it was opened with, because the
+    /// detail of its client errors depends on it.
+    pub fn set_policy(&self, policy: ConnectPolicy) -> Result<()> {
+        if policy.is_server() != self.inner.connector.policy().is_server() {
+            return Err(Error::invalid_config(
+                "policy",
+                "cannot switch between the server and desktop policies",
+            ));
+        }
+        self.inner.connector.dialer().set_policy(policy);
+        Ok(())
+    }
+
+    /// Checks a mailbox password by logging in to `imap` and logging out again.
+    /// Nothing is stored and no account is created. For hosts that let people sign
+    /// in with their mailbox (the server's Mailbox Login): the host must pass the
+    /// IMAP server **its administrator configured**, never one derived from the
+    /// request.
+    ///
+    /// The connection is made under the [`ConnectPolicy`] and the connection
+    /// limits, counted under one reserved internal owner, so at most
+    /// [`EngineLimits::max_connections_per_owner`] checks run at once in the whole
+    /// engine (further ones wait up to [`EngineLimits::connection_wait`], then fail
+    /// as busy). The detailed error is logged; the returned error is client-safe.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::AuthenticationFailed`] for a wrong login or password,
+    /// [`ErrorCode::InvalidInput`] for an unencrypted transport or an empty
+    /// password, [`ErrorCode::ConnectionFailed`], [`ErrorCode::ServerRejected`],
+    /// [`ErrorCode::Timeout`], [`ErrorCode::Busy`].
+    pub async fn verify_login(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+    ) -> Result<(), MailError> {
+        let result = self.verify_login_inner(imap, login, password).await;
+        result.map_err(|err| {
+            let mail = MailError::from_internal(&err, self.inner.detailed_connect_errors);
+            tracing::info!(
+                operation = "verify_login",
+                code = mail.code.as_str(),
+                error = %err,
+                "mailbox password check failed"
+            );
+            mail
+        })
+    }
+
+    async fn verify_login_inner(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+    ) -> Result<()> {
+        self.inner.connector.check_transport(imap)?;
+        if password.is_empty() || login.is_empty() {
+            return Err(Error::invalid_config("password", "must not be empty"));
+        }
+        let owner = OwnerId::new(VERIFY_OWNER)?;
+        let permit = self.inner.connections.acquire(&owner).await?;
+        let mut session = self
+            .inner
+            .connector
+            .connect(imap)
+            .await
+            .map_err(Error::connect("IMAP"))?;
+        session.hold(permit);
+        session.login(login, password).await?;
+        session.logout().await;
+        Ok(())
     }
 
     fn db(&self) -> &Db {

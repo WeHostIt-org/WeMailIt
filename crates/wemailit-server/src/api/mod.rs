@@ -43,6 +43,8 @@ pub mod admin;
 pub mod auth;
 pub mod error;
 pub mod extract;
+pub mod mail;
+pub mod mailbox_login;
 pub mod setup;
 
 use std::collections::BTreeMap;
@@ -77,6 +79,10 @@ pub enum Access {
     SignedIn,
     /// A signed-in administrator.
     Administrator,
+    /// The signed-in person's own mail: a signed-in session that is not a
+    /// recovery session. The handler gets only an owner-scoped engine handle for
+    /// that person (see [`mail`]); administrators have no extra access.
+    Mail,
 }
 
 /// One registered route.
@@ -113,15 +119,57 @@ impl Routes {
     /// Panics at start-up on an unsupported method or a duplicate route, which are
     /// programming errors caught by every test run.
     #[allow(clippy::panic)]
-    fn add<H, T>(mut self, method: Method, path: &'static str, access: Access, handler: H) -> Self
+    fn add<H, T>(self, method: Method, path: &'static str, access: Access, handler: H) -> Self
     where
         H: Handler<T, AppState>,
+        T: 'static,
+    {
+        assert!(
+            access != Access::Mail,
+            "mail routes are added with Routes::mail"
+        );
+        let Ok(filter) = MethodFilter::try_from(method.clone()) else {
+            panic!("unsupported method {method}");
+        };
+        self.insert(method, path, access, on(filter, handler))
+    }
+
+    /// Registers a mail handler for `method path` under [`Access::Mail`]. The
+    /// handler is stateless (`Handler<T, ()>`): it cannot extract the application
+    /// state, so all it can reach is the [`mail::MailAccess`] the guard inserts.
+    ///
+    /// # Panics
+    ///
+    /// As [`Routes::add`].
+    #[allow(clippy::panic)]
+    fn mail<H, T>(self, method: Method, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
         T: 'static,
     {
         let Ok(filter) = MethodFilter::try_from(method.clone()) else {
             panic!("unsupported method {method}");
         };
-        let mr = on(filter, handler).route_layer(from_fn_with_state(
+        let mr: MethodRouter<AppState> = on(filter, handler).with_state(());
+        self.insert(method, path, Access::Mail, mr)
+    }
+
+    #[allow(clippy::panic)]
+    fn insert(
+        mut self,
+        method: Method,
+        path: &'static str,
+        access: Access,
+        mr: MethodRouter<AppState>,
+    ) -> Self {
+        assert!(
+            !self
+                .info
+                .iter()
+                .any(|r| r.method == method && r.path == path),
+            "duplicate route {method} {path}"
+        );
+        let mr = mr.route_layer(from_fn_with_state(
             self.state.clone(),
             move |state: State<AppState>, req: Request, next: Next| guard(access, state, req, next),
         ));
@@ -155,6 +203,7 @@ impl Routes {
 }
 
 /// The API router and its route table.
+#[allow(clippy::too_many_lines)] // one entry per route, kept together
 pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
     use Access::{Administrator, Public, SetupSession, SignedIn};
     Routes::new(state.clone())
@@ -254,6 +303,34 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             admin::audit_log,
         )
+        // Mail (the signed-in person's own; see `mail`).
+        .mail(Method::GET, "/mail/accounts", mail::accounts)
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/folders",
+            mail::folders,
+        )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/sync",
+            mail::sync_account,
+        )
+        .mail(
+            Method::GET,
+            "/mail/folders/{folderId}/conversations",
+            mail::conversations,
+        )
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/sync",
+            mail::sync_folder,
+        )
+        .mail(
+            Method::GET,
+            "/mail/conversations/{conversationId}",
+            mail::conversation,
+        )
+        .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
         .finish()
 }
 
@@ -310,6 +387,7 @@ async fn guard(
         Access::SetupSession => setup::authorize(&state, &mut req).await,
         Access::SignedIn => auth::authorize(&state, &mut req, false).await,
         Access::Administrator => auth::authorize(&state, &mut req, true).await,
+        Access::Mail => mail::authorize(&state, &mut req).await,
     };
     match result {
         Ok(()) => next.run(req).await,
@@ -431,7 +509,7 @@ pub struct HealthResponse {
     responses((status = 200, description = "Server is healthy", body = HealthResponse))
 )]
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
-    let info = state.engine.info();
+    let info = state.engine().info();
     Json(HealthResponse {
         status: HealthStatus::Ok,
         name: info.name.to_owned(),
@@ -525,6 +603,13 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         admin::put_mail_server,
         admin::delete_mail_server,
         admin::audit_log,
+        mail::accounts,
+        mail::folders,
+        mail::sync_account,
+        mail::conversations,
+        mail::sync_folder,
+        mail::conversation,
+        mail::body,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),
@@ -533,6 +618,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "setup", description = "First-time setup. Only usable until an administrator exists."),
         (name = "auth", description = "Signing in and out"),
         (name = "admin", description = "Administration (administrators only)"),
+        (name = "mail", description = "The signed-in person's own mail (read-only, plus sync). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

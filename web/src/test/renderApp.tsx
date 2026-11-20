@@ -4,10 +4,15 @@ import { App } from "../App.tsx";
 import { FakeServer } from "../api/fake.ts";
 import type { ApiClients } from "../api/types.ts";
 import type { EngineInfo } from "../engine.ts";
+import { SampleMailSource } from "../mail/sampleSource.ts";
 import type { MailSource } from "../mail/source.ts";
 
 interface Options {
-  source?: MailSource;
+  /**
+   * Defaults to the built-in sample data, so tests do not depend on the fake's mail.
+   * `"server"` uses what the app uses in a browser: the signed-in person's server mail.
+   */
+  source?: MailSource | "server";
   loadEngineInfo?: () => Promise<EngineInfo>;
   sidebarOpen?: boolean;
   /** Defaults to a fake server where the administrator is signed in. */
@@ -19,7 +24,7 @@ export const engineOk = () =>
 
 /** Renders the whole app (web, signed in) and waits for the message list. */
 export async function renderApp({
-  source,
+  source = new SampleMailSource(),
   loadEngineInfo = engineOk,
   sidebarOpen = true,
   clients = new FakeServer({ start: "signedIn" }),
@@ -30,9 +35,9 @@ export async function renderApp({
       initialSidebarOpen={sidebarOpen}
       clients={clients}
       runtime="web"
-      {...(source ? { source } : {})}
+      {...(source === "server" ? {} : { source })}
     />,
   );
-  await screen.findByRole("listbox", { name: "Conversations" });
+  if (source !== "server") await screen.findByRole("listbox", { name: "Conversations" });
   return result;
 }

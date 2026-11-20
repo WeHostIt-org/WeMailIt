@@ -166,8 +166,23 @@
 }
 
 .sync-chip--sample svg.icon,
-.sync-chip--offline svg.icon {
+.sync-chip--offline svg.icon,
+.sync-chip--problem svg.icon {
   color: var(--color-flag);
+}
+
+/* The server's mail: the chip is the Sync button. */
+.sync-chip--button {
+  cursor: pointer;
+}
+
+.sync-chip--button:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+.sync-chip--button:disabled {
+  cursor: progress;
 }
 
 .segmented {

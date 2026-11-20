@@ -1,0 +1,369 @@
+//! The mail engine inside the server.
+//!
+//! - **Store**: the engine keeps its own SQLite file, `<data dir>/mail.db`
+//!   ([`MAIL_DB_FILE_NAME`]), separate from `server.db`. It holds accounts, folders,
+//!   message metadata and cached bodies, never passwords.
+//! - **Passwords**: [`MailSecrets`], the engine's [`SecretStore`], keeps them in the
+//!   `mail_secrets` table of `server.db`, sealed with the master key (AES-256-GCM).
+//!   The associated data is [`secret_name`], which names the owner, account and
+//!   kind, so a ciphertext moved to another row does not open. Rows carry the key
+//!   id and are re-encrypted at start like every other stored secret.
+//! - **Owners**: every server user is the engine owner `user:<public id>`
+//!   ([`owner_of`]). The engine trusts the owner id, so it is only ever built from
+//!   the authenticated session (see `api::mail`).
+//! - **Connect policy**: [`ConnectPolicy::server`] plus an allow-list derived from
+//!   the administrator's settings ([`connect_policy`]): the Mail Server's IMAP and
+//!   SMTP hosts and ports and Mailbox Login's custom IMAP server, and nothing else.
+//!   It is rebuilt at start and whenever those settings change.
+//! - **Limits**: [`EngineLimits`] defaults, with the `WEMAILIT_MAIL_*` variables
+//!   (see [`crate::config`]) for the ones an operator may need.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use wemailit_core::{
+    AccountConfig, AccountId, ConnectPolicy, EngineLimits, OwnerId, Secret, SecretKey, SecretStore,
+    ServerEndpoint, TestHooks, TransportSecurity as CoreSecurity,
+};
+
+use crate::clock::Clock;
+use crate::crypto::Keyring;
+use crate::settings::{
+    Endpoint, MailServer, MailboxLoginSettings, MailboxServerChoice, TransportSecurity,
+};
+use crate::store::{self, Db, MailSecretRow};
+
+/// File name of the engine's mail store inside the data directory.
+pub const MAIL_DB_FILE_NAME: &str = "mail.db";
+
+/// Prefix of a mail secret's associated data.
+const SECRET_NAME_PREFIX: &str = "mail_account_secret/";
+
+/// Mail engine and Mailbox Login settings of the server.
+#[derive(Debug, Clone)]
+pub struct MailOptions {
+    /// Engine limits (defaults, with the `WEMAILIT_MAIL_*` overrides).
+    pub limits: EngineLimits,
+    /// Mailbox Login password checks that may run at once (server-wide).
+    pub verify_concurrency: usize,
+    /// How long a Mailbox Login waits for a free check slot before `429`.
+    pub verify_wait: Duration,
+    /// Time limit of one Mailbox Login password check (connect, TLS, login).
+    pub verify_timeout: Duration,
+    /// How long a Mailbox Login waits for "add the mailbox automatically" before
+    /// answering (the addition then continues in the background).
+    pub auto_add_wait: Duration,
+    /// Test hooks; empty (and inert) in every production build.
+    pub test_hooks: TestHooks,
+}
+
+impl Default for MailOptions {
+    fn default() -> Self {
+        Self {
+            limits: EngineLimits::default(),
+            verify_concurrency: 4,
+            verify_wait: Duration::from_secs(5),
+            verify_timeout: Duration::from_secs(15),
+            auto_add_wait: Duration::from_secs(8),
+            test_hooks: TestHooks::default(),
+        }
+    }
+}
+
+/// The engine owner of the server user with this public id: `user:<public id>`.
+///
+/// # Errors
+///
+/// If the public id contains characters an owner id cannot (never for ids this
+/// server generates).
+pub fn owner_of(public_id: &str) -> Result<OwnerId> {
+    OwnerId::new(format!("user:{public_id}")).context("invalid user id for the mail engine")
+}
+
+/// The associated data a mail secret is sealed with. Names the owner, account and
+/// kind, exactly as [`SecretKey::storage_name`] does, behind a fixed prefix that
+/// keeps it apart from every other secret name.
+pub fn secret_name(owner: &str, account: i64, kind: &str) -> String {
+    format!("{SECRET_NAME_PREFIX}owner/{owner}/account/{account}/{kind}")
+}
+
+fn row_of(key: &SecretKey) -> MailSecretRow {
+    MailSecretRow {
+        owner: key.owner().as_str().to_owned(),
+        account: key.account().0,
+        kind: key.kind().as_str().to_owned(),
+    }
+}
+
+/// Opaque error for the engine: never contains a value, only what failed.
+fn store_error(what: &str) -> impl FnOnce(anyhow::Error) -> wemailit_core::Error + '_ {
+    move |err| {
+        tracing::error!(error = %err, "mail secret store: {what} failed");
+        wemailit_core::Error::SecretStore(format!("{what} failed"))
+    }
+}
+
+/// The engine's [`SecretStore`]: mail account passwords sealed with the master key
+/// in `server.db` (see the module docs).
+///
+/// A password can only be stored for an owner that is an enabled user of this
+/// server; for anyone else `set` fails and nothing is written.
+pub struct MailSecrets {
+    db: Db,
+    keys: Arc<Keyring>,
+    clock: Clock,
+}
+
+impl std::fmt::Debug for MailSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MailSecrets")
+    }
+}
+
+impl MailSecrets {
+    /// A store on `db`, sealing with `keys`.
+    pub fn new(db: Db, keys: Arc<Keyring>, clock: Clock) -> Self {
+        Self { db, keys, clock }
+    }
+}
+
+impl SecretStore for MailSecrets {
+    fn get(&self, key: &SecretKey) -> wemailit_core::Result<Option<Secret>> {
+        let row = row_of(key);
+        let sealed = self
+            .db
+            .call_sync(|c| store::get_mail_secret(c, &row))
+            .map_err(store_error("reading a mail password"))?;
+        let Some(sealed) = sealed else {
+            return Ok(None);
+        };
+        let plain = self
+            .keys
+            .open(&key_name(key), &sealed)
+            .map_err(store_error("opening a mail password"))?;
+        let text = String::from_utf8(plain.to_vec()).map_err(|_| {
+            wemailit_core::Error::SecretStore("a stored mail password is not text".into())
+        })?;
+        Ok(Some(Secret::new(text)))
+    }
+
+    fn set(&self, key: &SecretKey, secret: Secret) -> wemailit_core::Result<()> {
+        let row = row_of(key);
+        let sealed = self
+            .keys
+            .seal(&key_name(key), secret.expose().as_bytes())
+            .map_err(store_error("sealing a mail password"))?;
+        let now = self.clock.now();
+        let stored = self
+            .db
+            .call_sync(|c| store::put_mail_secret(c, &row, &sealed, now))
+            .map_err(store_error("storing a mail password"))?;
+        if stored {
+            Ok(())
+        } else {
+            Err(wemailit_core::Error::SecretStore(
+                "the owner is not an enabled user of this server".into(),
+            ))
+        }
+    }
+
+    fn delete(&self, key: &SecretKey) -> wemailit_core::Result<()> {
+        let row = row_of(key);
+        self.db
+            .call_sync(|c| store::delete_mail_secret(c, &row))
+            .map_err(store_error("deleting a mail password"))
+    }
+
+    fn delete_account(&self, owner: &OwnerId, account: AccountId) -> wemailit_core::Result<()> {
+        let owner = owner.as_str().to_owned();
+        self.db
+            .call_sync(|c| store::delete_mail_account_secrets(c, &owner, account.0).map(drop))
+            .map_err(store_error("deleting an account's mail passwords"))
+    }
+}
+
+fn key_name(key: &SecretKey) -> String {
+    secret_name(key.owner().as_str(), key.account().0, key.kind().as_str())
+}
+
+/// Refuses to start if a mail secret was sealed with an unknown key; re-seals
+/// those sealed with a previous key under the current one. Runs inside the
+/// caller's transaction. Returns how many were re-sealed.
+///
+/// # Errors
+///
+/// An unknown key id, or database and crypto failures.
+pub fn rotate_mail_secrets(conn: &rusqlite::Connection, keys: &Keyring, now: i64) -> Result<usize> {
+    let all = store::mail_secret_key_ids(conn)?;
+    let unknown: Vec<&str> = all
+        .iter()
+        .filter(|(_, id)| !keys.knows(id))
+        .map(|(_, id)| id.as_str())
+        .collect();
+    anyhow::ensure!(
+        unknown.is_empty(),
+        "stored mail passwords were encrypted with key id(s) {unknown:?}, which are not \
+         configured. Set WEMAILIT_SECRET_KEY to the key used before, or list it in \
+         WEMAILIT_SECRET_KEY_PREVIOUS."
+    );
+    let mut count = 0;
+    for (row, id) in all {
+        if id == keys.current_id() {
+            continue;
+        }
+        if let Some(sealed) = store::get_mail_secret(conn, &row)? {
+            let name = secret_name(&row.owner, row.account, &row.kind);
+            let plain = keys.open(&name, &sealed)?;
+            store::reseal_mail_secret(conn, &row, &keys.seal(&name, &plain)?, now)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+fn core_security(s: TransportSecurity) -> CoreSecurity {
+    match s {
+        TransportSecurity::Tls => CoreSecurity::Tls,
+        TransportSecurity::Starttls => CoreSecurity::StartTls,
+    }
+}
+
+fn core_endpoint(e: &Endpoint) -> ServerEndpoint {
+    ServerEndpoint::new(e.host.clone(), e.port, core_security(e.security))
+}
+
+/// The IMAP and SMTP servers of the configured Mail Server (Mailcow: the host on
+/// 993 with TLS and 587 with STARTTLS).
+pub fn mail_server_endpoints(server: &MailServer) -> (ServerEndpoint, ServerEndpoint) {
+    match server {
+        MailServer::Mailcow { host } => {
+            let c = AccountConfig::mailcow("-", "-@-", host.clone());
+            (c.imap, c.smtp)
+        }
+        MailServer::Other { imap, smtp, .. } => (core_endpoint(imap), core_endpoint(smtp)),
+    }
+}
+
+/// The account settings for `email` on the configured Mail Server.
+pub fn account_config(server: &MailServer, email: &str, display_name: &str) -> AccountConfig {
+    let (imap, smtp) = mail_server_endpoints(server);
+    AccountConfig {
+        display_name: display_name.to_owned(),
+        email: email.to_owned(),
+        username: None,
+        imap,
+        smtp,
+    }
+}
+
+/// The IMAP server that checks Mailbox Login passwords: the Mail Server's, or the
+/// custom one. `None` when the choice points at a server that is not configured.
+/// Never derived from the address being signed in.
+pub fn mailbox_imap(
+    server: Option<&MailServer>,
+    settings: &MailboxLoginSettings,
+) -> Option<ServerEndpoint> {
+    match settings.server {
+        MailboxServerChoice::MailServer => server.map(|s| mail_server_endpoints(s).0),
+        MailboxServerChoice::Custom => settings.custom_imap.as_ref().map(core_endpoint),
+    }
+}
+
+/// The connect policy for the current settings: [`ConnectPolicy::server`], plus
+/// each configured host (whatever its addresses, cloud metadata excepted) and each
+/// configured port. Nothing else is added.
+///
+/// # Errors
+///
+/// A configured host the policy cannot take (never for validated settings).
+pub fn connect_policy(
+    server: Option<&MailServer>,
+    mailbox: Option<&MailboxLoginSettings>,
+) -> Result<ConnectPolicy> {
+    let mut endpoints = Vec::new();
+    if let Some(s) = server {
+        let (imap, smtp) = mail_server_endpoints(s);
+        endpoints.push(imap);
+        endpoints.push(smtp);
+    }
+    if let Some(m) = mailbox.filter(|m| m.server == MailboxServerChoice::Custom) {
+        if let Some(e) = &m.custom_imap {
+            endpoints.push(core_endpoint(e));
+        }
+    }
+    let mut policy = ConnectPolicy::server();
+    for e in endpoints {
+        policy = policy
+            .allow_host(&e.host)
+            .with_context(|| format!("mail server host {:?}", e.host))?
+            .allow_port(e.port)
+            .with_context(|| format!("mail server port {}", e.port))?;
+    }
+    Ok(policy)
+}
+
+/// [`connect_policy`] for what is stored in the database.
+///
+/// # Errors
+///
+/// Database errors, or see [`connect_policy`].
+pub fn stored_connect_policy(conn: &rusqlite::Connection) -> Result<ConnectPolicy> {
+    let server = store::mail_server(conn)?;
+    let sign_in = store::sign_in(conn)?;
+    connect_policy(server.as_ref(), sign_in.as_ref().map(|s| &s.mailbox))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wemailit_core::SecretKind;
+
+    #[test]
+    fn secret_name_matches_the_engine_key_and_names_all_three_parts() {
+        let key = SecretKey::new(
+            OwnerId::new("user:abc").unwrap(),
+            AccountId(7),
+            SecretKind::ImapPassword,
+        );
+        assert_eq!(
+            key_name(&key),
+            format!("mail_account_secret/{}", key.storage_name())
+        );
+        assert_eq!(
+            key_name(&key),
+            "mail_account_secret/owner/user:abc/account/7/imap-password"
+        );
+    }
+
+    #[test]
+    fn policy_allows_only_the_configured_servers() {
+        let other = MailServer::Other {
+            imap: Endpoint {
+                host: "10.0.0.5".into(),
+                port: 1993,
+                security: TransportSecurity::Tls,
+            },
+            smtp: Endpoint {
+                host: "smtp.internal.example".into(),
+                port: 587,
+                security: TransportSecurity::Starttls,
+            },
+            sieve_host: None,
+            dav_url: None,
+        };
+        let policy = connect_policy(Some(&other), None).unwrap();
+        let expected = ConnectPolicy::server()
+            .allow_host("10.0.0.5")
+            .unwrap()
+            .allow_port(1993)
+            .unwrap()
+            .allow_host("smtp.internal.example")
+            .unwrap()
+            .allow_port(587)
+            .unwrap();
+        assert_eq!(policy, expected);
+        assert_eq!(connect_policy(None, None).unwrap(), ConnectPolicy::server());
+        assert!(connect_policy(None, None).unwrap().is_server());
+    }
+}

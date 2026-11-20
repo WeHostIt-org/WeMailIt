@@ -20,6 +20,7 @@ import type {
   ApiClients,
   AuthClient,
   FieldProblem,
+  MailClient,
   SetupClient,
   SetupCompleteRequest,
   SsoTestRequest,
@@ -36,6 +37,13 @@ export const FAKE_USER = {
   name: "Test Person",
   email: "person@example.test",
   password: "fake-person-password",
+} as const;
+
+/** A mailbox the fake "mail server" accepts for Mailbox Login. */
+export const FAKE_MAILBOX = {
+  name: "Mailbox Person",
+  email: "mailbox@example.test",
+  password: "fake-mailbox-password",
 } as const;
 
 export type FakeStart = "setupRequired" | "signedOut" | "signedIn" | "unreachable";
@@ -57,6 +65,11 @@ export interface FakeOptions {
   rejectComplete?: FieldProblem[];
   /** Forget the setup session before `POST /setup/complete`, as if it expired. */
   expireSetupSession?: boolean;
+  /**
+   * false: Mailbox Login is on but this server cannot do it (no IMAP server is set), so it
+   * reports `available: false`. Defaults to true.
+   */
+  mailboxAvailable?: boolean;
 }
 
 const DEFAULT_SIGN_IN: FakeSignIn = {
@@ -151,6 +164,7 @@ class Lockout {
 export class FakeServer implements ApiClients {
   readonly setup: SetupClient;
   readonly auth: AuthClient;
+  readonly mail: MailClient;
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -196,6 +210,7 @@ export class FakeServer implements ApiClients {
     });
     this.setup = clients.setup;
     this.auth = clients.auth;
+    this.mail = clients.mail;
   }
 
   /** Who the browser is signed in as, or null. */
@@ -279,6 +294,10 @@ export class FakeServer implements ApiClients {
           return { status: 204 };
         });
       default:
+        if (path.startsWith("/mail/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.mailRoute(method, path, session),
+          );
         return err(404, "not_found", "No such API endpoint");
     }
   }
@@ -503,10 +522,10 @@ export class FakeServer implements ApiClients {
         available: set && s.local,
         selfRegistration: { enabled: false, available: false },
       },
-      // Mailbox Login and single sign-on are stored but not implemented yet.
+      // Single sign-on is stored but not implemented yet.
       mailboxLogin: {
         enabled: set && s.mailbox,
-        available: false,
+        available: set && s.mailbox && this.options.mailboxAvailable !== false,
         allowedDomains: set && s.mailbox ? s.mailboxDomains : [],
       },
       singleSignOn: {
@@ -554,6 +573,8 @@ export class FakeServer implements ApiClients {
       return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
     if (this.setupRequired)
       return err(409, "setup_required", "This server has not been set up yet.");
+    if (kind === "standard" && body.method === "mailbox_login")
+      return this.mailboxSignIn(body.email, body.password);
     if (kind === "standard" && !this.signIn.local)
       return err(
         403,
@@ -578,10 +599,278 @@ export class FakeServer implements ApiClients {
       return err(401, "invalid_credentials", "The email address or password is incorrect.");
     }
     lockout.succeed(email);
+    return this.openSession(email, kind);
+  }
+
+  private openSession(email: string, kind: Session["kind"]): Answer {
     if (this.jar.session) this.sessions.delete(this.jar.session);
     const token = this.newSession(email, kind);
     this.jar.session = token;
     const session = this.sessions.get(token);
     return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
   }
+
+  /**
+   * Mailbox Login like the server's: refused when off; throttled before the "mail server"
+   * is asked; every other failure (wrong domain, wrong password, administrator) is the same
+   * 401. On success the person is created (never an administrator) and the mailbox added.
+   */
+  private mailboxSignIn(rawEmail: string, password: string): Answer {
+    if (!this.signIn.mailbox)
+      return err(403, "method_disabled", "Mailbox Login is turned off on this server.");
+    const email = normaliseEmail(rawEmail);
+    const wait = this.loginLockout.retryAfter(email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const domain = email.split("@")[1] ?? "";
+    const domainOk =
+      this.signIn.mailboxDomains.length === 0 || this.signIn.mailboxDomains.includes(domain);
+    const existing = this.accounts.find((a) => a.email === email);
+    if (
+      this.options.mailboxAvailable === false ||
+      !domainOk ||
+      email !== FAKE_MAILBOX.email ||
+      password !== FAKE_MAILBOX.password ||
+      existing?.role === "administrator"
+    ) {
+      this.loginLockout.fail(email, this.now);
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
+    }
+    this.loginLockout.succeed(email);
+    if (!existing)
+      this.accounts.push({
+        id: `u${String(this.accounts.length + 1)}`,
+        role: "user",
+        name: FAKE_MAILBOX.name,
+        email,
+        password: "",
+      });
+    if (!this.mailboxes.has(email)) this.mailboxes.set(email, fakeMailbox(email));
+    return this.openSession(email, "standard");
+  }
+
+  // ------------------------------------------------------------ mail
+
+  /** Mail stored per person (by email), like the server's per-owner engine data. */
+  private readonly mailboxes = new Map<string, FakeMailbox>();
+
+  /** The signed-in person's mail routes; another person's id is the same 404 as none. */
+  private mailRoute(method: string, fullPath: string, session: Session): Answer {
+    if (session.kind === "recovery")
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot open mail. Sign in normally to read your mail.",
+      );
+    const box = this.mailboxes.get(session.email);
+    const notFound = err(404, "not_found", "Not found.");
+    const [path = "", query = ""] = fullPath.split("?");
+    const parts = path.split("/").slice(2); // ["accounts", "a1", "folders"]
+    const route = `${method} ${parts[0] ?? ""}/${parts.length > 1 ? "{id}" : ""}${parts.length > 2 ? `/${parts[2] ?? ""}` : ""}`;
+    const id = parts[1] ?? "";
+    if (route === "GET accounts/") return ok(box ? [box.account] : []);
+    if (!box) return notFound;
+    const folder = box.folders.find((f) => f.id === id);
+    switch (route) {
+      case "GET accounts/{id}/folders":
+        return id === box.account.id ? ok(box.folders) : notFound;
+      case "POST accounts/{id}/sync": {
+        if (id !== box.account.id) return notFound;
+        const fresh = box.synced ? 0 : box.conversations.reduce((n, c) => n + c.messages.length, 0);
+        box.synced = true;
+        for (const f of box.folders) {
+          const messages = box.conversations
+            .filter((c) => c.folderId === f.id)
+            .flatMap((c) => c.messages);
+          f.totalCount = messages.length;
+          f.unreadCount = messages.filter((m) => !(m.meta.flags as { seen: boolean }).seen).length;
+          f.lastSyncedAt = this.now;
+        }
+        return ok({ status: "completed", newMessages: fresh, failedFolders: 0, partial: false });
+      }
+      case "GET folders/{id}/conversations": {
+        if (!folder) return notFound;
+        const params = new URLSearchParams(query);
+        const offset = Number(params.get("offset") ?? "0");
+        const limit = Number(params.get("limit") ?? "50");
+        if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1)
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              { field: "limit", code: "invalid", message: "Use a whole number (limit: 1 to 500)." },
+            ],
+          });
+        const all = box.synced ? box.conversations.filter((c) => c.folderId === folder.id) : [];
+        return ok({
+          items: all.slice(offset, offset + limit).map((c) => c.summary),
+          total: all.length,
+          offset,
+          limit,
+        });
+      }
+      case "GET conversations/{id}": {
+        const conv = box.synced ? box.conversations.find((c) => c.summary.id === id) : undefined;
+        if (!conv) return notFound;
+        return ok({
+          id: conv.summary.id,
+          accountId: box.account.id,
+          messages: conv.messages.map((m) => m.meta),
+        });
+      }
+      case "GET messages/{id}/body": {
+        const message = box.synced
+          ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === id)
+          : undefined;
+        return message ? ok(message.body) : notFound;
+      }
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+}
+
+interface FakeMailbox {
+  account: { id: string; email: string; displayName: string };
+  folders: {
+    id: string;
+    accountId: string;
+    name: string;
+    delimiter: string;
+    role: string | null;
+    selectable: boolean;
+    totalCount: number;
+    unreadCount: number;
+    lastSyncedAt: number | null;
+  }[];
+  conversations: {
+    folderId: string;
+    summary: Record<string, unknown> & { id: string };
+    messages: { meta: Record<string, unknown> & { id: string }; body: unknown }[];
+  }[];
+  /** Nothing is listed until the first sync, as on the server. */
+  synced: boolean;
+}
+
+/** Fictional mail for `FAKE_MAILBOX`. Bodies are text; one message is HTML only. */
+function fakeMailbox(email: string): FakeMailbox {
+  const sender = { name: "Test Sender", address: "sender@example.test" };
+  const me = { name: FAKE_MAILBOX.name, address: email };
+  const flags = (seen: boolean, flagged = false) => ({
+    seen,
+    answered: false,
+    flagged,
+    draft: false,
+  });
+  const at = 1_799_990_000;
+  const folder = (id: string, name: string, role: string | null) => ({
+    id,
+    accountId: "a1",
+    name,
+    delimiter: "/",
+    role,
+    selectable: true,
+    totalCount: 0,
+    unreadCount: 0,
+    lastSyncedAt: null,
+  });
+  return {
+    account: { id: "a1", email, displayName: FAKE_MAILBOX.name },
+    folders: [folder("f1", "INBOX", "inbox"), folder("f2", "Sent", "sent")],
+    synced: false,
+    conversations: [
+      {
+        folderId: "f1",
+        summary: {
+          id: "c1",
+          subject: "Welcome to the Test Mailbox",
+          participants: [sender, me],
+          messageCount: 2,
+          unreadCount: 1,
+          flagged: false,
+          hasAttachments: false,
+          latestDate: at + 600,
+          snippet: "A formatted follow-up.",
+        },
+        messages: [
+          {
+            meta: {
+              id: "m1",
+              folderId: "f1",
+              date: at,
+              subject: "Welcome to the Test Mailbox",
+              from: [sender],
+              to: [me],
+              cc: [],
+              flags: flags(true),
+              hasAttachments: false,
+              snippet: "Hello, this is fictional test mail.",
+              size: 512,
+            },
+            body: {
+              messageId: "m1",
+              text: "Hello, this is fictional test mail.\n\n- It is plain text\n- <b>Tags stay text</b>",
+              hasHtml: false,
+              attachments: [],
+            },
+          },
+          {
+            meta: {
+              id: "m2",
+              folderId: "f1",
+              date: at + 600,
+              subject: "Re: Welcome to the Test Mailbox",
+              from: [sender],
+              to: [me],
+              cc: [],
+              flags: flags(false),
+              hasAttachments: false,
+              snippet: "A formatted follow-up.",
+              size: 900,
+            },
+            body: { messageId: "m2", text: null, hasHtml: true, attachments: [] },
+          },
+        ],
+      },
+      {
+        folderId: "f1",
+        summary: {
+          id: "c2",
+          subject: "Quarterly Numbers",
+          participants: [sender, me],
+          messageCount: 1,
+          unreadCount: 0,
+          flagged: true,
+          hasAttachments: true,
+          latestDate: at - 86_400,
+          snippet: "The numbers are attached.",
+        },
+        messages: [
+          {
+            meta: {
+              id: "m3",
+              folderId: "f1",
+              date: at - 86_400,
+              subject: "Quarterly Numbers",
+              from: [sender],
+              to: [me],
+              cc: [],
+              flags: flags(true, true),
+              hasAttachments: true,
+              snippet: "The numbers are attached.",
+              size: 20_480,
+            },
+            body: {
+              messageId: "m3",
+              text: "The numbers are attached.",
+              hasHtml: true,
+              attachments: [
+                { filename: "numbers.csv", contentType: "text/csv", size: 18_000, inline: false },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
 }

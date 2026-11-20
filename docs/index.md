@@ -2,16 +2,16 @@
 
 WeMailIt is an email client for Windows, Linux and the web, built for Mailcow servers.
 
-> **Early development.** Today a WeMailIt web server can be set up in the browser, and
-> people can sign in with WeMailIt accounts; the mail window then shows built-in sample
-> data. The desktop app shows the same sample mail window. The mail engine can already sync mail
-> from IMAP servers and send mail over SMTP, but the apps do not use it yet, so you
-> cannot read or send real mail in WeMailIt yet.
+> **Early development.** Today a WeMailIt web server can be set up in the browser.
+> People sign in with a WeMailIt account or with their mail account (Mailbox Login); the
+> web client then shows **their own mail, read-only**, synced by the server when they
+> press Sync. Writing and sending mail is not available in the apps yet. The desktop app
+> still shows built-in sample mail.
 
 ## Pages
 
-- [The Mail Window](mail-window.md): layout, theme and density, keyboard shortcuts.
-  Shows sample data until mail sync lands.
+- [The Mail Window](mail-window.md): layout, reading your mail, Sync, theme and
+  density, keyboard shortcuts.
 - [Install](install.md): run the web client with Docker, or build the desktop app.
 - [First Time Setup](first-time-setup.md): the setup code, the web setup wizard for a new
   server, and the desktop app's first run.
@@ -30,16 +30,18 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 
 | Feature | Status |
 |---|---|
-| Web client in Docker (mail window with sample data, health check) | Available |
+| Web client in Docker (mail window, health check) | Available |
 | Web server setup wizard, sign-in with local accounts, sign-out, administrator recovery sign-in (see [Sign-In](sign-in.md)) | Available |
+| Mailbox Login: sign in with your mail account, mailbox added automatically (see [Sign-In](sign-in.md#mailbox-login)) | Available |
 | Administrator settings | API only, no pages yet |
 | Two-step verification, self-registration | Planned (settings can be saved) |
-| Mailbox Login and Single Sign-On | Planned (settings can be saved) |
+| Single Sign-On | Planned (settings can be saved) |
 | Desktop app on Windows (first run, mail window with sample data) | Builds from source |
 | Desktop app on Linux | Not yet tested |
-| Mail window: folders, threaded list, reading pane, theme, density | Available, sample data only |
-| Mail sync from IMAP servers (engine only, see [Mail sync](mail-sync.md)) | In development |
-| Reading real mail in the apps | Planned |
+| Mail window: folders, threaded list, reading pane, theme, density | Available |
+| Reading your own mail in the web client (read-only, plain text, manual Sync; see [The Mail Window](mail-window.md)) | Available |
+| Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server; desktop app planned |
+| Reading real mail in the desktop app | Planned |
 | Sending mail over SMTP, with a copy in Sent (engine only, see [Sending mail](sending.md)) | In development |
 | Writing and sending mail in the apps | Planned |
 | Filters and vacation replies (ManageSieve) | Planned |

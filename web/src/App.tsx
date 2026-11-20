@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
@@ -6,6 +6,7 @@ import type { ApiClients, SessionUser } from "./api/types.ts";
 import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
 import { MailSourceContext } from "./mail/mailSourceContext.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
+import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
@@ -28,13 +29,16 @@ import "./mail/mail.css";
 import "./setup/setup.css";
 import "./signin/signin.css";
 
-/** Until mail sync exists, the app shows built-in sample data. */
-const defaultSource: MailSource = new SampleMailSource();
+/** The desktop app shows built-in sample data until its engine is connected. */
+const sampleSource: MailSource = new SampleMailSource();
 
 export interface AppProps {
   /** Injected in tests; defaults to the real engine lookup. */
   loadEngineInfo?: () => Promise<EngineInfo>;
-  /** Injected in tests; defaults to the built-in sample data. */
+  /**
+   * Injected in tests. Defaults to the signed-in person's mail from the server in the
+   * browser, and to the built-in sample data on the desktop.
+   */
   source?: MailSource;
   /** Injected in tests; defaults to open on wide windows. */
   initialSidebarOpen?: boolean;
@@ -54,7 +58,7 @@ export interface AppProps {
  */
 export function App({
   loadEngineInfo = getEngineInfo,
-  source = defaultSource,
+  source: sourceProp,
   initialSidebarOpen,
   clients: clientsProp,
   runtime: runtimeProp,
@@ -120,6 +124,25 @@ export function App({
     [runtime],
   );
 
+  // The browser reads the signed-in person's mail from the server. A new source after
+  // each sync makes every view reload.
+  const [syncRevision, setSyncRevision] = useState(0);
+  const signedInUser = start.kind === "mail" ? start.user : null;
+  const serverSource = useMemo(
+    () =>
+      runtime === "web" && signedInUser
+        ? new ServerMailSource(clients.mail, signedInUser, syncRevision)
+        : null,
+    [runtime, signedInUser, clients, syncRevision],
+  );
+  const source = sourceProp ?? serverSource ?? sampleSource;
+  const syncServerMail = useCallback(async () => {
+    if (!serverSource) throw new Error("Nothing to sync.");
+    const report = await serverSource.sync();
+    setSyncRevision((n) => n + 1);
+    return report;
+  }, [serverSource]);
+
   const signOut = useCallback(async () => {
     await clients.auth.logout();
     recheck();
@@ -171,6 +194,7 @@ export function App({
             engine={engine}
             onRetryEngine={retryEngine}
             account={start.user ? { user: start.user, onSignOut: signOut } : undefined}
+            onSync={source === serverSource ? syncServerMail : undefined}
             {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
           />
         </MailSourceContext>

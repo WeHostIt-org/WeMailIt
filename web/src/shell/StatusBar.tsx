@@ -18,7 +18,10 @@ const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
 
 export function StatusBar({ overview, listInfo, engine }: StatusBarProps) {
   const status = overview?.status;
-  const usedRatio = status ? Math.min(1, status.storageUsedBytes / status.storageQuotaBytes) : 0;
+  const usedRatio =
+    status && status.storageQuotaBytes > 0
+      ? Math.min(1, status.storageUsedBytes / status.storageQuotaBytes)
+      : 0;
 
   return (
     <footer className="statusbar" aria-label="Status">
@@ -34,16 +37,19 @@ export function StatusBar({ overview, listInfo, engine }: StatusBarProps) {
                 Sample Data
               </span>
             ) : (
-              <span className={status.state === "connected" ? "ok" : "off"} aria-hidden="true" />
+              <span className={status.state === "offline" ? "off" : "ok"} aria-hidden="true" />
             )}
             {status.state === "connected" && "Connected · "}
             {status.state === "offline" && "Offline · "}
+            {status.state === "server" && "Mail Synced by "}
             {status.server} ({SERVER_LABEL[status.serverKind]}) · {status.protocolDetail}
           </span>
-          <span className="item">
-            <Icon name="lock" size="sm" />
-            {status.tls}
-          </span>
+          {status.tls && (
+            <span className="item">
+              <Icon name="lock" size="sm" />
+              {status.tls}
+            </span>
+          )}
           {status.lastSync && (
             <span className="item">
               <Icon name="cloud" size="sm" />
@@ -53,7 +59,7 @@ export function StatusBar({ overview, listInfo, engine }: StatusBarProps) {
         </>
       )}
       <span className="spacer" />
-      {status && (
+      {status && status.storageQuotaBytes > 0 && (
         <span className="item">
           Storage {storageSize(status.storageUsedBytes)} of {storageSize(status.storageQuotaBytes)}
           <span

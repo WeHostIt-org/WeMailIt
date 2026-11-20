@@ -40,6 +40,12 @@ Configuration is read from environment variables:
   WEMAILIT_LOG_FORMAT            text | json              (default text)
   WEMAILIT_AUDIT_MAX_ROWS        audit log entries kept   (default 100000)
   WEMAILIT_AUDIT_RETENTION_DAYS  audit log age limit      (default 365; 0: none)
+  WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER     mail accounts per person      (default 20)
+  WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT  messages kept per account     (default 250000)
+  WEMAILIT_MAIL_MAX_CONNECTIONS           mail server connections       (default 64)
+  WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER  ... per person                (default 4)
+  WEMAILIT_MAIL_MAX_MESSAGE_MB            largest message downloaded    (default 64)
+  WEMAILIT_MAILBOX_LOGIN_CONCURRENCY      mailbox password checks at once (default 4)
 ";
 
 fn main() -> ExitCode {
@@ -131,6 +137,7 @@ async fn serve(config: Config) -> Result<()> {
     options.trusted_proxies = config.trusted_proxies.clone();
     options.public_origin = config.public_origin.clone();
     options.audit_limits = config.audit_limits;
+    options.mail = config.mail.options();
     let state = AppState::open(options, keys)?;
 
     let app = wemailit_server::app(&state, &config.web_dir);

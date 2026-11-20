@@ -217,6 +217,7 @@ describe("mail view with another MailSource", () => {
       getOverview: () => Promise.resolve(overview),
       listConversations: () => Promise.resolve([conversation]),
       getMessages: () => Promise.resolve([message]),
+      getBody: () => Promise.reject(new Error("Bodies come with the messages here")),
       getContact: () => Promise.resolve(null),
       getAgenda: () => Promise.resolve([]),
       getRecentConversations: () => Promise.resolve([]),

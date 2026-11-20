@@ -23,6 +23,9 @@
 //! invalid_credentials` after a full Argon2 verification (against a dummy hash when
 //! there is no account), and count against the same throttles.
 //!
+//! Mailbox Login (`method: mailbox_login`) is in [`super::mailbox_login`]; it uses
+//! the same throttles and the same uniform answer.
+//!
 //! # Throttling (see [`crate::throttle`] for the numbers)
 //!
 //! In order, before the password is checked:
@@ -348,8 +351,8 @@ pub struct LocalAccountsMethod {
 pub struct MailboxLoginMethod {
     /// Turned on by the administrator.
     pub enabled: bool,
-    /// Usable now. Always `false` in this version: Mailbox Login is not implemented
-    /// yet.
+    /// Usable now: `enabled`, and the server that checks mailbox passwords (the Mail
+    /// Server, or the custom IMAP server) is configured.
     pub available: bool,
     /// Domains whose addresses use Mailbox Login (empty: all). Lets the sign-in page
     /// pick "Mail Account" or "WeMailIt Account" from the typed address.
@@ -409,13 +412,14 @@ pub struct AuthMethodsResponse {
     responses((status = 200, description = "Sign-in methods", body = AuthMethodsResponse))
 )]
 pub async fn methods(State(state): State<AppState>) -> ApiResult<Json<AuthMethodsResponse>> {
-    let (completed, stored, providers) = state
+    let (completed, stored, providers, server) = state
         .db()
         .call(|c| {
             Ok((
                 store::setup_completed(c)?,
                 store::sign_in(c)?,
                 store::providers(c)?,
+                store::mail_server(c)?,
             ))
         })
         .await?;
@@ -452,7 +456,9 @@ pub async fn methods(State(state): State<AppState>) -> ApiResult<Json<AuthMethod
             },
             mailbox_login: MailboxLoginMethod {
                 enabled: s.mailbox.enabled,
-                available: false,
+                // Usable when on and the server that checks passwords is configured.
+                available: s.mailbox.enabled
+                    && crate::mail::mailbox_imap(server.as_ref(), &s.mailbox).is_some(),
                 allowed_domains: if s.mailbox.enabled {
                     s.mailbox.allowed_domains.clone()
                 } else {
@@ -484,7 +490,19 @@ pub async fn methods(State(state): State<AppState>) -> ApiResult<Json<AuthMethod
 // POST /auth/login and /auth/recovery
 // ---------------------------------------------------------------------------
 
-/// Email address and password.
+/// Which password a sign-in checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginMethod {
+    /// The WeMailIt password (Local Accounts). The default.
+    #[default]
+    LocalAccounts,
+    /// The mailbox password, checked by the administrator's mail server (Mailbox
+    /// Login).
+    MailboxLogin,
+}
+
+/// Email address, password and which password it is.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LoginRequest {
@@ -494,18 +512,47 @@ pub struct LoginRequest {
     /// Password. Write-only.
     #[schema(value_type = String, format = Password, write_only)]
     pub password: SecretString,
+    /// `local_accounts` (default) checks the WeMailIt password; `mailbox_login`
+    /// checks the mailbox password with the mail server. The server never tries the
+    /// other one: the client chooses.
+    #[serde(default)]
+    pub method: LoginMethod,
 }
 
+/// Email address and password of an administrator (recovery sign-in).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoveryRequest {
+    /// Email address.
+    #[schema(example = "dana@example.com")]
+    pub email: String,
+    /// Password. Write-only.
+    #[schema(value_type = String, format = Password, write_only)]
+    pub password: SecretString,
+}
+
+/// Which sign-in throttles apply: the normal ones (WeMailIt password and Mailbox
+/// Login share them) or the stricter recovery ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Standard,
     Recovery,
 }
 
-/// Sign in with a local account (Local Accounts must be on).
+/// Sign in with a WeMailIt password (Local Accounts) or a mailbox password
+/// (Mailbox Login), as chosen by `method`.
 ///
 /// Sets the session cookie and returns the session. Any previous session cookie on
 /// this browser is invalidated.
+///
+/// Mailbox Login checks the password by logging in to the IMAP server the
+/// administrator configured, never one derived from the address. Addresses outside
+/// the allowed domains are refused without contacting it. Every failure (unknown
+/// mailbox, wrong password, mail server unreachable, disallowed domain, an
+/// administrator or disabled account) is the same `401 invalid_credentials`. On the
+/// first success a person (role `user`) is created; with "add the mailbox
+/// automatically" the mailbox is added to their mail and its password stored
+/// encrypted.
 #[utoipa::path(
     post,
     path = "/auth/login",
@@ -515,7 +562,7 @@ enum Mode {
         (status = 200, description = "Signed in; session cookie set", body = SessionResponse,
          headers(("Set-Cookie" = String, description = "Session cookie"))),
         (status = 401, description = "`invalid_credentials`", body = ApiError),
-        (status = 403, description = "`method_disabled` (Local Accounts is off) or `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`method_disabled` (the chosen method is off) or `csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_required`", body = ApiError),
         (status = 429, description = "`rate_limited`: too many attempts from this address or for this account, too many password checks on the server, or the server is busy (`Retry-After` says when to try again)", body = ApiError),
     )
@@ -526,7 +573,22 @@ pub async fn login(
     headers: HeaderMap,
     ApiJson(body): ApiJson<LoginRequest>,
 ) -> ApiResult<Response> {
-    sign_in(&state, ip, &headers, body, Mode::Standard).await
+    match body.method {
+        LoginMethod::LocalAccounts => {
+            sign_in(
+                &state,
+                ip,
+                &headers,
+                body.email,
+                body.password,
+                Mode::Standard,
+            )
+            .await
+        }
+        LoginMethod::MailboxLogin => {
+            super::mailbox_login::sign_in(&state, ip, &headers, body.email, body.password).await
+        }
+    }
 }
 
 /// Administrator recovery sign-in.
@@ -538,7 +600,7 @@ pub async fn login(
     post,
     path = "/auth/recovery",
     tag = "auth",
-    request_body = LoginRequest,
+    request_body = RecoveryRequest,
     responses(
         (status = 200, description = "Signed in; session cookie set", body = SessionResponse,
          headers(("Set-Cookie" = String, description = "Session cookie"))),
@@ -552,12 +614,20 @@ pub async fn recovery(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     headers: HeaderMap,
-    ApiJson(body): ApiJson<LoginRequest>,
+    ApiJson(body): ApiJson<RecoveryRequest>,
 ) -> ApiResult<Response> {
-    sign_in(&state, ip, &headers, body, Mode::Recovery).await
+    sign_in(
+        &state,
+        ip,
+        &headers,
+        body.email,
+        body.password,
+        Mode::Recovery,
+    )
+    .await
 }
 
-fn throttled(r: Result<(), crate::throttle::RetryAfter>) -> ApiResult<()> {
+pub(super) fn throttled(r: Result<(), crate::throttle::RetryAfter>) -> ApiResult<()> {
     r.map_err(|crate::throttle::RetryAfter(s)| AppError::rate_limited(s))
 }
 
@@ -583,16 +653,16 @@ pub fn audit_target(typed: &str) -> String {
 }
 
 /// The throttle scopes and numbers of one sign-in mode.
-struct ModeRules {
-    pair_scope: Scope,
+pub(super) struct ModeRules {
+    pub(super) pair_scope: Scope,
     pair: crate::throttle::BackoffPolicy,
-    budget_scope: Scope,
+    pub(super) budget_scope: Scope,
     budget: crate::throttle::BucketPolicy,
     lane: Lane,
-    method: &'static str,
+    pub(super) method: &'static str,
 }
 
-fn rules(state: &AppState, mode: Mode) -> ModeRules {
+pub(super) fn rules(state: &AppState, mode: Mode) -> ModeRules {
     let p = state.throttle().policies;
     match mode {
         Mode::Standard => ModeRules {
@@ -615,23 +685,24 @@ fn rules(state: &AppState, mode: Mode) -> ModeRules {
 }
 
 /// The per-request throttling state of one sign-in attempt.
-struct Attempt {
+pub(super) struct Attempt {
     ip: std::net::IpAddr,
-    ip_text: String,
-    account: String,
+    pub(super) ip_text: String,
+    pub(super) account: String,
     /// `account` and the client address's throttle key.
-    pair: String,
+    pub(super) pair: String,
     /// The pair signed in successfully before: budget and ceiling do not apply.
     known: bool,
     /// A budget token was taken (and is given back on success).
-    took_token: bool,
+    pub(super) took_token: bool,
 }
 
 async fn sign_in(
     state: &AppState,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
-    body: LoginRequest,
+    email: String,
+    password: SecretString,
     mode: Mode,
 ) -> ApiResult<Response> {
     let now = state.clock().now();
@@ -651,9 +722,9 @@ async fn sign_in(
     }
 
     let r = rules(state, mode);
-    let mut attempt = check_throttles(state, mode, &r, ip, &body.email, now).await?;
+    let mut attempt = check_throttles(state, mode, &r, ip, &email, now).await?;
 
-    let lookup = normalize_email(&body.email);
+    let lookup = normalize_email(&email);
     let found = match lookup {
         Some(email) => {
             state
@@ -666,7 +737,7 @@ async fn sign_in(
     let phc = found.as_ref().and_then(|(_, p)| p.clone());
     let verified = match state
         .hasher()
-        .verify(body.password.to_zeroizing(), phc.clone(), r.lane)
+        .verify(password.to_zeroizing(), phc.clone(), r.lane)
         .await
     {
         Ok(v) => v,
@@ -702,7 +773,7 @@ async fn sign_in(
         Some(h) if password::needs_rehash(h) => Some(
             state
                 .hasher()
-                .hash(body.password.to_zeroizing(), Lane::Authenticated)
+                .hash(password.to_zeroizing(), Lane::Authenticated)
                 .await?,
         ),
         _ => None,
@@ -768,7 +839,7 @@ async fn open_session(
 
 /// Applies the throttles in the order given in the module docs and counts the
 /// attempt. Refusals by the account budget are recorded in the audit log.
-async fn check_throttles(
+pub(super) async fn check_throttles(
     state: &AppState,
     mode: Mode,
     r: &ModeRules,
@@ -828,7 +899,7 @@ async fn check_throttles(
 
 /// Records an event caused by an anonymous request: fixed actor, the cleaned target
 /// in `details.target`, repeats merged (see [`store::audit_coalesced`]).
-async fn audit_anonymous(
+pub(super) async fn audit_anonymous(
     state: &AppState,
     action: &'static str,
     typed_target: &str,
@@ -863,7 +934,7 @@ async fn audit_anonymous(
 
 /// Counts a failed sign-in against the client address and the (account, address)
 /// pair, and records recovery failures and new locks in the audit log.
-async fn record_failure(
+pub(super) async fn record_failure(
     state: &AppState,
     mode: Mode,
     r: &ModeRules,

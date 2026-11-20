@@ -1,9 +1,13 @@
 # The Mail Window
 
-> **Sample data only.** WeMailIt cannot connect to a mail server yet. Until mail sync
-> lands, the mail window shows a built-in, fictional sample mailbox so you can see how
-> the window works. Nothing in it is real mail, and nothing you do changes a mailbox.
-> The status bar and the top bar both say **Sample Data** while this is the case.
+> **Web client: your own mail, read-only.** After you sign in, the web client shows the
+> mail the WeMailIt server has synced for you. You can read it; writing, replying and
+> changing mail are not available yet.
+>
+> **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
+> It shows a built-in, fictional sample mailbox so you can see how the window works.
+> Nothing in it is real mail; the status bar and the top bar both say **Sample Data**.
+> Only the desktop app ever shows sample data.
 
 ## Layout
 
@@ -12,17 +16,63 @@ From left to right:
 | Area | What it shows |
 |---|---|
 | Module rail | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Only Mail is built; the others show a "Not Available Yet" page. |
-| Top bar | New Message, search, sync status, density, theme and your account. |
-| Folder pane | All Inboxes and Flagged across accounts, then each account's folders, then tags. Mailcow accounts also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. |
+| Top bar | New Message, search, sync status (the **Sync** button in the web client), density, theme and your account. |
+| Folder pane | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. |
 | Message list | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
 | Reading pane | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. |
 | Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels. |
 | Status bar | Connection and storage, how many conversations are listed and the engine version. |
 
+## Your Mail in the Web Client
+
+**Where it comes from.** The WeMailIt server keeps a copy of your mail and syncs it
+with your mail server when you ask. Your mailbox is added when you sign in with your
+Mail Account, if the administrator allows that (see [Signing In](signing-in.md)).
+You only ever see your own mailboxes; administrators too see only their own.
+
+**Sync.** The sync chip in the top bar says when your mail was last synced ("Synced ·
+10:32", or "Not Synced Yet"). Press it to sync every mailbox now; it says "Syncing…"
+meanwhile, and the folders and lists reload afterwards. Nothing is synced in the
+background yet, so press Sync to see new mail. The chip says so when:
+
+| Chip | Meaning |
+|---|---|
+| Still Syncing on the Server | The sync takes longer than 20 seconds and continues on the server. Press Sync again in a while. |
+| Partly Synced · Sync Again for More | The sync stopped at its time or message limit; the next one continues. |
+| Some Folders Not Synced | Some folders failed; they are tried again next time. Point at the chip for details. |
+| Sync Failed | Point at the chip for the reason: too many syncs in a short time (wait), the mail server cannot be reached, or the mail server no longer accepts your saved password (sign in with your Mail Account again). |
+
+A person can sync at most 20 times in 5 minutes, one sync at a time.
+
+**Empty states.** "No Mailbox Yet" means no mailbox is connected to your WeMailIt
+account (for example you signed in with a WeMailIt password). "Not Synced Yet" means
+your mailbox was added but has never been synced: press Sync.
+
+**What is shown.**
+
+- Folders of each mailbox (Inbox, Drafts, Sent, Archive, Junk, Trash, then the others).
+  **All Inboxes** combines the inboxes; **Flagged** shows flagged conversations from all
+  folders except Junk and Trash. There are no tags and no Quarantine for these mailboxes
+  yet, so neither is shown.
+- Each folder lists its newest 100 conversations.
+- Messages are shown **as plain text only**. Formatting and HTML are never displayed:
+  a message that has only an HTML version says "This message is formatted (HTML) only.
+  Showing formatted messages is not available yet." Remote images and links in HTML are
+  therefore never loaded.
+- Attachments are listed by name and size; opening or saving them is not available yet.
+- The contact sidebar shows the person's address only: there is no address book yet.
+- The status bar says "Mail Synced by WeMailIt Server (IMAP) · Read Only", and the time
+  of the last sync. Storage use is not shown, because it is not known yet.
+
+If something cannot be loaded, the list or reading pane says why, for example "Your
+session has ended. Sign in again." A recovery sign-in cannot open mail; the window says
+so.
+
 ## What Works Today
 
-You can browse folders and tags, filter and sort the list, open conversations, expand
-and collapse messages, collapse the contact sidebar, and change the theme and density.
+You can browse folders, filter and sort the list, open conversations, expand and
+collapse messages, sync (web client), collapse the contact sidebar, and change the
+theme and density. With the desktop app's sample data you can also browse tags.
 
 Everything else is visible but **not available yet**: New Message, search, Reply, Reply
 All, Forward, Archive, Delete, Tag, Flag, attachments, the quick reply box, contact

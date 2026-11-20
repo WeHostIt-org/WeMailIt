@@ -491,7 +491,10 @@ pub async fn put_sign_in(
             Ok(Ok(after))
         })
         .await?;
-    Ok(Json(result?))
+    let result = result?;
+    // Mailbox Login's custom IMAP server is part of the mail connect policy.
+    state.refresh_mail_policy().await?;
+    Ok(Json(result))
 }
 
 /// Ends the sessions that were signed in with a method that is now off: Local
@@ -633,9 +636,9 @@ pub async fn put_mail_server(
             Ok(Ok(view))
         })
         .await?;
-    Ok(Json(MailServerResponse {
-        mail_server: result?,
-    }))
+    let mail_server = result?;
+    state.refresh_mail_policy().await?;
+    Ok(Json(MailServerResponse { mail_server }))
 }
 
 /// The host a mail server's credentials go to: the Mailcow host, or the IMAP host.
@@ -689,6 +692,7 @@ pub async fn delete_mail_server(
         })
         .await?;
     result?;
+    state.refresh_mail_policy().await?;
     Ok(Json(MailServerResponse { mail_server: None }))
 }
 

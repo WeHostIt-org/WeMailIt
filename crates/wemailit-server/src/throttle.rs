@@ -108,6 +108,8 @@ pub struct Policies {
     pub unauthenticated_verifications: WindowLimit,
     /// `POST /setup/session`: all attempts per client address.
     pub setup_ip_attempts: WindowLimit,
+    /// `POST /mail/.../sync`: sync requests per signed-in user.
+    pub mail_sync: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -165,6 +167,10 @@ impl Default for Policies {
                 max: 10,
                 window: 15 * 60,
             },
+            mail_sync: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -195,6 +201,8 @@ pub enum Scope {
     UnauthenticatedVerifications,
     /// Setup code attempts per address.
     SetupIpAttempts,
+    /// Mail sync requests per signed-in user.
+    MailSync,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }

@@ -278,6 +278,22 @@ pub(crate) struct FakeState {
     /// Answers `UID FETCH` commands that ask for `ENVELOPE` without any message
     /// (a server that returns none of the requested UIDs).
     pub omit_fetch_envelopes: bool,
+    /// Further `(user, password)` pairs accepted besides the configured one
+    /// (changeable while the server runs).
+    pub users: Vec<(String, String)>,
+    /// TCP connections accepted.
+    pub connections: u32,
+}
+
+impl FakeState {
+    /// Whether `user`/`password` may log in.
+    fn accepts(&self, config: &FakeConfig, user: &[u8], password: &[u8]) -> bool {
+        (user == config.user.as_bytes() && password == config.password.as_bytes())
+            || self
+                .users
+                .iter()
+                .any(|(u, p)| user == u.as_bytes() && password == p.as_bytes())
+    }
 }
 
 /// A stalled command (see [`FakeState::hold`]).
@@ -334,6 +350,7 @@ impl FakeServer {
         let config = Arc::new(config);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                shared.lock().unwrap().connections += 1;
                 let state = shared.clone();
                 let config = config.clone();
                 tokio::spawn(async move {
@@ -686,9 +703,7 @@ async fn session<S: Io>(
                     state.lock().unwrap().passwords.push(offered);
                 }
                 status = match ok {
-                    Some((u, p))
-                        if u == config.user.as_bytes() && p == config.password.as_bytes() =>
-                    {
+                    Some((u, p)) if state.lock().unwrap().accepts(config, &u, &p) => {
                         conn.authenticated = true;
                         state.lock().unwrap().logins += 1;
                         "OK LOGIN completed".into()
@@ -712,8 +727,14 @@ async fn session<S: Io>(
                     let offered = String::from_utf8_lossy(offered).to_string();
                     state.lock().unwrap().passwords.push(offered);
                 }
-                let expected = format!("\0{}\0{}", config.user, config.password);
-                status = if config.auth_plain && decoded == expected.as_bytes() {
+                let mut parts = decoded.split(|&b| b == 0);
+                let accepted = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(b""), Some(u), Some(p), None) => {
+                        state.lock().unwrap().accepts(config, u, p)
+                    }
+                    _ => false,
+                };
+                status = if config.auth_plain && accepted {
                     conn.authenticated = true;
                     state.lock().unwrap().logins += 1;
                     "OK AUTHENTICATE completed".into()

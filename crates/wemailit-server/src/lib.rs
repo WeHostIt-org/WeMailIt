@@ -9,6 +9,8 @@
 //! ## Modules
 //!
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
+//! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
+//!   password store, owners and the connect policy.
 //! - [`store`]: the server's own SQLite database (users, sessions, settings, audit log).
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
@@ -24,6 +26,7 @@ pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod headers;
+pub mod mail;
 pub mod net;
 pub mod password;
 pub mod serve;
@@ -37,6 +40,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
+use std::collections::HashSet;
+use std::sync::Mutex;
+
 use anyhow::{Context, Result};
 use axum::{http::StatusCode, Router};
 use tower_http::{
@@ -45,10 +51,11 @@ use tower_http::{
     timeout::TimeoutLayer,
     trace::TraceLayer,
 };
-use wemailit_core::Engine;
+use wemailit_core::{Engine, EngineOptions, StoreLocation};
 
 use crate::clock::Clock;
 use crate::crypto::Keyring;
+use crate::mail::{MailOptions, MailSecrets};
 use crate::net::TrustedProxies;
 use crate::password::{HashLimits, Hasher};
 use crate::setup_code::SetupCodeSink;
@@ -77,6 +84,8 @@ pub struct ServerOptions {
     pub hash_limits: HashLimits,
     /// Audit log size and age limits.
     pub audit_limits: AuditLimits,
+    /// Mail engine limits and Mailbox Login check limits.
+    pub mail: MailOptions,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -104,13 +113,22 @@ impl ServerOptions {
             setup_code_sink: setup_code::log_sink(),
             hash_limits: HashLimits::default(),
             audit_limits: AuditLimits::default(),
+            mail: MailOptions::default(),
         }
     }
 }
 
 struct Inner {
     db: Db,
-    keys: Keyring,
+    keys: Arc<Keyring>,
+    /// The mail engine. Private: request handlers reach mail only through the
+    /// owner-scoped handle the mail access guard builds (see `api::mail`).
+    engine: Engine,
+    /// Permits for Mailbox Login password checks.
+    mailbox_checks: tokio::sync::Semaphore,
+    mail_options: MailOptions,
+    /// Owners with a sync started from the API that has not finished.
+    syncing: Mutex<HashSet<String>>,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -126,8 +144,6 @@ struct Inner {
 /// Shared state handed to request handlers.
 #[derive(Clone)]
 pub struct AppState {
-    /// The mail engine.
-    pub engine: Engine,
     inner: Arc<Inner>,
 }
 
@@ -156,12 +172,30 @@ impl AppState {
         db.call_sync(|conn| store::purge_expired(conn, now))?;
         db.call_sync(|conn| store::prune_audit(conn, now))?;
 
+        let keys = Arc::new(keys);
+        let policy = db.call_sync(|c| mail::stored_connect_policy(c))?;
+        let mut engine_options = EngineOptions::new(
+            StoreLocation::File(options.data_dir.join(mail::MAIL_DB_FILE_NAME)),
+            Arc::new(MailSecrets::new(
+                db.clone(),
+                keys.clone(),
+                options.clock.clone(),
+            )),
+        );
+        engine_options.limits = options.mail.limits.clone();
+        engine_options.policy = policy;
+        engine_options.test_hooks = options.mail.test_hooks.clone();
+        let engine = Engine::open(engine_options).context("cannot open the mail store")?;
+
         let state = Self {
-            engine: Engine::default(),
             inner: Arc::new(Inner {
                 db,
                 hasher: Hasher::new(options.hash_limits)?,
                 keys,
+                engine,
+                mailbox_checks: tokio::sync::Semaphore::new(options.mail.verify_concurrency.max(1)),
+                mail_options: options.mail,
+                syncing: Mutex::new(HashSet::new()),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -199,6 +233,49 @@ impl AppState {
     /// The key ring.
     pub fn keys(&self) -> &Keyring {
         &self.inner.keys
+    }
+
+    /// The mail engine. Crate-private on purpose: handlers get an owner-scoped
+    /// handle from the mail access guard instead.
+    pub(crate) fn engine(&self) -> &Engine {
+        &self.inner.engine
+    }
+
+    /// Permits for Mailbox Login password checks.
+    pub(crate) fn mailbox_checks(&self) -> &tokio::sync::Semaphore {
+        &self.inner.mailbox_checks
+    }
+
+    /// Mail engine and Mailbox Login options.
+    pub(crate) fn mail_options(&self) -> &MailOptions {
+        &self.inner.mail_options
+    }
+
+    /// Owners with an API sync in progress.
+    pub(crate) fn syncing(&self) -> &Mutex<HashSet<String>> {
+        &self.inner.syncing
+    }
+
+    /// Rebuilds the mail engine's connect policy from the stored settings. Called
+    /// after every change of the Mail Server or the sign-in settings. If the
+    /// settings cannot be turned into a policy, the bare `server` policy (no
+    /// allow-list) is used, so nothing extra is allowed by mistake.
+    ///
+    /// # Errors
+    ///
+    /// Database errors.
+    pub async fn refresh_mail_policy(&self) -> Result<()> {
+        let built = self
+            .db()
+            .call(|c| Ok(mail::stored_connect_policy(c)))
+            .await?;
+        let policy = built.unwrap_or_else(|err| {
+            tracing::error!(error = %err, "cannot build the mail connect policy; allowing no extra hosts");
+            wemailit_core::ConnectPolicy::server()
+        });
+        self.engine()
+            .set_policy(policy)
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// Password hasher.
@@ -349,15 +426,19 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
         .filter(|(_, id)| id != keys.current_id())
         .map(|(name, _)| name)
         .collect();
-    if stale.is_empty() {
-        return Ok(());
-    }
     let tx = store::write_tx(conn)?;
     for name in &stale {
         if let Some(sealed) = store::get_secret(&tx, name)? {
             let plain = keys.open(name, &sealed)?;
             store::put_secret(&tx, name, &keys.seal(name, &plain)?, now)?;
         }
+    }
+    // Mail account passwords (their own table), in the same transaction: either
+    // everything is under the current key afterwards or nothing changed.
+    let mail = mail::rotate_mail_secrets(&tx, keys, now)?;
+    let count = stale.len() + mail;
+    if count == 0 {
+        return Ok(());
     }
     store::audit(
         &tx,
@@ -366,13 +447,18 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
             actor: "system",
             action: "secrets.reencrypted",
             client_ip: None,
-            details: serde_json::json!({ "count": stale.len(), "keyId": keys.current_id() }),
+            details: serde_json::json!({
+                "count": count,
+                "mailPasswords": mail,
+                "keyId": keys.current_id()
+            }),
         },
         now,
     )?;
     tx.commit()?;
     tracing::info!(
-        count = stale.len(),
+        count,
+        mail_passwords = mail,
         key_id = keys.current_id(),
         "re-encrypted stored secrets under the current key"
     );

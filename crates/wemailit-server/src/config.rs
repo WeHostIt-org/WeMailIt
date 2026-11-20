@@ -16,6 +16,12 @@
 //! | `WEMAILIT_LOG_FORMAT` | `text` | `text` or `json` |
 //! | `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log entries kept (at least 1000) |
 //! | `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log entries older than this are deleted; `0` keeps them until the row limit |
+//! | `WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER` | `20` | Mail accounts one person may have |
+//! | `WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT` | `250000` | Messages stored per mail account |
+//! | `WEMAILIT_MAIL_MAX_CONNECTIONS` | `64` | Mail server connections open at once (server-wide) |
+//! | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person |
+//! | `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
+//! | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once (server-wide) |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -69,6 +75,108 @@ pub struct Config {
     pub log_format: LogFormat,
     /// Audit log limits.
     pub audit_limits: AuditLimits,
+    /// Mail engine limits.
+    pub mail: MailLimits,
+}
+
+/// The mail engine limits an operator can change (`WEMAILIT_MAIL_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailLimits {
+    /// Mail accounts per person.
+    pub max_accounts_per_user: u32,
+    /// Messages stored per account.
+    pub max_messages_per_account: u64,
+    /// Mail server connections at once, server-wide.
+    pub max_connections: usize,
+    /// Mail server connections at once per person.
+    pub max_connections_per_user: usize,
+    /// Largest downloaded message, in MiB.
+    pub max_message_mb: usize,
+    /// Mailbox Login checks at once, server-wide.
+    pub mailbox_login_concurrency: usize,
+}
+
+impl Default for MailLimits {
+    fn default() -> Self {
+        let engine = wemailit_core::EngineLimits::default();
+        Self {
+            max_accounts_per_user: engine.max_accounts_per_owner,
+            max_messages_per_account: engine.max_messages_per_account,
+            max_connections: engine.max_connections,
+            max_connections_per_user: engine.max_connections_per_owner,
+            max_message_mb: engine.max_body_size / (1024 * 1024),
+            mailbox_login_concurrency: crate::mail::MailOptions::default().verify_concurrency,
+        }
+    }
+}
+
+impl MailLimits {
+    /// The engine and Mailbox Login options with these limits.
+    pub fn options(&self) -> crate::mail::MailOptions {
+        let mut options = crate::mail::MailOptions::default();
+        options.limits.max_accounts_per_owner = self.max_accounts_per_user;
+        options.limits.max_messages_per_account = self.max_messages_per_account;
+        options.limits.max_connections = self.max_connections;
+        options.limits.max_connections_per_owner = self.max_connections_per_user;
+        options.limits.max_body_size = self.max_message_mb * 1024 * 1024;
+        options.verify_concurrency = self.mailbox_login_concurrency;
+        options
+    }
+
+    fn from_lookup(lookup: &impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let d = Self::default();
+        let get = |name: &str| lookup(name);
+        let limits = Self {
+            max_accounts_per_user: parse_number(
+                "WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER",
+                get("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER").as_deref(),
+                d.max_accounts_per_user,
+            )?,
+            max_messages_per_account: parse_number(
+                "WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT",
+                get("WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT").as_deref(),
+                d.max_messages_per_account,
+            )?,
+            max_connections: parse_number(
+                "WEMAILIT_MAIL_MAX_CONNECTIONS",
+                get("WEMAILIT_MAIL_MAX_CONNECTIONS").as_deref(),
+                d.max_connections,
+            )?,
+            max_connections_per_user: parse_number(
+                "WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER",
+                get("WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER").as_deref(),
+                d.max_connections_per_user,
+            )?,
+            max_message_mb: parse_number(
+                "WEMAILIT_MAIL_MAX_MESSAGE_MB",
+                get("WEMAILIT_MAIL_MAX_MESSAGE_MB").as_deref(),
+                d.max_message_mb,
+            )?,
+            mailbox_login_concurrency: parse_number(
+                "WEMAILIT_MAILBOX_LOGIN_CONCURRENCY",
+                get("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY").as_deref(),
+                d.mailbox_login_concurrency,
+            )?,
+        };
+        if limits.max_accounts_per_user == 0 || limits.max_messages_per_account == 0 {
+            bail!("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER and WEMAILIT_MAIL_MAX_MESSAGES_PER_ACCOUNT must be at least 1");
+        }
+        if !(1..=10_000).contains(&limits.max_connections)
+            || !(1..=limits.max_connections).contains(&limits.max_connections_per_user)
+        {
+            bail!(
+                "WEMAILIT_MAIL_MAX_CONNECTIONS must be 1 to 10000, and \
+                 WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER 1 to WEMAILIT_MAIL_MAX_CONNECTIONS"
+            );
+        }
+        if !(1..=256).contains(&limits.max_message_mb) {
+            bail!("WEMAILIT_MAIL_MAX_MESSAGE_MB must be 1 to 256");
+        }
+        if !(1..=64).contains(&limits.mailbox_login_concurrency) {
+            bail!("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY must be 1 to 64");
+        }
+        Ok(limits)
+    }
 }
 
 impl Config {
@@ -180,6 +288,7 @@ impl Config {
         if audit_limits.max_rows < 1000 {
             bail!("WEMAILIT_AUDIT_MAX_ROWS must be at least 1000");
         }
+        let mail = MailLimits::from_lookup(&lookup)?;
         Ok(Self {
             bind,
             web_dir,
@@ -190,6 +299,7 @@ impl Config {
             log_filter,
             log_format,
             audit_limits,
+            mail,
         })
     }
 }
@@ -243,6 +353,31 @@ mod tests {
         assert!(bad("WEMAILIT_PUBLIC_URL", "ftp://example.com"));
         assert!(bad("WEMAILIT_AUDIT_MAX_ROWS", "999"));
         assert!(bad("WEMAILIT_AUDIT_RETENTION_DAYS", "forever"));
+        assert!(bad("WEMAILIT_MAIL_MAX_CONNECTIONS", "0"));
+        assert!(bad("WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER", "100"));
+        assert!(bad("WEMAILIT_MAIL_MAX_MESSAGE_MB", "1000"));
+        assert!(bad("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY", "0"));
+        assert!(bad("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER", "lots"));
+    }
+
+    #[test]
+    fn mail_limits_default_to_the_engine_defaults_and_can_be_changed() {
+        let cfg = Config::from_lookup(|_| None).unwrap();
+        assert_eq!(cfg.mail, MailLimits::default());
+        let o = cfg.mail.options();
+        assert_eq!(o.limits.max_accounts_per_owner, 20);
+        assert_eq!(o.limits.max_body_size, 64 * 1024 * 1024);
+        let cfg = Config::from_lookup(|k| match k {
+            "WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER" => Some("3".into()),
+            "WEMAILIT_MAIL_MAX_MESSAGE_MB" => Some("10".into()),
+            "WEMAILIT_MAILBOX_LOGIN_CONCURRENCY" => Some("2".into()),
+            _ => None,
+        })
+        .unwrap();
+        let o = cfg.mail.options();
+        assert_eq!(o.limits.max_accounts_per_owner, 3);
+        assert_eq!(o.limits.max_body_size, 10 * 1024 * 1024);
+        assert_eq!(o.verify_concurrency, 2);
     }
 
     /// M2: an https public URL behind a proxy that is not trusted is refused; the

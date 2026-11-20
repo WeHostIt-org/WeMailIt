@@ -1,8 +1,10 @@
 # Mail Sync
 
 This page describes what WeMailIt's mail engine can do with your mailbox today. The
-engine is not yet connected to the desktop app or the web client, so none of this is
-visible in the interface yet.
+web server runs the engine: people who sign in to the web client see their own mail,
+read-only, and sync it with the **Sync** button (see
+[The Mail Window](mail-window.md#your-mail-in-the-web-client)). The desktop app is not
+connected to the engine yet.
 
 ## What It Does
 
@@ -86,32 +88,42 @@ When several people use one WeMailIt server:
 - **Your mail stays yours.** Every account belongs to the person who added it. Nobody
   else can see, sync, open, reply to or remove it, and asking for someone else's
   folder or message looks exactly like asking for one that does not exist.
-- **Only public mail servers by default.** The server connects only to mail servers
-  on the public internet, on the usual mail ports (993, 143, 465, 587). It refuses
-  addresses inside its own network and cloud metadata services. If your Mailcow runs
-  next to WeMailIt on a private network, the administrator can allow it by name,
-  address or network, and can allow other ports.
-- **Fair use.** By default each person can add up to 20 accounts and try adding an
-  account (checking a password) 5 times in a row, then once a minute. Each account
-  syncs one at a time: asking for a second sync while one runs says it is busy. Each
-  person has up to 4 connections to mail servers at once.
+- **Only the configured mail servers.** The WeMailIt web server connects only to the
+  mail servers the administrator configured (the Mail Server, and Mailbox Login's
+  custom IMAP server), on their configured ports. It refuses addresses inside its own
+  network and cloud metadata services unless the configured mail server is one of them
+  (for example a Mailcow next to WeMailIt on a private network). See
+  [Sign-In](sign-in.md#mail-servers-and-the-connection-policy).
+- **Mailboxes come from Mailbox Login.** In the web client a mailbox is added when its
+  owner signs in with their Mail Account (if the administrator allows it). There is no
+  other way to add, change or remove one yet.
+- **Fair use.** By default each person can have up to 20 accounts. Sync is one at a
+  time per person (pressing Sync while one runs says it is busy) and at most 20 times
+  in 5 minutes. Each person has up to 4 connections to mail servers at once, and the
+  whole server up to 64. The administrator can change these limits (see
+  [Install](install.md#mail-limits)).
 - **Error messages are short.** They say what kind of problem happened (for example
   "Could not connect to the mail server.") but not technical details; the
   administrator finds those in the server log.
 
 ## Your Password
 
-Passwords are never written to the local mail store, to logs or to error messages. For
-now they are kept only in memory while WeMailIt runs; storing them in your system's
-keychain (desktop) or encrypted on the server (web) comes later.
+Passwords are never written to the local mail store (`mail.db`), to logs or to error
+messages. On the web server the mailbox password from your Mail Account sign-in is
+stored encrypted with the server's master key, bound to you and that mailbox (see
+[Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
+stops accepting it, it is deleted and you are asked to sign in again. The desktop app
+does not store passwords yet; storing them in your system's keychain comes later.
 
 ## Not Supported Yet
 
-- Showing any of this in the app or web client.
+- Showing any of this in the desktop app.
+- Syncing automatically in the background; press Sync in the web client.
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
 - Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.
 - Searching.
 - Changing anything on the server: marking as read, flagging, moving or deleting.
+- Showing HTML messages: the web client shows the plain-text version only.
 - Downloading attachment contents (the list of attachments is available).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Very large mailboxes are synced from the oldest message on, with no way yet to start
