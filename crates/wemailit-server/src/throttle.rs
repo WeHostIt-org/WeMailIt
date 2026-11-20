@@ -115,6 +115,13 @@ pub struct Policies {
     /// `POST /mail/accounts/{accountId}/send`: recipients (To, Cc and Bcc
     /// together) per signed-in user.
     pub mail_send_recipients: WindowLimit,
+    /// Two-step verification codes and recovery codes (at sign-in, when turning
+    /// it on, and in "Confirm It Is You"): lock per account, never per address,
+    /// shared by every kind of code.
+    pub two_step_codes: BackoffPolicy,
+    /// Requests to the pending sign-in routes (`/auth/two-step/...`) per client
+    /// address.
+    pub two_step_ip_requests: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -184,6 +191,16 @@ impl Default for Policies {
                 max: 200,
                 window: 60 * 60,
             },
+            two_step_codes: BackoffPolicy {
+                free_failures: 5,
+                base: 30,
+                max: 15 * 60,
+                forget_after: 24 * 3600,
+            },
+            two_step_ip_requests: WindowLimit {
+                max: 120,
+                window: 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -220,6 +237,10 @@ pub enum Scope {
     MailSend,
     /// Recipients of sent messages per signed-in user.
     MailSendRecipients,
+    /// Wrong two-step codes and recovery codes per account.
+    TwoStepCodes,
+    /// Pending sign-in requests per address.
+    TwoStepIpRequests,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }

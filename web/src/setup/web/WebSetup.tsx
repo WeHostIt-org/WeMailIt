@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { useSetupClient } from "../../api/clientsContext.ts";
-import type { SessionUser } from "../../api/types.ts";
+import type { PendingSignIn, SessionUser } from "../../api/types.ts";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
 import { formatWait } from "../../signin/signInText.ts";
 import { SetupFrame, WizardFooter } from "../SetupFrame.tsx";
@@ -35,6 +35,8 @@ interface WebSetupProps {
   host: string;
   /** Setup is saved and the administrator is signed in: open the app. */
   onContinue: (user: SessionUser) => void;
+  /** Setup is saved; the administrator must still pass two-step verification. */
+  onTwoStep: (pending: PendingSignIn) => void;
 }
 
 /** Forgets every secret once setup is saved. */
@@ -71,7 +73,7 @@ function expandFor(fields: readonly string[], state: WebSetupState): WebSetupSta
  * Methods → Review, then the completion screen. All state, including secrets, stays in
  * this component's memory.
  */
-export function WebSetup({ prefs, chip, host, onContinue }: WebSetupProps) {
+export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupProps) {
   const setup = useSetupClient();
   const [state, setState] = useState<WebSetupState>(initialWebState);
   const [current, setCurrent] = useState(0);
@@ -83,7 +85,9 @@ export function WebSetup({ prefs, chip, host, onContinue }: WebSetupProps) {
   /** Field errors from the server's last answer to Finish Setup, until the field changes. */
   const [fromServer, setFromServer] = useState<ServerProblem[]>([]);
   const [busy, setBusy] = useState(false);
-  const [signedIn, setSignedIn] = useState<SessionUser | null>(null);
+  const [signedIn, setSignedIn] = useState<
+    { kind: "user"; user: SessionUser } | { kind: "twoStep"; pending: PendingSignIn } | null
+  >(null);
   const contentRef = useRef<HTMLDivElement>(null);
   /**
    * Where focus goes after the next render: "heading" or a field id. Moved in a layout
@@ -181,7 +185,12 @@ export function WebSetup({ prefs, chip, host, onContinue }: WebSetupProps) {
       switch (result.kind) {
         case "ok":
           setState(withoutSecrets);
-          setSignedIn(result.user);
+          setSignedIn({ kind: "user", user: result.user });
+          focusNext.current = "heading";
+          return;
+        case "twoStep":
+          setState(withoutSecrets);
+          setSignedIn({ kind: "twoStep", pending: result.pending });
           focusNext.current = "heading";
           return;
         case "sessionExpired":
@@ -318,8 +327,10 @@ export function WebSetup({ prefs, chip, host, onContinue }: WebSetupProps) {
         <CompleteStep
           state={state}
           host={host}
+          twoStep={signedIn.kind === "twoStep"}
           onContinue={() => {
-            onContinue(signedIn);
+            if (signedIn.kind === "user") onContinue(signedIn.user);
+            else onTwoStep(signedIn.pending);
           }}
         />
       ) : stepId === "welcome" ? (

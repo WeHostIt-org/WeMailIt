@@ -7,15 +7,21 @@
 //! |---|---|
 //! | `setup_state` | One row: hash of the current setup code, wrong attempts, when setup completed |
 //! | `setup_sessions` | Hashes of setup-session tokens and their expiry |
-//! | `users` | People: public id, email, name, role, disabled, pending two-step set-up |
+//! | `users` | People: public id, email, name, role, disabled, two-step set-up asked, last two-step reset |
 //! | `password_credentials` | Argon2id PHC strings, one per user with a local password |
-//! | `sessions` | Hashes of session tokens, kind, sign-in method, created / last seen / absolute expiry |
+//! | `sessions` | Hashes of session tokens, opaque id, kind, sign-in method, second step, browser label, created / last seen / absolute expiry, "Confirm It Is You" until |
 //! | `server_settings` | One row: default language and theme |
 //! | `mail_server` | One row when a mail server is configured |
 //! | `sign_in_methods` | One row per method with its settings as JSON |
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
 //! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
+//! | `pending_sign_ins` | Hashes of pending sign-in tokens (password accepted, second step not done), stage, expiry |
+//! | `two_step_credentials` | Authenticator secrets: AES-256-GCM ciphertexts (slot bound to the person), last accepted time step |
+//! | `two_step_pending_secrets` | Unconfirmed authenticator secrets (sealed), owned by one session or pending sign-in, with expiry |
+//! | `recovery_codes` | HMAC-SHA256 of each unused recovery code (keyed, per person); never the codes |
+//! | `trusted_browsers` | Hashes of trusted-browser tokens, owner, label, 30-day expiry |
+//! | `two_step_settings` | One row: ask after Mailbox Login / single sign-on, trusted browsers allowed |
 //! | `audit_log` | Security-relevant events; never contains secrets; capped by [`AuditLimits`] |
 //!
 //! The connection uses `foreign_keys=ON` and `secure_delete=ON` (deleted rows are
@@ -198,6 +204,100 @@ ALTER TABLE users ADD COLUMN origin TEXT;
 UPDATE users SET origin = 'mailbox_login'
  WHERE role = 'user' AND id NOT IN (SELECT user_id FROM password_credentials);
 DELETE FROM sessions WHERE method = 'mailbox_login';
+",
+    // Two-step verification. Sessions record their second step, get an opaque id
+    // for the person's own session list, a short label ("Firefox On Linux") and
+    // the end of their "Confirm It Is You" proof. A pending sign-in (password
+    // accepted, second step outstanding) is not a session and lives in its own
+    // table. Authenticator secrets are sealed with the master key (AAD names the
+    // person); recovery codes and trusted-browser tokens are stored only as keyed
+    // or plain hashes. Existing sessions keep working: they get `none` as their
+    // second step and a random id.
+    r"
+ALTER TABLE sessions ADD COLUMN second_step TEXT NOT NULL DEFAULT 'none'
+    CHECK (second_step IN ('none', 'code', 'recovery_code', 'trusted_browser'));
+ALTER TABLE sessions ADD COLUMN public_id TEXT;
+ALTER TABLE sessions ADD COLUMN label TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN confirmed_until INTEGER NOT NULL DEFAULT 0;
+UPDATE sessions SET public_id = lower(hex(randomblob(12))) WHERE public_id IS NULL;
+CREATE UNIQUE INDEX sessions_public_id ON sessions (public_id);
+ALTER TABLE users ADD COLUMN two_step_reset_at INTEGER;
+ALTER TABLE users ADD COLUMN two_step_reset_by TEXT;
+
+CREATE TABLE pending_sign_ins (
+    token_hash BLOB PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('standard', 'recovery')),
+    method TEXT NOT NULL,
+    verified_endpoint TEXT,
+    stage TEXT NOT NULL CHECK (stage IN ('code', 'set_up', 'codes')),
+    second_step TEXT NOT NULL DEFAULT 'none'
+        CHECK (second_step IN ('none', 'code', 'recovery_code', 'trusted_browser')),
+    required_for TEXT CHECK (required_for IN ('administrators', 'everyone', 'you')),
+    codes_reason TEXT CHECK (codes_reason IN ('set_up', 'none_left')),
+    client_ip TEXT,
+    label TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX pending_sign_ins_by_user ON pending_sign_ins (user_id);
+
+CREATE TABLE two_step_credentials (
+    user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    key_id TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    last_step INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER
+) STRICT;
+
+CREATE TABLE two_step_pending_secrets (
+    user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    owner_hash BLOB NOT NULL,
+    key_id TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE recovery_codes (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    code_hash BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, code_hash)
+) STRICT;
+
+CREATE TABLE trusted_browsers (
+    token_hash BLOB PRIMARY KEY,
+    public_id TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    client_ip TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    last_used_at INTEGER
+) STRICT;
+CREATE INDEX trusted_browsers_by_user ON trusted_browsers (user_id);
+
+CREATE TABLE two_step_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    ask_after_mailbox_login INTEGER NOT NULL DEFAULT 1 CHECK (ask_after_mailbox_login IN (0, 1)),
+    ask_after_single_sign_on INTEGER NOT NULL DEFAULT 0 CHECK (ask_after_single_sign_on IN (0, 1)),
+    allow_trusted_browsers INTEGER NOT NULL DEFAULT 1 CHECK (allow_trusted_browsers IN (0, 1)),
+    updated_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+INSERT INTO two_step_settings (id) VALUES (1);
+
+CREATE TRIGGER two_step_user_disabled AFTER UPDATE OF disabled ON users
+WHEN NEW.disabled = 1
+BEGIN
+    DELETE FROM pending_sign_ins WHERE user_id = NEW.id;
+    DELETE FROM trusted_browsers WHERE user_id = NEW.id;
+END;
 ",
 ];
 
@@ -481,6 +581,18 @@ pub fn purge_expired(conn: &Connection, now: i64) -> Result<()> {
         "DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at + idle_timeout <= ?1",
         params![now],
     )?;
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM two_step_pending_secrets WHERE expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "DELETE FROM trusted_browsers WHERE expires_at <= ?1",
+        params![now],
+    )?;
     Ok(())
 }
 
@@ -530,16 +642,23 @@ pub struct User {
     pub role: Role,
     /// Disabled accounts cannot sign in.
     pub disabled: bool,
-    /// Two-step verification must be set up at next sign-in.
+    /// Two-step verification must be set up at next sign-in (the first
+    /// administrator's choice in setup), whatever the policy says.
     pub two_step_setup_required: bool,
+    /// Two-step verification is on (an authenticator app is confirmed).
+    pub two_step_enabled: bool,
 }
 
-const USER_COLS: &str =
-    "u.id, u.public_id, u.email, u.name, u.role, u.disabled, u.two_step_setup_required";
+const USER_COLS: &str = "u.id, u.public_id, u.email, u.name, u.role, u.disabled, \
+     u.two_step_setup_required, \
+     EXISTS (SELECT 1 FROM two_step_credentials t WHERE t.user_id = u.id)";
 
-fn user_from_row(
-    r: &rusqlite::Row<'_>,
-) -> rusqlite::Result<(i64, String, String, String, String, bool, bool)> {
+/// Number of columns in [`USER_COLS`]; further columns of a query start here.
+const USER_COL_COUNT: usize = 8;
+
+type UserRow = (i64, String, String, String, String, bool, bool, bool);
+
+fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
     Ok((
         r.get(0)?,
         r.get(1)?,
@@ -548,10 +667,11 @@ fn user_from_row(
         r.get(4)?,
         r.get(5)?,
         r.get(6)?,
+        r.get(7)?,
     ))
 }
 
-fn build_user(t: (i64, String, String, String, String, bool, bool)) -> Result<User> {
+fn build_user(t: UserRow) -> Result<User> {
     Ok(User {
         id: t.0,
         public_id: t.1,
@@ -560,6 +680,7 @@ fn build_user(t: (i64, String, String, String, String, bool, bool)) -> Result<Us
         role: Role::parse(&t.4)?,
         disabled: t.5,
         two_step_setup_required: t.6,
+        two_step_enabled: t.7,
     })
 }
 
@@ -651,7 +772,12 @@ pub fn user_with_password(
                  LEFT JOIN password_credentials p ON p.user_id = u.id WHERE u.email = ?1"
             ),
             params![email],
-            |r| Ok((user_from_row(r)?, r.get::<_, Option<String>>(7)?)),
+            |r| {
+                Ok((
+                    user_from_row(r)?,
+                    r.get::<_, Option<String>>(USER_COL_COUNT)?,
+                ))
+            },
         )
         .optional()?;
     row.map(|(u, p)| Ok((build_user(u)?, p))).transpose()
@@ -683,10 +809,56 @@ pub enum SessionKind {
 }
 
 impl SessionKind {
-    fn as_str(self) -> &'static str {
+    /// The database value.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Standard => "standard",
             Self::Recovery => "recovery",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "standard" => Ok(Self::Standard),
+            "recovery" => Ok(Self::Recovery),
+            other => Err(anyhow!("unknown session kind {other:?} in database")),
+        }
+    }
+}
+
+/// What the second step of a sign-in was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondStep {
+    /// None was asked (two-step verification off, or not asked after this
+    /// sign-in method).
+    None,
+    /// A code from the authenticator app.
+    Code,
+    /// A recovery code.
+    RecoveryCode,
+    /// The code was skipped because this browser is trusted.
+    TrustedBrowser,
+}
+
+impl SecondStep {
+    /// The database value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Code => "code",
+            Self::RecoveryCode => "recovery_code",
+            Self::TrustedBrowser => "trusted_browser",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "none" => Ok(Self::None),
+            "code" => Ok(Self::Code),
+            "recovery_code" => Ok(Self::RecoveryCode),
+            "trusted_browser" => Ok(Self::TrustedBrowser),
+            other => Err(anyhow!("unknown second step {other:?} in database")),
         }
     }
 }
@@ -704,6 +876,14 @@ pub struct Session {
     pub idle_timeout: i64,
     /// Absolute expiry.
     pub expires_at: i64,
+    /// The sign-in method (see [`SESSION_METHOD_LOCAL`]).
+    pub method: String,
+    /// The second step of the sign-in.
+    pub second_step: SecondStep,
+    /// Opaque id in the person's own session list.
+    pub public_id: String,
+    /// Until when a "Confirm It Is You" proof made in this session holds (0: none).
+    pub confirmed_until: i64,
 }
 
 impl Session {
@@ -718,6 +898,8 @@ impl Session {
 pub struct NewSession<'a> {
     /// Token hash.
     pub token_hash: &'a [u8],
+    /// Opaque id in the person's session list.
+    pub public_id: &'a str,
     /// User.
     pub user_id: i64,
     /// Kind.
@@ -730,6 +912,12 @@ pub struct NewSession<'a> {
     pub client_ip: Option<String>,
     /// The sign-in method the session came from (see [`SESSION_METHOD_LOCAL`]).
     pub method: &'a str,
+    /// The second step of the sign-in.
+    pub second_step: SecondStep,
+    /// Short browser description ("Firefox On Linux").
+    pub label: &'a str,
+    /// For Mailbox Login: the IMAP server that checked the password.
+    pub verified_endpoint: Option<&'a str>,
 }
 
 /// Session method of a password sign-in with Local Accounts (and of the session
@@ -737,7 +925,7 @@ pub struct NewSession<'a> {
 pub const SESSION_METHOD_LOCAL: &str = "local_accounts";
 /// Session method of the administrator recovery sign-in.
 pub const SESSION_METHOD_RECOVERY: &str = "recovery";
-/// Session method of Mailbox Login (not available yet).
+/// Session method of Mailbox Login.
 pub const SESSION_METHOD_MAILBOX: &str = "mailbox_login";
 
 /// Session method of a Single Sign-On sign-in through one provider (not available
@@ -757,9 +945,24 @@ pub const MAX_SESSIONS_PER_USER: i64 = 20;
 /// SQLite errors.
 pub fn insert_session(conn: &Connection, s: &NewSession<'_>, now: i64) -> Result<()> {
     conn.execute(
-        "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout, expires_at, client_ip, method)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)",
-        params![s.token_hash, s.user_id, s.kind.as_str(), now, s.idle_timeout, s.expires_at, s.client_ip, s.method],
+        "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at, idle_timeout,
+                               expires_at, client_ip, method, second_step, public_id, label,
+                               verified_endpoint)
+         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            s.token_hash,
+            s.user_id,
+            s.kind.as_str(),
+            now,
+            s.idle_timeout,
+            s.expires_at,
+            s.client_ip,
+            s.method,
+            s.second_step.as_str(),
+            s.public_id,
+            s.label,
+            s.verified_endpoint
+        ],
     )?;
     conn.execute(
         "DELETE FROM sessions WHERE user_id = ?1 AND token_hash NOT IN (
@@ -777,10 +980,12 @@ pub fn insert_session(conn: &Connection, s: &NewSession<'_>, now: i64) -> Result
 ///
 /// SQLite errors.
 pub fn live_session(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<Session>> {
+    let n = USER_COL_COUNT;
     let row = conn
         .query_row(
             &format!(
-                "SELECT {USER_COLS}, s.kind, s.last_seen_at, s.idle_timeout, s.expires_at
+                "SELECT {USER_COLS}, s.kind, s.last_seen_at, s.idle_timeout, s.expires_at,
+                        s.method, s.second_step, s.public_id, s.confirmed_until
                  FROM sessions s JOIN users u ON u.id = s.user_id
                  WHERE s.token_hash = ?1 AND s.expires_at > ?2
                    AND s.last_seen_at + s.idle_timeout > ?2 AND u.disabled = 0"
@@ -789,22 +994,33 @@ pub fn live_session(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<S
             |r| {
                 Ok((
                     user_from_row(r)?,
-                    r.get::<_, String>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, i64>(9)?,
-                    r.get::<_, i64>(10)?,
+                    r.get::<_, String>(n)?,
+                    (
+                        r.get::<_, i64>(n + 1)?,
+                        r.get::<_, i64>(n + 2)?,
+                        r.get::<_, i64>(n + 3)?,
+                    ),
+                    r.get::<_, String>(n + 4)?,
+                    r.get::<_, String>(n + 5)?,
+                    r.get::<_, Option<String>>(n + 6)?,
+                    r.get::<_, i64>(n + 7)?,
                 ))
             },
         )
         .optional()?;
-    let Some((u, kind, last_seen_at, idle_timeout, expires_at)) = row else {
+    let Some((
+        u,
+        kind,
+        (last_seen_at, idle_timeout, expires_at),
+        method,
+        second,
+        public_id,
+        confirmed_until,
+    )) = row
+    else {
         return Ok(None);
     };
-    let kind = match kind.as_str() {
-        "standard" => SessionKind::Standard,
-        "recovery" => SessionKind::Recovery,
-        other => return Err(anyhow!("unknown session kind {other:?} in database")),
-    };
+    let kind = SessionKind::parse(&kind)?;
     let mut last_seen_at = last_seen_at;
     if now - last_seen_at >= 60 {
         conn.execute(
@@ -819,7 +1035,140 @@ pub fn live_session(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<S
         last_seen_at,
         idle_timeout,
         expires_at,
+        method,
+        second_step: SecondStep::parse(&second)?,
+        public_id: public_id.unwrap_or_default(),
+        confirmed_until,
     }))
+}
+
+/// Records a "Confirm It Is You" proof in the session `hash`, valid until `until`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_session_confirmed_until(conn: &Connection, hash: &[u8], until: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET confirmed_until = ?2 WHERE token_hash = ?1",
+        params![hash, until],
+    )?;
+    Ok(())
+}
+
+/// One entry of a person's own session list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionListEntry {
+    /// Opaque id.
+    pub public_id: String,
+    /// Token hash (never leaves the server; used to mark the current one).
+    pub token_hash: Vec<u8>,
+    /// Kind.
+    pub kind: SessionKind,
+    /// Sign-in method.
+    pub method: String,
+    /// Second step.
+    pub second_step: SecondStep,
+    /// Browser label.
+    pub label: String,
+    /// Client address at sign-in.
+    pub client_ip: Option<String>,
+    /// Sign-in time.
+    pub created_at: i64,
+    /// Last activity.
+    pub last_seen_at: i64,
+}
+
+/// The live sessions of a user, newest first.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_sessions(conn: &Connection, user_id: i64, now: i64) -> Result<Vec<SessionListEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT public_id, token_hash, kind, method, second_step, label, client_ip, created_at,
+                last_seen_at
+           FROM sessions
+          WHERE user_id = ?1 AND expires_at > ?2 AND last_seen_at + idle_timeout > ?2
+          ORDER BY created_at DESC, rowid DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![user_id, now], |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|t| {
+            Ok(SessionListEntry {
+                public_id: t.0.unwrap_or_default(),
+                token_hash: t.1,
+                kind: SessionKind::parse(&t.2)?,
+                method: t.3,
+                second_step: SecondStep::parse(&t.4)?,
+                label: t.5,
+                client_ip: t.6,
+                created_at: t.7,
+                last_seen_at: t.8,
+            })
+        })
+        .collect()
+}
+
+/// Deletes the session of `user_id` with this public id, unless it is `keep`.
+/// Returns `None` when the person has no such session, `Some(false)` when it is
+/// `keep`, `Some(true)` when it was deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_user_session_by_id(
+    conn: &Connection,
+    user_id: i64,
+    public_id: &str,
+    keep: &[u8],
+) -> Result<Option<bool>> {
+    let hash: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT token_hash FROM sessions WHERE user_id = ?1 AND public_id = ?2",
+            params![user_id, public_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(hash) = hash else {
+        return Ok(None);
+    };
+    if hash == keep {
+        return Ok(Some(false));
+    }
+    conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash])?;
+    Ok(Some(true))
+}
+
+/// Deletes every session of `user_id` except `keep`, and every pending sign-in of
+/// the person. Returns how many sessions were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_other_user_sessions(conn: &Connection, user_id: i64, keep: &[u8]) -> Result<usize> {
+    let n = conn.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?2",
+        params![user_id, keep],
+    )?;
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    Ok(n)
 }
 
 /// Deletes one session.
@@ -831,24 +1180,31 @@ pub fn delete_session(conn: &Connection, hash: &[u8]) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE token_hash = ?1", params![hash])?;
     Ok(())
 }
-
-/// Deletes all sessions of a user.
+/// Deletes all sessions and pending sign-ins of a user.
 ///
 /// # Errors
 ///
 /// SQLite errors.
 pub fn delete_user_sessions(conn: &Connection, user_id: i64) -> Result<()> {
     conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE user_id = ?1",
+        params![user_id],
+    )?;
     Ok(())
 }
 
-/// Deletes the sessions of one user that were signed in with `method`. Returns how
-/// many were deleted.
+/// Deletes the sessions (and pending sign-ins) of one user that were signed in
+/// with `method`. Returns how many sessions were deleted.
 ///
 /// # Errors
 ///
 /// SQLite errors.
 pub fn delete_user_method_sessions(conn: &Connection, user_id: i64, method: &str) -> Result<usize> {
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE user_id = ?1 AND method = ?2",
+        params![user_id, method],
+    )?;
     Ok(conn.execute(
         "DELETE FROM sessions WHERE user_id = ?1 AND method = ?2",
         params![user_id, method],
@@ -934,8 +1290,9 @@ pub fn set_session_verified_endpoint(
     Ok(())
 }
 
-/// Deletes the sessions of one user signed in with `method` and created before
-/// `created_before`. Returns how many were deleted.
+/// Deletes the sessions (and pending sign-ins) of one user signed in with
+/// `method` and created before `created_before`. Returns how many sessions were
+/// deleted.
 ///
 /// # Errors
 ///
@@ -946,6 +1303,10 @@ pub fn delete_user_method_sessions_before(
     method: &str,
     created_before: i64,
 ) -> Result<usize> {
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE user_id = ?1 AND method = ?2 AND created_at < ?3",
+        params![user_id, method, created_before],
+    )?;
     Ok(conn.execute(
         "DELETE FROM sessions WHERE user_id = ?1 AND method = ?2 AND created_at < ?3",
         params![user_id, method, created_before],
@@ -953,8 +1314,8 @@ pub fn delete_user_method_sessions_before(
 }
 
 /// Deletes every session that was signed in with `method` (an exact method, or with
-/// `prefix = true` every method starting with it), except the session `keep`.
-/// Returns how many were deleted.
+/// `prefix = true` every method starting with it), except the session `keep`, and
+/// every pending sign-in with that method. Returns how many sessions were deleted.
 ///
 /// # Errors
 ///
@@ -965,6 +1326,17 @@ pub fn delete_method_sessions(
     prefix: bool,
     keep: &[u8],
 ) -> Result<usize> {
+    if prefix {
+        conn.execute(
+            "DELETE FROM pending_sign_ins WHERE substr(method, 1, length(?1)) = ?1",
+            params![method],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM pending_sign_ins WHERE method = ?1",
+            params![method],
+        )?;
+    }
     let n = if prefix {
         conn.execute(
             "DELETE FROM sessions WHERE substr(method, 1, length(?1)) = ?1 AND token_hash != ?2",
@@ -1684,6 +2056,1019 @@ pub fn reseal_mail_secret(
         ],
     )?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Two-step verification
+// ---------------------------------------------------------------------------
+
+/// The stage of a pending sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingStage {
+    /// Enter a code (or a recovery code).
+    Code,
+    /// Two-step verification must be set up before the session opens.
+    SetUp,
+    /// Recovery codes were shown; they must be saved before the session opens.
+    Codes,
+}
+
+impl PendingStage {
+    /// The database value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::SetUp => "set_up",
+            Self::Codes => "codes",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "code" => Ok(Self::Code),
+            "set_up" => Ok(Self::SetUp),
+            "codes" => Ok(Self::Codes),
+            other => Err(anyhow!("unknown pending stage {other:?} in database")),
+        }
+    }
+}
+
+/// Why two-step verification must be set up before a session opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredFor {
+    /// The policy requires it for administrators.
+    Administrators,
+    /// The policy requires it for everyone.
+    Everyone,
+    /// It was asked for this person (the first administrator's choice in setup).
+    You,
+}
+
+impl RequiredFor {
+    /// The database value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Administrators => "administrators",
+            Self::Everyone => "everyone",
+            Self::You => "you",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "administrators" => Ok(Self::Administrators),
+            "everyone" => Ok(Self::Everyone),
+            "you" => Ok(Self::You),
+            other => Err(anyhow!("unknown reason {other:?} in database")),
+        }
+    }
+}
+
+/// Why recovery codes are shown at the end of a pending sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CodesReason {
+    /// Two-step verification was just set up.
+    SetUp,
+    /// The last recovery code was used to sign in.
+    NoneLeft,
+}
+
+impl CodesReason {
+    /// The database value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SetUp => "set_up",
+            Self::NoneLeft => "none_left",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "set_up" => Ok(Self::SetUp),
+            "none_left" => Ok(Self::NoneLeft),
+            other => Err(anyhow!("unknown codes reason {other:?} in database")),
+        }
+    }
+}
+
+/// A pending sign-in: the first step (password) was accepted, the second is
+/// outstanding. It is not a session and opens nothing but the two-step routes.
+#[derive(Debug, Clone)]
+pub struct PendingSignIn {
+    /// The person.
+    pub user: User,
+    /// `standard`, or `recovery` for the administrator recovery sign-in.
+    pub kind: SessionKind,
+    /// The sign-in method of the first step (see [`SESSION_METHOD_LOCAL`]).
+    pub method: String,
+    /// For Mailbox Login: the IMAP server that checked the password.
+    pub verified_endpoint: Option<String>,
+    /// Stage.
+    pub stage: PendingStage,
+    /// The second step done so far (set when a code or recovery code was
+    /// accepted but the session waits for the recovery codes to be saved).
+    pub second_step: SecondStep,
+    /// Why set-up is required (stage `set_up`).
+    pub required_for: Option<RequiredFor>,
+    /// Why recovery codes are shown (stage `codes`).
+    pub codes_reason: Option<CodesReason>,
+    /// Client address at the first step.
+    pub client_ip: Option<String>,
+    /// Browser label.
+    pub label: String,
+    /// Expiry.
+    pub expires_at: i64,
+}
+
+/// A new pending sign-in.
+#[derive(Debug)]
+pub struct NewPendingSignIn<'a> {
+    /// Token hash.
+    pub token_hash: &'a [u8],
+    /// The person.
+    pub user_id: i64,
+    /// Kind.
+    pub kind: SessionKind,
+    /// Method of the first step.
+    pub method: &'a str,
+    /// For Mailbox Login: the IMAP server that checked the password.
+    pub verified_endpoint: Option<&'a str>,
+    /// Stage.
+    pub stage: PendingStage,
+    /// Why set-up is required.
+    pub required_for: Option<RequiredFor>,
+    /// Client address.
+    pub client_ip: Option<&'a str>,
+    /// Browser label.
+    pub label: &'a str,
+    /// Expiry.
+    pub expires_at: i64,
+}
+
+/// Maximum pending sign-ins per person; the oldest are removed beyond this.
+pub const MAX_PENDING_PER_USER: i64 = 10;
+
+/// Stores a pending sign-in, drops expired ones and keeps at most
+/// [`MAX_PENDING_PER_USER`] per person.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn insert_pending_sign_in(conn: &Connection, p: &NewPendingSignIn<'_>, now: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "INSERT INTO pending_sign_ins (token_hash, user_id, kind, method, verified_endpoint, stage,
+                                       required_for, client_ip, label, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            p.token_hash,
+            p.user_id,
+            p.kind.as_str(),
+            p.method,
+            p.verified_endpoint,
+            p.stage.as_str(),
+            p.required_for.map(RequiredFor::as_str),
+            p.client_ip,
+            p.label,
+            now,
+            p.expires_at
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE user_id = ?1 AND token_hash NOT IN (
+             SELECT token_hash FROM pending_sign_ins WHERE user_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+        params![p.user_id, MAX_PENDING_PER_USER],
+    )?;
+    Ok(())
+}
+
+/// A pending sign-in by token hash if it has not expired and its person is not
+/// disabled.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn live_pending_sign_in(
+    conn: &Connection,
+    hash: &[u8],
+    now: i64,
+) -> Result<Option<PendingSignIn>> {
+    let n = USER_COL_COUNT;
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {USER_COLS}, p.kind, p.method, p.verified_endpoint, p.stage, p.second_step,
+                        p.required_for, p.codes_reason, p.client_ip, p.label, p.expires_at
+                 FROM pending_sign_ins p JOIN users u ON u.id = p.user_id
+                 WHERE p.token_hash = ?1 AND p.expires_at > ?2 AND u.disabled = 0"
+            ),
+            params![hash, now],
+            |r| {
+                Ok((
+                    user_from_row(r)?,
+                    [
+                        r.get::<_, String>(n)?,
+                        r.get::<_, String>(n + 1)?,
+                        r.get::<_, String>(n + 3)?,
+                        r.get::<_, String>(n + 4)?,
+                        r.get::<_, String>(n + 8)?,
+                    ],
+                    [
+                        r.get::<_, Option<String>>(n + 2)?,
+                        r.get::<_, Option<String>>(n + 5)?,
+                        r.get::<_, Option<String>>(n + 6)?,
+                        r.get::<_, Option<String>>(n + 7)?,
+                    ],
+                    r.get::<_, i64>(n + 9)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        u,
+        [kind, method, stage, second, label],
+        [verified, required, reason, ip],
+        expires_at,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PendingSignIn {
+        user: build_user(u)?,
+        kind: SessionKind::parse(&kind)?,
+        method,
+        verified_endpoint: verified,
+        stage: PendingStage::parse(&stage)?,
+        second_step: SecondStep::parse(&second)?,
+        required_for: required.as_deref().map(RequiredFor::parse).transpose()?,
+        codes_reason: reason.as_deref().map(CodesReason::parse).transpose()?,
+        client_ip: ip,
+        label,
+        expires_at,
+    }))
+}
+
+/// Moves a pending sign-in from stage `from` to `to` (compare-and-set). Returns
+/// `false` if it was not at `from` (another request moved it first) or is gone.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn advance_pending_sign_in(
+    conn: &Connection,
+    hash: &[u8],
+    from: PendingStage,
+    to: PendingStage,
+    second_step: SecondStep,
+    codes_reason: Option<CodesReason>,
+    expires_at: i64,
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE pending_sign_ins
+            SET stage = ?3, second_step = ?4, codes_reason = ?5, expires_at = ?6
+          WHERE token_hash = ?1 AND stage = ?2",
+        params![
+            hash,
+            from.as_str(),
+            to.as_str(),
+            second_step.as_str(),
+            codes_reason.map(CodesReason::as_str),
+            expires_at
+        ],
+    )? == 1)
+}
+
+/// Deletes a pending sign-in. Returns whether it existed; exactly one request can
+/// turn a pending sign-in into a session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_pending_sign_in(conn: &Connection, hash: &[u8]) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM pending_sign_ins WHERE token_hash = ?1",
+        params![hash],
+    )? == 1)
+}
+
+/// A confirmed authenticator secret (sealed) and its replay guard.
+#[derive(Debug, Clone)]
+pub struct TwoStepCredential {
+    /// The sealed secret.
+    pub sealed: Sealed,
+    /// The time step of the last accepted code; only later steps are accepted.
+    pub last_step: i64,
+    /// When two-step verification was turned on (or the app replaced).
+    pub created_at: i64,
+    /// When a code was last accepted.
+    pub last_used_at: Option<i64>,
+}
+
+fn sealed_from(key_id: String, alg: &str, nonce: Vec<u8>, ciphertext: Vec<u8>) -> Result<Sealed> {
+    anyhow::ensure!(
+        alg == SECRET_ALGORITHM,
+        "a two-step secret uses unknown algorithm {alg}"
+    );
+    Ok(Sealed {
+        key_id,
+        nonce,
+        ciphertext,
+    })
+}
+
+/// The confirmed authenticator secret of a person, if two-step verification is on.
+///
+/// # Errors
+///
+/// SQLite errors, or an unknown algorithm.
+pub fn two_step_credential(conn: &Connection, user_id: i64) -> Result<Option<TwoStepCredential>> {
+    let row = conn
+        .query_row(
+            "SELECT key_id, algorithm, nonce, ciphertext, last_step, created_at, last_used_at
+               FROM two_step_credentials WHERE user_id = ?1",
+            params![user_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(
+        |(key_id, alg, nonce, ct, last_step, created_at, last_used_at)| {
+            Ok(TwoStepCredential {
+                sealed: sealed_from(key_id, &alg, nonce, ct)?,
+                last_step,
+                created_at,
+                last_used_at,
+            })
+        },
+    )
+    .transpose()
+}
+
+/// Stores (or replaces) the confirmed authenticator secret of a person, with the
+/// time step of the code that confirmed it as the replay guard.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn put_two_step_credential(
+    conn: &Connection,
+    user_id: i64,
+    sealed: &Sealed,
+    last_step: i64,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO two_step_credentials
+             (user_id, key_id, algorithm, nonce, ciphertext, last_step, created_at, last_used_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        params![
+            user_id,
+            sealed.key_id,
+            SECRET_ALGORITHM,
+            sealed.nonce,
+            sealed.ciphertext,
+            last_step,
+            now
+        ],
+    )?;
+    conn.execute(
+        "UPDATE users SET two_step_setup_required = 0, two_step_reset_at = NULL,
+                          two_step_reset_by = NULL, updated_at = ?2
+          WHERE id = ?1",
+        params![user_id, now],
+    )?;
+    Ok(())
+}
+
+/// Records an accepted code at time step `step`, only if `step` is later than the
+/// last accepted one (compare-and-set). Returns `false` for a replay, including a
+/// code accepted by a concurrent request a moment ago.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn accept_two_step_step(conn: &Connection, user_id: i64, step: i64, now: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE two_step_credentials SET last_step = ?2, last_used_at = ?3
+          WHERE user_id = ?1 AND last_step < ?2",
+        params![user_id, step, now],
+    )? == 1)
+}
+
+/// Turns two-step verification off for a person: deletes the authenticator
+/// secret, an unconfirmed one, the recovery codes and the trusted browsers.
+/// Returns whether it was on.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_two_step(conn: &Connection, user_id: i64) -> Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM two_step_credentials WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    conn.execute(
+        "DELETE FROM two_step_pending_secrets WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    conn.execute(
+        "DELETE FROM recovery_codes WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    conn.execute(
+        "DELETE FROM trusted_browsers WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    Ok(n == 1)
+}
+
+/// Stores the unconfirmed authenticator secret of a person (replacing an earlier
+/// one), owned by the pending sign-in or session whose token hash is
+/// `owner_hash`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn put_pending_two_step_secret(
+    conn: &Connection,
+    user_id: i64,
+    owner_hash: &[u8],
+    sealed: &Sealed,
+    now: i64,
+    expires_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO two_step_pending_secrets
+             (user_id, owner_hash, key_id, algorithm, nonce, ciphertext, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            user_id,
+            owner_hash,
+            sealed.key_id,
+            SECRET_ALGORITHM,
+            sealed.nonce,
+            sealed.ciphertext,
+            now,
+            expires_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// The unconfirmed authenticator secret of a person, if it belongs to
+/// `owner_hash` and has not expired.
+///
+/// # Errors
+///
+/// SQLite errors, or an unknown algorithm.
+pub fn pending_two_step_secret(
+    conn: &Connection,
+    user_id: i64,
+    owner_hash: &[u8],
+    now: i64,
+) -> Result<Option<Sealed>> {
+    let row = conn
+        .query_row(
+            "SELECT key_id, algorithm, nonce, ciphertext FROM two_step_pending_secrets
+              WHERE user_id = ?1 AND owner_hash = ?2 AND expires_at > ?3",
+            params![user_id, owner_hash, now],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(k, a, n, c)| sealed_from(k, &a, n, c)).transpose()
+}
+
+/// Deletes the unconfirmed authenticator secret of a person.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_pending_two_step_secret(conn: &Connection, user_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM two_step_pending_secrets WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    Ok(())
+}
+
+/// Replaces all recovery codes of a person by these hashes.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn replace_recovery_codes(
+    conn: &Connection,
+    user_id: i64,
+    hashes: &[[u8; 32]],
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM recovery_codes WHERE user_id = ?1",
+        params![user_id],
+    )?;
+    for h in hashes {
+        conn.execute(
+            "INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES (?1, ?2, ?3)",
+            params![user_id, h.as_slice(), now],
+        )?;
+    }
+    Ok(())
+}
+
+/// Uses up a recovery code: deletes it in one statement, so of two concurrent
+/// requests with the same code exactly one succeeds. Returns whether it existed.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn consume_recovery_code(conn: &Connection, user_id: i64, hash: &[u8; 32]) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM recovery_codes WHERE user_id = ?1 AND code_hash = ?2",
+        params![user_id, hash.as_slice()],
+    )? == 1)
+}
+
+/// How many unused recovery codes a person has.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn recovery_codes_left(conn: &Connection, user_id: i64) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM recovery_codes WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Maximum trusted browsers per person; the oldest are forgotten beyond this.
+pub const MAX_TRUSTED_BROWSERS_PER_USER: i64 = 10;
+
+/// A new trusted browser.
+#[derive(Debug)]
+pub struct NewTrustedBrowser<'a> {
+    /// SHA-256 of the cookie token.
+    pub token_hash: &'a [u8],
+    /// Opaque id.
+    pub public_id: &'a str,
+    /// The person.
+    pub user_id: i64,
+    /// Browser label.
+    pub label: &'a str,
+    /// Client address.
+    pub client_ip: Option<&'a str>,
+    /// Absolute expiry.
+    pub expires_at: i64,
+}
+
+/// Stores a trusted browser and keeps at most [`MAX_TRUSTED_BROWSERS_PER_USER`]
+/// per person.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn insert_trusted_browser(
+    conn: &Connection,
+    t: &NewTrustedBrowser<'_>,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM trusted_browsers WHERE expires_at <= ?1",
+        params![now],
+    )?;
+    conn.execute(
+        "INSERT INTO trusted_browsers (token_hash, public_id, user_id, label, client_ip,
+                                       created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            t.token_hash,
+            t.public_id,
+            t.user_id,
+            t.label,
+            t.client_ip,
+            now,
+            t.expires_at
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM trusted_browsers WHERE user_id = ?1 AND token_hash NOT IN (
+             SELECT token_hash FROM trusted_browsers WHERE user_id = ?1
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+        params![t.user_id, MAX_TRUSTED_BROWSERS_PER_USER],
+    )?;
+    Ok(())
+}
+
+/// Whether `hash` is a live trusted browser of `user_id`; records its use if so.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn use_trusted_browser(conn: &Connection, hash: &[u8], user_id: i64, now: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE trusted_browsers SET last_used_at = ?3
+          WHERE token_hash = ?1 AND user_id = ?2 AND expires_at > ?3",
+        params![hash, user_id, now],
+    )? == 1)
+}
+
+/// A trusted browser as listed for its person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedBrowserRow {
+    /// Opaque id.
+    pub public_id: String,
+    /// SHA-256 of the cookie token (marks "this browser"; never sent).
+    pub token_hash: Vec<u8>,
+    /// Browser label.
+    pub label: String,
+    /// When it was trusted.
+    pub created_at: i64,
+    /// When the trust ends.
+    pub expires_at: i64,
+    /// When it last skipped the code.
+    pub last_used_at: Option<i64>,
+}
+
+/// The live trusted browsers of a person, newest first.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_trusted_browsers(
+    conn: &Connection,
+    user_id: i64,
+    now: i64,
+) -> Result<Vec<TrustedBrowserRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT public_id, token_hash, label, created_at, expires_at, last_used_at
+           FROM trusted_browsers WHERE user_id = ?1 AND expires_at > ?2
+          ORDER BY created_at DESC, rowid DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![user_id, now], |r| {
+            Ok(TrustedBrowserRow {
+                public_id: r.get(0)?,
+                token_hash: r.get(1)?,
+                label: r.get(2)?,
+                created_at: r.get(3)?,
+                expires_at: r.get(4)?,
+                last_used_at: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Forgets one trusted browser of a person. Returns whether it existed.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_trusted_browser(conn: &Connection, user_id: i64, public_id: &str) -> Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM trusted_browsers WHERE user_id = ?1 AND public_id = ?2",
+        params![user_id, public_id],
+    )? == 1)
+}
+
+/// Forgets every trusted browser of a person. Returns how many.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_user_trusted_browsers(conn: &Connection, user_id: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM trusted_browsers WHERE user_id = ?1",
+        params![user_id],
+    )?)
+}
+
+/// Forgets every trusted browser of everyone. Returns how many.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_all_trusted_browsers(conn: &Connection) -> Result<usize> {
+    Ok(conn.execute("DELETE FROM trusted_browsers", [])?)
+}
+
+/// The administrator's two-step verification settings (the policy itself is part
+/// of the Local Accounts settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TwoStepSettings {
+    /// Ask for the code after Mailbox Login when the policy covers the person.
+    pub ask_after_mailbox_login: bool,
+    /// Ask for the code after single sign-on when the policy covers the person.
+    pub ask_after_single_sign_on: bool,
+    /// Offer "Trust This Browser For 30 Days", and honour trusted browsers.
+    pub allow_trusted_browsers: bool,
+}
+
+/// The two-step verification settings.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn two_step_settings(conn: &Connection) -> Result<TwoStepSettings> {
+    Ok(conn.query_row(
+        "SELECT ask_after_mailbox_login, ask_after_single_sign_on, allow_trusted_browsers
+           FROM two_step_settings WHERE id = 1",
+        [],
+        |r| {
+            Ok(TwoStepSettings {
+                ask_after_mailbox_login: r.get(0)?,
+                ask_after_single_sign_on: r.get(1)?,
+                allow_trusted_browsers: r.get(2)?,
+            })
+        },
+    )?)
+}
+
+/// Saves the two-step verification settings.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn put_two_step_settings(conn: &Connection, s: &TwoStepSettings, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE two_step_settings SET ask_after_mailbox_login = ?1, ask_after_single_sign_on = ?2,
+                allow_trusted_browsers = ?3, updated_at = ?4 WHERE id = 1",
+        params![
+            s.ask_after_mailbox_login,
+            s.ask_after_single_sign_on,
+            s.allow_trusted_browsers,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records that an administrator (or the server command) reset a person's
+/// two-step verification.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_two_step_reset(conn: &Connection, user_id: i64, by: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET two_step_reset_at = ?2, two_step_reset_by = ?3, updated_at = ?2
+          WHERE id = ?1",
+        params![user_id, now, by],
+    )?;
+    Ok(())
+}
+
+/// One person as listed on the administrator's two-step page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwoStepPersonRow {
+    /// The person.
+    pub user: User,
+    /// Has a WeMailIt password.
+    pub has_password: bool,
+    /// `users.origin` ([`ORIGIN_MAILBOX_LOGIN`] for people created by Mailbox Login).
+    pub origin: Option<String>,
+    /// When two-step verification was turned on.
+    pub enabled_at: Option<i64>,
+    /// When it was last reset by an administrator, and by whom.
+    pub reset: Option<(i64, String)>,
+}
+
+/// Everyone (not disabled), administrators first, then by name.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn two_step_people(conn: &Connection) -> Result<Vec<TwoStepPersonRow>> {
+    let n = USER_COL_COUNT;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {USER_COLS}, EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id),
+                u.origin, (SELECT created_at FROM two_step_credentials t WHERE t.user_id = u.id),
+                u.two_step_reset_at, u.two_step_reset_by
+           FROM users u WHERE u.disabled = 0
+          ORDER BY u.role = 'administrator' DESC, u.name COLLATE NOCASE, u.id"
+    ))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                user_from_row(r)?,
+                r.get::<_, bool>(n)?,
+                r.get::<_, Option<String>>(n + 1)?,
+                r.get::<_, Option<i64>>(n + 2)?,
+                r.get::<_, Option<i64>>(n + 3)?,
+                r.get::<_, Option<String>>(n + 4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(
+            |(u, has_password, origin, enabled_at, reset_at, reset_by)| {
+                Ok(TwoStepPersonRow {
+                    user: build_user(u)?,
+                    has_password,
+                    origin,
+                    enabled_at,
+                    reset: reset_at.map(|at| (at, reset_by.unwrap_or_default())),
+                })
+            },
+        )
+        .collect()
+}
+
+/// A person by public id.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_by_public_id(conn: &Connection, public_id: &str) -> Result<Option<User>> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {USER_COLS} FROM users u WHERE u.public_id = ?1"),
+            params![public_id],
+            user_from_row,
+        )
+        .optional()?;
+    row.map(build_user).transpose()
+}
+
+/// Whether a person has a WeMailIt password, when it was last changed, and their
+/// `users.origin`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn password_facts(conn: &Connection, user_id: i64) -> Result<(Option<i64>, Option<String>)> {
+    Ok(conn.query_row(
+        "SELECT (SELECT changed_at FROM password_credentials p WHERE p.user_id = u.id), u.origin
+           FROM users u WHERE u.id = ?1",
+        params![user_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+/// Which sealed authenticator secret a row holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TwoStepSecretKind {
+    /// Confirmed (`two_step_credentials`).
+    Confirmed,
+    /// Not confirmed yet (`two_step_pending_secrets`).
+    Unconfirmed,
+}
+
+/// Every sealed authenticator secret: the person's internal and public id, which
+/// table, and the key id.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn two_step_secret_key_ids(
+    conn: &Connection,
+) -> Result<Vec<(i64, String, TwoStepSecretKind, String)>> {
+    let mut out = Vec::new();
+    for (table, kind) in [
+        ("two_step_credentials", TwoStepSecretKind::Confirmed),
+        ("two_step_pending_secrets", TwoStepSecretKind::Unconfirmed),
+    ] {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT t.user_id, u.public_id, t.key_id FROM {table} t JOIN users u ON u.id = t.user_id
+              ORDER BY t.user_id"
+        ))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, kind, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+/// The sealed authenticator secret of one row (see [`two_step_secret_key_ids`]).
+///
+/// # Errors
+///
+/// SQLite errors, or an unknown algorithm.
+pub fn two_step_sealed(
+    conn: &Connection,
+    user_id: i64,
+    kind: TwoStepSecretKind,
+) -> Result<Option<Sealed>> {
+    let table = match kind {
+        TwoStepSecretKind::Confirmed => "two_step_credentials",
+        TwoStepSecretKind::Unconfirmed => "two_step_pending_secrets",
+    };
+    let row = conn
+        .query_row(
+            &format!("SELECT key_id, algorithm, nonce, ciphertext FROM {table} WHERE user_id = ?1"),
+            params![user_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, Vec<u8>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(k, a, n, c)| sealed_from(k, &a, n, c)).transpose()
+}
+
+/// Replaces the sealed value of one authenticator secret row (key rotation).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn reseal_two_step(
+    conn: &Connection,
+    user_id: i64,
+    kind: TwoStepSecretKind,
+    sealed: &Sealed,
+) -> Result<()> {
+    let table = match kind {
+        TwoStepSecretKind::Confirmed => "two_step_credentials",
+        TwoStepSecretKind::Unconfirmed => "two_step_pending_secrets",
+    };
+    conn.execute(
+        &format!(
+            "UPDATE {table} SET key_id = ?2, algorithm = ?3, nonce = ?4, ciphertext = ?5
+              WHERE user_id = ?1"
+        ),
+        params![
+            user_id,
+            sealed.key_id,
+            SECRET_ALGORITHM,
+            sealed.nonce,
+            sealed.ciphertext
+        ],
+    )?;
+    Ok(())
+}
+
+/// Opens the server database in `data_dir` for a maintenance command, next to a
+/// server that may be running: never creates or migrates it (refuses unless its
+/// schema is exactly this version's), and waits up to 5 seconds for the running
+/// server's write lock.
+///
+/// # Errors
+///
+/// No database, another schema version, or SQLite errors.
+pub fn open_existing(data_dir: &Path) -> Result<Connection> {
+    let path = data_dir.join(DB_FILE_NAME);
+    anyhow::ensure!(
+        path.is_file(),
+        "no server database at {}; check WEMAILIT_DATA_DIR",
+        path.display()
+    );
+    let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA secure_delete = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let known = i64::try_from(MIGRATIONS.len())?;
+    anyhow::ensure!(
+        version == known,
+        "the server database has schema version {version}, this command needs {known}; \
+         start this version of the server once, then run the command again"
+    );
+    // The audit log limits live in a temporary table on the server's own
+    // connection; use the defaults here.
+    let limits = AuditLimits::default();
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS audit_config (max_rows INTEGER NOT NULL, retention INTEGER);
+         DELETE FROM temp.audit_config;",
+    )?;
+    conn.execute(
+        "INSERT INTO temp.audit_config (max_rows, retention) VALUES (?1, ?2)",
+        params![
+            i64::from(limits.max_rows),
+            i64::from(limits.retention_days) * 86_400
+        ],
+    )?;
+    Ok(conn)
 }
 
 // ---------------------------------------------------------------------------

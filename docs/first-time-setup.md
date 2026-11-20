@@ -83,8 +83,10 @@ single sign-on or the mail server stops working. Enter a name, an email address 
 password (twice) of 12 to 256 characters that is not the email address. The meter under
 the password shows how strong it is.
 
-**Set Up Two-Step Verification At First Sign-In** is on by default and is saved, but
-two-step verification itself is not available yet, so nothing is asked at sign-in.
+**Set Up Two-Step Verification At First Sign-In** is on by default. With it on (or with
+a policy that covers administrators, the default), finishing setup does not sign you
+in yet: you first add WeMailIt to an authenticator app, enter a code, and save your
+recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone ready.
 
 #### 3. Mail Server (Optional)
 
@@ -107,8 +109,9 @@ administrator from step 2 can always sign in with their password through
 [Recovery Sign-In](sign-in.md#recovery-sign-in).
 
 - **Local Accounts**: accounts with a WeMailIt password. **This is the only method that
-  signs people in today.** The self-registration and two-step verification choices are
-  saved, but neither is available yet.
+  signs people in today.** **Require Two-Step Verification** chooses who must use it:
+  **Administrators Only** (default), **Everyone**, or **Optional For Everyone**. Self-registration is
+  saved but not available yet.
 - **Mailbox Login**: people sign in with their email address and mailbox password,
   checked against the mail server from step 3 or another IMAP server. You can limit it
   to listed domains. Saved now; not available for signing in yet.
@@ -222,9 +225,11 @@ and the notification and start-up options are off and cannot be changed yet.
 
 | Part | Status |
 |---|---|
-| Web setup wizard and the server side of setup (`/api/v1/setup/…`) | Works; signs the administrator in |
+| Web setup wizard and the server side of setup (`/api/v1/setup/…`) | Works; signs the administrator in (after setting up two-step verification when asked) |
 | Local Accounts sign-in, sign-out, Recovery Sign-In | Works |
-| Mailbox Login, Single Sign-On, self-registration, two-step verification | Saved during setup; not available yet |
+| Two-step verification (authenticator app, recovery codes) | Works; asked at the end of setup when chosen |
+| Mailbox Login | Works (see [Sign-In](sign-in.md#mailbox-login)) |
+| Single Sign-On, self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings, single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
 | Connecting to the mail server | Not available yet; the mail window shows sample mail |
 | Desktop first run: account checks, appearance | Built; the account is not saved or connected |

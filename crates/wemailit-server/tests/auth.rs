@@ -970,7 +970,7 @@ async fn turning_local_accounts_off_ends_password_sessions() {
     let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
     let pid = si["singleSignOn"]["providers"][0]["id"].clone();
     let body = json!({
-        "localAccounts": { "enabled": false },
+        "localAccounts": { "enabled": false, "twoStepPolicy": "optional" },
         "mailboxLogin": { "enabled": true, "allowedDomains": ["example.com"] },
         "singleSignOn": { "enabled": true, "providers": [{
             "id": pid, "type": "authentik", "buttonName": "Example SSO",

@@ -33,8 +33,14 @@ const header = (init: RequestInit | undefined, name: string) =>
   (init?.headers as Record<string, string> | undefined)?.[name];
 
 const session = (kind = "standard", role = "administrator", csrfToken = "csrf-session") => ({
-  user: { id: "u1", name: "Ada", email: "ada@x.test", role, twoStepSetupRequired: false },
-  session: { kind, expiresAt: 2, idleExpiresAt: 1 },
+  user: { id: "u1", name: "Ada", email: "ada@x.test", role, twoStepEnabled: true },
+  session: {
+    kind,
+    method: kind === "recovery" ? "recovery" : "local_accounts",
+    secondStep: "code",
+    expiresAt: 2,
+    idleExpiresAt: 1,
+  },
   csrfToken,
 });
 
@@ -159,7 +165,15 @@ describe("HTTP setup client", () => {
     const { clients, fetchMock } = setup(() => replies.shift() ?? json(500, {}));
     await expect(clients.setup.complete(COMPLETE)).resolves.toEqual({
       kind: "ok",
-      user: { name: "Ada", email: "ada@x.test", administrator: true, recovery: false },
+      user: {
+        name: "Ada",
+        email: "ada@x.test",
+        administrator: true,
+        recovery: false,
+        twoStepEnabled: true,
+        method: "local_accounts",
+        secondStep: "code",
+      },
     });
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify(COMPLETE));
     await expect(clients.setup.complete(COMPLETE)).resolves.toEqual({ kind: "sessionExpired" });
@@ -230,6 +244,9 @@ describe("HTTP auth client", () => {
       email: "ada@x.test",
       administrator: true,
       recovery: true,
+      twoStepEnabled: true,
+      method: "recovery",
+      secondStep: "code",
     });
     await clients.auth.logout();
     expect(header(fetchMock.mock.calls[1]?.[1], "X-CSRF-Token")).toBe("csrf-1");
@@ -247,7 +264,15 @@ describe("HTTP auth client", () => {
     const { clients, fetchMock } = setup(() => replies.shift() ?? json(500, {}));
     await expect(clients.auth.login("local", "ada@x.test", "pw")).resolves.toEqual({
       kind: "ok",
-      user: { name: "Ada", email: "ada@x.test", administrator: false, recovery: false },
+      user: {
+        name: "Ada",
+        email: "ada@x.test",
+        administrator: false,
+        recovery: false,
+        twoStepEnabled: true,
+        method: "local_accounts",
+        secondStep: "code",
+      },
     });
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/auth/login");
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(

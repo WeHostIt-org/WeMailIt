@@ -98,3 +98,72 @@ fn a_database_from_the_sending_release_migrates() {
     // Opening again is a no-op.
     Db::open(dir.path()).unwrap();
 }
+
+/// A database from before two-step verification (schema 4) migrates: sessions
+/// stay, each gets its own opaque id and `second_step = none`, the
+/// administrator's two-step settings start at their defaults, and nobody has
+/// two-step verification on.
+#[test]
+fn a_database_from_before_two_step_verification_migrates() {
+    let dir = TempDir::new();
+    let before = MIGRATIONS.len() - 1;
+    {
+        let mut conn = Connection::open(dir.path().join(DB_FILE_NAME)).unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(before).enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", i64::try_from(i + 1).unwrap())
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO users (id, public_id, email, name, role, two_step_setup_required,
+                                created_at, updated_at)
+               VALUES (1, 'pub-admin', 'dana@example.com', 'Dana', 'administrator', 1, 1, 1);",
+        )
+        .unwrap();
+        for hash in [&b"session-one"[..], &b"session-two"[..]] {
+            conn.execute(
+                "INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at,
+                                       idle_timeout, expires_at, method)
+                 VALUES (?1, 1, 'standard', 1, 1, 3600, 99999999999, 'local_accounts')",
+                params![hash],
+            )
+            .unwrap();
+        }
+    }
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let rows: Vec<(String, String, String, i64)> = conn
+            .prepare("SELECT public_id, second_step, label, confirmed_until FROM sessions")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].0, rows[1].0);
+        assert!(rows
+            .iter()
+            .all(|r| r.0.len() == 24 && r.1 == "none" && r.3 == 0));
+        let settings: (i64, i64, i64) = conn.query_row(
+            "SELECT ask_after_mailbox_login, ask_after_single_sign_on, allow_trusted_browsers
+               FROM two_step_settings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(settings, (1, 0, 1));
+        let on: i64 = conn.query_row("SELECT COUNT(*) FROM two_step_credentials", [], |r| {
+            r.get(0)
+        })?;
+        assert_eq!(on, 0);
+        let required: i64 =
+            conn.query_row("SELECT two_step_setup_required FROM users", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(
+            required, 1,
+            "the request to set it up at first sign-in is kept"
+        );
+        Ok(())
+    })
+    .unwrap();
+}

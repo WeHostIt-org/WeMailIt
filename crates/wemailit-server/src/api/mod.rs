@@ -28,10 +28,12 @@
 //!    browsers treat as secure, or with `WEMAILIT_INSECURE_DEV_COOKIES`). This also
 //!    covers the sign-in and setup-code endpoints, which have no session yet (login
 //!    CSRF).
-//! 2. **Synchronizer token** for every unsafe request on a session or setup session:
+//! 2. **Synchronizer token** for every unsafe request on a session, setup session or
+//!    pending sign-in:
 //!    the `X-CSRF-Token` header must equal HMAC-SHA256(CSRF subkey, purpose ‖ session
-//!    token), returned by the sign-in, `GET /auth/session`, `POST /setup/session` and
-//!    `GET /setup/session` responses. It is derived rather than stored, changes with
+//!    token), returned by the sign-in, `GET /auth/session`, `POST /setup/session`,
+//!    `GET /setup/session` and `GET /auth/two-step` responses (purposes `session`,
+//!    `setup`, `pending`, so one never validates as another). It is derived rather than stored, changes with
 //!    every session, and cannot be computed without both the `HttpOnly` cookie and the
 //!    server key. Unlike `SameSite=Lax` alone, it also stops requests from sibling
 //!    subdomains (same site, different origin), e.g. another web app on the mail
@@ -39,6 +41,7 @@
 //! 3. **JSON only**: bodies must be `application/json`, which a cross-origin page
 //!    cannot send without a CORS preflight, and the server never answers preflights.
 
+pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod error;
@@ -47,6 +50,7 @@ pub mod mail;
 pub mod mailbox_login;
 pub mod send;
 pub mod setup;
+pub mod two_step;
 
 use std::collections::BTreeMap;
 
@@ -76,6 +80,10 @@ pub enum Access {
     Public,
     /// A setup session (`POST /setup/session`), only while setup is incomplete.
     SetupSession,
+    /// A pending sign-in: the password was accepted and a second step is
+    /// needed (see [`two_step`]). Not authenticated: only the `/auth/two-step`
+    /// routes accept it, and every other class answers it like no cookie.
+    PendingSignIn,
     /// Any signed-in user.
     SignedIn,
     /// A signed-in administrator.
@@ -206,7 +214,7 @@ impl Routes {
 /// The API router and its route table.
 #[allow(clippy::too_many_lines)] // one entry per route, kept together
 pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
-    use Access::{Administrator, Public, SetupSession, SignedIn};
+    use Access::{Administrator, PendingSignIn, Public, SetupSession, SignedIn};
     Routes::new(state.clone())
         // System.
         .add(Method::GET, "/health", Public, health)
@@ -255,6 +263,111 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             SignedIn,
             auth::change_password,
         )
+        // Two-step verification at sign-in (pending sign-in only).
+        .add(
+            Method::GET,
+            "/auth/two-step",
+            PendingSignIn,
+            two_step::get_pending,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/code",
+            PendingSignIn,
+            two_step::submit_code,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/recovery-code",
+            PendingSignIn,
+            two_step::submit_recovery_code,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/setup",
+            PendingSignIn,
+            two_step::start_setup,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/setup/confirm",
+            PendingSignIn,
+            two_step::confirm_setup,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/recovery-codes",
+            PendingSignIn,
+            two_step::new_recovery_codes,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/finish",
+            PendingSignIn,
+            two_step::finish,
+        )
+        .add(
+            Method::POST,
+            "/auth/two-step/cancel",
+            PendingSignIn,
+            two_step::cancel,
+        )
+        // Account Security (the signed-in person's own).
+        .add(
+            Method::GET,
+            "/account/security",
+            SignedIn,
+            account::security,
+        )
+        .add(Method::POST, "/account/confirm", SignedIn, account::confirm)
+        .add(
+            Method::POST,
+            "/account/two-step/setup",
+            SignedIn,
+            account::start_setup,
+        )
+        .add(
+            Method::POST,
+            "/account/two-step/setup/confirm",
+            SignedIn,
+            account::confirm_setup,
+        )
+        .add(
+            Method::POST,
+            "/account/two-step/recovery-codes",
+            SignedIn,
+            account::new_recovery_codes,
+        )
+        .add(
+            Method::POST,
+            "/account/two-step/disable",
+            SignedIn,
+            account::disable,
+        )
+        .add(
+            Method::DELETE,
+            "/account/trusted-browsers",
+            SignedIn,
+            account::forget_trusted_browsers,
+        )
+        .add(
+            Method::DELETE,
+            "/account/trusted-browsers/{browserId}",
+            SignedIn,
+            account::forget_trusted_browser,
+        )
+        .add(
+            Method::DELETE,
+            "/account/sessions",
+            SignedIn,
+            account::sign_out_other_sessions,
+        )
+        .add(
+            Method::DELETE,
+            "/account/sessions/{sessionId}",
+            SignedIn,
+            account::sign_out_session,
+        )
         // Administration.
         .add(
             Method::GET,
@@ -297,6 +410,24 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/admin/settings/mail-server",
             Administrator,
             admin::delete_mail_server,
+        )
+        .add(
+            Method::GET,
+            "/admin/two-step",
+            Administrator,
+            admin::get_two_step,
+        )
+        .add(
+            Method::PUT,
+            "/admin/two-step",
+            Administrator,
+            admin::put_two_step,
+        )
+        .add(
+            Method::POST,
+            "/admin/two-step/people/{userId}/reset",
+            Administrator,
+            admin::reset_two_step,
         )
         .add(
             Method::GET,
@@ -393,6 +524,7 @@ async fn guard(
     let result = match access {
         Access::Public => Ok(()),
         Access::SetupSession => setup::authorize(&state, &mut req).await,
+        Access::PendingSignIn => two_step::authorize(&state, &mut req).await,
         Access::SignedIn => auth::authorize(&state, &mut req, false).await,
         Access::Administrator => auth::authorize(&state, &mut req, true).await,
         Access::Mail => mail::authorize(&state, &mut req).await,
@@ -566,11 +698,21 @@ impl Modify for SecuritySchemes {
             ))),
         );
         c.add_security_scheme(
+            "pendingSignIn",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "__Host-wemailit_pending",
+                "Pending sign-in cookie (HttpOnly, SameSite=Strict), set by a sign-in that \
+                 needs a second step; lasts 5 minutes (15 while setting up two-step \
+                 verification). Not a session: only the `/auth/two-step` routes accept it. \
+                 Named `wemailit_pending` when WEMAILIT_INSECURE_DEV_COOKIES is on.",
+            ))),
+        );
+        c.add_security_scheme(
             "csrf",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "X-CSRF-Token",
-                "Required on POST/PUT/DELETE with a session or setup session. The value \
-                 comes from `csrfToken` in the session responses.",
+                "Required on POST/PUT/DELETE with a session, setup session or pending sign-in. The \
+                 value comes from `csrfToken` in their responses.",
             ))),
         );
     }
@@ -604,6 +746,24 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         auth::session,
         auth::logout,
         auth::change_password,
+        two_step::get_pending,
+        two_step::submit_code,
+        two_step::submit_recovery_code,
+        two_step::start_setup,
+        two_step::confirm_setup,
+        two_step::new_recovery_codes,
+        two_step::finish,
+        two_step::cancel,
+        account::security,
+        account::confirm,
+        account::start_setup,
+        account::confirm_setup,
+        account::new_recovery_codes,
+        account::disable,
+        account::forget_trusted_browsers,
+        account::forget_trusted_browser,
+        account::sign_out_other_sessions,
+        account::sign_out_session,
         admin::get_general,
         admin::put_general,
         admin::get_sign_in,
@@ -611,6 +771,9 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         admin::get_mail_server,
         admin::put_mail_server,
         admin::delete_mail_server,
+        admin::get_two_step,
+        admin::put_two_step,
+        admin::reset_two_step,
         admin::audit_log,
         mail::accounts,
         mail::folders,
@@ -628,7 +791,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
     tags(
         (name = "system", description = "Server status"),
         (name = "setup", description = "First-time setup. Only usable until an administrator exists."),
-        (name = "auth", description = "Signing in and out"),
+        (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
+        (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
         (name = "mail", description = "The signed-in person's own mail (reading, sync and sending). Not available to recovery sessions; administrators see only their own."),
     )

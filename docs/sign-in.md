@@ -19,7 +19,7 @@ one method must stay on.
 
 | Method | What it means | Status |
 |---|---|---|
-| **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in works. Self-registration and two-step verification are not available yet. |
+| **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in and [two-step verification](#two-step-verification) work. Self-registration is not available yet. |
 | **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
 | **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Settings are saved; signing in this way is not available yet. |
 
@@ -203,7 +203,8 @@ so mail accounts stop reaching a server the administrator removed.
 - At least 12 characters, at most 256, and not the email address.
 - Stored only as Argon2id hashes (19 MiB memory, 2 passes, 1 lane). Hashes made with
   older parameters are upgraded at the next successful sign-in.
-- Changing your password signs out all your other sessions.
+- Changing your password signs out all your other sessions, ends pending sign-ins and
+  forgets trusted browsers.
 
 ## Sessions
 
@@ -217,7 +218,9 @@ Signing in sets a session cookie (`__Host-wemailit_session`; `HttpOnly`, `Secure
 
 Each person can have at most 20 sessions; signing in again beyond that ends the
 oldest. Signing in replaces the session the browser already had. Signing out ends the
-session on the server, not only in the browser.
+session on the server, not only in the browser. People see their sessions (browser, address,
+how they signed in, last activity) in **Account Security** and can sign out one or all
+others; the list never contains tokens.
 
 Requests that change something must come from the WeMailIt page itself: the server
 checks the `Origin` and `Sec-Fetch-Site` headers and a per-session `X-CSRF-Token`
@@ -305,6 +308,9 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
 
 - It works **only for administrators**, with their WeMailIt password, and **even when
   Local Accounts is off**.
+- With two-step verification on (or required), it asks for the second step too: a
+  code or a recovery code (or setting it up). It never trusts the browser. If both
+  are lost, see [Resetting Someone's Two-Step Verification](#resetting-someones-two-step-verification).
 - It is not linked from the sign-in page; the last step of setup shows the address.
 - It gives a short recovery session (15 minutes idle, 1 hour at most), long enough to
   fix the sign-in settings through the administrator settings API (there are no
@@ -328,6 +334,103 @@ POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
   ago, so asking again would prove nothing; a stolen administrator password would
   pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
   off, from becoming a way to read people's mail.
+
+## Two-Step Verification
+
+People can add a second step to their sign-in: a 6-digit code from an authenticator
+app (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, the codes of the step before and
+after are accepted too), or one of ten single-use recovery codes. There are no text
+message or email codes. Passkeys and security keys are not available yet. How it looks
+for people: [Signing In](signing-in.md#two-step-verification).
+
+### Policy And Settings
+
+In the web client, **Administration** (menu under your initials) has a
+**Two-Step Verification** page; the API is `GET`/`PUT /api/v1/admin/two-step`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Require Two-Step Verification** | Administrators Only | Who must set it up: `administrators_only`, `everyone`, or `optional` (anyone may turn it on). Also in the sign-in settings as `localAccounts.twoStepPolicy`. |
+| Ask after Mailbox Login | On | Ask for the code after a mailbox password. Off: Mail Account sign-ins skip the second step, and the policy does not apply to them. |
+| Ask after single sign-on | Off | Ask for the code after single sign-on (the identity provider usually asks its own). |
+| Trust This Browser For 30 Days | Allowed | Lets people skip the code in one browser for 30 days. Turning it off forgets every trusted browser at once. |
+
+The second step is always asked after a WeMailIt password and on the recovery sign-in.
+A stricter policy takes effect at each person's **next sign-in**: they must set it up
+before they get a session (there is no grace period). Sessions already open are not
+ended. Changing the policy or these settings needs a fresh "Confirm It Is You" and is
+recorded in the audit log (`settings.two_step.updated`, with the policy before and
+after). People cannot turn it off while the policy requires it for them.
+
+The page lists everyone with how they sign in, whether it is on, whether it is
+required, and the last reset.
+
+### Resetting Someone's Two-Step Verification
+
+When someone lost both their phone and their recovery codes, any administrator can
+reset them, including another administrator, but not themselves. **Reset** (or `POST
+/api/v1/admin/two-step/people/{userId}/reset` with an optional `reason`) turns it off,
+deletes their authenticator secret, recovery codes and trusted browsers, and signs
+them out everywhere. If the policy requires it, they set it up again at their next
+sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
+(`two_step.reset`: who, whom, the reason).
+
+If the only administrator is locked out, run on the server (it works on the data
+directory while the server is running):
+
+```sh
+docker compose exec wemailit wemailit-server reset-two-step dana@example.com --reason "lost phone"
+```
+
+It does the same as a reset, with the actor `server command` in the audit log. It
+needs no master key. Then sign in with the password (on `/recovery` if Local
+Accounts is off) and set it up again.
+
+### What Is Stored, And How
+
+| What | Stored as |
+|---|---|
+| Authenticator secret (160 random bits) | AES-256-GCM with the master key; the associated data names the person, so a secret cannot be moved to another person's row. Shown once, as the setup key and QR code, and never returned again. A secret that is not confirmed with a code expires (15 minutes) and never passes a sign-in. |
+| Last accepted time step | Per person; a code of that step or earlier is refused as "already used". |
+| Recovery codes (10 × 50 random bits, `XXXXX-XXXXX`) | HMAC-SHA256 with a random server key (itself encrypted with the master key) and the person's id. A fast keyed hash is enough: the codes are random, not chosen by people, so there is nothing to guess offline without the key. Each is deleted when used; **Make New Codes** replaces all. |
+| Trusted browser | A 256-bit random token in its own cookie (`__Host-wemailit_trusted`, `HttpOnly`, `Secure`, `SameSite=Strict`), stored as SHA-256 with the person, browser name and a fixed 30-day end. At most 10 per person. It replaces only the code, only for that person, and only while the administrator allows it; never on the recovery sign-in. Forgotten on password change, reset and turning off. |
+| Pending sign-in | A 256-bit token in its own cookie (`__Host-wemailit_pending`, `SameSite=Strict`), stored as SHA-256, for 5 minutes (15 while setting it up). It is not a session: it opens nothing but the second step. |
+
+### Sign-In With Two Steps
+
+1. The password is checked as before (same throttles, same uniform answer).
+2. If a second step is needed, the answer is `202` with a pending sign-in, and no
+   session exists yet. For Mailbox Login, the mailbox is not added and its password is
+   not stored until the second step is done: it waits in server memory (lost on
+   restart, so the person simply signs in again).
+3. The code, a recovery code, or (when required) setting it up opens the session,
+   with a new token. The session records the second step separately from how the
+   password was checked.
+
+Codes and recovery codes share one lock per **account**: after 5 wrong in a row it
+waits 30 seconds, doubling up to 15 minutes. Each attempt is counted before the code
+is checked, so parallel guesses do not get extra tries. Someone who does not know the
+password cannot reach this lock, so it cannot be used to lock people out. "Already
+used" codes count as wrong. Locks are recorded in the audit log (`two_step.locked`).
+
+### Confirm It Is You
+
+Setting up or replacing the app, new recovery codes, turning it off, and the
+administrator's two-step settings, policy and resets need a proof made in the same
+session within the last 5 minutes (`POST /api/v1/account/confirm`), otherwise `403
+confirm_required`. A WeMailIt or recovery session confirms with the password; a Mail
+Account or single sign-on session with a code when two-step verification is on; a
+Mail Account session without it with the mailbox password (checked by the mail server
+that checked it at sign-in). A single sign-on session without two-step verification
+cannot confirm.
+
+### Password Changes And Mailbox Passwords
+
+Changing a WeMailIt password ends every other session and pending sign-in and forgets
+the trusted browsers; the new session for the browser that changed it keeps its second
+step. When the mail server rejects a stored mailbox password ("password rejected"),
+the person's Mail Account sessions from before it end as before; their pending
+sign-ins end with them, and two-step verification itself is not changed.
 
 ## Administrator Settings and Audit Log
 
@@ -362,7 +465,9 @@ of sessions ended is in the audit entry (`sessionsRevoked`).
 
 The audit log records: setup code accepted or replaced, setup completed, sign-ins,
 recovery sign-ins and failures, lockouts, account budget refusals, password changes,
-settings changes, and re-encryption after a key change. It never contains passwords,
+settings changes, two-step verification turned on, off or reset, recovery codes used
+or replaced, code locks, "Confirm It Is You", sessions signed out from Account
+Security, and re-encryption after a key change. It never contains passwords,
 secrets or tokens.
 
 Events caused by requests without a session (failed recovery sign-ins, lockouts) have
@@ -494,6 +599,10 @@ filesystem is otherwise read-only.
 
 ## Known Limitations
 
+- **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
+  memory** (at most 1000 such sign-ins, until the pending sign-in ends) so that nothing
+  is stored before the second step. A restart drops it: the mailbox is then not added
+  automatically for that sign-in; signing in again adds it.
 - **Rate limit state resets on restart.** Locks, budgets, counters and remembered
   client addresses are kept in memory. Restarting the server clears them, so an
   attacker who can make the server restart gets a fresh set of attempts. Each table
@@ -520,12 +629,14 @@ filesystem is otherwise read-only.
 
 ## Not Available Yet
 
-- Settings pages in the web UI (use the administrator settings API).
+- Settings pages in the web UI other than Two-Step Verification and Account Security
+  (use the administrator settings API).
 - Single Sign-On sign-in (its settings are saved and validated; `GET /auth/methods`
   reports providers with `available: false`).
 - Adding or removing mail accounts yourself, changing stored mail (moving, flagging,
   deleting) and downloading attachments (the mail API only reads, syncs and sends).
 - Detecting mail server settings and testing an SSO provider during setup (the server
   answers `501 not_available_yet`).
-- Two-step verification, self-registration, and adding more users through the web
+- Passkeys and security keys for two-step verification.
+- Self-registration, and adding more users through the web
   (people who use Mailbox Login are created when they first sign in).

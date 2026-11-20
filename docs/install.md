@@ -179,6 +179,20 @@ location is the data volume (`wemailit-data` in `compose.yaml`, mounted at
 `/var/lib/wemailit`). Back it up, `server.db` and `mail.db` from the same time, together
 with the master key: see [Data and Backups](sign-in.md#data-and-backups).
 
+#### Locked Out Of Two-Step Verification
+
+If an administrator lost both their authenticator app and their recovery codes and no
+other administrator can reset them, turn two-step verification off for them from the
+server. It works while the server is running, signs them out everywhere, forgets their
+trusted browsers and is recorded in the audit log:
+
+```sh
+docker compose exec wemailit wemailit-server reset-two-step dana@example.com --reason "lost phone"
+```
+
+Then sign in with the password and set it up again. See
+[Two-Step Verification](sign-in.md#two-step-verification).
+
 ## Desktop App
 
 There are no installers yet. To build and run the desktop app from source, follow

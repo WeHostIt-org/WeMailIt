@@ -2,25 +2,33 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
 import type { SessionUser } from "../api/types.ts";
 import { Avatar } from "../ui/Avatar.tsx";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, type IconName } from "../ui/Icon.tsx";
+
+/** Pages opened from the account menu. */
+export type AccountPage = "security" | "admin";
 
 interface AccountMenuProps {
   user: SessionUser;
   onSignOut: () => Promise<void>;
+  /** Opens Account Security or Administration. Without it only Sign Out is offered. */
+  onOpenPage?: ((page: AccountPage) => void) | undefined;
 }
 
-/** The account avatar in the top bar: who is signed in, and Sign Out. */
-export function AccountMenu({ user, onSignOut }: AccountMenuProps) {
+/** The account avatar in the top bar: who is signed in, the settings pages, and Sign Out. */
+export function AccountMenu({ user, onSignOut, onOpenPage }: AccountMenuProps) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const itemRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
 
+  const items = (): HTMLButtonElement[] =>
+    Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+
   useEffect(() => {
-    if (open) itemRef.current?.focus();
+    if (open) items()[0]?.focus();
   }, [open]);
 
   useEffect(() => {
@@ -54,19 +62,33 @@ export function AccountMenu({ user, onSignOut }: AccountMenuProps) {
     if (e.key === "Escape") {
       e.preventDefault();
       close(true);
-    } else if (e.key === "Tab") {
-      close(false);
-    } else if (
-      e.key === "ArrowDown" ||
-      e.key === "ArrowUp" ||
-      e.key === "Home" ||
-      e.key === "End"
-    ) {
-      e.preventDefault();
-      itemRef.current?.focus();
+      return;
     }
+    if (e.key === "Tab") {
+      close(false);
+      return;
+    }
+    const all = items();
+    if (all.length === 0) return;
+    const at = all.findIndex((el) => el === document.activeElement);
+    let next: number | null = null;
+    if (e.key === "ArrowDown") next = at < 0 ? 0 : (at + 1) % all.length;
+    else if (e.key === "ArrowUp") next = at <= 0 ? all.length - 1 : at - 1;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = all.length - 1;
+    if (next === null) return;
+    e.preventDefault();
+    all[next]?.focus();
   };
 
+  const pages: { page: AccountPage; icon: IconName; label: string }[] = onOpenPage
+    ? [
+        { page: "security", icon: "shield", label: "Account Security" },
+        ...(user.administrator
+          ? [{ page: "admin" as const, icon: "users" as const, label: "Administration" }]
+          : []),
+      ]
+    : [];
   const label = `Account: ${user.name}`;
 
   return (
@@ -94,6 +116,7 @@ export function AccountMenu({ user, onSignOut }: AccountMenuProps) {
       </button>
       {open && (
         <div
+          ref={menuRef}
           className="menu account-menu"
           role="menu"
           id={menuId}
@@ -104,8 +127,24 @@ export function AccountMenu({ user, onSignOut }: AccountMenuProps) {
             <span className="account-menu__name">{user.name}</span>
             <span className="account-menu__email">{user.email}</span>
           </div>
+          {pages.map((item) => (
+            <button
+              key={item.page}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="menu-item"
+              onClick={() => {
+                close(false);
+                onOpenPage?.(item.page);
+              }}
+            >
+              <Icon name={item.icon} />
+              <span className="menu-item__label">{item.label}</span>
+            </button>
+          ))}
+          {pages.length > 0 && <div className="menu-sep" role="separator" />}
           <button
-            ref={itemRef}
             type="button"
             role="menuitem"
             tabIndex={-1}

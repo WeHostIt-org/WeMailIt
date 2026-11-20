@@ -81,6 +81,15 @@
 //! [`MailOptions::auto_add_wait`]; a failure is logged and does not undo the
 //! sign-in.
 //!
+//! When two-step verification asks for a second step (see
+//! [`super::two_step`]), none of this happens yet: the answer is a pending
+//! sign-in, the mailbox and its password wait in memory only
+//! ([`super::two_step::DeferredMailboxes`], bounded, expiring with the pending
+//! sign-in, lost on restart), and the mailbox is added only once the second
+//! step is done. A pending sign-in that is cancelled or expires stores nothing.
+//! A Mailbox Login person may still be created by the first step (it records
+//! only the email address); a person who never finishes has no mail.
+//!
 //! # Mailbox password changes
 //!
 //! A password change on the mail server does not end WeMailIt sessions by itself
@@ -99,15 +108,13 @@ use axum::{
 use wemailit_core::{ErrorCode as MailCode, Secret, VerifyFailureKind};
 
 use super::auth::{
-    self, audit_anonymous, check_throttles, record_failure, release, rules, signed_in_response,
-    start_session, succeeded, Mode,
+    self, audit_anonymous, check_throttles, record_failure, release, rules, succeeded, Mode,
 };
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
-use super::extract::cookie;
-use crate::crypto::hash_token;
+use super::two_step::{DeferredMailbox, Opened};
 use crate::mail::{self, MailOptions};
 use crate::settings::{normalize_email, MailServer, MailboxServerChoice, SecretString};
-use crate::store::{self, NewAudit, Role, SessionKind, User};
+use crate::store::{self, Role, SessionKind, User};
 use crate::AppState;
 
 /// Seconds a client is asked to wait when every check slot is busy.
@@ -250,17 +257,15 @@ pub(super) async fn sign_in(
         return fail(state, &r, &mut attempt, why, now).await;
     }
 
-    let Some((token, body)) = open_session(
+    let first = super::two_step::FirstStepDone::from_request(
         state,
         headers,
-        &user,
+        SessionKind::Standard,
+        store::SESSION_METHOD_MAILBOX,
+        Some(verified.clone()),
         attempt.ip_text.clone(),
-        created,
-        &verified,
-        now,
-    )
-    .await?
-    else {
+    );
+    let Some(opened) = open_session(state, &user, first, created, &verified, now).await? else {
         // The server that checks passwords changed while this one was checked.
         let why = Refusal::ServerUnavailable;
         tracing::info!("mailbox sign-in refused: the password-checking server changed meanwhile");
@@ -270,25 +275,56 @@ pub(super) async fn sign_in(
 
     let auto_add = settings.auto_add_mailbox && settings.server == MailboxServerChoice::MailServer;
     if let (true, Some(server)) = (auto_add, server) {
-        add_mailbox(state, &user, &server, &email, &password).await;
+        add_or_defer(state, &opened, &user, server, email, password, now).await;
     }
-    Ok(signed_in_response(state, &token, body, None))
+    Ok(super::two_step::opened_response(state, opened, Vec::new()))
 }
 
-/// Stores a Mailbox Login session (replacing the one the request came with),
-/// recording `verified` as the IMAP server that checked the password, and
-/// records the sign-in. `None` (nothing stored) if the server that checks
-/// Mailbox Login passwords is no longer `verified`.
+/// "Add the mailbox automatically" after a Mailbox Login sign-in: now when the
+/// session opened; when a second step is needed, nothing is stored yet and the
+/// mailbox waits in memory until it is done.
+async fn add_or_defer(
+    state: &AppState,
+    opened: &Opened,
+    user: &User,
+    server: MailServer,
+    email: String,
+    password: SecretString,
+    now: i64,
+) {
+    match opened {
+        Opened::Session { .. } => add_mailbox(state, user, &server, &email, &password).await,
+        Opened::Pending { hash, body, .. } => {
+            let waiting = DeferredMailbox {
+                user_id: user.id,
+                server,
+                email,
+                password,
+                expires_at: body.expires_at,
+            };
+            if !state.deferred_mailboxes().put(*hash, waiting, now) {
+                tracing::warn!(
+                    "too many sign-ins waiting for their second step; the mailbox will not be \
+                     added automatically this time"
+                );
+            }
+        }
+    }
+}
+
+/// Stores the Mailbox Login session, or the pending sign-in when a second step
+/// is needed (see [`super::two_step::open_after_first_step`]), with `verified`
+/// as the IMAP server that checked the password, and records it. `None`
+/// (nothing stored) if the server that checks Mailbox Login passwords is no
+/// longer `verified`.
 async fn open_session(
     state: &AppState,
-    headers: &HeaderMap,
     user: &User,
-    ip_text: String,
+    first: super::two_step::FirstStepDone,
     created: bool,
     verified: &str,
     now: i64,
-) -> ApiResult<Option<(zeroize::Zeroizing<String>, auth::SessionResponse)>> {
-    let old = cookie(headers, auth::session_cookie(state).name).map(|t| hash_token(&t));
+) -> ApiResult<Option<Opened>> {
     let st = state.clone();
     let session_user = user.clone();
     let verified = verified.to_owned();
@@ -308,30 +344,16 @@ async fn open_session(
             if current.as_deref() != Some(verified.as_str()) {
                 return Ok(None);
             }
-            let out = start_session(
+            let opened = super::two_step::open_after_first_step(
                 &tx,
                 st.keys(),
                 &session_user,
-                SessionKind::Standard,
-                store::SESSION_METHOD_MAILBOX,
-                Some(ip_text.clone()),
-                old,
-                now,
-            )?;
-            store::set_session_verified_endpoint(&tx, &hash_token(&out.0), Some(&verified))?;
-            store::audit(
-                &tx,
-                &NewAudit {
-                    actor_user_id: Some(session_user.id),
-                    actor: &session_user.email,
-                    action: "auth.signed_in",
-                    client_ip: Some(&ip_text),
-                    details: serde_json::json!({ "method": "mailbox", "personCreated": created }),
-                },
+                &first,
+                serde_json::json!({ "method": "mailbox", "personCreated": created }),
                 now,
             )?;
             tx.commit()?;
-            Ok(Some(out))
+            Ok(Some(opened))
         })
         .await?)
 }
@@ -471,7 +493,7 @@ async fn fail(
 /// "Add the mailbox automatically": adds the mailbox to `user`'s mail, or replaces
 /// the stored password of the account already there, in the background; waits for
 /// it at most [`MailOptions::auto_add_wait`]. Failures are logged only.
-async fn add_mailbox(
+pub(super) async fn add_mailbox(
     state: &AppState,
     user: &User,
     server: &MailServer,
@@ -525,4 +547,58 @@ async fn add_mailbox(
             "adding the mailbox continues in the background"
         ),
     }
+}
+
+/// The answer of the mail server to a signed-in person's own mailbox password
+/// ("Confirm It Is You" for Mailbox Login people without two-step verification).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MailboxCheck {
+    /// The mail server accepted it.
+    Accepted,
+    /// The mail server refused it (or did not answer after it was sent).
+    Rejected,
+    /// No check slot was free.
+    Busy,
+    /// The password could not be checked: the server that checks Mailbox Login
+    /// passwords is not the one this session was signed in with, or it could not
+    /// check passwords now.
+    Unavailable,
+}
+
+/// Checks `password` for `email` against the IMAP server this session was signed
+/// in with (`verified_endpoint`), under the same per-client cap, check pool and
+/// time limit as Mailbox Login. The caller counts the attempt.
+pub(super) async fn check_own_mailbox_password(
+    state: &AppState,
+    ip: IpAddr,
+    email: &str,
+    password: &SecretString,
+    verified_endpoint: &str,
+) -> ApiResult<MailboxCheck> {
+    let (stored, server) = state
+        .db()
+        .call(|c| Ok((store::sign_in(c)?, store::mail_server(c)?)))
+        .await?;
+    let imap = stored
+        .as_ref()
+        .filter(|s| s.mailbox.enabled)
+        .and_then(|s| mail::mailbox_imap(server.as_ref(), &s.mailbox))
+        .filter(|imap| imap.fingerprint() == verified_endpoint);
+    let Some(imap) = imap else {
+        return Ok(MailboxCheck::Unavailable);
+    };
+    if password.expose().is_empty() {
+        return Ok(MailboxCheck::Rejected);
+    }
+    Ok(match verify(state, ip, &imap, email, password).await {
+        Ok(()) => MailboxCheck::Accepted,
+        Err(BusyOrRefusal::Busy) => MailboxCheck::Busy,
+        Err(BusyOrRefusal::Refused(why)) if why.counts() => MailboxCheck::Rejected,
+        Err(BusyOrRefusal::Refused(_)) => MailboxCheck::Unavailable,
+    })
+}
+
+/// `429` when every Mailbox Login check slot is busy.
+pub(super) fn checks_busy() -> AppError {
+    busy()
 }

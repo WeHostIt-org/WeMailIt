@@ -56,7 +56,7 @@ async fn happy_path_signs_in_administrator_and_closes_setup() {
     let body = r.json();
     assert_eq!(body["user"]["email"], ADMIN_EMAIL);
     assert_eq!(body["user"]["role"], "administrator");
-    assert_eq!(body["user"]["twoStepSetupRequired"], true);
+    assert_eq!(body["user"]["twoStepEnabled"], false);
     assert_eq!(body["session"]["kind"], "standard");
     let cookies = r.set_cookies();
     assert!(cookies
@@ -78,7 +78,7 @@ async fn happy_path_signs_in_administrator_and_closes_setup() {
     let r = c.get("/api/v1/admin/settings/sign-in").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let si = r.json();
-    assert_eq!(si["localAccounts"]["twoStepPolicy"], "administrators_only");
+    assert_eq!(si["localAccounts"]["twoStepPolicy"], "optional");
     assert_eq!(
         si["mailboxLogin"]["allowedDomains"],
         json!(["example.com", "example.org"])

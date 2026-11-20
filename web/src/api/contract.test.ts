@@ -226,6 +226,27 @@ describe("contract with api/openapi.json", () => {
       "/mail/limits",
       "/mail/accounts/{accountId}/send",
       "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+      "/auth/password",
+      "/auth/two-step",
+      "/auth/two-step/code",
+      "/auth/two-step/recovery-code",
+      "/auth/two-step/setup",
+      "/auth/two-step/setup/confirm",
+      "/auth/two-step/recovery-codes",
+      "/auth/two-step/finish",
+      "/auth/two-step/cancel",
+      "/account/security",
+      "/account/confirm",
+      "/account/two-step/setup",
+      "/account/two-step/setup/confirm",
+      "/account/two-step/recovery-codes",
+      "/account/two-step/disable",
+      "/account/trusted-browsers",
+      "/account/trusted-browsers/{browserId}",
+      "/account/sessions",
+      "/account/sessions/{sessionId}",
+      "/admin/two-step",
+      "/admin/two-step/people/{userId}/reset",
     ])
       expect(spec.paths[path], path).toBeDefined();
   });
@@ -439,15 +460,259 @@ describe("contract with api/openapi.json", () => {
     await setup.complete(
       buildCompleteRequest({ ...bad, admin: { ...bad.admin, password: "short" } }, "light"),
     );
+    // The administrator is required to set up two-step verification: 202, a pending sign-in.
     const result = await setup.complete(buildCompleteRequest(fullState(), "dark"));
-    expect(result.kind).toBe("ok");
+    expect(result).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "set_up", requiredFor: "administrators", kind: "standard" },
+    });
     await setup.startSession(FAKE_SETUP_CODE); // 409 after setup
-    await auth.getSession();
-    await auth.logout();
+    expect(await auth.getSession()).toBeNull(); // 401: no session before the second step
+    expect(await fake.twoStep.getPending()).toMatchObject({ stage: "set_up" });
+    await fake.twoStep.cancel();
+    expect(await fake.twoStep.getPending()).toBeNull();
     expectContract(fake);
     expect(fake.exchanges.map((e) => e.status)).toEqual([
-      200, 200, 401, 401, 200, 501, 422, 501, 501, 422, 422, 200, 409, 200, 204,
+      200, 200, 401, 401, 200, 501, 422, 501, 501, 422, 422, 202, 409, 401, 200, 204, 401,
     ]);
+  });
+
+  it("first-time setup with two-step verification optional signs in at once", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    await fake.setup.startSession(FAKE_SETUP_CODE);
+    const s = fullState();
+    const request = buildCompleteRequest(
+      { ...s, admin: { ...s.admin, twoStep: false }, local: { ...s.local, twoStep: "optional" } },
+      "system",
+    );
+    expect(await fake.setup.complete(request)).toMatchObject({ kind: "ok" });
+    expectContract(fake);
+  });
+
+  it("two-step verification at sign-in: set-up, code, trusted browser, every answer matches", async () => {
+    const fake = new FakeServer({
+      start: "signedOut",
+      twoStep: { policy: "administrators_only" },
+    });
+    const { auth, twoStep } = fake;
+    const email = FAKE_ADMIN.email;
+    // Required set-up at the first sign-in.
+    const first = await auth.login("local", email, FAKE_ADMIN.password);
+    expect(first).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "set_up", requiredFor: "administrators" },
+    });
+    expect(await auth.getSession()).toBeNull();
+    expect(await twoStep.getPending()).toMatchObject({ stage: "set_up" });
+    expect(await twoStep.submitCode("123456", false)).toEqual({ kind: "wrongStep" });
+    expect(await twoStep.newRecoveryCodes()).toEqual({ kind: "wrongStep" });
+    const started = await twoStep.startSetup();
+    expect(started).toMatchObject({ kind: "ok", setup: { digits: 6, period: 30 } });
+    if (started.kind === "ok") {
+      expect(started.setup.otpauthUri).toMatch(/^otpauth:\/\/totp\//);
+      expect(started.setup.otpauthUri).toContain(started.setup.setupKey);
+    }
+    expect(await twoStep.confirmSetup("000000")).toEqual({ kind: "invalid" });
+    const confirmed = await twoStep.confirmSetup(fake.codeFor(email, { setup: true }));
+    expect(confirmed).toMatchObject({ kind: "ok" });
+    if (confirmed.kind === "ok") expect(confirmed.recoveryCodes).toHaveLength(10);
+    expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "set_up" });
+    expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" }); // after a reload
+    const finished = await twoStep.finish();
+    expect(finished).toMatchObject({
+      kind: "ok",
+      user: { email, twoStepEnabled: true, secondStep: "code" },
+    });
+    await auth.logout();
+
+    // The code prompt; a used code is refused; trusting the browser.
+    fake.now += 30;
+    expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "code", trustBrowserOffered: true, method: "local_accounts" },
+    });
+    expect(await twoStep.submitCode("000000", false)).toEqual({ kind: "invalid" });
+    const code = fake.codeFor(email);
+    expect(await twoStep.submitCode(code, true)).toMatchObject({ kind: "ok" });
+    await auth.logout();
+    expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "ok",
+      user: { secondStep: "trusted_browser" },
+    });
+    await auth.logout();
+    expectContract(fake);
+  });
+
+  it("two-step verification at sign-in: recovery codes, lock, replay and expiry", async () => {
+    const fake = new FakeServer({
+      start: "signedOut",
+      twoStep: {
+        policy: "optional",
+        enabledFor: [FAKE_ADMIN.email],
+        recoveryCodesLeft: 1,
+        allowTrustedBrowsers: false,
+      },
+    });
+    const { auth, twoStep } = fake;
+    const email = FAKE_ADMIN.email;
+    const last = fake.recoveryCodesOf(email)[0] ?? "";
+    expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "code", trustBrowserOffered: false },
+    });
+    // Five wrong codes, then a lock shared by codes and recovery codes.
+    for (let i = 0; i < 5; i++)
+      expect(await twoStep.submitRecoveryCode("AAAAA-AAAAA")).toEqual({ kind: "invalid" });
+    expect(await twoStep.submitCode(fake.codeFor(email), false)).toMatchObject({
+      kind: "throttled",
+    });
+    fake.now += 30;
+    // Any case, dashes or spaces: the client sends the normalised form.
+    const signedIn = await twoStep.submitRecoveryCode(last);
+    expect(signedIn).toEqual({ kind: "ok", recoveryCodesLeft: 0, user: null });
+    expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "none_left" });
+    expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" });
+    expect(await twoStep.finish()).toMatchObject({
+      kind: "ok",
+      user: { secondStep: "recovery_code" },
+    });
+    await auth.logout();
+
+    // The same code twice in one time step: the second is "already used".
+    fake.now += 30;
+    await auth.login("local", email, FAKE_ADMIN.password);
+    const code = fake.codeFor(email);
+    expect(await twoStep.submitCode(code, false)).toMatchObject({ kind: "ok" });
+    await auth.logout();
+    await auth.login("local", email, FAKE_ADMIN.password);
+    expect(await twoStep.submitCode(code, false)).toEqual({ kind: "alreadyUsed" });
+
+    // A pending sign-in ends after 5 minutes.
+    fake.now += 301;
+    expect(await twoStep.getPending()).toBeNull();
+    expect(await twoStep.submitCode(fake.codeFor(email), false)).toEqual({ kind: "expired" });
+    expectContract(fake);
+  });
+
+  it("the recovery sign-in asks for the second step too", async () => {
+    const fake = new FakeServer({
+      start: "signedOut",
+      twoStep: { policy: "administrators_only", enabledFor: [FAKE_ADMIN.email] },
+    });
+    expect(await fake.auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "twoStep",
+      pending: { kind: "recovery", stage: "code", trustBrowserOffered: false },
+    });
+    expect(await fake.twoStep.submitCode(fake.codeFor(FAKE_ADMIN.email), false)).toMatchObject({
+      kind: "ok",
+      user: { recovery: true },
+    });
+    expectContract(fake);
+  });
+
+  it("account security: proof, set-up, codes, browsers, sessions, password", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const { account, auth } = fake;
+    await auth.getSession(); // the session's CSRF token, as at start-up
+    const email = FAKE_ADMIN.email;
+    const before = await account.security();
+    expect(before).toMatchObject({
+      user: { email, role: "administrator" },
+      twoStep: { enabled: false, required: false },
+      password: { kind: "wemailit" },
+      confirm: { kind: "password", confirmedUntil: null },
+    });
+    expect(before.sessions[0]).toMatchObject({ current: true });
+    expect(before.sessions.length).toBeGreaterThan(1);
+    // Without a fresh proof: 403 confirm_required.
+    expect(await account.startSetup()).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: "wrong password" })).toEqual({ kind: "incorrect" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await account.startSetup()).toMatchObject({ kind: "ok" });
+    expect(await account.confirmSetup("000000")).toEqual({ kind: "invalid" });
+    const on = await account.confirmSetup(fake.codeFor(email, { setup: true }));
+    expect(on).toMatchObject({ kind: "ok" });
+    if (on.kind === "ok") expect(on.recoveryCodes).toHaveLength(10);
+    // Replacing the app keeps the codes.
+    expect(await account.startSetup()).toMatchObject({ kind: "ok" });
+    fake.now += 30;
+    expect(await account.confirmSetup(fake.codeFor(email, { setup: true }))).toEqual({
+      kind: "ok",
+      recoveryCodes: null,
+    });
+    expect(await account.newRecoveryCodes()).toMatchObject({ kind: "ok" });
+    expect(await account.security()).toMatchObject({
+      twoStep: { enabled: true, recoveryCodesLeft: 10 },
+    });
+    expect(await account.forgetTrustedBrowsers()).toBe(0);
+    const others = (await account.security()).sessions.filter((s) => !s.current);
+    await account.signOutSession(others[0]?.id ?? "");
+    expect(await account.signOutOtherSessions()).toBe(others.length - 1);
+    expect(await account.disable()).toEqual({ kind: "ok" });
+    expect(await auth.changePassword("wrong password", "a new long password")).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "currentPassword" }],
+    });
+    expect(await auth.changePassword(FAKE_ADMIN.password, "a new long password")).toMatchObject({
+      kind: "ok",
+      user: { email },
+    });
+    expectContract(fake);
+  });
+
+  it("account security: the policy keeps two-step verification on", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      twoStep: { policy: "administrators_only", enabledFor: [FAKE_ADMIN.email] },
+    });
+    const { account } = fake;
+    await fake.auth.getSession();
+    expect(await account.security()).toMatchObject({
+      twoStep: { enabled: true, required: true },
+    });
+    await account.confirm({ password: FAKE_ADMIN.password });
+    expect(await account.disable()).toEqual({ kind: "required" });
+    expectContract(fake);
+  });
+
+  it("administration: settings need a proof; reset needs one and refuses yourself", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      twoStep: { policy: "optional", enabledFor: [FAKE_ADMIN.email, FAKE_USER.email] },
+    });
+    const { admin, account } = fake;
+    await fake.auth.getSession();
+    const before = await admin.twoStep();
+    expect(before).toMatchObject({ policy: "optional", allowTrustedBrowsers: true });
+    const me = before.people.find((p) => p.you);
+    const other = before.people.find((p) => p.email === FAKE_USER.email);
+    expect(me?.email).toBe(FAKE_ADMIN.email);
+    expect(other).toMatchObject({ enabled: true, role: "user" });
+    const settings = {
+      policy: "everyone" as const,
+      askAfterMailboxLogin: true,
+      askAfterSingleSignOn: false,
+      allowTrustedBrowsers: false,
+    };
+    expect(await admin.saveTwoStep(settings)).toEqual({ kind: "confirmRequired" });
+    expect(await admin.resetTwoStep(other?.id ?? "", null)).toEqual({ kind: "confirmRequired" });
+    await account.confirm({ password: FAKE_ADMIN.password });
+    expect(await admin.saveTwoStep(settings)).toMatchObject({
+      kind: "ok",
+      admin: { policy: "everyone", allowTrustedBrowsers: false },
+    });
+    expect(await admin.resetTwoStep(me?.id ?? "", null)).toEqual({ kind: "self" });
+    expect(await admin.resetTwoStep("no-such-person", null)).toEqual({ kind: "notFound" });
+    expect(await admin.resetTwoStep(other?.id ?? "", "lost phone, confirmed by call")).toEqual({
+      kind: "ok",
+    });
+    const after = await admin.twoStep();
+    expect(after.people.find((p) => p.id === other?.id)).toMatchObject({
+      enabled: false,
+      required: true,
+      resetBy: FAKE_ADMIN.name,
+    });
+    expectContract(fake);
   });
 
   it("setup code replacement: malformed codes do not count, then checks pause", async () => {

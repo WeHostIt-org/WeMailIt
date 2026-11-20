@@ -15,6 +15,639 @@
     }
   ],
   "paths": {
+    "/account/confirm": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Confirm it is you, for the sensitive changes of the next 5 minutes in this\nsession.",
+        "operationId": "confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmed for 5 minutes in this session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: this session cannot confirm (single sign-on without two-step verification, or the mail server that checked the mailbox password is no longer the one that checks them)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`password`: `incorrect` or `required`; `code`: `required`), `invalid_code` or `code_already_used`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: locked after wrong passwords or codes, or the server is busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`: the mail server could not check the mailbox password",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/security": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "The signed-in person's security overview.",
+        "operationId": "security",
+        "responses": {
+          "200": {
+            "description": "Account Security",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountSecurityResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/sessions": {
+      "delete": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Sign out every other session of the person (and end their pending\nsign-ins).",
+        "operationId": "sign_out_other_sessions",
+        "responses": {
+          "200": {
+            "description": "Signed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedOutResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/sessions/{sessionId}": {
+      "delete": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Sign out one of the person's other sessions.",
+        "operationId": "sign_out_session",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "description": "From `GET /account/security`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none of yours has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: this is the current session (use `POST /auth/logout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/trusted-browsers": {
+      "delete": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Forget every trusted browser of the person.",
+        "operationId": "forget_trusted_browsers",
+        "responses": {
+          "200": {
+            "description": "Forgotten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/trusted-browsers/{browserId}": {
+      "delete": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Forget one trusted browser: it asks for a code again.",
+        "operationId": "forget_trusted_browser",
+        "parameters": [
+          {
+            "name": "browserId",
+            "in": "path",
+            "description": "From `GET /account/security`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Forgotten"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: none of yours has this id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/two-step/disable": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Turn two-step verification off.",
+        "description": "Deletes the app's secret, the recovery codes and every trusted browser.\nRefused when the policy requires it for this person.",
+        "operationId": "disable",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Off"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`, `confirm_required`, or `two_step_required` (the policy requires it)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`: it is already off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/two-step/recovery-codes": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Make new recovery codes. The old ones stop working.",
+        "operationId": "new_recovery_codes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Ten new codes (shown only here)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`: two-step verification is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/two-step/setup": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Start setting up an authenticator app: turning two-step verification on, or\nreplacing the app.",
+        "description": "Returns a new secret; it changes nothing until it is confirmed with a code\n(`POST /account/two-step/setup/confirm`) within 15 minutes, in this session.",
+        "operationId": "start_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The secret to add",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoStepSetupResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/two-step/setup/confirm": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Confirm the new authenticator app with a code from it.",
+        "description": "Turns two-step verification on (with new recovery codes), or replaces the app.\nWrong codes count towards the person's lock.",
+        "operationId": "confirm_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountConfirmSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "On, with the new app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountConfirmSetupResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`: no set-up was started in this session, or it expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/audit-log": {
       "get": {
         "tags": [
@@ -431,7 +1064,7 @@
           "admin"
         ],
         "summary": "Replace the sign-in method configuration.",
-        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.\n\nChanging `localAccounts.twoStepPolicy` needs a fresh \"Confirm It Is You\" (`POST\n/account/confirm`); otherwise `403 confirm_required` and nothing is saved. A\nstricter policy applies from each person's next sign-in: sessions already open\nare not ended.",
         "operationId": "put_sign_in",
         "requestBody": {
           "content": {
@@ -475,7 +1108,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` or `csrf_rejected`",
+            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes)",
             "content": {
               "application/json": {
                 "schema": {
@@ -503,13 +1136,217 @@
         ]
       }
     },
+    "/admin/two-step": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Two-step verification settings and everyone's state.",
+        "operationId": "get_two_step",
+        "responses": {
+          "200": {
+            "description": "Settings and people",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoStepAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change the two-step verification settings.",
+        "description": "Needs a fresh \"Confirm It Is You\". A stricter policy applies from each\nperson's next sign-in. Turning trusted browsers off forgets every trusted\nbrowser of everyone at once.",
+        "operationId": "put_two_step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TwoStepSettingsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoStepAdminResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/two-step/people/{userId}/reset": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Reset another person's two-step verification (they lost their phone and\ntheir recovery codes).",
+        "description": "Turns it off, deletes the app's secret, recovery codes and trusted browsers,\nand signs them out everywhere. If the policy requires it, they set it up again\nat their next sign-in. Needs a fresh \"Confirm It Is You\". Administrators can\nreset anyone else, including other administrators, but not themselves.",
+        "operationId": "reset_two_step",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/two-step`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetTwoStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Reset; they are signed out"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: you cannot reset your own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `reason` too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/auth/login": {
       "post": {
         "tags": [
           "auth"
         ],
         "summary": "Sign in with a WeMailIt password (Local Accounts) or a mailbox password\n(Mailbox Login), as chosen by `method`.",
-        "description": "Sets the session cookie and returns the session. Any previous session cookie on\nthis browser is invalidated.\n\nMailbox Login checks the password by logging in to the IMAP server the\nadministrator configured, never one derived from the address. Addresses outside\nthe allowed domains are refused without contacting it. Every failure (unknown\nmailbox, wrong password, mail server unreachable, disallowed domain, an\nadministrator or disabled account) is the same `401 invalid_credentials`. On the\nfirst success a person (role `user`) is created; with \"add the mailbox\nautomatically\" the mailbox is added to their mail and its password stored\nencrypted.",
+        "description": "Sets the session cookie and returns the session. Any previous session cookie on\nthis browser is invalidated.\n\nMailbox Login checks the password by logging in to the IMAP server the\nadministrator configured, never one derived from the address. Addresses outside\nthe allowed domains are refused without contacting it. Every failure (unknown\nmailbox, wrong password, mail server unreachable, disallowed domain, an\nadministrator or disabled account) is the same `401 invalid_credentials`. On the\nfirst success a person (role `user`) is created; with \"add the mailbox\nautomatically\" the mailbox is added to their mail and its password stored\nencrypted (only once the second step, if one is asked, is done).\n\nWhen two-step verification asks for a second step (the person has it on, or\nmust set it up now), the answer is `202` with a pending sign-in instead of a\nsession: continue with the `/auth/two-step` routes. A pending sign-in opens\nnothing else. A trusted browser (`__Host-wemailit_trusted` cookie) of this\nperson skips the code while the administrator allows it.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -536,6 +1373,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Password accepted; a second step is needed. Pending sign-in cookie set, session cookie cleared",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Pending sign-in cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingSignInResponse"
                 }
               }
             }
@@ -651,7 +1506,7 @@
           "auth"
         ],
         "summary": "Change the signed-in person's password.",
-        "description": "Signs out every session of this person, including other browsers, and returns a\nnew session (new cookie and CSRF token) for this one.",
+        "description": "Signs out every session of this person, including other browsers, ends their\npending sign-ins, forgets their trusted browsers, and returns a new session\n(new cookie and CSRF token) for this one. The new session keeps how this one\nwas signed in (method and second step); it has no \"Confirm It Is You\" proof.\nWrong current passwords count towards the same per-person lock as \"Confirm It\nIs You\" with a password.",
         "operationId": "change_password",
         "requestBody": {
           "content": {
@@ -729,7 +1584,7 @@
           "auth"
         ],
         "summary": "Administrator recovery sign-in.",
-        "description": "Works even when Local Accounts is off, for administrators only, and is not listed\nby `/auth/methods`. Throttled more strictly than normal sign-in. The session is a\nshort `recovery` session. Every attempt is recorded in the audit log.",
+        "description": "Works even when Local Accounts is off, for administrators only, and is not listed\nby `/auth/methods`. Throttled more strictly than normal sign-in. The session is a\nshort `recovery` session. Every attempt is recorded in the audit log.\n\nWith two-step verification on (or required), the second step is always asked:\n`202` with a pending sign-in. Trusted browsers are never honoured or offered\nhere.",
         "operationId": "recovery",
         "requestBody": {
           "content": {
@@ -756,6 +1611,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Password accepted; a second step is needed. Pending sign-in cookie set, session cookie cleared",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Pending sign-in cookie"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingSignInResponse"
                 }
               }
             }
@@ -835,6 +1708,608 @@
         "security": [
           {
             "session": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "The pending sign-in of this browser.",
+        "operationId": "get_pending",
+        "responses": {
+          "200": {
+            "description": "The pending sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingSignInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`: none, or it expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: too many requests from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/cancel": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Cancel the pending sign-in (\"Sign Out\").",
+        "operationId": "cancel",
+        "responses": {
+          "204": {
+            "description": "Ended; cookie cleared"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/code": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Enter a code: opens the session.",
+        "description": "Wrong and reused codes count towards a lock per account (5 in a row, then 30\nseconds doubling to 15 minutes), shared with recovery codes.",
+        "operationId": "submit_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; session cookie set (and the trusted-browser cookie when asked and allowed), pending cookie cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`: no pending sign-in, or it expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`: the pending sign-in is not at stage `code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_code` or `code_already_used`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`: locked after wrong codes, or too many requests (`Retry-After`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/finish": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Finish the sign-in after the recovery codes were saved (stage `codes`). After\nthe last recovery code (`codesReason: none_left`), make new codes first\n(`POST /auth/two-step/recovery-codes`); until then `409 wrong_step`.",
+        "operationId": "finish",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinishRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in; session cookie set, pending cookie cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `savedCodes` is not `true`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/recovery-code": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Enter a recovery code instead of a code. Each works once.",
+        "description": "Opens the session; never trusts the browser. When that was the last code, no\nsession opens yet: the pending sign-in moves to stage `codes` (make new codes,\nthen finish). Counts towards the same lock as codes.",
+        "operationId": "submit_recovery_code",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecoveryCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted; session cookie set unless no codes are left",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodeSignInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/recovery-codes": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Make new recovery codes (stage `codes`): replaces all of them.",
+        "operationId": "new_recovery_codes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The new recovery codes; the old ones no longer work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/setup": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Start setting up two-step verification (stage `set_up`).",
+        "description": "Returns a new secret to add to an authenticator app; it replaces one started\nearlier and must be confirmed with a code before the pending sign-in ends. It\nis shown only here and never again.",
+        "operationId": "start_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmptyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The secret to add",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoStepSetupResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/auth/two-step/setup/confirm": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Confirm the new authenticator app with a code (stage `set_up`).",
+        "description": "Turns two-step verification on and returns the recovery codes (shown only\nhere). The pending sign-in moves to stage `codes`; finish it once they are\nsaved. Wrong codes count towards the lock.",
+        "operationId": "confirm_setup",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmSetupRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Two-step verification is on; the recovery codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`wrong_step`: not at stage `set_up`, or no set-up started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_code`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "pendingSignIn": []
           }
         ]
       }
@@ -1801,6 +3276,7 @@
           "setup"
         ],
         "summary": "Finish setup: save the whole configuration atomically, create the administrator,\nturn off the setup code, and sign the administrator in.",
+        "description": "When two-step verification is asked for the administrator (`twoStepAtFirstSignIn`,\nor a policy that covers administrators), there is no grace period: the answer is\n`202` with a pending sign-in at stage `set_up`, and the first session opens only\nonce an authenticator app is confirmed and the recovery codes are saved.",
         "operationId": "complete",
         "requestBody": {
           "content": {
@@ -1827,6 +3303,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Setup complete; two-step verification must be set up before the first session (pending sign-in cookie set, setup cookie cleared). Continue with the `/auth/two-step` routes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingSignInResponse"
                 }
               }
             }
@@ -2202,6 +3688,84 @@
   },
   "components": {
     "schemas": {
+      "AccountConfirmSetupRequest": {
+        "type": "object",
+        "description": "The code that confirms the new app.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Six digits from the new app.",
+            "example": "123456",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "AccountConfirmSetupResponse": {
+        "type": "object",
+        "description": "The outcome of confirming the app.",
+        "properties": {
+          "recoveryCodes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten new recovery codes when two-step verification was just turned on\n(shown only here); `null` when the app was replaced (the codes are\nunchanged)."
+          }
+        }
+      },
+      "AccountSecurityResponse": {
+        "type": "object",
+        "description": "Everything on Account Security.",
+        "required": [
+          "user",
+          "session",
+          "policy",
+          "twoStep",
+          "password",
+          "sessions",
+          "confirm"
+        ],
+        "properties": {
+          "confirm": {
+            "$ref": "#/components/schemas/ConfirmView",
+            "description": "\"Confirm It Is You\"."
+          },
+          "password": {
+            "$ref": "#/components/schemas/PasswordView",
+            "description": "The password."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/TwoStepPolicy",
+            "description": "The server's two-step policy."
+          },
+          "session": {
+            "$ref": "#/components/schemas/SecuritySession",
+            "description": "This session."
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionView"
+            },
+            "description": "Live sessions: this one first, then newest first."
+          },
+          "twoStep": {
+            "$ref": "#/components/schemas/TwoStepView",
+            "description": "Two-step verification."
+          },
+          "user": {
+            "$ref": "#/components/schemas/SecurityUser",
+            "description": "The person."
+          }
+        }
+      },
       "AddressInput": {
         "type": "object",
         "description": "A recipient or sender.",
@@ -2250,7 +3814,7 @@
           },
           "twoStepAtFirstSignIn": {
             "type": "boolean",
-            "description": "Ask to set up two-step verification at first sign-in. Default `true`.\nRecorded now; two-step verification itself is not available yet."
+            "description": "Ask to set up two-step verification at first sign-in. Default `true`:\ncompleting setup then answers `202` with a pending sign-in at stage\n`set_up` instead of a session."
           }
         },
         "additionalProperties": false
@@ -2425,6 +3989,119 @@
         },
         "additionalProperties": false
       },
+      "CodeRequest": {
+        "type": "object",
+        "description": "A code from the authenticator app.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Six digits (spaces are ignored).",
+            "example": "123456",
+            "writeOnly": true
+          },
+          "trustBrowser": {
+            "type": "boolean",
+            "description": "Trust this browser for 30 days (only honoured when offered)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CodesReason": {
+        "type": "string",
+        "description": "Why recovery codes are shown at the end of a pending sign-in.",
+        "enum": [
+          "set_up",
+          "none_left"
+        ]
+      },
+      "ConfirmKind": {
+        "type": "string",
+        "description": "What confirms \"Confirm It Is You\" in this session.",
+        "enum": [
+          "password",
+          "code",
+          "mailbox_password",
+          "unavailable"
+        ]
+      },
+      "ConfirmRequest": {
+        "type": "object",
+        "description": "The password or code that confirms it is you. Send exactly the one\n`GET /account/security` asks for (`confirm.kind`).",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A code from the authenticator app (`code`).",
+            "writeOnly": true
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "The WeMailIt password (`password`) or mailbox password\n(`mailbox_password`).",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfirmResponse": {
+        "type": "object",
+        "description": "Until when the new proof lasts.",
+        "required": [
+          "confirmedUntil"
+        ],
+        "properties": {
+          "confirmedUntil": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds; 5 minutes from now."
+          }
+        }
+      },
+      "ConfirmSetupRequest": {
+        "type": "object",
+        "description": "The code that confirms a new authenticator app.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Six digits from the app.",
+            "example": "123456",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConfirmView": {
+        "type": "object",
+        "description": "\"Confirm It Is You\" in this session.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "confirmedUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Until when the current proof lasts, `null` when there is none."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ConfirmKind",
+            "description": "What confirms."
+          }
+        }
+      },
       "ConversationPageView": {
         "type": "object",
         "description": "A page of conversations, newest first.",
@@ -2578,6 +4255,11 @@
           "forward"
         ]
       },
+      "EmptyRequest": {
+        "type": "object",
+        "description": "An empty JSON object.",
+        "additionalProperties": false
+      },
       "Endpoint": {
         "type": "object",
         "description": "A server address.",
@@ -2638,6 +4320,11 @@
           "mail_busy",
           "send_outcome_unknown",
           "send_sign_in_rejected",
+          "invalid_code",
+          "code_already_used",
+          "confirm_required",
+          "wrong_step",
+          "two_step_required",
           "internal"
         ]
       },
@@ -2663,6 +4350,34 @@
           "message": {
             "type": "string",
             "description": "Human-readable explanation."
+          }
+        }
+      },
+      "FinishRequest": {
+        "type": "object",
+        "description": "Confirms the recovery codes were saved.",
+        "required": [
+          "savedCodes"
+        ],
+        "properties": {
+          "savedCodes": {
+            "type": "boolean",
+            "description": "Must be `true`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ForgottenResponse": {
+        "type": "object",
+        "description": "How many were forgotten.",
+        "required": [
+          "forgotten"
+        ],
+        "properties": {
+          "forgotten": {
+            "type": "integer",
+            "description": "Trusted browsers forgotten.",
+            "minimum": 0
           }
         }
       },
@@ -3440,6 +5155,185 @@
           "administrator_added_only"
         ]
       },
+      "PasswordKind": {
+        "type": "string",
+        "description": "Which password the person has.",
+        "enum": [
+          "wemailit",
+          "mailbox",
+          "single_sign_on"
+        ]
+      },
+      "PasswordView": {
+        "type": "object",
+        "description": "The person's password.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "changedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the WeMailIt password was last changed."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PasswordKind",
+            "description": "Which password."
+          }
+        }
+      },
+      "PendingSignInResponse": {
+        "type": "object",
+        "description": "A pending sign-in: the password was accepted, a second step is needed.",
+        "required": [
+          "stage",
+          "user",
+          "method",
+          "kind",
+          "trustBrowserOffered",
+          "expiresAt",
+          "csrfToken"
+        ],
+        "properties": {
+          "codesReason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CodesReason",
+                "description": "Why recovery codes are shown (stage `codes`), else `null`."
+              }
+            ]
+          },
+          "csrfToken": {
+            "type": "string",
+            "description": "Send this in `X-CSRF-Token` on the `/auth/two-step` POST requests. Keep it\nin memory only."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the pending sign-in ends (Unix seconds); sign in again after that."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "description": "`standard` or `recovery`."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SessionMethod",
+            "description": "How the first step was done (`recovery` for the recovery sign-in)."
+          },
+          "requiredFor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RequiredFor",
+                "description": "Why set-up is required (stage `set_up`), else `null`."
+              }
+            ]
+          },
+          "stage": {
+            "$ref": "#/components/schemas/PendingStage",
+            "description": "`code`: enter a code or a recovery code; `set_up`: two-step verification\nmust be set up first; `codes`: save the recovery codes, then finish."
+          },
+          "trustBrowserOffered": {
+            "type": "boolean",
+            "description": "Offer \"Trust This Browser For 30 Days\" (stage `code` of a standard sign-in\nwhile the administrator allows it)."
+          },
+          "user": {
+            "$ref": "#/components/schemas/PendingUser",
+            "description": "Who is signing in."
+          }
+        }
+      },
+      "PendingStage": {
+        "type": "string",
+        "description": "The stage of a pending sign-in.",
+        "enum": [
+          "code",
+          "set_up",
+          "codes"
+        ]
+      },
+      "PendingUser": {
+        "type": "object",
+        "description": "The person of a pending sign-in.",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name."
+          }
+        }
+      },
+      "RecoveryCodeRequest": {
+        "type": "object",
+        "description": "A recovery code.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "`XXXXX-XXXXX` (case, spaces and dashes do not matter).",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "RecoveryCodeSignInResponse": {
+        "type": "object",
+        "description": "The answer to a recovery code at sign-in.",
+        "required": [
+          "recoveryCodesLeft"
+        ],
+        "properties": {
+          "recoveryCodesLeft": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unused recovery codes left."
+          },
+          "session": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SessionResponse",
+                "description": "The session (cookie set), or `null` when that was the last code: the\npending sign-in moved to stage `codes`; make new codes, then finish."
+              }
+            ]
+          }
+        }
+      },
+      "RecoveryCodesResponse": {
+        "type": "object",
+        "description": "New recovery codes. Shown once; the server keeps only hashes.",
+        "required": [
+          "codes"
+        ],
+        "properties": {
+          "codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ten codes, `XXXXX-XXXXX`."
+          }
+        }
+      },
       "RecoveryRequest": {
         "type": "object",
         "description": "Email address and password of an administrator (recovery sign-in).",
@@ -3488,6 +5382,29 @@
           }
         }
       },
+      "RequiredFor": {
+        "type": "string",
+        "description": "Why two-step verification must be set up before a session opens.",
+        "enum": [
+          "administrators",
+          "everyone",
+          "you"
+        ]
+      },
+      "ResetTwoStepRequest": {
+        "type": "object",
+        "description": "Why a person's two-step verification is reset.",
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional reason for the audit log, at most 200 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "Role": {
         "type": "string",
         "description": "A role.",
@@ -3495,6 +5412,57 @@
           "administrator",
           "user"
         ]
+      },
+      "SecondStep": {
+        "type": "string",
+        "description": "What the second step of a sign-in was.",
+        "enum": [
+          "none",
+          "code",
+          "recovery_code",
+          "trusted_browser"
+        ]
+      },
+      "SecuritySession": {
+        "type": "object",
+        "description": "This session.",
+        "required": [
+          "method",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "description": "`standard` or `recovery`."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SessionMethod",
+            "description": "How it was signed in."
+          }
+        }
+      },
+      "SecurityUser": {
+        "type": "object",
+        "description": "The person.",
+        "required": [
+          "name",
+          "email",
+          "role"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Role."
+          }
+        }
       },
       "SelfRegistrationMethod": {
         "type": "object",
@@ -3674,11 +5642,13 @@
       },
       "SessionInfo": {
         "type": "object",
-        "description": "Session timing.",
+        "description": "Session timing and how it was signed in.",
         "required": [
           "kind",
           "expiresAt",
-          "idleExpiresAt"
+          "idleExpiresAt",
+          "method",
+          "secondStep"
         ],
         "properties": {
           "expiresAt": {
@@ -3694,6 +5664,14 @@
           "kind": {
             "$ref": "#/components/schemas/SessionKind",
             "description": "`standard`, or `recovery` for the administrator recovery sign-in."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SessionMethod",
+            "description": "How the first step of the sign-in was done."
+          },
+          "secondStep": {
+            "$ref": "#/components/schemas/SecondStep",
+            "description": "The second step of the sign-in."
           }
         }
       },
@@ -3702,6 +5680,16 @@
         "description": "Session kinds.",
         "enum": [
           "standard",
+          "recovery"
+        ]
+      },
+      "SessionMethod": {
+        "type": "string",
+        "description": "How the first step of a sign-in was done.",
+        "enum": [
+          "local_accounts",
+          "mailbox_login",
+          "single_sign_on",
           "recovery"
         ]
       },
@@ -3725,6 +5713,63 @@
           "user": {
             "$ref": "#/components/schemas/UserView",
             "description": "Who is signed in."
+          }
+        }
+      },
+      "SessionView": {
+        "type": "object",
+        "description": "One of the person's sessions. Never includes tokens or hashes.",
+        "required": [
+          "id",
+          "label",
+          "current",
+          "kind",
+          "method",
+          "secondStep",
+          "createdAt",
+          "lastSeenAt"
+        ],
+        "properties": {
+          "clientIp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Client address at sign-in."
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sign-in time."
+          },
+          "current": {
+            "type": "boolean",
+            "description": "This is the session making the request."
+          },
+          "id": {
+            "type": "string",
+            "description": "Opaque id (for `DELETE /account/sessions/{sessionId}`)."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "description": "`standard` or `recovery`."
+          },
+          "label": {
+            "type": "string",
+            "description": "Browser label."
+          },
+          "lastSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last activity (recorded at most once a minute)."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SessionMethod",
+            "description": "How it was signed in."
+          },
+          "secondStep": {
+            "$ref": "#/components/schemas/SecondStep",
+            "description": "Its second step."
           }
         }
       },
@@ -3857,6 +5902,29 @@
             "description": "Single Sign-On."
           }
         }
+      },
+      "SignedOutResponse": {
+        "type": "object",
+        "description": "How many sessions were signed out.",
+        "required": [
+          "signedOut"
+        ],
+        "properties": {
+          "signedOut": {
+            "type": "integer",
+            "description": "Sessions signed out.",
+            "minimum": 0
+          }
+        }
+      },
+      "SignsInWith": {
+        "type": "string",
+        "description": "How a person normally signs in, on the administrator's two-step page.",
+        "enum": [
+          "local_accounts",
+          "mailbox_login",
+          "single_sign_on"
+        ]
       },
       "SingleSignOnInput": {
         "type": "object",
@@ -4197,14 +6265,307 @@
           "starttls"
         ]
       },
+      "TrustedBrowserView": {
+        "type": "object",
+        "description": "A trusted browser of the person.",
+        "required": [
+          "id",
+          "label",
+          "createdAt",
+          "expiresAt",
+          "thisBrowser"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was trusted."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the trust ends (30 days after `createdAt`)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Opaque id (for `DELETE /account/trusted-browsers/{browserId}`)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Browser label, e.g. \"Firefox On Linux\"."
+          },
+          "lastUsedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last skipped the code."
+          },
+          "thisBrowser": {
+            "type": "boolean",
+            "description": "This is the browser making the request."
+          }
+        }
+      },
+      "TwoStepAdminResponse": {
+        "type": "object",
+        "description": "The two-step settings and everyone's state.",
+        "required": [
+          "policy",
+          "askAfterMailboxLogin",
+          "askAfterSingleSignOn",
+          "allowTrustedBrowsers",
+          "people"
+        ],
+        "properties": {
+          "allowTrustedBrowsers": {
+            "type": "boolean",
+            "description": "Offer \"Trust This Browser For 30 Days\". Default on."
+          },
+          "askAfterMailboxLogin": {
+            "type": "boolean",
+            "description": "Ask for the second step after Mailbox Login. Default on."
+          },
+          "askAfterSingleSignOn": {
+            "type": "boolean",
+            "description": "Ask for the second step after single sign-on. Default off (the identity\nprovider usually asks its own)."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TwoStepPerson"
+            },
+            "description": "Everyone not disabled, administrators first."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/TwoStepPolicy",
+            "description": "Who must use two-step verification."
+          }
+        }
+      },
+      "TwoStepPerson": {
+        "type": "object",
+        "description": "One person's two-step verification.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "role",
+          "signsInWith",
+          "enabled",
+          "required",
+          "you"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Two-step verification is on."
+          },
+          "enabledAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was turned on."
+          },
+          "id": {
+            "type": "string",
+            "description": "Person id (for the reset route)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "The policy requires it for them."
+          },
+          "resetAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last reset by an administrator or the server command."
+          },
+          "resetBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who reset it (email address of the administrator, or \"server command\")."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Role."
+          },
+          "signsInWith": {
+            "$ref": "#/components/schemas/SignsInWith",
+            "description": "How they normally sign in."
+          },
+          "you": {
+            "type": "boolean",
+            "description": "This is the signed-in administrator (who cannot reset themselves)."
+          }
+        }
+      },
       "TwoStepPolicy": {
         "type": "string",
-        "description": "Who must use two-step verification with a local account.",
+        "description": "Who must use two-step verification.",
         "enum": [
           "administrators_only",
           "everyone",
           "optional"
         ]
+      },
+      "TwoStepSettingsInput": {
+        "type": "object",
+        "description": "New two-step verification settings.",
+        "required": [
+          "policy",
+          "askAfterMailboxLogin",
+          "askAfterSingleSignOn",
+          "allowTrustedBrowsers"
+        ],
+        "properties": {
+          "allowTrustedBrowsers": {
+            "type": "boolean",
+            "description": "Offer \"Trust This Browser For 30 Days\"."
+          },
+          "askAfterMailboxLogin": {
+            "type": "boolean",
+            "description": "Ask for the second step after Mailbox Login."
+          },
+          "askAfterSingleSignOn": {
+            "type": "boolean",
+            "description": "Ask for the second step after single sign-on."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/TwoStepPolicy",
+            "description": "Who must use two-step verification."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TwoStepSetupResponse": {
+        "type": "object",
+        "description": "A new authenticator secret to scan or type. Shown once; never returned again.",
+        "required": [
+          "setupKey",
+          "otpauthUri",
+          "account",
+          "issuer",
+          "algorithm",
+          "digits",
+          "period",
+          "expiresAt"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The account name shown in the app (the email address)."
+          },
+          "algorithm": {
+            "type": "string",
+            "description": "Always `SHA1`.",
+            "example": "SHA1"
+          },
+          "digits": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Always 6.",
+            "minimum": 0
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Until when the secret can be confirmed with a code."
+          },
+          "issuer": {
+            "type": "string",
+            "description": "The issuer shown in the app.",
+            "example": "WeMailIt"
+          },
+          "otpauthUri": {
+            "type": "string",
+            "description": "The same as an `otpauth://totp/...` URI, for the QR code."
+          },
+          "period": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Always 30 (seconds)."
+          },
+          "setupKey": {
+            "type": "string",
+            "description": "The secret, base32 (32 characters, no spaces)."
+          }
+        }
+      },
+      "TwoStepView": {
+        "type": "object",
+        "description": "The person's two-step verification.",
+        "required": [
+          "enabled",
+          "required",
+          "askedAfterThisSignIn",
+          "trustedBrowsersAllowed",
+          "trustedBrowsers"
+        ],
+        "properties": {
+          "askedAfterThisSignIn": {
+            "type": "boolean",
+            "description": "The second step is asked after the way this session was signed in."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "It is on."
+          },
+          "enabledAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was turned on (or the app last replaced)."
+          },
+          "lastUsedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a code was last accepted."
+          },
+          "recoveryCodesLeft": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unused recovery codes, `null` when off."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "The policy requires it for this person: it cannot be turned off."
+          },
+          "trustedBrowsers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrustedBrowserView"
+            },
+            "description": "Trusted browsers, newest first."
+          },
+          "trustedBrowsersAllowed": {
+            "type": "boolean",
+            "description": "The administrator allows trusted browsers."
+          }
+        }
       },
       "UserView": {
         "type": "object",
@@ -4214,7 +6575,7 @@
           "name",
           "email",
           "role",
-          "twoStepSetupRequired"
+          "twoStepEnabled"
         ],
         "properties": {
           "email": {
@@ -4233,9 +6594,9 @@
             "$ref": "#/components/schemas/Role",
             "description": "Role."
           },
-          "twoStepSetupRequired": {
+          "twoStepEnabled": {
             "type": "boolean",
-            "description": "Two-step verification should be set up at this sign-in. Two-step verification\nis not available yet, so this is informational only."
+            "description": "Two-step verification is on for this person."
           }
         }
       }
@@ -4245,7 +6606,13 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-CSRF-Token",
-        "description": "Required on POST/PUT/DELETE with a session or setup session. The value comes from `csrfToken` in the session responses."
+        "description": "Required on POST/PUT/DELETE with a session, setup session or pending sign-in. The value comes from `csrfToken` in their responses."
+      },
+      "pendingSignIn": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-wemailit_pending",
+        "description": "Pending sign-in cookie (HttpOnly, SameSite=Strict), set by a sign-in that needs a second step; lasts 5 minutes (15 while setting up two-step verification). Not a session: only the `/auth/two-step` routes accept it. Named `wemailit_pending` when WEMAILIT_INSECURE_DEV_COOKIES is on."
       },
       "session": {
         "type": "apiKey",
@@ -4272,7 +6639,11 @@
     },
     {
       "name": "auth",
-      "description": "Signing in and out"
+      "description": "Signing in and out, including the second step of two-step verification"
+    },
+    {
+      "name": "account",
+      "description": "The signed-in person's own security: two-step verification, trusted browsers, sessions"
     },
     {
       "name": "admin",

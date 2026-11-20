@@ -1,4 +1,5 @@
-//! Administration: general settings, sign-in methods, mail server, audit log.
+//! Administration: general settings, sign-in methods, mail server, two-step
+//! verification, audit log.
 //!
 //! Every change is validated with the same rules as setup, applied in one
 //! transaction, and recorded in the audit log (without secrets: only whether a
@@ -496,6 +497,11 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 ///
 /// Turning a method off ends the sessions signed in with it (except recovery
 /// sessions and the caller's own session); so does removing an SSO provider.
+///
+/// Changing `localAccounts.twoStepPolicy` needs a fresh "Confirm It Is You" (`POST
+/// /account/confirm`); otherwise `403 confirm_required` and nothing is saved. A
+/// stricter policy applies from each person's next sign-in: sessions already open
+/// are not ended.
 #[utoipa::path(
     put,
     path = "/admin/settings/sign-in",
@@ -506,7 +512,7 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 200, description = "Saved", body = SignInMethodsView),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes)", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -547,6 +553,12 @@ pub async fn put_sign_in(
                 return Ok(Err(AppError::validation(fields)));
             }
             let before = sign_in_view(&tx)?;
+            // Who must use two-step verification is a security decision: it needs a
+            // fresh "Confirm It Is You" in this session.
+            let policy_changed = before.local_accounts.two_step_policy != cfg.local.two_step_policy;
+            if policy_changed && current.session.confirmed_until <= now {
+                return Ok(Err(AppError::confirm_required()));
+            }
             // Mailbox Login decides whose mail a sign-in opens: from a recovery
             // session it can only be turned off, nothing else.
             let mut turned_off = before.mailbox_login.clone();
@@ -584,6 +596,8 @@ pub async fn put_sign_in(
                 serde_json::json!({
                     "changed": sections,
                     "localAccountsEnabled": after.local_accounts.enabled,
+                    "twoStepPolicy": after.local_accounts.two_step_policy,
+                    "twoStepPolicyChanged": policy_changed,
                     "mailboxLoginEnabled": after.mailbox_login.enabled,
                     "singleSignOnEnabled": after.single_sign_on.enabled,
                     "providers": changes,
@@ -896,4 +910,318 @@ pub async fn audit_log(
         .call(move |c| store::audit_entries(c, q.limit.unwrap_or(50), q.before))
         .await?;
     Ok(Json(AuditLogResponse { entries }))
+}
+
+// ---------------------------------------------------------------------------
+// Two-step verification
+// ---------------------------------------------------------------------------
+
+/// How a person normally signs in, on the administrator's two-step page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SignsInWith {
+    /// A WeMailIt password.
+    LocalAccounts,
+    /// A mailbox password.
+    MailboxLogin,
+    /// Single sign-on.
+    SingleSignOn,
+}
+
+/// One person's two-step verification.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoStepPerson {
+    /// Person id (for the reset route).
+    pub id: String,
+    /// Full name.
+    pub name: String,
+    /// Email address.
+    pub email: String,
+    /// Role.
+    pub role: store::Role,
+    /// How they normally sign in.
+    pub signs_in_with: SignsInWith,
+    /// Two-step verification is on.
+    pub enabled: bool,
+    /// When it was turned on.
+    pub enabled_at: Option<i64>,
+    /// The policy requires it for them.
+    pub required: bool,
+    /// When it was last reset by an administrator or the server command.
+    pub reset_at: Option<i64>,
+    /// Who reset it (email address of the administrator, or "server command").
+    pub reset_by: Option<String>,
+    /// This is the signed-in administrator (who cannot reset themselves).
+    pub you: bool,
+}
+
+/// The two-step settings and everyone's state.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TwoStepAdminResponse {
+    /// Who must use two-step verification.
+    pub policy: crate::settings::TwoStepPolicy,
+    /// Ask for the second step after Mailbox Login. Default on.
+    pub ask_after_mailbox_login: bool,
+    /// Ask for the second step after single sign-on. Default off (the identity
+    /// provider usually asks its own).
+    pub ask_after_single_sign_on: bool,
+    /// Offer "Trust This Browser For 30 Days". Default on.
+    pub allow_trusted_browsers: bool,
+    /// Everyone not disabled, administrators first.
+    pub people: Vec<TwoStepPerson>,
+}
+
+fn two_step_view(conn: &Connection, me: i64) -> anyhow::Result<TwoStepAdminResponse> {
+    use crate::two_step::FirstStep;
+    let policy = store::sign_in(conn)?.map_or_else(crate::settings::TwoStepPolicy::default, |s| {
+        s.local.two_step_policy
+    });
+    let settings = store::two_step_settings(conn)?;
+    let people = store::two_step_people(conn)?
+        .into_iter()
+        .map(|p| {
+            let first = crate::two_step::usual_first_step(p.has_password, p.origin.as_deref());
+            TwoStepPerson {
+                id: p.user.public_id.clone(),
+                name: p.user.name.clone(),
+                email: p.user.email.clone(),
+                role: p.user.role,
+                signs_in_with: match first {
+                    FirstStep::Local | FirstStep::Recovery => SignsInWith::LocalAccounts,
+                    FirstStep::Mailbox => SignsInWith::MailboxLogin,
+                    FirstStep::SingleSignOn => SignsInWith::SingleSignOn,
+                },
+                enabled: p.user.two_step_enabled,
+                enabled_at: p.enabled_at,
+                required: crate::two_step::required_by_policy(
+                    policy,
+                    &settings,
+                    p.user.role,
+                    first,
+                )
+                .is_some(),
+                reset_at: p.reset.as_ref().map(|r| r.0),
+                reset_by: p.reset.map(|r| r.1),
+                you: p.user.id == me,
+            }
+        })
+        .collect();
+    Ok(TwoStepAdminResponse {
+        policy,
+        ask_after_mailbox_login: settings.ask_after_mailbox_login,
+        ask_after_single_sign_on: settings.ask_after_single_sign_on,
+        allow_trusted_browsers: settings.allow_trusted_browsers,
+        people,
+    })
+}
+
+/// Two-step verification settings and everyone's state.
+#[utoipa::path(
+    get,
+    path = "/admin/two-step",
+    tag = "admin",
+    security(("session" = [])),
+    responses(
+        (status = 200, description = "Settings and people", body = TwoStepAdminResponse),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`", body = ApiError),
+    )
+)]
+pub async fn get_two_step(
+    State(state): State<AppState>,
+    current: CurrentSession,
+) -> ApiResult<Json<TwoStepAdminResponse>> {
+    let me = current.session.user.id;
+    Ok(Json(state.db().call(move |c| two_step_view(c, me)).await?))
+}
+
+/// New two-step verification settings.
+#[derive(Debug, Clone, serde::Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TwoStepSettingsInput {
+    /// Who must use two-step verification.
+    pub policy: crate::settings::TwoStepPolicy,
+    /// Ask for the second step after Mailbox Login.
+    pub ask_after_mailbox_login: bool,
+    /// Ask for the second step after single sign-on.
+    pub ask_after_single_sign_on: bool,
+    /// Offer "Trust This Browser For 30 Days".
+    pub allow_trusted_browsers: bool,
+}
+
+/// Change the two-step verification settings.
+///
+/// Needs a fresh "Confirm It Is You". A stricter policy applies from each
+/// person's next sign-in. Turning trusted browsers off forgets every trusted
+/// browser of everyone at once.
+#[utoipa::path(
+    put,
+    path = "/admin/two-step",
+    tag = "admin",
+    security(("session" = [], "csrf" = [])),
+    request_body = TwoStepSettingsInput,
+    responses(
+        (status = 200, description = "Saved", body = TwoStepAdminResponse),
+        (status = 400, description = "`invalid_body`", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+    )
+)]
+pub async fn put_two_step(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    current: CurrentSession,
+    ApiJson(body): ApiJson<TwoStepSettingsInput>,
+) -> ApiResult<Json<TwoStepAdminResponse>> {
+    let now = state.clock().now();
+    super::account::require_proof(&current, now)?;
+    let ip = ip.to_string();
+    let view = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let Some(mut stored) = store::sign_in(&tx)? else {
+                return Ok(Err(AppError::setup_required()));
+            };
+            let before = store::two_step_settings(&tx)?;
+            let policy_before = stored.local.two_step_policy;
+            stored.local.two_step_policy = body.policy;
+            store::put_sign_in(&tx, &stored, now)?;
+            let after = store::TwoStepSettings {
+                ask_after_mailbox_login: body.ask_after_mailbox_login,
+                ask_after_single_sign_on: body.ask_after_single_sign_on,
+                allow_trusted_browsers: body.allow_trusted_browsers,
+            };
+            store::put_two_step_settings(&tx, &after, now)?;
+            let forgotten = if before.allow_trusted_browsers && !after.allow_trusted_browsers {
+                store::delete_all_trusted_browsers(&tx)?
+            } else {
+                0
+            };
+            audit_admin(
+                &tx,
+                &current,
+                &ip,
+                "settings.two_step.updated",
+                serde_json::json!({
+                    "policyBefore": policy_before,
+                    "policy": body.policy,
+                    "askAfterMailboxLogin": after.ask_after_mailbox_login,
+                    "askAfterSingleSignOn": after.ask_after_single_sign_on,
+                    "allowTrustedBrowsers": after.allow_trusted_browsers,
+                    "trustedBrowsersForgotten": forgotten,
+                }),
+                now,
+            )?;
+            let view = two_step_view(&tx, current.session.user.id)?;
+            tx.commit()?;
+            Ok(Ok(view))
+        })
+        .await??;
+    Ok(Json(view))
+}
+
+/// Why a person's two-step verification is reset.
+#[derive(Debug, Clone, serde::Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResetTwoStepRequest {
+    /// Optional reason for the audit log, at most 200 characters.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Longest reset reason.
+pub const RESET_REASON_MAX: usize = 200;
+
+/// Reset another person's two-step verification (they lost their phone and
+/// their recovery codes).
+///
+/// Turns it off, deletes the app's secret, recovery codes and trusted browsers,
+/// and signs them out everywhere. If the policy requires it, they set it up again
+/// at their next sign-in. Needs a fresh "Confirm It Is You". Administrators can
+/// reset anyone else, including other administrators, but not themselves.
+#[utoipa::path(
+    post,
+    path = "/admin/two-step/people/{userId}/reset",
+    tag = "admin",
+    security(("session" = [], "csrf" = [])),
+    params(("userId" = String, Path, description = "Person id from `GET /admin/two-step`")),
+    request_body = ResetTwoStepRequest,
+    responses(
+        (status = 204, description = "Reset; they are signed out"),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 404, description = "`not_found`", body = ApiError),
+        (status = 409, description = "`conflict`: you cannot reset your own", body = ApiError),
+        (status = 422, description = "`validation_failed`: `reason` too long", body = ApiError),
+    )
+)]
+pub async fn reset_two_step(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    current: CurrentSession,
+    axum::extract::Path(user_id): axum::extract::Path<String>,
+    ApiJson(body): ApiJson<ResetTwoStepRequest>,
+) -> ApiResult<StatusCode> {
+    let now = state.clock().now();
+    super::account::require_proof(&current, now)?;
+    let reason = body
+        .reason
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty());
+    if reason
+        .as_ref()
+        .is_some_and(|r| r.chars().count() > RESET_REASON_MAX || r.chars().any(char::is_control))
+    {
+        let mut e = Errors::default();
+        e.add(
+            "reason",
+            "invalid",
+            "Use at most 200 characters on one line.",
+        );
+        return Err(AppError::validation(e.into_vec()));
+    }
+    let ip = ip.to_string();
+    state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
+                return Ok(Err(AppError::new(
+                    StatusCode::NOT_FOUND,
+                    ErrorCode::NotFound,
+                    "No such person.",
+                )));
+            };
+            if target.id == current.session.user.id {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "You cannot reset your own two-step verification. Ask another administrator.",
+                )));
+            }
+            let was_enabled = store::delete_two_step(&tx, target.id)?;
+            store::delete_user_sessions(&tx, target.id)?;
+            store::set_two_step_reset(&tx, target.id, &current.session.user.email, now)?;
+            audit_admin(
+                &tx,
+                &current,
+                &ip,
+                "two_step.reset",
+                serde_json::json!({
+                    "target": target.email,
+                    "targetId": target.public_id,
+                    "wasEnabled": was_enabled,
+                    "reason": reason,
+                    "sessionsEnded": true,
+                }),
+                now,
+            )?;
+            tx.commit()?;
+            Ok(Ok(()))
+        })
+        .await??;
+    Ok(StatusCode::NO_CONTENT)
 }

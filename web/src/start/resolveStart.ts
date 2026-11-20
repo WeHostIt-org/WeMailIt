@@ -3,7 +3,8 @@
  *
  * - Desktop app (Tauri): First Time Setup on the first run, then the mail window.
  * - Web (browser): asks the server. Setup required → First Time Setup; signed in → mail
- *   window; otherwise → sign-in page, or the administrator recovery sign-in when the
+ *   window; a sign-in waiting for its second step → two-step verification; otherwise →
+ *   sign-in page, or the administrator recovery sign-in when the
  *   address is `/recovery`.
  *
  * Fails safe: if the web server cannot be reached, or answers the setup status with
@@ -11,7 +12,13 @@
  * app shows "Cannot Reach The Server", never the mail window.
  */
 
-import { ApiError, type ApiClients, type SessionUser, type SignInMethods } from "../api/types.ts";
+import {
+  ApiError,
+  type ApiClients,
+  type PendingSignIn,
+  type SessionUser,
+  type SignInMethods,
+} from "../api/types.ts";
 import type { FirstRunStore } from "./firstRun.ts";
 
 export type Runtime = "desktop" | "web";
@@ -22,6 +29,8 @@ export type StartState =
   | { kind: "webSetup" }
   | { kind: "desktopSetup" }
   | { kind: "signIn"; methods: SignInMethods }
+  /** The password was accepted; the second step (or its set-up) is still to do. */
+  | { kind: "twoStep"; pending: PendingSignIn }
   /** The administrator recovery sign-in (`/recovery`). */
   | { kind: "recovery" }
   /** `user` is null in the desktop app, which has no server session. */
@@ -53,6 +62,9 @@ export async function resolveStart(
     if (status.setupRequired) return { kind: "webSetup" };
     const user = await clients.auth.getSession();
     if (user) return { kind: "mail", user };
+    // A sign-in waiting for its second step (also after a reload) continues there.
+    const pending = await clients.twoStep.getPending();
+    if (pending) return { kind: "twoStep", pending };
     if (path === RECOVERY_PATH) return { kind: "recovery" };
     return { kind: "signIn", methods: await clients.auth.getMethods() };
   } catch (err: unknown) {

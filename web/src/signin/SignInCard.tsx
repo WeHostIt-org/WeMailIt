@@ -116,6 +116,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso }: SignInCardP
     setBusy(false);
     switch (result.kind) {
       case "ok":
+      case "twoStep":
         return;
       case "invalid":
         setPassword("");

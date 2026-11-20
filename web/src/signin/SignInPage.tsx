@@ -1,14 +1,16 @@
 import { useAuthClient } from "../api/clientsContext.ts";
-import type { SessionUser, SignInMethods } from "../api/types.ts";
+import type { PendingSignIn, SessionUser, SignInMethods } from "../api/types.ts";
 import { SignInCard } from "./SignInCard.tsx";
 
 interface SignInPageProps {
   methods: SignInMethods;
   onSignedIn: (user: SessionUser) => void;
+  /** The password was right and a second step is needed. */
+  onTwoStep: (pending: PendingSignIn) => void;
 }
 
 /** The web sign-in page: shown when the server is set up and nobody is signed in. */
-export function SignInPage({ methods, onSignedIn }: SignInPageProps) {
+export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) {
   const auth = useAuthClient();
   const nothingOn =
     methods.local === "off" && methods.mailbox === "off" && methods.sso.length === 0;
@@ -32,6 +34,7 @@ export function SignInPage({ methods, onSignedIn }: SignInPageProps) {
           onSignIn={async (kind, email, password) => {
             const result = await auth.login(kind, email, password);
             if (result.kind === "ok") onSignedIn(result.user);
+            else if (result.kind === "twoStep") onTwoStep(result.pending);
             return result;
           }}
         />

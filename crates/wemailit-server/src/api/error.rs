@@ -99,6 +99,22 @@ pub enum ErrorCode {
     /// permission the mailbox password alone does not give. A temporary failure
     /// (`454` and other `4xx`, `534`) is `mail_server_unavailable` instead.
     SendSignInRejected,
+    /// Two-step verification: the code or recovery code is not right (422). The
+    /// same answer for every kind of wrong code. Counts towards the account's
+    /// lock (`rate_limited` after 5 in a row).
+    InvalidCode,
+    /// Two-step verification: the code is right but was already used; wait for
+    /// the next one (422). Counts towards the lock like a wrong code.
+    CodeAlreadyUsed,
+    /// This change needs a fresh "Confirm It Is You" (`POST /account/confirm`)
+    /// in this session (403).
+    ConfirmRequired,
+    /// Two-step verification: the request does not fit the sign-in's current
+    /// stage, or no set-up was started (409).
+    WrongStep,
+    /// Two-step verification cannot be turned off: the policy requires it for
+    /// this person (403).
+    TwoStepRequired,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }
@@ -206,6 +222,42 @@ impl AppError {
             StatusCode::CONFLICT,
             ErrorCode::SetupCompleted,
             "This server is already set up.",
+        )
+    }
+
+    /// 422 `invalid_code`, identical for every wrong code.
+    pub fn invalid_code() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::InvalidCode,
+            "That code is not right.",
+        )
+    }
+
+    /// 422 `code_already_used`.
+    pub fn code_already_used() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::CodeAlreadyUsed,
+            "That code was already used. Wait for the next one.",
+        )
+    }
+
+    /// 403 `confirm_required`.
+    pub fn confirm_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::ConfirmRequired,
+            "Confirm it is you first.",
+        )
+    }
+
+    /// 409 `wrong_step`.
+    pub fn wrong_step() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::WrongStep,
+            "This step does not fit the sign-in's current stage. Reload the page.",
         )
     }
 

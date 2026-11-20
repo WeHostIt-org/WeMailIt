@@ -310,7 +310,8 @@ impl TestServer {
 }
 
 /// The setup body used by most tests: all three methods on, Mailcow with an API
-/// key, one Authentik provider.
+/// key, one Authentik provider, two-step verification optional and not
+/// asked at first sign-in (`tests/two_step.rs` covers the other choices).
 pub fn default_setup() -> Value {
     json!({
         "general": { "language": "en-US", "theme": "system" },
@@ -318,11 +319,11 @@ pub fn default_setup() -> Value {
             "name": "Dana Reyes",
             "email": ADMIN_EMAIL,
             "password": ADMIN_PASSWORD,
-            "twoStepAtFirstSignIn": true
+            "twoStepAtFirstSignIn": false
         },
         "mailServer": { "kind": "mailcow", "host": "mail.example.com", "apiKey": API_KEY },
         "signInMethods": {
-            "localAccounts": { "enabled": true },
+            "localAccounts": { "enabled": true, "twoStepPolicy": "optional" },
             "mailboxLogin": { "enabled": true, "allowedDomains": ["example.com", "@Example.org"] },
             "singleSignOn": {
                 "enabled": true,
@@ -475,4 +476,41 @@ impl Client<'_> {
     pub fn session_cookie(&self) -> Option<String> {
         self.cookies.get("__Host-wemailit_session").cloned()
     }
+}
+
+impl Client<'_> {
+    /// "Confirm It Is You" with a password; asserts it worked.
+    pub async fn confirm_password(&mut self, password: &str) -> Res {
+        let r = self
+            .post("/api/v1/account/confirm", &json!({ "password": password }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        r
+    }
+}
+
+/// Decodes RFC 4648 base32 (upper case, no padding), as shown as the setup key.
+pub fn base32_decode(s: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = Vec::new();
+    let (mut buf, mut bits) = (0u64, 0u32);
+    for ch in s.bytes().filter(|b| *b != b' ' && *b != b'=') {
+        let v = ALPHABET
+            .iter()
+            .position(|a| *a == ch.to_ascii_uppercase())
+            .expect("base32 character") as u64;
+        buf = (buf << 5) | v;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+/// The TOTP code for a setup key at `now` (`offset` steps later or earlier).
+pub fn totp(setup_key: &str, now: i64, offset: i64) -> String {
+    let secret = base32_decode(setup_key);
+    wemailit_server::two_step::code_at(&secret, wemailit_server::two_step::step_at(now) + offset)
 }

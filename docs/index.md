@@ -3,7 +3,8 @@
 WeMailIt is an email client for Windows, Linux and the web, built for Mailcow servers.
 
 > **Early development.** Today a WeMailIt web server can be set up in the browser.
-> People sign in with a WeMailIt account or with their mail account (Mailbox Login); the
+> People sign in with a WeMailIt account or with their mail account (Mailbox Login),
+> with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server when they press Sync,
 > and they can **write, reply to and forward messages**. Changing mail (moving,
 > deleting, flags) is not available yet. The desktop app still shows built-in sample
@@ -17,9 +18,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [First Time Setup](first-time-setup.md): the setup code, the web setup wizard for a new
   server, and the desktop app's first run.
 - [Signing In](signing-in.md): the web client's sign-in page, signing out, and the
-  administrator recovery page.
+  administrator recovery page; two-step verification and Account Security.
 - [Sign-In Administration](sign-in.md): sign-in methods, sessions, the administrator
-  recovery sign-in, the master key, and backing up the server data.
+  recovery sign-in, two-step verification policy and resets, the master key, and backing up the server data.
 - [Mail sync](mail-sync.md): what the mail engine's IMAP sync supports today, and what
   it does not.
 - [Sending mail](sending.md): what happens when you send (SMTP, attachments, Bcc, the
@@ -34,8 +35,10 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Web client in Docker (mail window, health check) | Available |
 | Web server setup wizard, sign-in with local accounts, sign-out, administrator recovery sign-in (see [Sign-In](sign-in.md)) | Available |
 | Mailbox Login: sign in with your mail account, mailbox added automatically (see [Sign-In](sign-in.md#mailbox-login)) | Available |
-| Administrator settings | API only, no pages yet |
-| Two-step verification, self-registration | Planned (settings can be saved) |
+| Administrator settings | Two-step verification has a page (Administration); the rest is API only |
+| Two-step verification in the web client: authenticator app codes, recovery codes, trusted browsers, Account Security, administrator policy and resets (see [Signing In](signing-in.md#two-step-verification) and [Sign-In](sign-in.md#two-step-verification)) | Available |
+| Passkeys and security keys | Planned |
+| Self-registration | Planned (settings can be saved) |
 | Single Sign-On | Planned (settings can be saved) |
 | Desktop app on Windows (first run, mail window with sample data) | Builds from source |
 | Desktop app on Linux | Not yet tested |

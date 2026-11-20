@@ -5,9 +5,9 @@ import type { ApiClients, AuthClient, SetupClient } from "./types.ts";
 /** The setup and sign-in clients for the component tree. Provided once in `App`. */
 export const ClientsContext = createContext<ApiClients | null>(null);
 
-function useClients(): ApiClients {
+export function useClients(): ApiClients {
   const clients = useContext(ClientsContext);
-  if (!clients) throw new Error("useSetupClient/useAuthClient need a ClientsContext provider");
+  if (!clients) throw new Error("useClients needs a ClientsContext provider");
   return clients;
 }
 

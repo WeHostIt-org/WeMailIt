@@ -226,6 +226,21 @@
   --color-scrim: rgba(23, 32, 39, 0.38);
   --spin: 900ms linear infinite;
 
+  /* Two-step verification (design/mockups/two-step-verification.html) */
+  --auth-w: 400px; /* code prompt, recovery code card */
+  --auth-wide-w: 540px; /* set-up card (QR code and key side by side) */
+  --dialog-wide-w: 560px; /* set-up steps inside Account Security */
+  --qr-size: 148px;
+  --code-field-h: 44px; /* one-time-code input: touch-friendly */
+  --letter-spacing-code: 0.3em; /* 6-digit code input */
+  --letter-spacing-key: 0.08em; /* setup key, recovery codes */
+  --kv-key-w: 72px; /* setup key details */
+  --col-action-w: 120px; /* people table action column */
+  --color-qr-bg: #ffffff; /* the QR tile stays light in both themes, for scanners */
+  --color-qr-ink: #172027;
+  --z-page-toast: 20;
+  --z-dialog: 30;
+
   /* Motion and states */
   --transition-fast: 120ms ease;
 

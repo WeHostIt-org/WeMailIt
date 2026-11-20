@@ -5,7 +5,8 @@ it opens the mail window directly after its [first run](first-time-setup.md#desk
 Administrators: see [Sign-In](sign-in.md) for the server side, limits and settings.
 
 > **Early development.** Signing in with a WeMailIt account (Local Accounts) or with
-> your mail account (Mailbox Login) works; single sign-on is not available yet. After
+> your mail account (Mailbox Login) works; single sign-on is not available yet. Two-step
+> verification with an authenticator app works; passkeys are not available yet. After
 > signing in, the mail window shows your own mail, and you can write and send messages
 > (see [The Mail Window](mail-window.md)).
 
@@ -54,6 +55,85 @@ A method or provider the server lists but does not support yet is shown greyed o
 says "Not Available Yet", and does nothing when pressed. **Forgot Password?** is not
 available yet either.
 
+## Two-Step Verification
+
+With two-step verification, signing in needs your password **and** a 6-digit code from
+an authenticator app on your phone (any app that supports standard time-based codes,
+such as Aegis, Google Authenticator, Microsoft Authenticator or 1Password). Codes
+change every 30 seconds. WeMailIt never sends codes by text message or email.
+Passkeys and security keys are shown as "Not Available Yet".
+
+Your administrator decides who must use it: administrators only (the default),
+everyone, or nobody (optional, you can still turn it on yourself). It is asked after a
+WeMailIt password and, unless the administrator turned that off, after a Mail Account
+password. After single sign-on it is not asked by default, because your identity
+provider usually asks its own.
+
+### Setting It Up
+
+If it is required for you, the next sign-in after your password shows **Set Up
+Two-Step Verification**; you cannot open mail until it is done. Otherwise open
+**Account Security** from the menu under your initials and choose to turn it on (you
+confirm your password first).
+
+1. Add WeMailIt to your authenticator app: scan the QR code, or type the setup key
+   shown under it. The key is shown only on this screen.
+2. Enter the code the app shows, and choose **Verify**.
+3. **Save Your Recovery Codes**: ten codes such as `ABCDE-FGH23`. Each one signs you in
+   once if you lose your phone. Download, print or copy them and keep them somewhere
+   safe, then confirm **I Have Saved These Codes**. They are not shown again.
+
+Setting it up at sign-in has to be finished within 15 minutes; after that, sign in
+again and start over.
+
+### Signing In With A Code
+
+After your password, **Enter Your Code** asks for the code from the app. You have 5
+minutes; after that, sign in again. A code a few seconds old or early still works, but
+each code works only once: if the page says the code was already used, wait for the
+next one.
+
+- **Trust This Browser For 30 Days**: on your own computer, tick this and WeMailIt does
+  not ask for a code in this browser for 30 days (your password is still needed). It is
+  not offered if the administrator turned it off, and never on the recovery page.
+- **Use A Recovery Code**: type one of your recovery codes instead (capitals, dashes and
+  spaces do not matter). It is then used up. If it was your last one, WeMailIt asks you
+  to make new codes before you continue.
+- After 5 wrong codes or recovery codes in a row, your account waits 30 seconds before
+  the next try, then longer after each further wrong code (up to 15 minutes).
+
+If you lost your phone **and** your recovery codes, ask an administrator to reset your
+two-step verification (see below).
+
+### Account Security
+
+Open it from the menu under your initials. It shows:
+
+- **Two-Step Verification**: on or off, when it was turned on and last used, and
+  whether it is required on this server. **Replace Authenticator App** (for a new
+  phone; your recovery codes stay), **Make New Codes** (the old ones stop working; a
+  warning shows when 3 or fewer are left), and **Turn Off Two-Step Verification** when
+  it is not required for you (this also forgets your trusted browsers).
+- **Trusted Browsers**: the browsers that skip the code, with **This Browser** marked.
+  Forget them to be asked for a code again.
+- **Password**: change your WeMailIt password. This signs out your other sessions and
+  forgets your trusted browsers. Mail Account and single sign-on passwords are changed
+  at your mail or identity provider.
+- **Sessions**: where you are signed in (browser, address, how you signed in, last
+  active). Sign out one, or all others.
+
+Sensitive changes first ask you to **Confirm It Is You**, at most every 5 minutes:
+with your WeMailIt password; or, if you signed in with a Mail Account or single
+sign-on and have two-step verification on, with a code; or, with a Mail Account and
+no two-step verification, with your mailbox password.
+
+### Recovery Sign-In
+
+With two-step verification on, the recovery page also asks for a code or a recovery
+code after the password. If an administrator lost both, another administrator can reset
+it, or the server owner can run `wemailit-server reset-two-step` (see
+[Sign-In](sign-in.md#two-step-verification)).
+
 ## When Your Mailbox Password Changes
 
 If you signed in with a Mail Account and later change your mailbox password (for
@@ -97,5 +177,6 @@ administrators, works even when Local Accounts is off, and gives a short session
 session cannot open mail: the mail window says so. It also cannot change the mail
 server or Mail Account sign-in (except turning Mail Account sign-in off); sign in
 normally for that. After 3
-wrong attempts it is locked for a minute, then longer. See
-[Recovery Sign-In](sign-in.md#recovery-sign-in).
+wrong attempts it is locked for a minute, then longer. With two-step verification
+on, a code or recovery code is asked after the password, and the browser is never
+trusted there. See [Recovery Sign-In](sign-in.md#recovery-sign-in).

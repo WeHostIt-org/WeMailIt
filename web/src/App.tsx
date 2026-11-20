@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
-import type { ApiClients, SessionUser } from "./api/types.ts";
+import type { ApiClients, PendingSignIn, SessionUser } from "./api/types.ts";
 import type { ComposeServices } from "./compose/composeApi.ts";
 import { PeopleBook } from "./compose/peopleBook.ts";
 import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
@@ -13,6 +13,7 @@ import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { WebSetup } from "./setup/web/WebSetup.tsx";
+import type { AccountPage } from "./shell/AccountMenu.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
 import { RecoveryPage } from "./signin/RecoveryPage.tsx";
@@ -26,11 +27,17 @@ import {
   type StartState,
 } from "./start/resolveStart.ts";
 import { StartChecking, StartUnreachable } from "./start/StartMessage.tsx";
+import { AccountSecurityPage } from "./twostep/AccountSecurityPage.tsx";
+import { SettingsShell } from "./twostep/SettingsShell.tsx";
+import { TwoStepAdminPage } from "./twostep/TwoStepAdminPage.tsx";
+import { TwoStepPage } from "./twostep/TwoStepPage.tsx";
+import { useToast } from "./twostep/useToast.tsx";
 import "./App.css";
 import "./mail/mail.css";
 import "./compose/composer.css";
 import "./setup/setup.css";
 import "./signin/signin.css";
+import "./twostep/twostep.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -116,16 +123,26 @@ export function App({
     setStartAttempt((n) => n + 1);
   }, []);
 
+  /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
+  const [page, setPage] = useState<"mail" | AccountPage>("mail");
+  const { show: showToast, toast } = useToast();
+
   /** Opens the mail window; leaves `/recovery` so a reload does not show it again. */
   const openMail = useCallback(
     (user: SessionUser) => {
       if (runtime === "web" && window.location.pathname === RECOVERY_PATH)
         window.history.replaceState(null, "", "/");
       setPath("/");
+      setPage("mail");
       setStart({ kind: "mail", user });
     },
     [runtime],
   );
+
+  /** The password was accepted; the second step comes next. */
+  const openTwoStep = useCallback((pending: PendingSignIn) => {
+    setStart({ kind: "twoStep", pending });
+  }, []);
 
   // The browser reads the signed-in person's mail from the server. A new source after
   // each sync makes every view reload.
@@ -164,8 +181,14 @@ export function App({
 
   const signOut = useCallback(async () => {
     await clients.auth.logout();
+    setPage("mail");
     recheck();
   }, [clients, recheck]);
+
+  const signedOut = useCallback(() => {
+    setPage("mail");
+    recheck();
+  }, [recheck]);
 
   const version = engine.kind === "ready" ? ` · Version ${engine.info.version}` : "";
 
@@ -184,6 +207,7 @@ export function App({
           host={window.location.host}
           chip={`${window.location.host}${version}`}
           onContinue={openMail}
+          onTwoStep={openTwoStep}
         />
       );
       break;
@@ -200,19 +224,65 @@ export function App({
       );
       break;
     case "signIn":
-      screen = <SignInPage methods={start.methods} onSignedIn={openMail} />;
+      screen = <SignInPage methods={start.methods} onSignedIn={openMail} onTwoStep={openTwoStep} />;
       break;
     case "recovery":
-      screen = <RecoveryPage onSignedIn={openMail} />;
+      screen = <RecoveryPage onSignedIn={openMail} onTwoStep={openTwoStep} />;
+      break;
+    case "twoStep":
+      screen = (
+        <TwoStepPage
+          key={start.pending.expiresAt}
+          pending={start.pending}
+          host={window.location.host}
+          onSignedIn={openMail}
+          onRestart={recheck}
+        />
+      );
       break;
     case "mail":
+      if (start.user && page !== "mail") {
+        const user = start.user;
+        screen = (
+          <SettingsShell
+            title={page === "admin" ? "Administration" : "Account Security"}
+            user={user}
+            onBack={() => {
+              setPage("mail");
+            }}
+            onSignOut={signOut}
+            onOpenPage={setPage}
+          >
+            {page === "admin" && user.administrator ? (
+              <TwoStepAdminPage
+                toast={showToast}
+                onOpenSecurity={() => {
+                  setPage("security");
+                }}
+              />
+            ) : (
+              <AccountSecurityPage
+                host={window.location.host}
+                toast={showToast}
+                onSessionChanged={(next) => {
+                  setStart({ kind: "mail", user: next });
+                }}
+                onSignedOut={signedOut}
+              />
+            )}
+          </SettingsShell>
+        );
+        break;
+      }
       screen = (
         <MailSourceContext value={source}>
           <AppShell
             prefs={prefs}
             engine={engine}
             onRetryEngine={retryEngine}
-            account={start.user ? { user: start.user, onSignOut: signOut } : undefined}
+            account={
+              start.user ? { user: start.user, onSignOut: signOut, onOpenPage: setPage } : undefined
+            }
             onSync={source === serverSource ? syncServerMail : undefined}
             compose={composeServices}
             {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
@@ -225,6 +295,7 @@ export function App({
   return (
     <ClientsContext value={clients}>
       {screen}
+      {toast}
       <NotAvailableDescription />
       <InertTooltip />
     </ClientsContext>

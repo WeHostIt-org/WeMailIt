@@ -6,7 +6,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{TestServer, CLIENT_SECRET};
+use common::{TestServer, ADMIN_PASSWORD, CLIENT_SECRET};
 use serde_json::{json, Value};
 
 fn actions(log: &Value) -> Vec<String> {
@@ -56,6 +56,11 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
               "newPeople": "administrator_added_only", "requireVerifiedEmail": false }
         ] }
     });
+    // The two-step policy changes: a fresh "Confirm It Is You" is needed.
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(r.code(), "confirm_required");
+    a.confirm_password(ADMIN_PASSWORD).await;
     let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let v = r.json();
@@ -80,7 +85,7 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
     // Replace the first secret, drop the second provider.
     let second_id = ps[1]["id"].as_str().unwrap().to_owned();
     let body = json!({
-        "localAccounts": { "enabled": true },
+        "localAccounts": { "enabled": true, "twoStepPolicy": "optional" },
         "mailboxLogin": { "enabled": false },
         "singleSignOn": { "enabled": true, "providers": [
             { "id": first["id"], "type": "authentik", "buttonName": "Renamed SSO",
@@ -114,7 +119,7 @@ async fn sign_in_settings_update_keeps_replaces_adds_and_removes_providers() {
 
     // Unknown ids and new providers without a secret are refused.
     let body = json!({
-        "localAccounts": { "enabled": true },
+        "localAccounts": { "enabled": true, "twoStepPolicy": "optional" },
         "mailboxLogin": { "enabled": false },
         "singleSignOn": { "enabled": true, "providers": [
             { "id": "nope", "type": "generic", "buttonName": "X", "issuer": "https://x.example.com", "clientId": "x" },
@@ -164,7 +169,7 @@ async fn changing_where_a_secret_is_sent_requires_the_secret_again() {
             p["clientSecret"] = json!(sec);
         }
         json!({
-            "localAccounts": { "enabled": true },
+            "localAccounts": { "enabled": true, "twoStepPolicy": "optional" },
             "mailboxLogin": { "enabled": false },
             "singleSignOn": { "enabled": true, "providers": [p] }
         })
@@ -261,7 +266,7 @@ async fn disabling_every_method_is_refused() {
         .put(
             "/api/v1/admin/settings/sign-in",
             &json!({
-                "localAccounts": { "enabled": false },
+                "localAccounts": { "enabled": false, "twoStepPolicy": "optional" },
                 "mailboxLogin": { "enabled": false },
                 "singleSignOn": { "enabled": false }
             }),
@@ -343,7 +348,7 @@ async fn mail_server_api_key_semantics_and_removal_guard() {
     assert_eq!(r.code(), "conflict");
 
     let body = json!({
-        "localAccounts": { "enabled": true },
+        "localAccounts": { "enabled": true, "twoStepPolicy": "optional" },
         "mailboxLogin": { "enabled": false },
         "singleSignOn": { "enabled": false }
     });

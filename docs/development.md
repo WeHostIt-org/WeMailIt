@@ -80,14 +80,17 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies |
 | `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
 | `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
-| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
+| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
 | `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
+| `api/two_step.rs` | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs) |
+| `api/account.rs` | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions |
+| `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
 | `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
-| `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, audit log |
+| `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
@@ -136,6 +139,18 @@ Security rules for this code, which reviews should check:
 - **Anonymous audit events** go through `audit_anonymous`: fixed actor `anonymous`,
   cleaned and shortened `details.target`, repeats merged. The audit table is pruned on
   every write.
+- **A pending sign-in is not a session.** It lives in its own table and cookie
+  (`__Host-wemailit_pending`, CSRF purpose `pending`); only `PendingSignIn` routes
+  accept it, and `tests/two_step.rs` checks every other route answers it like no
+  cookie. The session is created only after the second step, with a new token, and
+  Mailbox Login stores nothing (person aside) before it.
+- **Two-step secrets and codes are never stored or logged in the clear.** Authenticator
+  secrets are sealed with the slot `two_step/totp/user:<id>` as associated data;
+  recovery codes are stored as HMAC-SHA256 under a server key sealed in
+  `encrypted_secrets`; trusted-browser tokens as SHA-256. Code checks count against the
+  per-account lock **before** the check (`reserve_code_attempt`).
+- **Sensitive changes need a fresh proof** (`account::require_proof`): the time is
+  stored on the session row, so it cannot move to another session.
 - **Changing where a stored secret is sent** (an SSO issuer, the Mailcow host)
   requires the secret to be sent again.
 - **Mail is reached only through `Access::Mail`.** Mail routes are registered with
@@ -465,11 +480,22 @@ VITE_WEMAILIT_FAKE_API=setup pnpm dev
 
 | Variable | Values |
 |---|---|
-| `VITE_WEMAILIT_FAKE_API` | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run) |
+| `VITE_WEMAILIT_FAKE_API` | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run), and the two-step states below |
 | `VITE_WEMAILIT_FAKE_LATENCY` | Milliseconds per fake request, default `600` |
 
 With the fake on, `?fake=signed-out` (or any value above) in the address switches the
-start state on reload. The fake's Setup Code and test accounts are the constants at the
+start state on reload. Two-step verification states (the fake runs on the real clock,
+so a real authenticator app works with the setup key it shows):
+
+| Value | Start |
+|---|---|
+| `two-step-setup` | Signed out; policy Administrators Only, so the administrator sets it up at sign-in |
+| `two-step-everyone` | Signed out; policy Everyone (Mailbox Login is asked too) |
+| `two-step-optional` | Signed in with it off: Account Security offers to turn it on |
+| `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
+| `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
+
+ The fake's Setup Code and test accounts are the constants at the
 top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is
 true, so `pnpm build` never contains it, whatever the variables say.
 

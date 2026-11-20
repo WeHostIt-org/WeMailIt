@@ -166,6 +166,25 @@ const PATHS = {
     </>
   ),
   chevronDown: <path d="m6 9 6 6 6-6" />,
+  print: (
+    <>
+      <path d="M7 8.5V4h10v4.5" />
+      <rect x="3.5" y="8.5" width="17" height="8" rx="1.5" />
+      <path d="M7 14h10v6H7z" />
+    </>
+  ),
+  refresh: (
+    <>
+      <path d="M19.5 12a7.5 7.5 0 0 1-13.3 4.8M4.5 12a7.5 7.5 0 0 1 13.3-4.8" />
+      <path d="M18 3.5v4h-4M6 20.5v-4h4" />
+    </>
+  ),
+  terminal: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" />
+    </>
+  ),
   panelRight: (
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2" />

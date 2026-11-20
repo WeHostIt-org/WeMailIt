@@ -280,7 +280,7 @@ export function ReviewStep({
                 ["Password", passwordOk ? "Set" : <Warn>Not set</Warn>],
                 [
                   "Two-Step Verification",
-                  admin.twoStep ? "Asked at first sign-in, once available" : "Not required",
+                  admin.twoStep ? "Asked at first sign-in" : "Not required",
                 ],
                 [
                   "Recovery Sign-In",

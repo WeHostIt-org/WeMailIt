@@ -6,10 +6,12 @@ import { previewMethods, type WebSetupState } from "./model.ts";
 interface CompleteStepProps {
   state: WebSetupState;
   host: string;
+  /** The administrator still has to set up or pass two-step verification. */
+  twoStep?: boolean;
   onContinue: () => void;
 }
 
-export function CompleteStep({ state, host, onContinue }: CompleteStepProps) {
+export function CompleteStep({ state, host, twoStep = false, onContinue }: CompleteStepProps) {
   return (
     <section className="panel wide" aria-labelledby="h-web-complete">
       <div className="done-layout">
@@ -18,8 +20,18 @@ export function CompleteStep({ state, host, onContinue }: CompleteStepProps) {
             <Icon name="check" size="lg" />
           </div>
           <PanelHead id="h-web-complete" title="Setup Is Complete">
-            WeMailIt is ready at <code>{host}</code> and you are signed in as the administrator. The
-            Setup Code no longer works and this page will not be shown again.
+            {twoStep ? (
+              <>
+                WeMailIt is ready at <code>{host}</code>. Next you set up two-step verification for
+                the administrator, then your mail opens. The Setup Code no longer works and this
+                page will not be shown again.
+              </>
+            ) : (
+              <>
+                WeMailIt is ready at <code>{host}</code> and you are signed in as the administrator.
+                The Setup Code no longer works and this page will not be shown again.
+              </>
+            )}
           </PanelHead>
           <ul className="next-list">
             <li>

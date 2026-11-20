@@ -16,15 +16,23 @@
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { createHttpClients } from "./http.ts";
+import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
+  AccountClient,
+  AdminClient,
   ApiClients,
   AuthClient,
   FieldProblem,
   MailClient,
   MailLimits,
+  SecondStep,
+  SessionMethod,
   SetupClient,
   SetupCompleteRequest,
+  SignsInWith,
   SsoTestRequest,
+  TwoStepClient,
+  TwoStepPolicy,
 } from "./types.ts";
 
 /** Test values of the fake server (not real accounts). */
@@ -38,6 +46,13 @@ export const FAKE_USER = {
   name: "Test Person",
   email: "person@example.test",
   password: "fake-person-password",
+} as const;
+
+/** A person who signs in with single sign-on (not available yet), for the people list. */
+export const FAKE_SSO_PERSON = {
+  name: "Single Sign-On Person",
+  email: "sso@example.test",
+  password: "",
 } as const;
 
 /** A mailbox the fake "mail server" accepts for Mailbox Login. */
@@ -102,6 +117,24 @@ export interface FakeOptions {
    * reports `available: false`. Defaults to true.
    */
   mailboxAvailable?: boolean;
+  /** Two-step verification; by default optional and off for everyone (as test fixtures). */
+  twoStep?: FakeTwoStep;
+  /**
+   * The clock in Unix seconds. Defaults to a fixed fake time that tests move forward;
+   * development passes the real clock so codes from a real authenticator app work.
+   */
+  clock?: () => number;
+}
+
+export interface FakeTwoStep {
+  policy?: TwoStepPolicy;
+  askAfterMailboxLogin?: boolean;
+  askAfterSingleSignOn?: boolean;
+  allowTrustedBrowsers?: boolean;
+  /** Emails with two-step verification already on (their keys: `FakeServer.codeFor`). */
+  enabledFor?: string[];
+  /** How many unused recovery codes those people have (default 10). */
+  recoveryCodesLeft?: number;
 }
 
 const DEFAULT_SIGN_IN: FakeSignIn = {
@@ -116,10 +149,33 @@ const MAX_CODE_FAILURES = 5;
 const SETUP_ATTEMPTS_PER_WINDOW = 10;
 /** Seconds without code checks after a replacement (src/api/setup.rs). */
 const CODE_REPLACED_PAUSE = 60;
-const LOGIN = { free: 5, base: 30 };
-const RECOVERY = { free: 3, base: 60 };
+const LOGIN = { free: 5, base: 30, max: 900 };
+const RECOVERY = { free: 3, base: 60, max: 900 };
+/** Wrong codes and recovery codes together, per account (the contract's rules). */
+const CODES = { free: 5, base: 30, max: 900 };
 const STANDARD_LIFETIME = 7 * 24 * 3600;
 const RECOVERY_LIFETIME = 3600;
+const PENDING_LIFETIME = 300;
+const SET_UP_LIFETIME = 900;
+const PROOF_LIFETIME = 300;
+const TRUSTED_LIFETIME = 30 * 24 * 3600;
+const RECOVERY_CODE_COUNT = 10;
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+interface TwoStepState {
+  /** The active setup key (base32); null while off. */
+  secret: string | null;
+  /** A key handed out by a set-up that is not confirmed yet. */
+  setupSecret: string | null;
+  enabledAt: number | null;
+  lastUsedAt: number | null;
+  /** The last accepted time step: a code of this step or older is "already used". */
+  lastStep: number;
+  /** Unused recovery codes, normalised (10 characters, no dash). */
+  recoveryCodes: string[];
+  resetAt: number | null;
+  resetBy: string | null;
+}
 
 interface Account {
   id: string;
@@ -127,12 +183,69 @@ interface Account {
   email: string;
   password: string;
   role: "administrator" | "user";
+  signsInWith: SignsInWith;
+  /** Chose "Set Up Two-Step Verification At First Sign-In" during setup. */
+  twoStepAtFirstSignIn: boolean;
+  passwordChangedAt: number | null;
+  twoStep: TwoStepState;
 }
 
 interface Session {
+  /** Public id (the cookie value is the map key, never shown). */
+  id: string;
   email: string;
   kind: "standard" | "recovery";
+  method: SessionMethod;
+  secondStep: SecondStep;
+  label: string;
+  clientIp: string | null;
+  createdAt: number;
+  lastSeenAt: number;
+  /** "Confirm It Is You" proof, bound to this session. */
+  confirmedUntil: number;
 }
+
+interface Pending {
+  email: string;
+  method: SessionMethod;
+  kind: "standard" | "recovery";
+  stage: "code" | "set_up" | "codes";
+  requiredFor: "administrators" | "everyone" | "you" | null;
+  codesReason: "set_up" | "none_left" | null;
+  expiresAt: number;
+}
+
+interface Trusted {
+  id: string;
+  email: string;
+  label: string;
+  createdAt: number;
+  expiresAt: number;
+  lastUsedAt: number | null;
+}
+
+const THIS_BROWSER = "Firefox On Windows";
+const THIS_IP = "203.0.113.24";
+
+function freshTwoStep(): TwoStepState {
+  return {
+    secret: null,
+    setupSecret: null,
+    enabledAt: null,
+    lastUsedAt: null,
+    lastStep: -1,
+    recoveryCodes: [],
+    resetAt: null,
+    resetBy: null,
+  };
+}
+
+/** "abcde12345" → "ABCDE-12345"; anything else unchanged. */
+export function formatRecoveryCode(normalised: string): string {
+  return normalised.length === 10 ? `${normalised.slice(0, 5)}-${normalised.slice(5)}` : normalised;
+}
+
+const normaliseRecoveryCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
 
 /** One request and its answer, as seen on the wire. */
 export interface Exchange {
@@ -175,7 +288,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 class Lockout {
   private readonly failures = new Map<string, { count: number; until: number }>();
-  constructor(private readonly policy: { free: number; base: number }) {}
+  constructor(private readonly policy: { free: number; base: number; max: number }) {}
 
   retryAfter(key: string, now: number): number | null {
     const entry = this.failures.get(key);
@@ -185,7 +298,8 @@ class Lockout {
     const entry = this.failures.get(key) ?? { count: 0, until: 0 };
     entry.count += 1;
     if (entry.count >= this.policy.free)
-      entry.until = now + this.policy.base * 2 ** (entry.count - this.policy.free);
+      entry.until =
+        now + Math.min(this.policy.max, this.policy.base * 2 ** (entry.count - this.policy.free));
     this.failures.set(key, entry);
   }
   succeed(key: string): void {
@@ -197,6 +311,9 @@ export class FakeServer implements ApiClients {
   readonly setup: SetupClient;
   readonly auth: AuthClient;
   readonly mail: MailClient;
+  readonly twoStep: TwoStepClient;
+  readonly account: AccountClient;
+  readonly admin: AdminClient;
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -204,17 +321,32 @@ export class FakeServer implements ApiClients {
   unreachable: boolean;
   setupRequired: boolean;
   signIn: FakeSignIn;
-  /** Fake clock in seconds; tests may move it forward. */
-  now = 1_800_000_000;
+  /** Two-step verification settings (`/admin/two-step`). */
+  twoStepPolicy: TwoStepPolicy;
+  askAfterMailboxLogin: boolean;
+  askAfterSingleSignOn: boolean;
+  allowTrustedBrowsers: boolean;
+
+  private fixedNow = 1_800_000_000;
+  private clockShift = 0;
 
   private readonly options: FakeOptions;
   private readonly accounts: Account[];
   private readonly sessions = new Map<string, Session>();
   private readonly setupSessions = new Set<string>();
+  private readonly pendings = new Map<string, Pending>();
+  private readonly trusted = new Map<string, Trusted>();
   /** The browser's cookie jar for this origin. */
-  private readonly jar: { session: string | null; setup: string | null } = {
+  private readonly jar: {
+    session: string | null;
+    setup: string | null;
+    pending: string | null;
+    trusted: string | null;
+  } = {
     session: null,
     setup: null,
+    pending: null,
+    trusted: null,
   };
   /**
    * What the next send requests meet, one entry per request (tests and development):
@@ -245,7 +377,9 @@ export class FakeServer implements ApiClients {
   private setupAttempts = 0;
   private readonly loginLockout = new Lockout(LOGIN);
   private readonly recoveryLockout = new Lockout(RECOVERY);
+  private readonly codeLockout = new Lockout(CODES);
   private nextToken = 1;
+  private nextSecret = 1;
 
   constructor(options: FakeOptions = {}) {
     this.options = options;
@@ -253,13 +387,46 @@ export class FakeServer implements ApiClients {
     this.unreachable = start === "unreachable";
     this.setupRequired = start === "setupRequired";
     this.signIn = options.signIn ?? DEFAULT_SIGN_IN;
+    const two = options.twoStep ?? {};
+    this.twoStepPolicy = two.policy ?? "optional";
+    this.askAfterMailboxLogin = two.askAfterMailboxLogin ?? true;
+    this.askAfterSingleSignOn = two.askAfterSingleSignOn ?? false;
+    this.allowTrustedBrowsers = two.allowTrustedBrowsers ?? true;
+    const person = (
+      id: string,
+      role: Account["role"],
+      who: { name: string; email: string; password: string },
+      signsInWith: SignsInWith = "local_accounts",
+    ): Account => ({
+      id,
+      role,
+      ...who,
+      signsInWith,
+      twoStepAtFirstSignIn: false,
+      passwordChangedAt: signsInWith === "local_accounts" ? this.now - 30 * 86_400 : null,
+      twoStep: freshTwoStep(),
+    });
     this.accounts = this.setupRequired
       ? []
       : [
-          { id: "u1", role: "administrator", ...FAKE_ADMIN },
-          { id: "u2", role: "user", ...FAKE_USER },
+          person("u1", "administrator", FAKE_ADMIN),
+          person("u2", "user", FAKE_USER),
+          person("u3", "user", FAKE_SSO_PERSON, "single_sign_on"),
         ];
-    if (start === "signedIn") this.jar.session = this.newSession(FAKE_ADMIN.email, "standard");
+    for (const email of two.enabledFor ?? []) {
+      const account = this.accounts.find((a) => a.email === email);
+      if (!account) continue;
+      account.twoStep.secret = this.keyFor(email, 0);
+      account.twoStep.enabledAt = this.now - 60 * 86_400;
+      account.twoStep.lastUsedAt = this.now - 86_400;
+      account.twoStep.recoveryCodes = this.makeRecoveryCodes(email).slice(
+        0,
+        two.recoveryCodesLeft ?? RECOVERY_CODE_COUNT,
+      );
+    }
+    if (!this.setupRequired) this.seedOtherSessions();
+    if (start === "signedIn")
+      this.jar.session = this.newSession(FAKE_ADMIN.email, "standard", "local_accounts", "none");
     const clients = createHttpClients({
       fetch: this.fetch,
       origin: "https://webmail.example.test",
@@ -267,11 +434,85 @@ export class FakeServer implements ApiClients {
     this.setup = clients.setup;
     this.auth = clients.auth;
     this.mail = clients.mail;
+    this.twoStep = clients.twoStep;
+    this.account = clients.account;
+    this.admin = clients.admin;
+  }
+
+  /** The clock in Unix seconds; tests may move it forward. */
+  get now(): number {
+    return this.options.clock ? Math.floor(this.options.clock()) + this.clockShift : this.fixedNow;
+  }
+
+  set now(value: number) {
+    if (this.options.clock) this.clockShift += value - this.now;
+    else this.fixedNow = value;
   }
 
   /** Who the browser is signed in as, or null. */
   get session(): Session | null {
     return this.jar.session ? (this.sessions.get(this.jar.session) ?? null) : null;
+  }
+
+  /** Whether the browser holds a pending sign-in (after the password, before the code). */
+  get pendingSignIn(): boolean {
+    return this.jar.pending !== null && this.pendings.has(this.jar.pending);
+  }
+
+  /**
+   * The code an authenticator app shows now for `email` (tests and development): of the
+   * active key, or with `setup` of the key from a set-up not confirmed yet. `offset`
+   * moves by time steps (-1: the previous code).
+   */
+  codeFor(email: string, { setup = false, offset = 0 } = {}): string {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    const key = setup ? account?.twoStep.setupSecret : account?.twoStep.secret;
+    if (!key) throw new Error(`No ${setup ? "set-up" : "active"} key for ${email}`);
+    return totpAt(key, totpStep(this.now) + offset);
+  }
+
+  /** The unused recovery codes of `email`, as shown to the person (tests). */
+  recoveryCodesOf(email: string): string[] {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    return (account?.twoStep.recoveryCodes ?? []).map(formatRecoveryCode);
+  }
+
+  /** A deterministic base32 key (32 characters): fictional, like every value here. */
+  private keyFor(email: string, n: number): string {
+    return base32Encode(sha1(new TextEncoder().encode(`fake-key:${email}:${String(n)}`)));
+  }
+
+  private makeRecoveryCodes(email: string): string[] {
+    const batch = this.nextSecret;
+    this.nextSecret += 1;
+    return Array.from({ length: RECOVERY_CODE_COUNT }, (_, i) => {
+      const bytes = sha1(
+        new TextEncoder().encode(`fake-codes:${email}:${String(batch)}:${String(i)}`),
+      );
+      return Array.from(bytes.slice(0, 10), (b) => CROCKFORD[b & 31] ?? "0").join("");
+    });
+  }
+
+  /** Two other sessions of the administrator, for "Where You Are Signed In". */
+  private seedOtherSessions(): void {
+    const at = this.now;
+    const seed = (label: string, ip: string, ago: number, secondStep: SecondStep) => {
+      const token = this.token();
+      this.sessions.set(token, {
+        id: `s-${token}`,
+        email: FAKE_ADMIN.email,
+        kind: "standard",
+        method: "local_accounts",
+        secondStep,
+        label,
+        clientIp: ip,
+        createdAt: at - ago - 3600,
+        lastSeenAt: at - ago,
+        confirmedUntil: 0,
+      });
+    };
+    seed("Firefox On Android", "198.51.100.7", 7200, "none");
+    seed("Safari On iPhone", "192.0.2.15", 3 * 86_400, "none");
   }
 
   /** Request bodies sent to `path`, for tests. */
@@ -357,7 +598,19 @@ export class FakeServer implements ApiClients {
           this.jar.session = null;
           return { status: 204 };
         });
+      case "POST /auth/password":
+        return this.withSession(csrf, true, (_token, s) => this.changePassword(s, body));
       default:
+        if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
+          return this.pendingRoute(method, path, csrf, body);
+        if (path.startsWith("/account/"))
+          return this.withSession(csrf, method !== "GET", (token, session) =>
+            this.accountRoute(method, path, token, session, body),
+          );
+        if (path === "/admin/two-step" || path.startsWith("/admin/two-step/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.adminRoute(method, path, session, body),
+          );
         if (path.startsWith("/mail/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.mailRoute(method, path, session, body),
@@ -372,7 +625,7 @@ export class FakeServer implements ApiClients {
     return token;
   }
 
-  private csrfFor(purpose: "setup" | "session", token: string): string {
+  private csrfFor(purpose: "setup" | "session" | "pending", token: string): string {
     return `csrf-${purpose}-${token}`;
   }
 
@@ -551,12 +804,17 @@ export class FakeServer implements ApiClients {
     this.setupRequired = false;
     this.setupSessions.clear();
     this.jar.setup = null;
+    this.twoStepPolicy = methods.localAccounts.twoStepPolicy;
     this.accounts.push({
       id: "u-admin",
       role: "administrator",
       name: admin.name.trim(),
       email: normaliseEmail(admin.email),
       password: admin.password,
+      signsInWith: "local_accounts",
+      twoStepAtFirstSignIn: admin.twoStepAtFirstSignIn,
+      passwordChangedAt: this.now,
+      twoStep: freshTwoStep(),
     });
     this.signIn = {
       local: methods.localAccounts.enabled,
@@ -568,10 +826,7 @@ export class FakeServer implements ApiClients {
       })),
     };
     if (!methods.singleSignOn.enabled) this.signIn.sso = [];
-    const token = this.newSession(admin.email, "standard");
-    this.jar.session = token;
-    const session = this.sessions.get(token);
-    return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
+    return this.afterPassword(normaliseEmail(admin.email), "standard", "local_accounts");
   }
 
   // ------------------------------------------------------------ sign-in
@@ -606,9 +861,25 @@ export class FakeServer implements ApiClients {
     };
   }
 
-  private newSession(email: string, kind: Session["kind"]): string {
+  private newSession(
+    email: string,
+    kind: Session["kind"],
+    method: SessionMethod,
+    secondStep: SecondStep,
+  ): string {
     const token = this.token();
-    this.sessions.set(token, { email: normaliseEmail(email), kind });
+    this.sessions.set(token, {
+      id: `s-${token}`,
+      email: normaliseEmail(email),
+      kind,
+      method,
+      secondStep,
+      label: THIS_BROWSER,
+      clientIp: THIS_IP,
+      createdAt: this.now,
+      lastSeenAt: this.now,
+      confirmedUntil: 0,
+    });
     return token;
   }
 
@@ -621,15 +892,275 @@ export class FakeServer implements ApiClients {
         name: account?.name ?? session.email,
         email: session.email,
         role: account?.role ?? "user",
-        twoStepSetupRequired: false,
+        twoStepEnabled: account?.twoStep.secret != null,
       },
       session: {
         kind: session.kind,
         expiresAt: this.now + lifetime,
         idleExpiresAt: this.now + (session.kind === "recovery" ? 900 : 12 * 3600),
+        method: session.method,
+        secondStep: session.secondStep,
       },
       csrfToken: this.csrfFor("session", token),
     };
+  }
+
+  // ------------------------------------------------------------ two-step: sign-in
+
+  /** Whether the server asks for a code after this first factor. */
+  private asksAfter(method: SessionMethod): boolean {
+    if (method === "mailbox_login") return this.askAfterMailboxLogin;
+    if (method === "single_sign_on") return this.askAfterSingleSignOn;
+    return true;
+  }
+
+  /** Why the policy requires two-step verification for this person, or null. */
+  private requiredFor(account: Account): "administrators" | "everyone" | null {
+    if (this.twoStepPolicy === "optional") return null;
+    if (account.role === "administrator") return "administrators";
+    if (this.twoStepPolicy !== "everyone") return null;
+    const method: SessionMethod = account.signsInWith;
+    return this.asksAfter(method) ? "everyone" : null;
+  }
+
+  /**
+   * After a right password: 200 with a session when no second step is needed (or this
+   * browser is trusted), else 202 with a pending sign-in.
+   */
+  private afterPassword(email: string, kind: Session["kind"], method: SessionMethod): Answer {
+    const account = this.accounts.find((a) => a.email === email);
+    if (!account) return err(500, "internal", "Lost account.");
+    const firstFactor: SessionMethod = kind === "recovery" ? "recovery" : method;
+    const asks = kind === "recovery" || this.asksAfter(method);
+    if (account.twoStep.secret && asks) {
+      const trusted = this.trustedFor(email);
+      if (kind === "standard" && trusted) {
+        trusted.lastUsedAt = this.now;
+        return this.openSession(email, kind, firstFactor, "trusted_browser");
+      }
+      return this.startPending(email, kind, firstFactor, "code", null);
+    }
+    const required = this.requiredFor(account) ?? (account.twoStepAtFirstSignIn ? "you" : null);
+    if (!account.twoStep.secret && required && asks)
+      return this.startPending(email, kind, firstFactor, "set_up", required);
+    return this.openSession(email, kind, firstFactor, "none");
+  }
+
+  /** The valid trusted-browser record of this browser for `email`, or null. */
+  private trustedFor(email: string): Trusted | null {
+    if (!this.allowTrustedBrowsers || !this.jar.trusted) return null;
+    const record = this.trusted.get(this.jar.trusted);
+    return record && record.email === email && record.expiresAt > this.now ? record : null;
+  }
+
+  private startPending(
+    email: string,
+    kind: Pending["kind"],
+    method: SessionMethod,
+    stage: Pending["stage"],
+    requiredFor: Pending["requiredFor"],
+  ): Answer {
+    if (this.jar.session) this.sessions.delete(this.jar.session);
+    this.jar.session = null;
+    if (this.jar.pending) this.pendings.delete(this.jar.pending);
+    const token = this.token();
+    this.pendings.set(token, {
+      email,
+      kind,
+      method,
+      stage,
+      requiredFor,
+      codesReason: null,
+      expiresAt: this.now + (stage === "set_up" ? SET_UP_LIFETIME : PENDING_LIFETIME),
+    });
+    this.jar.pending = token;
+    return { status: 202, body: this.pendingBody(token) };
+  }
+
+  private pendingBody(token: string): unknown {
+    const p = this.pendings.get(token);
+    const account = this.accounts.find((a) => a.email === p?.email);
+    if (!p || !account) return null;
+    return {
+      stage: p.stage,
+      user: { name: account.name, email: account.email },
+      method: p.method,
+      kind: p.kind,
+      trustBrowserOffered: this.allowTrustedBrowsers && p.kind === "standard",
+      requiredFor: p.stage === "set_up" ? p.requiredFor : null,
+      codesReason: p.stage === "codes" ? p.codesReason : null,
+      expiresAt: p.expiresAt,
+      csrfToken: this.csrfFor("pending", token),
+    };
+  }
+
+  private endPending(): void {
+    if (this.jar.pending) this.pendings.delete(this.jar.pending);
+    this.jar.pending = null;
+  }
+
+  /**
+   * Checks a 6-digit code against `key`: the current time step ±1; a step at or before the
+   * last accepted one is "already used". Wrong codes count towards the account's lock.
+   */
+  private checkCode(account: Account, key: string, code: unknown): Answer | null {
+    const wait = this.codeLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const value = typeof code === "string" ? code : "";
+    const now = totpStep(this.now);
+    const step = /^\d{6}$/.test(value)
+      ? [now - 1, now, now + 1].find((s) => totpAt(key, s) === value)
+      : undefined;
+    if (step === undefined) {
+      this.codeLockout.fail(account.email, this.now);
+      return err(422, "invalid_code", "That code is not right.");
+    }
+    if (step <= account.twoStep.lastStep)
+      return err(422, "code_already_used", "That code was already used.");
+    this.codeLockout.succeed(account.email);
+    account.twoStep.lastStep = step;
+    account.twoStep.lastUsedAt = this.now;
+    return null;
+  }
+
+  private wrongStep(): Answer {
+    return err(409, "wrong_step", "This step does not fit the sign-in.");
+  }
+
+  private setupBody(account: Account, key: string, expiresAt: number): unknown {
+    const host = "webmail.example.test";
+    const issuer = `WeMailIt (${host})`;
+    const label = encodeURIComponent(`${issuer}:${account.email}`);
+    return {
+      setupKey: key,
+      otpauthUri: `otpauth://totp/${label}?secret=${key}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`,
+      account: account.email,
+      issuer,
+      algorithm: "SHA1",
+      digits: 6,
+      period: 30,
+      expiresAt,
+    };
+  }
+
+  /** `/auth/two-step*`: the pending sign-in (access class PendingSignIn). */
+  private pendingRoute(method: string, path: string, csrf: string | null, body: unknown): Answer {
+    const token = this.jar.pending;
+    const p = token ? this.pendings.get(token) : undefined;
+    if (!token || !p || p.expiresAt <= this.now) {
+      this.endPending();
+      return err(401, "unauthenticated", "Sign in to continue.");
+    }
+    if (method !== "GET" && csrf !== this.csrfFor("pending", token)) return this.csrfRejected();
+    const account = this.accounts.find((a) => a.email === p.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    const input = isObject(body) ? body : {};
+    switch (`${method} ${path}`) {
+      case "GET /auth/two-step":
+        return ok(this.pendingBody(token));
+      case "POST /auth/two-step/code": {
+        if (p.stage !== "code" || !account.twoStep.secret) return this.wrongStep();
+        const problem = this.checkCode(account, account.twoStep.secret, input.code);
+        if (problem) return problem;
+        this.endPending();
+        if (input.trustBrowser === true && this.allowTrustedBrowsers && p.kind === "standard") {
+          const id = this.token();
+          this.trusted.set(id, {
+            id: `b-${id}`,
+            email: account.email,
+            label: THIS_BROWSER,
+            createdAt: this.now,
+            expiresAt: this.now + TRUSTED_LIFETIME,
+            lastUsedAt: null,
+          });
+          this.jar.trusted = id;
+        }
+        return this.openSession(account.email, p.kind, p.method, "code");
+      }
+      case "POST /auth/two-step/recovery-code": {
+        if (p.stage !== "code" || !account.twoStep.secret) return this.wrongStep();
+        const wait = this.codeLockout.retryAfter(account.email, this.now);
+        if (wait !== null)
+          return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+            retryAfterSeconds: wait,
+          });
+        const code = normaliseRecoveryCode(typeof input.code === "string" ? input.code : "");
+        const index = account.twoStep.recoveryCodes.indexOf(code);
+        if (index < 0) {
+          this.codeLockout.fail(account.email, this.now);
+          return err(422, "invalid_code", "That recovery code is not right.");
+        }
+        this.codeLockout.succeed(account.email);
+        account.twoStep.recoveryCodes.splice(index, 1);
+        const left = account.twoStep.recoveryCodes.length;
+        if (left === 0) {
+          p.stage = "codes";
+          p.codesReason = "none_left";
+          p.expiresAt = this.now + SET_UP_LIFETIME;
+          return ok({ recoveryCodesLeft: 0, session: null });
+        }
+        this.endPending();
+        const answer = this.openSession(account.email, p.kind, p.method, "recovery_code");
+        return ok({ recoveryCodesLeft: left, session: answer.body });
+      }
+      case "POST /auth/two-step/setup": {
+        if (p.stage !== "set_up") return this.wrongStep();
+        account.twoStep.setupSecret = this.keyFor(account.email, this.nextSecret++);
+        return ok(this.setupBody(account, account.twoStep.setupSecret, p.expiresAt));
+      }
+      case "POST /auth/two-step/setup/confirm": {
+        const key = account.twoStep.setupSecret;
+        if (p.stage !== "set_up" || !key) return this.wrongStep();
+        const problem = this.checkCode(account, key, input.code);
+        if (problem) return problem;
+        this.turnOn(account, key);
+        p.stage = "codes";
+        p.codesReason = "set_up";
+        p.expiresAt = this.now + SET_UP_LIFETIME;
+        return ok({ codes: this.recoveryCodesOf(account.email) });
+      }
+      case "POST /auth/two-step/recovery-codes": {
+        if (p.stage !== "codes") return this.wrongStep();
+        account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+        return ok({ codes: this.recoveryCodesOf(account.email) });
+      }
+      case "POST /auth/two-step/finish": {
+        if (p.stage !== "codes") return this.wrongStep();
+        if (input.savedCodes !== true)
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              {
+                field: "savedCodes",
+                code: "required",
+                message: "Confirm that you saved the codes.",
+              },
+            ],
+          });
+        // After the last recovery code, new codes must be made first.
+        if (p.codesReason === "none_left" && account.twoStep.recoveryCodes.length === 0)
+          return this.wrongStep();
+        this.endPending();
+        const second: SecondStep = p.codesReason === "none_left" ? "recovery_code" : "code";
+        return this.openSession(account.email, p.kind, p.method, second);
+      }
+      case "POST /auth/two-step/cancel":
+        this.endPending();
+        return { status: 204 };
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  private turnOn(account: Account, key: string): void {
+    const wasOn = account.twoStep.secret !== null;
+    account.twoStep.secret = key;
+    account.twoStep.setupSecret = null;
+    account.twoStep.enabledAt = wasOn ? account.twoStep.enabledAt : this.now;
+    account.twoStepAtFirstSignIn = false;
+    if (!wasOn) account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
   }
 
   private signInWith(body: unknown, kind: Session["kind"]): Answer {
@@ -655,6 +1186,7 @@ export class FakeServer implements ApiClients {
     const account = this.accounts.find(
       (a) =>
         a.email === email &&
+        a.password !== "" &&
         a.password === body.password &&
         (kind === "standard" || a.role === "administrator"),
     );
@@ -663,12 +1195,18 @@ export class FakeServer implements ApiClients {
       return err(401, "invalid_credentials", "The email address or password is incorrect.");
     }
     lockout.succeed(email);
-    return this.openSession(email, kind);
+    return this.afterPassword(email, kind, "local_accounts");
   }
 
-  private openSession(email: string, kind: Session["kind"]): Answer {
+  private openSession(
+    email: string,
+    kind: Session["kind"],
+    method: SessionMethod,
+    secondStep: SecondStep,
+  ): Answer {
     if (this.jar.session) this.sessions.delete(this.jar.session);
-    const token = this.newSession(email, kind);
+    this.endPending();
+    const token = this.newSession(email, kind, method, secondStep);
     this.jar.session = token;
     const session = this.sessions.get(token);
     return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
@@ -710,9 +1248,320 @@ export class FakeServer implements ApiClients {
         name: FAKE_MAILBOX.name,
         email,
         password: "",
+        signsInWith: "mailbox_login",
+        twoStepAtFirstSignIn: false,
+        passwordChangedAt: null,
+        twoStep: freshTwoStep(),
       });
     if (!this.mailboxes.has(email)) this.mailboxes.set(email, fakeMailbox(email));
-    return this.openSession(email, "standard");
+    return this.afterPassword(email, "standard", "mailbox_login");
+  }
+
+  /** `POST /auth/password` (WeMailIt passwords only): signs out every other session. */
+  private changePassword(session: Session, body: unknown): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account || !isObject(body) || typeof body.currentPassword !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const next = typeof body.newPassword === "string" ? body.newPassword : "";
+    const fields: FieldProblem[] = [];
+    if (account.signsInWith !== "local_accounts" || body.currentPassword !== account.password)
+      fields.push({
+        field: "currentPassword",
+        code: "incorrect",
+        message: "The current password is not right.",
+      });
+    else if (charCount(next) < 12)
+      fields.push({ field: "newPassword", code: "policy", message: "Use at least 12 characters." });
+    else if (next.trim().toLowerCase() === account.email)
+      fields.push({
+        field: "newPassword",
+        code: "policy",
+        message: "The password cannot be your email address.",
+      });
+    if (fields.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields });
+    account.password = next;
+    account.passwordChangedAt = this.now;
+    for (const [t, s] of this.sessions) if (s.email === account.email) this.sessions.delete(t);
+    for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+    const fresh = this.newSession(account.email, session.kind, session.method, session.secondStep);
+    this.jar.session = fresh;
+    const s = this.sessions.get(fresh);
+    return s ? ok(this.sessionBody(fresh, s)) : err(500, "internal", "Lost session.");
+  }
+
+  // ------------------------------------------------------------ account security
+
+  private proofOk(session: Session): boolean {
+    return session.confirmedUntil > this.now;
+  }
+
+  private confirmRequired(): Answer {
+    return err(403, "confirm_required", "Confirm it is you first.");
+  }
+
+  private confirmKind(account: Account): "password" | "code" | "mailbox_password" | "unavailable" {
+    if (account.signsInWith === "local_accounts") return "password";
+    if (account.twoStep.secret) return "code";
+    return account.signsInWith === "mailbox_login" ? "mailbox_password" : "unavailable";
+  }
+
+  private sessionsOf(email: string, currentToken: string): unknown[] {
+    return [...this.sessions.entries()]
+      .filter(([, s]) => s.email === email)
+      .sort(([ta, a], [tb, b]) =>
+        ta === currentToken ? -1 : tb === currentToken ? 1 : b.createdAt - a.createdAt,
+      )
+      .map(([t, s]) => ({
+        id: s.id,
+        label: s.label,
+        current: t === currentToken,
+        kind: s.kind,
+        method: s.method,
+        secondStep: s.secondStep,
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt,
+        clientIp: s.clientIp,
+      }));
+  }
+
+  private securityBody(account: Account, token: string, session: Session): unknown {
+    const two = account.twoStep;
+    const browsers = [...this.trusted.entries()]
+      .filter(([, b]) => b.email === account.email && b.expiresAt > this.now)
+      .map(([t, b]) => ({
+        id: b.id,
+        label: b.label,
+        createdAt: b.createdAt,
+        expiresAt: b.expiresAt,
+        lastUsedAt: b.lastUsedAt,
+        thisBrowser: t === this.jar.trusted,
+      }));
+    return {
+      user: { name: account.name, email: account.email, role: account.role },
+      session: { method: session.method, kind: session.kind },
+      policy: this.twoStepPolicy,
+      twoStep: {
+        enabled: two.secret !== null,
+        enabledAt: two.enabledAt,
+        lastUsedAt: two.lastUsedAt,
+        required: this.requiredFor(account) !== null,
+        askedAfterThisSignIn: session.kind === "recovery" || this.asksAfter(session.method),
+        recoveryCodesLeft: two.secret ? two.recoveryCodes.length : null,
+        trustedBrowsersAllowed: this.allowTrustedBrowsers,
+        trustedBrowsers: browsers,
+      },
+      password: {
+        kind:
+          account.signsInWith === "local_accounts"
+            ? "wemailit"
+            : account.signsInWith === "mailbox_login"
+              ? "mailbox"
+              : "single_sign_on",
+        changedAt: account.passwordChangedAt,
+      },
+      sessions: this.sessionsOf(account.email, token),
+      confirm: {
+        kind: this.confirmKind(account),
+        confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
+      },
+    };
+  }
+
+  /** `/account/*` (access class SignedIn). */
+  private accountRoute(
+    method: string,
+    path: string,
+    token: string,
+    session: Session,
+    body: unknown,
+  ): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    const input = isObject(body) ? body : {};
+    const parts = path.split("/").slice(2); // ["two-step", "setup"] or ["sessions", "s-1"]
+    const id = parts[1] === undefined ? "" : decodeURIComponent(parts[1]);
+    if (method === "DELETE" && parts[0] === "trusted-browsers" && parts.length === 2) {
+      const entry = [...this.trusted.entries()].find(
+        ([, b]) => b.id === id && b.email === account.email,
+      );
+      if (!entry) return err(404, "not_found", "Not found.");
+      this.trusted.delete(entry[0]);
+      return { status: 204 };
+    }
+    if (method === "DELETE" && parts[0] === "sessions" && parts.length === 2) {
+      const entry = [...this.sessions.entries()].find(
+        ([, s]) => s.id === id && s.email === account.email,
+      );
+      if (!entry) return err(404, "not_found", "Not found.");
+      if (entry[0] === token) return err(409, "conflict", "Use Sign Out for this session.");
+      this.sessions.delete(entry[0]);
+      return { status: 204 };
+    }
+    switch (`${method} ${path}`) {
+      case "GET /account/security":
+        return ok(this.securityBody(account, token, session));
+      case "POST /account/confirm": {
+        const kind = this.confirmKind(account);
+        if (kind === "unavailable")
+          return err(409, "conflict", "Confirming is not available for this account.");
+        if (typeof input.code === "string") {
+          if (!account.twoStep.secret) return this.wrongStep();
+          const problem = this.checkCode(account, account.twoStep.secret, input.code);
+          if (problem) return problem;
+        } else {
+          const wait = this.loginLockout.retryAfter(account.email, this.now);
+          if (wait !== null)
+            return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+              retryAfterSeconds: wait,
+            });
+          const expected =
+            account.signsInWith === "mailbox_login" ? FAKE_MAILBOX.password : account.password;
+          if (typeof input.password !== "string" || input.password !== expected) {
+            this.loginLockout.fail(account.email, this.now);
+            return err(422, "validation_failed", "Some values need attention.", {
+              fields: [
+                { field: "password", code: "incorrect", message: "The password is not right." },
+              ],
+            });
+          }
+          this.loginLockout.succeed(account.email);
+        }
+        session.confirmedUntil = this.now + PROOF_LIFETIME;
+        return ok({ confirmedUntil: session.confirmedUntil });
+      }
+      case "POST /account/two-step/setup": {
+        if (!this.proofOk(session)) return this.confirmRequired();
+        account.twoStep.setupSecret = this.keyFor(account.email, this.nextSecret++);
+        return ok(this.setupBody(account, account.twoStep.setupSecret, this.now + SET_UP_LIFETIME));
+      }
+      case "POST /account/two-step/setup/confirm": {
+        const key = account.twoStep.setupSecret;
+        if (!key) return this.wrongStep();
+        const problem = this.checkCode(account, key, input.code);
+        if (problem) return problem;
+        const turningOn = account.twoStep.secret === null;
+        this.turnOn(account, key);
+        // A new app makes trusted browsers ask again.
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        return ok({ recoveryCodes: turningOn ? this.recoveryCodesOf(account.email) : null });
+      }
+      case "POST /account/two-step/recovery-codes": {
+        if (!account.twoStep.secret) return this.wrongStep();
+        if (!this.proofOk(session)) return this.confirmRequired();
+        account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+        return ok({ codes: this.recoveryCodesOf(account.email) });
+      }
+      case "POST /account/two-step/disable": {
+        if (!this.proofOk(session)) return this.confirmRequired();
+        if (this.requiredFor(account))
+          return err(403, "two_step_required", "This server requires two-step verification.");
+        account.twoStep = { ...freshTwoStep(), lastStep: account.twoStep.lastStep };
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        return { status: 204 };
+      }
+      case "DELETE /account/trusted-browsers": {
+        let forgotten = 0;
+        for (const [t, b] of this.trusted)
+          if (b.email === account.email) {
+            this.trusted.delete(t);
+            forgotten += 1;
+          }
+        return ok({ forgotten });
+      }
+      case "DELETE /account/sessions": {
+        let signedOut = 0;
+        for (const [t, s] of this.sessions)
+          if (s.email === account.email && t !== token) {
+            this.sessions.delete(t);
+            signedOut += 1;
+          }
+        return ok({ signedOut });
+      }
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  // ------------------------------------------------------------ administration
+
+  private adminBody(you: Account): unknown {
+    return {
+      policy: this.twoStepPolicy,
+      askAfterMailboxLogin: this.askAfterMailboxLogin,
+      askAfterSingleSignOn: this.askAfterSingleSignOn,
+      allowTrustedBrowsers: this.allowTrustedBrowsers,
+      people: this.accounts.map((a) => ({
+        id: a.id,
+        name: a.name,
+        email: a.email,
+        role: a.role,
+        signsInWith: a.signsInWith,
+        enabled: a.twoStep.secret !== null,
+        enabledAt: a.twoStep.enabledAt,
+        required: this.requiredFor(a) !== null,
+        resetAt: a.twoStep.resetAt,
+        resetBy: a.twoStep.resetBy,
+        you: a.id === you.id,
+      })),
+    };
+  }
+
+  /** `/admin/two-step*` (administrators only; changes need a fresh proof). */
+  private adminRoute(method: string, path: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    const parts = path.split("/").slice(3); // ["people", "u2", "reset"]
+    if (method === "POST" && parts[0] === "people" && parts[2] === "reset" && parts.length === 3) {
+      const input = isObject(body) ? body : {};
+      const reason = input.reason;
+      if (
+        reason !== undefined &&
+        reason !== null &&
+        (typeof reason !== "string" || reason.length > 200)
+      )
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [{ field: "reason", code: "too_long", message: "Use at most 200 characters." }],
+        });
+      if (!this.proofOk(session)) return this.confirmRequired();
+      const target = this.accounts.find((a) => a.id === decodeURIComponent(parts[1] ?? ""));
+      if (!target) return err(404, "not_found", "Not found.");
+      if (target.id === you.id)
+        return err(409, "conflict", "Use Account Security for your own account.");
+      target.twoStep = {
+        ...freshTwoStep(),
+        lastStep: target.twoStep.lastStep,
+        resetAt: this.now,
+        resetBy: you.name,
+      };
+      for (const [t, s] of this.sessions) if (s.email === target.email) this.sessions.delete(t);
+      for (const [t, b] of this.trusted) if (b.email === target.email) this.trusted.delete(t);
+      return { status: 204 };
+    }
+    switch (`${method} ${path}`) {
+      case "GET /admin/two-step":
+        return ok(this.adminBody(you));
+      case "PUT /admin/two-step": {
+        const input = isObject(body) ? body : {};
+        const policies: unknown[] = ["administrators_only", "everyone", "optional"];
+        const flags = ["askAfterMailboxLogin", "askAfterSingleSignOn", "allowTrustedBrowsers"];
+        if (!policies.includes(input.policy) || flags.some((f) => typeof input[f] !== "boolean"))
+          return err(
+            400,
+            "invalid_body",
+            "The request body is not valid JSON or is missing fields.",
+          );
+        if (!this.proofOk(session)) return this.confirmRequired();
+        this.twoStepPolicy = input.policy as TwoStepPolicy;
+        this.askAfterMailboxLogin = input.askAfterMailboxLogin === true;
+        this.askAfterSingleSignOn = input.askAfterSingleSignOn === true;
+        this.allowTrustedBrowsers = input.allowTrustedBrowsers === true;
+        return ok(this.adminBody(you));
+      }
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
   }
 
   // ------------------------------------------------------------ mail

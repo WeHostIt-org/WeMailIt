@@ -4,7 +4,7 @@
  */
 
 import type { AppProps } from "../App.tsx";
-import { FakeServer, type FakeOptions, type FakeStart } from "../api/fake.ts";
+import { FAKE_ADMIN, FakeServer, type FakeOptions, type FakeStart } from "../api/fake.ts";
 import { memoryFirstRunStore } from "../start/firstRun.ts";
 
 const STARTS: Record<string, FakeStart> = {
@@ -14,14 +14,40 @@ const STARTS: Record<string, FakeStart> = {
   unreachable: "unreachable",
 };
 
+/**
+ * Two-step verification states (`?fake=two-step-…`). The fake runs on the real clock, so a
+ * real authenticator app works with the key shown on the set-up screen.
+ */
+const TWO_STEP: Record<string, Pick<FakeOptions, "start" | "twoStep">> = {
+  // Sign in as the administrator: the set-up is required at sign-in.
+  "two-step-setup": { start: "signedOut", twoStep: { policy: "administrators_only" } },
+  // Everyone must set it up; Mailbox Login is asked as well.
+  "two-step-everyone": { start: "signedOut", twoStep: { policy: "everyone" } },
+  // Signed in with two-step verification off: Account Security offers Turn On.
+  "two-step-optional": { start: "signedIn", twoStep: { policy: "optional" } },
+  // Signed in with it on and only 2 recovery codes left (Few Left, Make New Codes).
+  "two-step-few-codes": {
+    start: "signedIn",
+    twoStep: { policy: "optional", enabledFor: [FAKE_ADMIN.email], recoveryCodesLeft: 2 },
+  },
+  // Signed in with it required and on: Turn Off is disabled; Administration has people.
+  "two-step-admin": {
+    start: "signedIn",
+    twoStep: { policy: "administrators_only", enabledFor: [FAKE_ADMIN.email] },
+  },
+};
+
 export function devFakeProps(env: ImportMetaEnv): AppProps {
   // `?fake=signed-out` in the address picks another start state without a restart.
   const mode =
     new URLSearchParams(window.location.search).get("fake") ?? env.VITE_WEMAILIT_FAKE_API ?? "";
   const latency = Number(env.VITE_WEMAILIT_FAKE_LATENCY ?? "600");
+  const twoStep = TWO_STEP[mode];
   const options: FakeOptions = {
-    start: STARTS[mode] ?? "setupRequired",
+    start: twoStep?.start ?? STARTS[mode] ?? "setupRequired",
     latencyMs: Number.isFinite(latency) ? latency : 600,
+    clock: () => Date.now() / 1000,
+    ...(twoStep?.twoStep ? { twoStep: twoStep.twoStep } : {}),
   };
   const clients = new FakeServer(options);
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);

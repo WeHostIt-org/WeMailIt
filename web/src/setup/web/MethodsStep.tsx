@@ -99,7 +99,7 @@ function MethodCard({
 
 const TWO_STEP: readonly [TwoStepRule, string][] = [
   ["administrators_only", "Administrators Only"],
-  ["everyone", "Everyone With A Local Account"],
+  ["everyone", "Everyone"],
   ["optional", "Optional For Everyone"],
 ];
 
@@ -272,7 +272,7 @@ export function MethodsStep({ state, update, errors, host }: StepProps) {
         <fieldset className="group">
           <legend className="sub-head">Require Two-Step Verification</legend>
           <p className="help help--spaced">
-            Saved now; two-step verification is not available yet in this version.
+            People who must use it set it up at their next sign-in, with an authenticator app.
           </p>
           <div className="radios">
             {TWO_STEP.map(([value, label]) => (

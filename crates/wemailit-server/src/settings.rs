@@ -577,14 +577,14 @@ pub enum MailServerView {
 // Sign-in methods
 // ---------------------------------------------------------------------------
 
-/// Who must use two-step verification with a local account.
+/// Who must use two-step verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TwoStepPolicy {
     /// Administrators only (default).
     #[default]
     AdministratorsOnly,
-    /// Everyone with a local account.
+    /// Everyone.
     Everyone,
     /// Optional for everyone.
     Optional,

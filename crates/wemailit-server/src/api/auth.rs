@@ -12,7 +12,14 @@
 //!   minute.
 //! - Every sign-in issues a new token and deletes the session the request came with
 //!   (no fixation). Signing out deletes the session; changing the password deletes
-//!   every session of that user and issues a new one for the caller.
+//!   every session and pending sign-in of that user, forgets their trusted
+//!   browsers, and issues a new session for the caller that keeps this one's
+//!   method and second step (the person proved the current password just now).
+//! - A session records how its sign-in was done: the first step (`method`) and,
+//!   separately, the second step (`second_step`: `none`, `code`, `recovery_code`,
+//!   `trusted_browser`). When two-step verification asks for a second step, the
+//!   password answer is a pending sign-in instead (`202`; see
+//!   [`super::two_step`]), which is not a session.
 //! - At most [`store::MAX_SESSIONS_PER_USER`] sessions per user; older ones are
 //!   removed.
 //!
@@ -61,11 +68,12 @@ use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{
     clear_cookie, cookie, csrf_header, set_cookie, ApiJson, ClientIp, CookieSpec,
 };
+use super::two_step::PendingSignInResponse;
 use crate::crypto::{hash_token, Keyring, Token};
 use crate::net::throttle_key;
 use crate::password::{self, check_policy, Lane};
 use crate::settings::{normalize_email, Errors, SecretString, SsoProviderType};
-use crate::store::{self, NewAudit, NewSession, Role, Session, SessionKind, User};
+use crate::store::{self, NewAudit, NewSession, Role, SecondStep, Session, SessionKind, User};
 use crate::throttle::Scope;
 use crate::AppState;
 
@@ -193,9 +201,8 @@ pub struct UserView {
     pub email: String,
     /// Role.
     pub role: Role,
-    /// Two-step verification should be set up at this sign-in. Two-step verification
-    /// is not available yet, so this is informational only.
-    pub two_step_setup_required: bool,
+    /// Two-step verification is on for this person.
+    pub two_step_enabled: bool,
 }
 
 impl From<&User> for UserView {
@@ -205,12 +212,38 @@ impl From<&User> for UserView {
             name: u.name.clone(),
             email: u.email.clone(),
             role: u.role,
-            two_step_setup_required: u.two_step_setup_required,
+            two_step_enabled: u.two_step_enabled,
         }
     }
 }
 
-/// Session timing.
+/// How the first step of a sign-in was done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMethod {
+    /// WeMailIt password.
+    LocalAccounts,
+    /// Mailbox password.
+    MailboxLogin,
+    /// Single sign-on.
+    SingleSignOn,
+    /// The administrator recovery sign-in (WeMailIt password).
+    Recovery,
+}
+
+impl SessionMethod {
+    /// From a stored session method.
+    pub fn of(method: &str) -> Self {
+        match method {
+            store::SESSION_METHOD_LOCAL => Self::LocalAccounts,
+            store::SESSION_METHOD_MAILBOX => Self::MailboxLogin,
+            store::SESSION_METHOD_RECOVERY => Self::Recovery,
+            _ => Self::SingleSignOn,
+        }
+    }
+}
+
+/// Session timing and how it was signed in.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
@@ -220,6 +253,22 @@ pub struct SessionInfo {
     pub expires_at: i64,
     /// Expiry if there is no further activity (Unix seconds).
     pub idle_expires_at: i64,
+    /// How the first step of the sign-in was done.
+    pub method: SessionMethod,
+    /// The second step of the sign-in.
+    pub second_step: SecondStep,
+}
+
+impl From<&Session> for SessionInfo {
+    fn from(s: &Session) -> Self {
+        Self {
+            kind: s.kind,
+            expires_at: s.expires_at,
+            idle_expires_at: s.idle_expires_at(),
+            method: SessionMethod::of(&s.method),
+            second_step: s.second_step,
+        }
+    }
 }
 
 /// Returned by every endpoint that signs someone in, and by `GET /auth/session`.
@@ -238,35 +287,48 @@ pub struct SessionResponse {
 fn session_response(keys: &Keyring, session: &Session, token: &str) -> SessionResponse {
     SessionResponse {
         user: UserView::from(&session.user),
-        session: SessionInfo {
-            kind: session.kind,
-            expires_at: session.expires_at,
-            idle_expires_at: session.idle_expires_at(),
-        },
+        session: SessionInfo::from(session),
         csrf_token: keys.csrf_token(CSRF_PURPOSE, token),
     }
 }
 
+/// How a new session was signed in (see [`start_session`]).
+#[derive(Debug, Clone)]
+pub struct SessionStart<'a> {
+    /// Kind.
+    pub kind: SessionKind,
+    /// Sign-in method (replaced by [`store::SESSION_METHOD_RECOVERY`] for
+    /// recovery sessions).
+    pub method: &'a str,
+    /// The second step of the sign-in.
+    pub second_step: SecondStep,
+    /// Client address.
+    pub client_ip: Option<String>,
+    /// Browser label.
+    pub label: &'a str,
+    /// For Mailbox Login: the IMAP server that checked the password.
+    pub verified_endpoint: Option<&'a str>,
+    /// A session to delete (the one the request came with: no fixation).
+    pub replaces: Option<[u8; 32]>,
+}
+
 /// Creates a session for `user` (synchronously, inside a database transaction) and
-/// deletes `replaces` if given. Returns the token and the response body.
+/// deletes `start.replaces` if given. Returns the token and the response body.
 ///
 /// # Errors
 ///
 /// Database or random number generator failures.
-#[allow(clippy::too_many_arguments)]
 pub fn start_session(
     conn: &rusqlite::Connection,
     keys: &Keyring,
     user: &User,
-    kind: SessionKind,
-    method: &str,
-    client_ip: Option<String>,
-    replaces: Option<[u8; 32]>,
+    start: &SessionStart<'_>,
     now: i64,
 ) -> anyhow::Result<(Zeroizing<String>, SessionResponse)> {
-    if let Some(old) = replaces {
+    if let Some(old) = start.replaces {
         store::delete_session(conn, &old)?;
     }
+    let kind = start.kind;
     let (idle, absolute) = match kind {
         SessionKind::Standard => (STANDARD_IDLE, STANDARD_ABSOLUTE),
         SessionKind::Recovery => (RECOVERY_IDLE, RECOVERY_ABSOLUTE),
@@ -274,31 +336,52 @@ pub fn start_session(
     let method = if kind == SessionKind::Recovery {
         store::SESSION_METHOD_RECOVERY
     } else {
-        method
+        start.method
     };
     let token = Token::generate()?;
+    let public_id = super::admin::new_public_id()?;
     store::insert_session(
         conn,
         &NewSession {
             token_hash: &token.hash,
+            public_id: &public_id,
             user_id: user.id,
             kind,
             idle_timeout: idle,
             expires_at: now + absolute,
-            client_ip,
+            client_ip: start.client_ip.clone(),
             method,
+            second_step: start.second_step,
+            label: start.label,
+            verified_endpoint: start.verified_endpoint,
         },
         now,
     )?;
+    // Read back the user: whether two-step verification is on may have changed
+    // in this transaction.
+    let user = store::user_by_id(conn, user.id)?.unwrap_or_else(|| user.clone());
     let session = Session {
-        user: user.clone(),
+        user,
         kind,
         last_seen_at: now,
         idle_timeout: idle,
         expires_at: now + absolute,
+        method: method.to_owned(),
+        second_step: start.second_step,
+        public_id,
+        confirmed_until: 0,
     };
     let body = session_response(keys, &session, &token.value);
     Ok((token.value, body))
+}
+
+/// The browser label of a request (see [`crate::two_step::browser_label`]).
+pub fn label_of(headers: &HeaderMap) -> String {
+    crate::two_step::browser_label(
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
+    )
 }
 
 /// A response that sets the session cookie.
@@ -552,7 +635,13 @@ pub(super) enum Mode {
 /// administrator or disabled account) is the same `401 invalid_credentials`. On the
 /// first success a person (role `user`) is created; with "add the mailbox
 /// automatically" the mailbox is added to their mail and its password stored
-/// encrypted.
+/// encrypted (only once the second step, if one is asked, is done).
+///
+/// When two-step verification asks for a second step (the person has it on, or
+/// must set it up now), the answer is `202` with a pending sign-in instead of a
+/// session: continue with the `/auth/two-step` routes. A pending sign-in opens
+/// nothing else. A trusted browser (`__Host-wemailit_trusted` cookie) of this
+/// person skips the code while the administrator allows it.
 #[utoipa::path(
     post,
     path = "/auth/login",
@@ -561,6 +650,8 @@ pub(super) enum Mode {
     responses(
         (status = 200, description = "Signed in; session cookie set", body = SessionResponse,
          headers(("Set-Cookie" = String, description = "Session cookie"))),
+        (status = 202, description = "Password accepted; a second step is needed. Pending sign-in cookie set, session cookie cleared", body = PendingSignInResponse,
+         headers(("Set-Cookie" = String, description = "Pending sign-in cookie"))),
         (status = 401, description = "`invalid_credentials`", body = ApiError),
         (status = 403, description = "`method_disabled` (the chosen method is off) or `csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_required`", body = ApiError),
@@ -596,6 +687,10 @@ pub async fn login(
 /// Works even when Local Accounts is off, for administrators only, and is not listed
 /// by `/auth/methods`. Throttled more strictly than normal sign-in. The session is a
 /// short `recovery` session. Every attempt is recorded in the audit log.
+///
+/// With two-step verification on (or required), the second step is always asked:
+/// `202` with a pending sign-in. Trusted browsers are never honoured or offered
+/// here.
 #[utoipa::path(
     post,
     path = "/auth/recovery",
@@ -604,6 +699,8 @@ pub async fn login(
     responses(
         (status = 200, description = "Signed in; session cookie set", body = SessionResponse,
          headers(("Set-Cookie" = String, description = "Session cookie"))),
+        (status = 202, description = "Password accepted; a second step is needed. Pending sign-in cookie set, session cookie cleared", body = PendingSignInResponse,
+         headers(("Set-Cookie" = String, description = "Pending sign-in cookie"))),
         (status = 401, description = "`invalid_credentials`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_required`", body = ApiError),
@@ -828,8 +925,9 @@ async fn sign_in(
     open_session(state, headers, mode, user, rehash, attempt.ip_text, now).await
 }
 
-/// Stores the session (and an upgraded hash) for a successful sign-in, records it in
-/// the audit log and builds the response.
+/// Stores the session (and an upgraded hash) for a successful sign-in, or the
+/// pending sign-in when a second step is needed, records it in the audit log and
+/// builds the response.
 async fn open_session(
     state: &AppState,
     headers: &HeaderMap,
@@ -839,49 +937,38 @@ async fn open_session(
     ip_text: String,
     now: i64,
 ) -> ApiResult<Response> {
-    let old = cookie(headers, session_cookie(state).name).map(|t| hash_token(&t));
-    let kind = match mode {
-        Mode::Standard => SessionKind::Standard,
-        Mode::Recovery => SessionKind::Recovery,
-    };
+    let first = super::two_step::FirstStepDone::from_request(
+        state,
+        headers,
+        match mode {
+            Mode::Standard => SessionKind::Standard,
+            Mode::Recovery => SessionKind::Recovery,
+        },
+        store::SESSION_METHOD_LOCAL,
+        None,
+        ip_text,
+    );
     let st = state.clone();
-    let (token, body) = state
+    let opened = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
             if let Some(h) = &rehash {
                 store::set_password(&tx, user.id, h, now)?;
             }
-            let out = start_session(
+            let opened = super::two_step::open_after_first_step(
                 &tx,
                 st.keys(),
                 &user,
-                kind,
-                store::SESSION_METHOD_LOCAL,
-                Some(ip_text.clone()),
-                old,
-                now,
-            )?;
-            store::audit(
-                &tx,
-                &NewAudit {
-                    actor_user_id: Some(user.id),
-                    actor: &user.email,
-                    action: if kind == SessionKind::Recovery {
-                        "auth.recovery_signed_in"
-                    } else {
-                        "auth.signed_in"
-                    },
-                    client_ip: Some(&ip_text),
-                    details: serde_json::json!({ "method": "password" }),
-                },
+                &first,
+                serde_json::json!({ "method": "password" }),
                 now,
             )?;
             tx.commit()?;
-            Ok(out)
+            Ok(opened)
         })
         .await?;
-    Ok(signed_in_response(state, &token, body, None))
+    Ok(super::two_step::opened_response(state, opened, Vec::new()))
 }
 
 /// Applies the throttles in the order given in the module docs and counts the
@@ -1064,11 +1151,7 @@ pub async fn session(
     let _ = state;
     Json(SessionResponse {
         user: UserView::from(&current.session.user),
-        session: SessionInfo {
-            kind: current.session.kind,
-            expires_at: current.session.expires_at,
-            idle_expires_at: current.session.idle_expires_at(),
-        },
+        session: SessionInfo::from(&current.session),
         csrf_token: current.csrf_token,
     })
 }
@@ -1113,8 +1196,12 @@ pub struct ChangePasswordRequest {
 
 /// Change the signed-in person's password.
 ///
-/// Signs out every session of this person, including other browsers, and returns a
-/// new session (new cookie and CSRF token) for this one.
+/// Signs out every session of this person, including other browsers, ends their
+/// pending sign-ins, forgets their trusted browsers, and returns a new session
+/// (new cookie and CSRF token) for this one. The new session keeps how this one
+/// was signed in (method and second step); it has no "Confirm It Is You" proof.
+/// Wrong current passwords count towards the same per-person lock as "Confirm It
+/// Is You" with a password.
 #[utoipa::path(
     post,
     path = "/auth/password",
@@ -1132,29 +1219,13 @@ pub struct ChangePasswordRequest {
 pub async fn change_password(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     current: CurrentSession,
     ApiJson(body): ApiJson<ChangePasswordRequest>,
 ) -> ApiResult<Response> {
     let now = state.clock().now();
     let user = current.session.user.clone();
-    let throttle = state.throttle();
-    let p = throttle.policies;
-    // Keyed on the signed-in user only: anonymous sign-in failures never count here.
-    let user_key = user.id.to_string();
-    throttled(throttle.check_lock(Scope::PasswordChange, &user_key, now))?;
-
-    let uid = user.id;
-    let phc = state.db().call(move |c| store::password_of(c, uid)).await?;
-    let ok = state
-        .hasher()
-        .verify(
-            body.current_password.to_zeroizing(),
-            phc,
-            Lane::Authenticated,
-        )
-        .await?;
-    if !ok {
-        throttle.failure(Scope::PasswordChange, &user_key, p.password_change, now);
+    if !verify_own_password(&state, &user, &body.current_password, now).await? {
         let mut e = Errors::default();
         e.add(
             "currentPassword",
@@ -1163,7 +1234,6 @@ pub async fn change_password(
         );
         return Err(AppError::validation(e.into_vec()));
     }
-    throttle.success(Scope::PasswordChange, &user_key, now);
     if let Err(v) = check_policy(body.new_password.expose(), &user.email) {
         let mut e = Errors::default();
         e.add("newPassword", "policy", v.message());
@@ -1175,8 +1245,10 @@ pub async fn change_password(
         .await?;
     let st = state.clone();
     let kind = current.session.kind;
+    let second_step = current.session.second_step;
     let ip_text = ip.to_string();
     let current_hash = current.token_hash;
+    let label = label_of(&headers);
     let (token, resp) = state
         .db()
         .call(move |c| {
@@ -1187,19 +1259,24 @@ pub async fn change_password(
                 .map_or(store::SESSION_METHOD_LOCAL, |o| o.method.as_str());
             store::set_password(&tx, user.id, &phc, now)?;
             store::delete_user_sessions(&tx, user.id)?;
+            let forgotten = store::delete_user_trusted_browsers(&tx, user.id)?;
+            // The new session opens exactly the mail the old one could.
+            let verified = origin.as_ref().and_then(|o| o.verified_endpoint.as_deref());
             let out = start_session(
                 &tx,
                 st.keys(),
                 &user,
-                kind,
-                method,
-                Some(ip_text.clone()),
-                None,
+                &SessionStart {
+                    kind,
+                    method,
+                    second_step,
+                    client_ip: Some(ip_text.clone()),
+                    label: &label,
+                    verified_endpoint: verified,
+                    replaces: None,
+                },
                 now,
             )?;
-            // The new session opens exactly the mail the old one could.
-            let verified = origin.as_ref().and_then(|o| o.verified_endpoint.as_deref());
-            store::set_session_verified_endpoint(&tx, &hash_token(&out.0), verified)?;
             store::audit(
                 &tx,
                 &NewAudit {
@@ -1207,7 +1284,10 @@ pub async fn change_password(
                     actor: &user.email,
                     action: "auth.password_changed",
                     client_ip: Some(&ip_text),
-                    details: serde_json::json!({ "sessionsRevoked": true }),
+                    details: serde_json::json!({
+                        "sessionsRevoked": true,
+                        "trustedBrowsersForgotten": forgotten,
+                    }),
                 },
                 now,
             )?;
@@ -1216,4 +1296,54 @@ pub async fn change_password(
         })
         .await?;
     Ok(signed_in_response(&state, &token, resp, None))
+}
+
+/// Checks the signed-in person's own WeMailIt password (changing it, "Confirm It
+/// Is You"). Keyed on the person only, so anonymous sign-in failures never count
+/// here; the failure is counted before the check (see [`check_throttles`]) and
+/// given back only on success or when the password was not checked.
+///
+/// # Errors
+///
+/// `429` while locked or when the hashing lane is busy.
+pub(super) async fn verify_own_password(
+    state: &AppState,
+    user: &User,
+    password: &SecretString,
+    now: i64,
+) -> ApiResult<bool> {
+    let throttle = state.throttle();
+    let policy = throttle.policies.password_change;
+    let user_key = user.id.to_string();
+    let reserved = throttle
+        .reserve_failure(Scope::PasswordChange, &user_key, policy, now)
+        .map_err(|crate::throttle::RetryAfter(s)| AppError::rate_limited(s))?;
+    let uid = user.id;
+    let phc = match state.db().call(move |c| store::password_of(c, uid)).await {
+        Ok(p) => p,
+        Err(e) => {
+            throttle.release_failure(Scope::PasswordChange, &user_key, reserved, policy, now);
+            return Err(e.into());
+        }
+    };
+    let ok = match state
+        .hasher()
+        .verify(password.to_zeroizing(), phc, Lane::Authenticated)
+        .await
+    {
+        Ok(ok) => ok,
+        Err(e) => {
+            throttle.release_failure(Scope::PasswordChange, &user_key, reserved, policy, now);
+            return Err(e.into());
+        }
+    };
+    if ok {
+        throttle.success(Scope::PasswordChange, &user_key, now);
+    } else if let Some(secs) = reserved.lock {
+        tracing::warn!(
+            lock_seconds = secs,
+            "password confirmation locked for one person after repeated failures"
+        );
+    }
+    Ok(ok)
 }

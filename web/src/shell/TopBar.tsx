@@ -8,7 +8,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
 import { useCompose } from "../compose/composeApi.ts";
-import { AccountMenu } from "./AccountMenu.tsx";
+import { AccountMenu, type AccountPage } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
 import { SyncChip, type SyncControl } from "./SyncChip.tsx";
 
@@ -25,6 +25,8 @@ interface TopBarProps {
 export interface AccountProps {
   user: SessionUser;
   onSignOut: () => Promise<void>;
+  /** Opens Account Security or Administration from the account menu. */
+  onOpenPage?: ((page: AccountPage) => void) | undefined;
 }
 
 export function TopBar({ overview, prefs, searchRef, account, sync }: TopBarProps) {
@@ -83,7 +85,11 @@ export function TopBar({ overview, prefs, searchRef, account, sync }: TopBarProp
       <ThemeMenu theme={prefs.theme} onChange={prefs.setTheme} />
 
       {account ? (
-        <AccountMenu user={account.user} onSignOut={account.onSignOut} />
+        <AccountMenu
+          user={account.user}
+          onSignOut={account.onSignOut}
+          onOpenPage={account.onOpenPage}
+        />
       ) : (
         overview && (
           <InertButton label={`Account: ${overview.owner.name}`} className="account-btn">

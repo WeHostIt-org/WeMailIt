@@ -17,6 +17,7 @@
 //! - [`settings`]: the configuration types and their validation.
 //! - [`setup_code`]: the first-time setup code.
 //! - [`throttle`]: sign-in and setup-code throttling.
+//! - [`two_step`]: two-step verification (codes, recovery codes, who must use it).
 //! - [`net`]: client IP resolution and trusted proxies.
 //! - [`headers`]: security headers on every response.
 //! - [`serve`]: the connection loop (header timeout, connection cap).
@@ -34,6 +35,7 @@ pub mod settings;
 pub mod setup_code;
 pub mod store;
 pub mod throttle;
+pub mod two_step;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -136,6 +138,8 @@ struct Inner {
     send_permits: Arc<tokio::sync::Semaphore>,
     /// Sent-copy outcomes by idempotency key (see `api::send`).
     sent_copies: Mutex<api::send::SentCopyRegistry>,
+    /// Mailbox Login "add the mailbox automatically" waiting for the second step.
+    deferred_mailboxes: api::two_step::DeferredMailboxes,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -209,6 +213,7 @@ impl AppState {
                 syncing: Mutex::new(HashSet::new()),
                 sending: Mutex::new(HashSet::new()),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
+                deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -287,6 +292,11 @@ impl AppState {
     /// Sent-copy outcomes by idempotency key.
     pub(crate) fn sent_copies(&self) -> &Mutex<api::send::SentCopyRegistry> {
         &self.inner.sent_copies
+    }
+
+    /// Mailbox Login "add the mailbox automatically" waiting for the second step.
+    pub fn deferred_mailboxes(&self) -> &api::two_step::DeferredMailboxes {
+        &self.inner.deferred_mailboxes
     }
 
     /// Rebuilds the mail engine's connect policy from the stored settings. Called
@@ -440,6 +450,32 @@ fn tighten_existing_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
 
+/// Re-seals authenticator secrets sealed with a previous key (inside the
+/// caller's transaction). Fails on an unknown key id. Returns how many.
+fn rotate_two_step_secrets(conn: &rusqlite::Connection, keys: &Keyring) -> Result<usize> {
+    let rows = store::two_step_secret_key_ids(conn)?;
+    if let Some((_, _, _, id)) = rows.iter().find(|(_, _, _, id)| !keys.knows(id)) {
+        anyhow::bail!(
+            "two-step verification secrets were encrypted with key id {id:?}, which is not \
+             configured. Set WEMAILIT_SECRET_KEY to the key used before, or list it in \
+             WEMAILIT_SECRET_KEY_PREVIOUS."
+        );
+    }
+    let mut n = 0;
+    for (user_id, public_id, kind, key_id) in rows {
+        if key_id == keys.current_id() {
+            continue;
+        }
+        if let Some(sealed) = store::two_step_sealed(conn, user_id, kind)? {
+            let slot = two_step::slot_for(&public_id, kind);
+            let plain = keys.open(&slot, &sealed)?;
+            store::reseal_two_step(conn, user_id, kind, &keys.seal(&slot, &plain)?)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
 /// Refuses to start if a secret was sealed with an unknown key; re-seals secrets
 /// sealed with a previous key under the current one.
 fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> Result<()> {
@@ -469,7 +505,8 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
     // Mail account passwords (their own table), in the same transaction: either
     // everything is under the current key afterwards or nothing changed.
     let mail = mail::rotate_mail_secrets(&tx, keys, now)?;
-    let count = stale.len() + mail;
+    let two_step = rotate_two_step_secrets(&tx, keys)?;
+    let count = stale.len() + mail + two_step;
     if count == 0 {
         return Ok(());
     }

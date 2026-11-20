@@ -18,7 +18,7 @@
 
 use axum::{
     extract::{Request, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -28,11 +28,12 @@ use utoipa::ToSchema;
 use zeroize::Zeroizing;
 
 use super::admin::{apply_mail_server, apply_sign_in, new_public_id};
-use super::auth::{signed_in_response, start_session, SessionResponse};
+use super::auth::SessionResponse;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{
     clear_cookie, cookie, csrf_header, set_cookie, ApiJson, ClientIp, CookieSpec,
 };
+use super::two_step::PendingSignInResponse;
 use crate::crypto::{ct_eq, hash_token, Keyring, Token};
 use crate::password::{check_policy, Lane};
 use crate::settings::{
@@ -516,8 +517,9 @@ pub struct AdministratorInput {
     /// (Confirming it is the UI's job.)
     #[schema(value_type = String, format = Password, write_only)]
     pub password: SecretString,
-    /// Ask to set up two-step verification at first sign-in. Default `true`.
-    /// Recorded now; two-step verification itself is not available yet.
+    /// Ask to set up two-step verification at first sign-in. Default `true`:
+    /// completing setup then answers `202` with a pending sign-in at stage
+    /// `set_up` instead of a session.
     #[serde(default = "yes")]
     pub two_step_at_first_sign_in: bool,
 }
@@ -587,6 +589,11 @@ fn validate_complete(body: &SetupCompleteRequest) -> ApiResult<Validated> {
 
 /// Finish setup: save the whole configuration atomically, create the administrator,
 /// turn off the setup code, and sign the administrator in.
+///
+/// When two-step verification is asked for the administrator (`twoStepAtFirstSignIn`,
+/// or a policy that covers administrators), there is no grace period: the answer is
+/// `202` with a pending sign-in at stage `set_up`, and the first session opens only
+/// once an authenticator app is confirmed and the recovery codes are saved.
 #[utoipa::path(
     post,
     path = "/setup/complete",
@@ -596,6 +603,7 @@ fn validate_complete(body: &SetupCompleteRequest) -> ApiResult<Validated> {
     responses(
         (status = 200, description = "Setup complete; the administrator is signed in (session cookie set, setup cookie cleared)", body = SessionResponse,
          headers(("Set-Cookie" = String, description = "Session cookie; setup cookie cleared"))),
+        (status = 202, description = "Setup complete; two-step verification must be set up before the first session (pending sign-in cookie set, setup cookie cleared). Continue with the `/auth/two-step` routes", body = PendingSignInResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`setup_session_required`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
@@ -608,6 +616,7 @@ fn validate_complete(body: &SetupCompleteRequest) -> ApiResult<Validated> {
 pub async fn complete(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     setup: SetupSession,
     ApiJson(body): ApiJson<SetupCompleteRequest>,
 ) -> ApiResult<Response> {
@@ -629,6 +638,14 @@ pub async fn complete(
     let two_step = admin.two_step_at_first_sign_in;
     let ip_text = ip.to_string();
     let setup_hash = setup.token_hash;
+    let first = super::two_step::FirstStepDone::from_request(
+        &state,
+        &headers,
+        SessionKind::Standard,
+        store::SESSION_METHOD_LOCAL,
+        None,
+        ip_text.clone(),
+    );
     let private_network = body
         .mail_server
         .as_ref()
@@ -664,25 +681,8 @@ pub async fn complete(
                 now,
             )?;
             store::set_password(&tx, user_id, &phc, now)?;
-            let user = store::User {
-                id: user_id,
-                public_id,
-                email: email.clone(),
-                name,
-                role: Role::Administrator,
-                disabled: false,
-                two_step_setup_required: two_step,
-            };
-            let out = start_session(
-                &tx,
-                st.keys(),
-                &user,
-                SessionKind::Standard,
-                store::SESSION_METHOD_LOCAL,
-                Some(ip_text.clone()),
-                None,
-                now,
-            )?;
+            let user = store::user_by_id(&tx, user_id)?
+                .ok_or_else(|| anyhow::anyhow!("the new administrator was not stored"))?;
             store::audit(
                 &tx,
                 &NewAudit {
@@ -699,21 +699,32 @@ pub async fn complete(
                         "mailboxLogin": sign_in.mailbox.enabled,
                         "singleSignOn": sign_in.sso_enabled,
                         "ssoProvidersAdded": providers.added,
+                        "twoStepPolicy": sign_in.local.two_step_policy,
+                        "twoStepAtFirstSignIn": two_step,
                     }),
                 },
                 now,
             )?;
+            // The first sign-in: with two-step verification asked for (by the
+            // policy or the setting above), it is set up now, before any session.
+            let opened = super::two_step::open_after_first_step(
+                &tx,
+                st.keys(),
+                &user,
+                &first,
+                serde_json::json!({ "method": "password", "setup": true }),
+                now,
+            )?;
             tx.commit()?;
-            Ok(Ok(out))
+            Ok(Ok(opened))
         })
         .await?;
-    let (token, resp): (Zeroizing<String>, SessionResponse) = result?;
+    let opened = result?;
     tracing::info!("first-time setup completed; the setup code no longer works");
     state.refresh_mail_policy().await?;
-    Ok(signed_in_response(
+    Ok(super::two_step::opened_response(
         &state,
-        &token,
-        resp,
-        Some(clear_cookie(setup_cookie(&state))),
+        opened,
+        vec![clear_cookie(setup_cookie(&state))],
     ))
 }

@@ -1,7 +1,8 @@
 /**
- * The setup, sign-in and mail clients over HTTP, following the server's contract in
- * `api/openapi.json`: JSON under `/api/v1`, `HttpOnly` cookie sessions, and the
- * `X-CSRF-Token` header on every POST with a session or setup session.
+ * The setup, sign-in, two-step verification, account, administration and mail clients over
+ * HTTP, following the server's contract in `api/openapi.json`: JSON under `/api/v1`,
+ * `HttpOnly` cookie sessions, and the `X-CSRF-Token` header on every POST, PUT and DELETE
+ * with a session, setup session or pending sign-in.
  *
  * This is the only module that knows endpoint paths, status codes and error bodies. When
  * the server's API changes, adapt the mapping here (and the fake); the rest of the UI only
@@ -10,8 +11,13 @@
  *
  * CSRF tokens: the server returns one in the body of `POST /setup/session` (setup
  * session) and of every response that signs someone in or reads the session (`csrfToken`).
- * They are kept in this object's memory only, never in storage, cookies or URLs. After a
- * page reload `GET /auth/session` (which the app calls at start) returns the token again.
+ * A pending sign-in (a `202` after the password, before the second step) has its own token,
+ * kept apart from the session's. They are kept in this object's memory only, never in
+ * storage, cookies or URLs. After a page reload `GET /auth/session` and `GET /auth/two-step`
+ * (which the app calls at start) return them again.
+ *
+ * Two-step secrets (setup keys, codes, recovery codes) pass through these calls and are
+ * returned to the caller only; nothing here keeps them.
  *
  * Nothing here logs, caches or stores request bodies: they can hold passwords, the client
  * secret, the Mailcow API key or the Setup Code. Mail is fetched with `cache: "no-store"`
@@ -20,9 +26,30 @@
 
 import {
   ApiError,
+  type AccountClient,
+  type AccountSecurity,
+  type AccountSetupConfirmResult,
+  type AdminClient,
   type ApiClients,
   type AuthClient,
+  type ChangePasswordResult,
   type CheckResult,
+  type CodeProblem,
+  type ConfirmResult,
+  type PendingCodeResult,
+  type PendingResult,
+  type PendingSignIn,
+  type PendingStage,
+  type ProofResult,
+  type RecoveryCodeResult,
+  type ResetTwoStepResult,
+  type SecondStep,
+  type SessionMethod,
+  type SetupConfirmResult,
+  type TwoStepAdmin,
+  type TwoStepClient,
+  type TwoStepSettings,
+  type TwoStepSetup,
   type CompleteSetupResult,
   type FieldProblem,
   type LoginKind,
@@ -53,8 +80,13 @@ export const API_BASE = "/api/v1";
 
 const CSRF_HEADER = "X-CSRF-Token";
 
-/** Which CSRF token a request needs: the setup session's, the session's, or none. */
-type Csrf = "setup" | "session" | "none";
+/**
+ * Which CSRF token a request needs: the setup session's, the session's, the pending
+ * sign-in's (after the password, before the second step), or none.
+ */
+type Csrf = "setup" | "session" | "pending" | "none";
+
+type Method = "GET" | "POST" | "PUT" | "DELETE";
 
 interface Reply {
   status: number;
@@ -122,6 +154,7 @@ class Transport {
   private readonly tokens: Record<Exclude<Csrf, "none">, string | null> = {
     setup: null,
     session: null,
+    pending: null,
   };
   private readonly fetchImpl: typeof fetch;
 
@@ -139,7 +172,32 @@ class Transport {
     this.tokens[kind] = null;
   }
 
-  async request(method: "GET" | "POST", path: string, csrf: Csrf, body?: unknown): Promise<Reply> {
+  /**
+   * The answer to a request that signs someone in: 200 `SessionResponse` (the session
+   * opened), or 202 `PendingSignInResponse` (a second step is needed; the server cleared
+   * the session cookie and set the pending one). Anything else: null.
+   */
+  signedIn(
+    reply: Reply,
+  ): { kind: "ok"; user: SessionUser } | { kind: "twoStep"; pending: PendingSignIn } | null {
+    if (reply.status === 200) {
+      const user = parseSession(reply.body);
+      if (!user) throw unexpected(reply, "Signing in");
+      this.forget("pending");
+      this.remember("session", reply.body);
+      return { kind: "ok", user };
+    }
+    if (reply.status === 202) {
+      const pending = parsePending(reply.body);
+      if (!pending) throw unexpected(reply, "Signing in");
+      this.forget("session");
+      this.remember("pending", reply.body);
+      return { kind: "twoStep", pending };
+    }
+    return null;
+  }
+
+  async request(method: Method, path: string, csrf: Csrf, body?: unknown): Promise<Reply> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (csrf !== "none") {
@@ -172,17 +230,79 @@ class Transport {
 
 // ---------------------------------------------------------------- parsing
 
+const SESSION_METHODS: readonly SessionMethod[] = [
+  "local_accounts",
+  "mailbox_login",
+  "single_sign_on",
+  "recovery",
+];
+const SECOND_STEPS: readonly SecondStep[] = ["none", "code", "recovery_code", "trusted_browser"];
+
+function oneOf<T extends string>(values: readonly T[], value: unknown, fallback: T): T {
+  return values.find((v) => v === value) ?? fallback;
+}
+
 /** `SessionResponse` → the signed-in person. */
 export function parseSession(body: unknown): SessionUser | null {
   if (!isObject(body) || !isObject(body.user) || !isObject(body.session)) return null;
   const { user, session } = body;
   const email = str(user.email);
   if (!email) return null;
+  const recovery = session.kind === "recovery";
   return {
     email,
     name: str(user.name) ?? email,
     administrator: user.role === "administrator",
-    recovery: session.kind === "recovery",
+    recovery,
+    twoStepEnabled: user.twoStepEnabled === true,
+    method: oneOf(SESSION_METHODS, session.method, recovery ? "recovery" : "local_accounts"),
+    secondStep: oneOf(SECOND_STEPS, session.secondStep, "none"),
+  };
+}
+
+const PENDING_STAGES: readonly PendingStage[] = ["code", "set_up", "codes"];
+
+/** `PendingSignInResponse` → the pending sign-in (its `csrfToken` stays in the transport). */
+export function parsePending(body: unknown): PendingSignIn | null {
+  if (!isObject(body) || !isObject(body.user)) return null;
+  const stage = PENDING_STAGES.find((s) => s === body.stage);
+  const email = str(body.user.email);
+  if (!stage || !email) return null;
+  const requiredFor = (["administrators", "everyone", "you"] as const).find(
+    (r) => r === body.requiredFor,
+  );
+  const codesReason = (["set_up", "none_left"] as const).find((r) => r === body.codesReason);
+  return {
+    stage,
+    user: { name: str(body.user.name) ?? email, email },
+    method: oneOf(SESSION_METHODS, body.method, "local_accounts"),
+    kind: body.kind === "recovery" ? "recovery" : "standard",
+    trustBrowserOffered: body.trustBrowserOffered === true && body.kind !== "recovery",
+    requiredFor: requiredFor ?? null,
+    codesReason: codesReason ?? null,
+    expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : 0,
+  };
+}
+
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((v) => typeof v === "string") ? value : null;
+}
+
+/** `TwoStepSetupResponse`; null when it is not one. */
+function parseSetup(body: unknown): TwoStepSetup | null {
+  if (!isObject(body)) return null;
+  const setupKey = str(body.setupKey);
+  const otpauthUri = str(body.otpauthUri);
+  if (!setupKey || !otpauthUri?.startsWith("otpauth://")) return null;
+  return {
+    setupKey,
+    otpauthUri,
+    account: str(body.account) ?? "",
+    issuer: str(body.issuer) ?? "",
+    algorithm: "SHA1",
+    digits: 6,
+    period: 30,
+    expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : 0,
   };
 }
 
@@ -283,12 +403,10 @@ class HttpSetupClient implements SetupClient {
    */
   async complete(request: SetupCompleteRequest): Promise<CompleteSetupResult> {
     const reply = await this.http.request("POST", "/setup/complete", "setup", request);
-    if (reply.status === 200) {
-      const user = parseSession(reply.body);
-      if (!user) throw unexpected(reply, "Saving the setup");
+    const signedIn = this.http.signedIn(reply);
+    if (signedIn) {
       this.http.forget("setup");
-      this.http.remember("session", reply.body);
-      return { kind: "ok", user };
+      return signedIn;
     }
     if (reply.status === 401 || reply.status === 403) {
       this.http.forget("setup");
@@ -346,12 +464,8 @@ class HttpAuthClient implements AuthClient {
     body: { email: string; password: string; method?: "mailbox_login" },
   ): Promise<LoginResult> {
     const reply = await this.http.request("POST", path, "none", body);
-    if (reply.status === 200) {
-      const user = parseSession(reply.body);
-      if (!user) throw unexpected(reply, "Signing in");
-      this.http.remember("session", reply.body);
-      return { kind: "ok", user };
-    }
+    const signedIn = this.http.signedIn(reply);
+    if (signedIn) return signedIn;
     if (reply.status === 401) return { kind: "invalid" };
     if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
     if (reply.status === 403 && errorCode(reply.body) === "method_disabled")
@@ -383,6 +497,377 @@ class HttpAuthClient implements AuthClient {
       return;
     }
     throw unexpected(reply, "Signing out");
+  }
+
+  /**
+   * POST /auth/password { currentPassword, newPassword } → 200 `SessionResponse` (a new
+   * session for this browser; every other session ended, trusted browsers forgotten);
+   * 422 `validation_failed` with `fields`; 429.
+   */
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<ChangePasswordResult> {
+    const reply = await this.http.request("POST", "/auth/password", "session", {
+      currentPassword,
+      newPassword,
+    });
+    if (reply.status === 200) {
+      const user = parseSession(reply.body);
+      if (!user) throw unexpected(reply, "Changing the password");
+      this.http.remember("session", reply.body);
+      return { kind: "ok", user };
+    }
+    if (reply.status === 422 || reply.status === 400)
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    throw accountFailure(reply, "Changing the password");
+  }
+}
+
+/** A failed account or administration request as an `ApiError` that can be shown. */
+function accountFailure(reply: Reply, what: string): ApiError {
+  const code = errorCode(reply.body);
+  const text = ((): string => {
+    switch (reply.status) {
+      case 401:
+        return "Your session has ended. Sign in again.";
+      case 403:
+        return code === "csrf_rejected"
+          ? "The server refused the request. Reload the page and try again."
+          : "You are not allowed to do this.";
+      case 404:
+        return "This item is no longer available. Reload the page.";
+      case 409:
+        return `${what} is not possible right now. Reload the page and try again.`;
+      case 429:
+        return "Too many requests. Wait a moment and try again.";
+      default:
+        return `${what} failed with HTTP ${String(reply.status)}.`;
+    }
+  })();
+  return new ApiError(text, reply.status, code);
+}
+
+/** 422 `invalid_code` / `code_already_used`, 429, 409 `wrong_step`, 401; else null. */
+function codeProblem(reply: Reply): CodeProblem | null {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "invalid_code") return { kind: "invalid" };
+  if (reply.status === 422 && code === "code_already_used") return { kind: "alreadyUsed" };
+  if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+  if (reply.status === 409 && code === "wrong_step") return { kind: "wrongStep" };
+  if (reply.status === 401) return { kind: "expired" };
+  return null;
+}
+
+/**
+ * The pending sign-in after the password (`/auth/two-step/*`, access class
+ * PendingSignIn): its cookie is `SameSite=Strict`, its CSRF token came with the 202 and
+ * is kept here in memory only. A 401 means it expired or was ended: sign in again.
+ */
+class HttpTwoStepClient implements TwoStepClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  private async post(path: string, body?: unknown): Promise<Reply> {
+    const reply = await this.http.request("POST", `/auth/two-step${path}`, "pending", body);
+    if (reply.status === 401) this.http.forget("pending");
+    return reply;
+  }
+
+  /** 200 `SessionResponse`: the session opened, the pending sign-in ended. */
+  private session(reply: Reply): SessionUser {
+    const user = parseSession(reply.body);
+    if (!user) throw unexpected(reply, "Signing in");
+    this.http.forget("pending");
+    this.http.remember("session", reply.body);
+    return user;
+  }
+
+  private stageProblem(reply: Reply, what: string): { kind: "wrongStep" } | { kind: "expired" } {
+    const problem = codeProblem(reply);
+    if (problem?.kind === "wrongStep" || problem?.kind === "expired") return problem;
+    throw unexpected(reply, what);
+  }
+
+  /** GET /auth/two-step → 200 `PendingSignInResponse` (refreshes the token); 401 none. */
+  async getPending(): Promise<PendingSignIn | null> {
+    const reply = await this.http.request("GET", "/auth/two-step", "none");
+    if (reply.status === 401) {
+      this.http.forget("pending");
+      return null;
+    }
+    const pending = reply.status === 200 ? parsePending(reply.body) : null;
+    if (!pending) throw unexpected(reply, "Checking the sign-in");
+    this.http.remember("pending", reply.body);
+    return pending;
+  }
+
+  /** POST /auth/two-step/code { code, trustBrowser? } → 200 `SessionResponse`. */
+  async submitCode(code: string, trustBrowser: boolean): Promise<PendingCodeResult> {
+    const reply = await this.post("/code", trustBrowser ? { code, trustBrowser } : { code });
+    if (reply.status === 200) return { kind: "ok", user: this.session(reply) };
+    const problem = codeProblem(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the code");
+  }
+
+  /**
+   * POST /auth/two-step/recovery-code { code } → 200 `RecoveryCodeSignInResponse`. A null
+   * session means that was the last code: the pending sign-in is now at stage `codes`.
+   */
+  async submitRecoveryCode(code: string): Promise<RecoveryCodeResult> {
+    const reply = await this.post("/recovery-code", { code });
+    if (reply.status === 200 && isObject(reply.body)) {
+      const left = reply.body.recoveryCodesLeft;
+      const recoveryCodesLeft = typeof left === "number" ? left : 0;
+      const user =
+        reply.body.session === null ? null : this.session({ ...reply, body: reply.body.session });
+      return { kind: "ok", recoveryCodesLeft, user };
+    }
+    const problem = codeProblem(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the recovery code");
+  }
+
+  /** POST /auth/two-step/setup {} → 200 `TwoStepSetupResponse` (stage `set_up` only). */
+  async startSetup(): Promise<PendingResult<{ setup: TwoStepSetup }>> {
+    const reply = await this.post("/setup", {});
+    const setup = reply.status === 200 ? parseSetup(reply.body) : null;
+    if (setup) return { kind: "ok", setup };
+    return this.stageProblem(reply, "Starting the set-up");
+  }
+
+  /** POST /auth/two-step/setup/confirm { code } → 200 `RecoveryCodesResponse`. */
+  async confirmSetup(code: string): Promise<SetupConfirmResult> {
+    const reply = await this.post("/setup/confirm", { code });
+    const codes =
+      reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
+    if (codes) return { kind: "ok", recoveryCodes: codes };
+    const problem = codeProblem(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the code");
+  }
+
+  /** POST /auth/two-step/recovery-codes {} → 200 `RecoveryCodesResponse` (stage `codes`). */
+  async newRecoveryCodes(): Promise<PendingResult<{ codes: string[] }>> {
+    const reply = await this.post("/recovery-codes", {});
+    const codes =
+      reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
+    if (codes) return { kind: "ok", codes };
+    return this.stageProblem(reply, "Making recovery codes");
+  }
+
+  /** POST /auth/two-step/finish { savedCodes: true } → 200 `SessionResponse`. */
+  async finish(): Promise<PendingResult<{ user: SessionUser }>> {
+    const reply = await this.post("/finish", { savedCodes: true });
+    if (reply.status === 200) return { kind: "ok", user: this.session(reply) };
+    return this.stageProblem(reply, "Finishing the sign-in");
+  }
+
+  /** POST /auth/two-step/cancel → 204 (401: already ended, also fine). */
+  async cancel(): Promise<void> {
+    const reply = await this.post("/cancel");
+    this.http.forget("pending");
+    if (reply.status !== 204 && reply.status !== 401) throw unexpected(reply, "Signing out");
+  }
+}
+
+function parseSecurity(body: unknown): AccountSecurity {
+  if (
+    !isObject(body) ||
+    !isObject(body.user) ||
+    !isObject(body.twoStep) ||
+    !isObject(body.password) ||
+    !isObject(body.confirm) ||
+    !Array.isArray(body.sessions) ||
+    !Array.isArray(body.twoStep.trustedBrowsers)
+  )
+    throw new ApiError("Unexpected account security from the server", 200);
+  return body as unknown as AccountSecurity;
+}
+
+/** The signed-in person's security settings (`/account/*`, access class SignedIn). */
+class HttpAccountClient implements AccountClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  /** 403 `confirm_required`: a fresh "Confirm It Is You" is needed first. */
+  private needsProof(reply: Reply): boolean {
+    return reply.status === 403 && errorCode(reply.body) === "confirm_required";
+  }
+
+  /** GET /account/security → 200 `AccountSecurityResponse`. */
+  async security(): Promise<AccountSecurity> {
+    const reply = await this.http.request("GET", "/account/security", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading Account Security");
+    return parseSecurity(reply.body);
+  }
+
+  /**
+   * POST /account/confirm { password } or { code } → 200 { confirmedUntil }; 422
+   * `validation_failed` (wrong password) / `invalid_code` / `code_already_used`; 429; 409.
+   */
+  async confirm(proof: { password: string } | { code: string }): Promise<ConfirmResult> {
+    const reply = await this.http.request("POST", "/account/confirm", "session", proof);
+    if (
+      reply.status === 200 &&
+      isObject(reply.body) &&
+      typeof reply.body.confirmedUntil === "number"
+    )
+      return { kind: "ok", confirmedUntil: reply.body.confirmedUntil };
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      return { kind: "incorrect" };
+    if (reply.status === 409 && errorCode(reply.body) === "conflict")
+      return { kind: "unavailable" };
+    const problem = codeProblem(reply);
+    if (problem && problem.kind !== "wrongStep" && problem.kind !== "expired") return problem;
+    throw accountFailure(reply, "Confirming it is you");
+  }
+
+  /** POST /account/two-step/setup {} → 200 `TwoStepSetupResponse` [needs proof]. */
+  async startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>> {
+    const reply = await this.http.request("POST", "/account/two-step/setup", "session", {});
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const setup = reply.status === 200 ? parseSetup(reply.body) : null;
+    if (!setup) throw accountFailure(reply, "Starting the set-up");
+    return { kind: "ok", setup };
+  }
+
+  /** POST /account/two-step/setup/confirm { code } → 200 { recoveryCodes: string[] | null }. */
+  async confirmSetup(code: string): Promise<AccountSetupConfirmResult> {
+    const reply = await this.http.request("POST", "/account/two-step/setup/confirm", "session", {
+      code,
+    });
+    if (reply.status === 200 && isObject(reply.body)) {
+      const codes = reply.body.recoveryCodes;
+      if (codes === null) return { kind: "ok", recoveryCodes: null };
+      const list = stringList(codes);
+      if (list) return { kind: "ok", recoveryCodes: list };
+    }
+    const problem = codeProblem(reply);
+    if (problem && problem.kind !== "expired") return problem;
+    throw accountFailure(reply, "Checking the code");
+  }
+
+  /** POST /account/two-step/recovery-codes {} → 200 `RecoveryCodesResponse` [needs proof]. */
+  async newRecoveryCodes(): Promise<ProofResult<{ codes: string[] }>> {
+    const reply = await this.http.request(
+      "POST",
+      "/account/two-step/recovery-codes",
+      "session",
+      {},
+    );
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const codes =
+      reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
+    if (!codes) throw accountFailure(reply, "Making new recovery codes");
+    return { kind: "ok", codes };
+  }
+
+  /** POST /account/two-step/disable {} → 204 [needs proof]; 403 `two_step_required`. */
+  async disable(): Promise<ProofResult<object> | { kind: "required" }> {
+    const reply = await this.http.request("POST", "/account/two-step/disable", "session", {});
+    if (reply.status === 204) return { kind: "ok" };
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    if (reply.status === 403 && errorCode(reply.body) === "two_step_required")
+      return { kind: "required" };
+    throw accountFailure(reply, "Turning off two-step verification");
+  }
+
+  /** DELETE /account/trusted-browsers/{id} → 204. */
+  async forgetTrustedBrowser(id: string): Promise<void> {
+    const reply = await this.http.request(
+      "DELETE",
+      `/account/trusted-browsers/${encodeURIComponent(id)}`,
+      "session",
+    );
+    if (reply.status !== 204) throw accountFailure(reply, "Forgetting the browser");
+  }
+
+  /** DELETE /account/trusted-browsers → 200 { forgotten }. */
+  async forgetTrustedBrowsers(): Promise<number> {
+    const reply = await this.http.request("DELETE", "/account/trusted-browsers", "session");
+    if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.forgotten !== "number")
+      throw accountFailure(reply, "Forgetting trusted browsers");
+    return reply.body.forgotten;
+  }
+
+  /** DELETE /account/sessions/{id} → 204; 409 for the current session. */
+  async signOutSession(id: string): Promise<void> {
+    const reply = await this.http.request(
+      "DELETE",
+      `/account/sessions/${encodeURIComponent(id)}`,
+      "session",
+    );
+    if (reply.status !== 204) throw accountFailure(reply, "Signing out that session");
+  }
+
+  /** DELETE /account/sessions → 200 { signedOut } (every session but this one). */
+  async signOutOtherSessions(): Promise<number> {
+    const reply = await this.http.request("DELETE", "/account/sessions", "session");
+    if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.signedOut !== "number")
+      throw accountFailure(reply, "Signing out the other sessions");
+    return reply.body.signedOut;
+  }
+}
+
+function parseAdmin(body: unknown): TwoStepAdmin {
+  if (!isObject(body) || typeof body.policy !== "string" || objects(body.people) === null)
+    throw new ApiError("Unexpected two-step settings from the server", 200);
+  return body as unknown as TwoStepAdmin;
+}
+
+/** Administration of two-step verification (`/admin/two-step*`, administrators only). */
+class HttpAdminClient implements AdminClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  /** GET /admin/two-step → 200 `TwoStepAdminResponse`. */
+  async twoStep(): Promise<TwoStepAdmin> {
+    const reply = await this.http.request("GET", "/admin/two-step", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading the two-step settings");
+    return parseAdmin(reply.body);
+  }
+
+  /** PUT /admin/two-step `TwoStepSettings` → 200 `TwoStepAdminResponse` [needs proof]. */
+  async saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>> {
+    const body: TwoStepSettings = {
+      policy: settings.policy,
+      askAfterMailboxLogin: settings.askAfterMailboxLogin,
+      askAfterSingleSignOn: settings.askAfterSingleSignOn,
+      allowTrustedBrowsers: settings.allowTrustedBrowsers,
+    };
+    const reply = await this.http.request("PUT", "/admin/two-step", "session", body);
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status !== 200) throw accountFailure(reply, "Saving the two-step settings");
+    return { kind: "ok", admin: parseAdmin(reply.body) };
+  }
+
+  /** POST /admin/two-step/people/{id}/reset { reason } → 204 [needs proof]; 409 self; 404. */
+  async resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/two-step/people/${encodeURIComponent(userId)}/reset`,
+      "session",
+      { reason },
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "self" };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Resetting two-step verification");
   }
 }
 
@@ -682,5 +1167,8 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
     setup: new HttpSetupClient(transport, options.origin ?? window.location.origin),
     auth: new HttpAuthClient(transport),
     mail: new HttpMailClient(transport),
+    twoStep: new HttpTwoStepClient(transport),
+    account: new HttpAccountClient(transport),
+    admin: new HttpAdminClient(transport),
   };
 }

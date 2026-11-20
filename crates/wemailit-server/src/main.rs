@@ -5,6 +5,8 @@
 //! wemailit-server --print-openapi print the OpenAPI document to stdout and exit
 //! wemailit-server --healthcheck   GET /api/v1/health on the configured address; exit 0 if OK
 //! wemailit-server --version       print the version and exit
+//! wemailit-server reset-two-step <email> [--reason <text>]
+//!                                 turn off two-step verification for one person
 //! ```
 
 use std::{
@@ -26,6 +28,12 @@ use wemailit_server::{
 
 const USAGE: &str = "\
 Usage: wemailit-server [--print-openapi | --healthcheck | --version | --help]
+       wemailit-server reset-two-step <email> [--reason <text>]
+
+reset-two-step turns off two-step verification for one person who lost both the
+authenticator app and the recovery codes, signs them out everywhere and forgets
+their trusted browsers. It works on the database in WEMAILIT_DATA_DIR and can run
+while the server is running. It is recorded in the audit log.
 
 Configuration is read from environment variables:
   WEMAILIT_BIND                  listen address           (default 127.0.0.1:8080)
@@ -57,6 +65,18 @@ fn main() -> ExitCode {
             .map(|json| print!("{json}"))
             .context("serialising the OpenAPI document"),
         Some("--healthcheck") => healthcheck(),
+        Some("reset-two-step") => match reset_two_step(std::env::args().skip(2).collect()) {
+            Ok(()) => Ok(()),
+            Err(ResetError::Usage(msg)) => {
+                eprintln!(
+                    "{msg}
+
+{USAGE}"
+                );
+                return ExitCode::from(2);
+            }
+            Err(ResetError::Failed(e)) => Err(e),
+        },
         Some("--version" | "-V") => {
             println!("wemailit-server {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -77,6 +97,58 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+enum ResetError {
+    Usage(String),
+    Failed(anyhow::Error),
+}
+
+/// `reset-two-step <email> [--reason <text>]`.
+fn reset_two_step(args: Vec<String>) -> std::result::Result<(), ResetError> {
+    let mut email = None;
+    let mut reason = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--reason" => {
+                reason = Some(
+                    it.next()
+                        .ok_or_else(|| ResetError::Usage("--reason needs a text".to_owned()))?,
+                );
+            }
+            _ if a.starts_with("--") => {
+                return Err(ResetError::Usage(format!("unknown option: {a}")));
+            }
+            _ if email.is_none() => email = Some(a),
+            _ => return Err(ResetError::Usage(format!("unexpected argument: {a}"))),
+        }
+    }
+    let email = email
+        .ok_or_else(|| ResetError::Usage("reset-two-step needs an email address".to_owned()))?;
+    let config = Config::from_env().map_err(ResetError::Failed)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    let report = wemailit_server::two_step::reset_from_command(
+        &config.data_dir,
+        &email,
+        reason.as_deref(),
+        now,
+    )
+    .map_err(ResetError::Failed)?;
+    println!(
+        "Two-step verification {} for {}. They are signed out everywhere and their trusted \
+         browsers are forgotten. If the policy requires it, they set it up again at their \
+         next sign-in.",
+        if report.was_enabled {
+            "is now off"
+        } else {
+            "was already off"
+        },
+        report.email
+    );
+    Ok(())
 }
 
 fn run_server() -> Result<()> {

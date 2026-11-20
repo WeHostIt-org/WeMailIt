@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
 
 import { useAuthClient } from "../api/clientsContext.ts";
-import type { SessionUser } from "../api/types.ts";
+import type { PendingSignIn, SessionUser } from "../api/types.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -9,6 +9,8 @@ import { throttleMessage } from "./signInText.ts";
 
 interface RecoveryPageProps {
   onSignedIn: (user: SessionUser) => void;
+  /** The password was right and two-step verification is needed. */
+  onTwoStep: (pending: PendingSignIn) => void;
 }
 
 /**
@@ -16,7 +18,7 @@ interface RecoveryPageProps {
  * administrator's email address and local password, even when Local Accounts is off.
  * Deliberately not linked from the sign-in page. The session it opens is short.
  */
-export function RecoveryPage({ onSignedIn }: RecoveryPageProps) {
+export function RecoveryPage({ onSignedIn, onTwoStep }: RecoveryPageProps) {
   const auth = useAuthClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -64,6 +66,9 @@ export function RecoveryPage({ onSignedIn }: RecoveryPageProps) {
       switch (result.kind) {
         case "ok":
           onSignedIn(result.user);
+          return;
+        case "twoStep":
+          onTwoStep(result.pending);
           return;
         case "invalid":
         case "notAvailable":

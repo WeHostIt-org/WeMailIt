@@ -312,7 +312,28 @@ describe("web setup: review and finish", () => {
     expect(screen.getByRole("button", { name: "Finish Setup" })).toBeEnabled();
   });
 
-  it("sends the setup to the server, which signs the administrator in", async () => {
+  it("asks for the set-up the administrator chose, even when two-step verification is optional", async () => {
+    const fake = renderSetup();
+    await toReview();
+    fireEvent.click(stepButton(/Sign-In Methods/));
+    await heading("Choose How People Sign In");
+    fireEvent.click(screen.getByLabelText("Optional For Everyone"));
+    fireEvent.click(stepButton(/Review/));
+    await heading("Review And Finish");
+    click("Finish Setup");
+    expect(await heading("Setup Is Complete")).toHaveFocus();
+    expect(fake.session).toBeNull();
+    expect(fake.pendingSignIn).toBe(true);
+    click("Open WeMailIt");
+    expect(await heading("Set Up Two-Step Verification")).toHaveFocus();
+    expect(screen.getByText("You chose this during setup.")).toBeInTheDocument();
+    // Sign Out ends the pending sign-in and returns to the sign-in page.
+    click("Sign Out");
+    expect(await heading("Sign In")).toBeInTheDocument();
+    expect(fake.pendingSignIn).toBe(false);
+  });
+
+  it("sends the setup to the server; the administrator then sets up two-step verification", async () => {
     const fake = renderSetup();
     await toReview();
     click("Finish Setup");
@@ -345,9 +366,24 @@ describe("web setup: review and finish", () => {
     });
     // Steps are locked after setup is saved.
     expect(stepButton(/Review/)).toBeDisabled();
-    expect(fake.session?.email).toBe("ada@example.test");
+    // Required for administrators: no session yet, only the pending sign-in.
+    expect(fake.session).toBeNull();
+    expect(fake.pendingSignIn).toBe(true);
+    expect(screen.getByText(/Next you set up two-step verification/)).toBeInTheDocument();
 
     click("Open WeMailIt");
+    expect(await heading("Set Up Two-Step Verification")).toHaveFocus();
+    expect(
+      screen.getByText(/requires two-step verification for administrators/),
+    ).toBeInTheDocument();
+    type("6-Digit Code", fake.codeFor("ada@example.test", { setup: true }));
+    click("Verify Code");
+    expect(await heading("Save Your Recovery Codes")).toHaveFocus();
+    fireEvent.click(screen.getByLabelText("I Have Saved These Codes"));
+    click("Continue");
+    expect(await heading("Two-Step Verification Is On")).toHaveFocus();
+    expect(fake.session?.email).toBe("ada@example.test");
+    click("Continue To Mail");
     expect(await screen.findByRole("heading", { name: "No Mailbox Yet" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Account: Ada Admin" })).toBeInTheDocument();
   });

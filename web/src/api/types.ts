@@ -166,6 +166,8 @@ export interface SetupCompleteRequest {
 export type CompleteSetupResult =
   /** Saved; the administrator is now signed in. */
   | { kind: "ok"; user: SessionUser }
+  /** Saved; the administrator must set up two-step verification before the session opens. */
+  | { kind: "twoStep"; pending: PendingSignIn }
   /** The setup session ended (or the page lost it): enter the Setup Code again. */
   | { kind: "sessionExpired" }
   /** Someone else finished setup in the meantime. */
@@ -205,18 +207,51 @@ export interface SignInMethods {
   sso: SsoButton[];
 }
 
+/** Wire: `SessionMethod`. How the first factor of a sign-in was done. */
+export type SessionMethod = "local_accounts" | "mailbox_login" | "single_sign_on" | "recovery";
+
+/** Wire: `SecondStep`. What the second step of a sign-in was. */
+export type SecondStep = "none" | "code" | "recovery_code" | "trusted_browser";
+
 export interface SessionUser {
   name: string;
   email: string;
   administrator: boolean;
   /** Signed in with the administrator recovery sign-in (a short session). */
   recovery: boolean;
+  twoStepEnabled: boolean;
+  method: SessionMethod;
+  secondStep: SecondStep;
 }
 
 export type LoginKind = "local" | "mailbox";
 
+/** Wire: `PendingStage`. */
+export type PendingStage = "code" | "set_up" | "codes";
+
+/**
+ * Wire: `PendingSignInResponse` without its CSRF token (kept by the HTTP client). The
+ * password was accepted; a second step is needed before a session opens.
+ */
+export interface PendingSignIn {
+  /** code: enter a code; set_up: required enrolment; codes: save recovery codes. */
+  stage: PendingStage;
+  user: { name: string; email: string };
+  method: SessionMethod;
+  kind: "standard" | "recovery";
+  /** The administrator allows trusted browsers and this is not the recovery sign-in. */
+  trustBrowserOffered: boolean;
+  /** Why set-up is required (stage `set_up`). */
+  requiredFor: "administrators" | "everyone" | "you" | null;
+  /** At stage `codes`: after enrolment, or the last recovery code was used. */
+  codesReason: "set_up" | "none_left" | null;
+  expiresAt: number;
+}
+
 export type LoginResult =
   | { kind: "ok"; user: SessionUser }
+  /** The password was right; a second step is needed (`202`). */
+  | { kind: "twoStep"; pending: PendingSignIn }
   | { kind: "invalid" }
   | { kind: "throttled"; retryAfterSeconds: number }
   /** The method is off, or this server cannot do it yet. */
@@ -230,6 +265,196 @@ export interface AuthClient {
   /** The administrator recovery sign-in (works even when Local Accounts is off). */
   recover(email: string, password: string): Promise<LoginResult>;
   logout(): Promise<void>;
+  /** Changes the signed-in person's WeMailIt password; other sessions end. */
+  changePassword(currentPassword: string, newPassword: string): Promise<ChangePasswordResult>;
+}
+
+export type ChangePasswordResult =
+  | { kind: "ok"; user: SessionUser }
+  /** `fields` name `currentPassword` (code `incorrect`) or `newPassword` (policy). */
+  | { kind: "invalid"; fields: FieldProblem[] }
+  | { kind: "throttled"; retryAfterSeconds: number };
+
+// ---------------------------------------------------------------- two-step verification
+
+/** Wire: `TwoStepSetupResponse`. The setup key is a secret: keep it in component state only. */
+export interface TwoStepSetup {
+  /** Base32, 32 characters, no spaces. */
+  setupKey: string;
+  otpauthUri: string;
+  account: string;
+  issuer: string;
+  algorithm: "SHA1";
+  digits: 6;
+  period: 30;
+  expiresAt: number;
+}
+
+/**
+ * Answers to a code or recovery code. `expired`: the pending sign-in (or the session) is
+ * gone, sign in again; `wrongStep`: the request does not fit the current stage.
+ */
+export type CodeProblem =
+  | { kind: "invalid" }
+  | { kind: "alreadyUsed" }
+  | { kind: "throttled"; retryAfterSeconds: number }
+  | { kind: "wrongStep" }
+  | { kind: "expired" };
+
+export type PendingResult<T> = ({ kind: "ok" } & T) | { kind: "wrongStep" } | { kind: "expired" };
+
+export type PendingCodeResult = { kind: "ok"; user: SessionUser } | CodeProblem;
+
+export type RecoveryCodeResult =
+  /** Signed in; `user` is null when no codes are left: make new ones, then finish. */
+  { kind: "ok"; recoveryCodesLeft: number; user: SessionUser | null } | CodeProblem;
+
+export type SetupConfirmResult = { kind: "ok"; recoveryCodes: string[] } | CodeProblem;
+
+/**
+ * The half-finished sign-in after the password (`/auth/two-step/*`). It is not a session:
+ * nothing else works until it is finished. Recovery codes and setup keys returned here are
+ * secrets: show them, never store them.
+ */
+export interface TwoStepClient {
+  /** The pending sign-in, or null when there is none (or it expired). */
+  getPending(): Promise<PendingSignIn | null>;
+  submitCode(code: string, trustBrowser: boolean): Promise<PendingCodeResult>;
+  submitRecoveryCode(code: string): Promise<RecoveryCodeResult>;
+  startSetup(): Promise<PendingResult<{ setup: TwoStepSetup }>>;
+  confirmSetup(code: string): Promise<SetupConfirmResult>;
+  newRecoveryCodes(): Promise<PendingResult<{ codes: string[] }>>;
+  /** After the codes were saved: opens the session. */
+  finish(): Promise<PendingResult<{ user: SessionUser }>>;
+  /** Ends the pending sign-in (Sign Out). */
+  cancel(): Promise<void>;
+}
+
+// ---------------------------------------------------------------- account security
+
+export interface TrustedBrowser {
+  id: string;
+  label: string;
+  createdAt: number;
+  expiresAt: number;
+  lastUsedAt: number | null;
+  thisBrowser: boolean;
+}
+
+export interface SessionEntry {
+  id: string;
+  label: string;
+  current: boolean;
+  kind: "standard" | "recovery";
+  method: SessionMethod;
+  secondStep: SecondStep;
+  createdAt: number;
+  lastSeenAt: number;
+  clientIp: string | null;
+}
+
+export type ConfirmKind = "password" | "code" | "mailbox_password" | "unavailable";
+
+/** Wire: `AccountSecurityResponse`. */
+export interface AccountSecurity {
+  user: { name: string; email: string; role: "administrator" | "user" };
+  session: { method: SessionMethod; kind: "standard" | "recovery" };
+  policy: TwoStepPolicy;
+  twoStep: {
+    enabled: boolean;
+    enabledAt: number | null;
+    lastUsedAt: number | null;
+    /** The policy requires it for this person: it cannot be turned off. */
+    required: boolean;
+    /** False e.g. after single sign-on when the administrator does not ask then. */
+    askedAfterThisSignIn: boolean;
+    recoveryCodesLeft: number | null;
+    trustedBrowsersAllowed: boolean;
+    trustedBrowsers: TrustedBrowser[];
+  };
+  password: { kind: "wemailit" | "mailbox" | "single_sign_on"; changedAt: number | null };
+  /** The current session first, then the newest. */
+  sessions: SessionEntry[];
+  confirm: { kind: ConfirmKind; confirmedUntil: number | null };
+}
+
+export type ConfirmResult =
+  | { kind: "ok"; confirmedUntil: number }
+  /** The password is not right. */
+  | { kind: "incorrect" }
+  /** This account cannot confirm here (single sign-on). */
+  | { kind: "unavailable" }
+  | Exclude<CodeProblem, { kind: "wrongStep" }>;
+
+/** An action that needs a fresh "Confirm It Is You" (`403 confirm_required`). */
+export type ProofResult<T> = ({ kind: "ok" } & T) | { kind: "confirmRequired" };
+
+export type AccountSetupConfirmResult =
+  /** `recoveryCodes` is null when the app was replaced (the codes did not change). */
+  { kind: "ok"; recoveryCodes: string[] | null } | CodeProblem;
+
+/**
+ * The signed-in person's own security settings (`/account/*`). Other failures throw an
+ * `ApiError` whose message can be shown.
+ */
+export interface AccountClient {
+  security(): Promise<AccountSecurity>;
+  confirm(proof: { password: string } | { code: string }): Promise<ConfirmResult>;
+  /** Turning on, or replacing the authenticator app. */
+  startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>>;
+  confirmSetup(code: string): Promise<AccountSetupConfirmResult>;
+  newRecoveryCodes(): Promise<ProofResult<{ codes: string[] }>>;
+  /** `required`: the policy requires two-step verification for this person. */
+  disable(): Promise<ProofResult<object> | { kind: "required" }>;
+  forgetTrustedBrowser(id: string): Promise<void>;
+  /** How many were forgotten. */
+  forgetTrustedBrowsers(): Promise<number>;
+  signOutSession(id: string): Promise<void>;
+  /** Every session but this one; how many were signed out. */
+  signOutOtherSessions(): Promise<number>;
+}
+
+// ---------------------------------------------------------------- administrator
+
+export type SignsInWith = "local_accounts" | "mailbox_login" | "single_sign_on";
+
+export interface TwoStepPerson {
+  id: string;
+  name: string;
+  email: string;
+  role: "administrator" | "user";
+  signsInWith: SignsInWith;
+  enabled: boolean;
+  enabledAt: number | null;
+  required: boolean;
+  resetAt: number | null;
+  resetBy: string | null;
+  you: boolean;
+}
+
+/** Wire: the settings part of `TwoStepAdminResponse` (also the body of `PUT /admin/two-step`). */
+export interface TwoStepSettings {
+  policy: TwoStepPolicy;
+  askAfterMailboxLogin: boolean;
+  askAfterSingleSignOn: boolean;
+  allowTrustedBrowsers: boolean;
+}
+
+export interface TwoStepAdmin extends TwoStepSettings {
+  people: TwoStepPerson[];
+}
+
+export type ResetTwoStepResult =
+  | { kind: "ok" }
+  | { kind: "confirmRequired" }
+  /** Your own: use Account Security. */
+  | { kind: "self" }
+  | { kind: "notFound" };
+
+export interface AdminClient {
+  twoStep(): Promise<TwoStepAdmin>;
+  saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>>;
+  resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult>;
 }
 
 // ---------------------------------------------------------------- mail
@@ -465,4 +690,7 @@ export interface ApiClients {
   setup: SetupClient;
   auth: AuthClient;
   mail: MailClient;
+  twoStep: TwoStepClient;
+  account: AccountClient;
+  admin: AdminClient;
 }

@@ -47,6 +47,17 @@ async fn public_routes_are_exactly_the_allow_list() {
         if r.path.starts_with("/setup/") && r.access != Access::Public {
             assert_eq!(r.access, Access::SetupSession, "{} {}", r.method, r.path);
         }
+        // The pending sign-in class is used for exactly the second-step routes.
+        assert_eq!(
+            r.path.starts_with("/auth/two-step"),
+            r.access == Access::PendingSignIn,
+            "{} {}",
+            r.method,
+            r.path
+        );
+        if r.path.starts_with("/account/") {
+            assert_eq!(r.access, Access::SignedIn, "{} {}", r.method, r.path);
+        }
         assert_eq!(
             r.path.starts_with("/mail/"),
             r.access == Access::Mail,
@@ -75,6 +86,36 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/conversations/{conversationId}"),
     ("GET", "/mail/messages/{messageId}/body"),
 ];
+
+/// The reviewed list of routes a pending sign-in (password accepted, second
+/// step not done) may call. Adding one means adding it here, in review;
+/// `tests/two_step.rs` checks that a pending sign-in opens nothing else.
+const PENDING_SIGN_IN: &[(&str, &str)] = &[
+    ("GET", "/auth/two-step"),
+    ("POST", "/auth/two-step/code"),
+    ("POST", "/auth/two-step/recovery-code"),
+    ("POST", "/auth/two-step/setup"),
+    ("POST", "/auth/two-step/setup/confirm"),
+    ("POST", "/auth/two-step/recovery-codes"),
+    ("POST", "/auth/two-step/finish"),
+    ("POST", "/auth/two-step/cancel"),
+];
+
+#[tokio::test]
+async fn pending_sign_in_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let pending: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::PendingSignIn)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = PENDING_SIGN_IN
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(pending, expected);
+}
 
 #[tokio::test]
 async fn mail_routes_are_exactly_the_reviewed_list() {
