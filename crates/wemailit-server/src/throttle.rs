@@ -225,7 +225,7 @@ impl Expiring for Window {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Backoff {
     failures: u32,
     last_failure: i64,
@@ -356,6 +356,23 @@ impl State {
 /// Seconds the client should wait before retrying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryAfter(pub i64);
+
+/// A failure counted in advance by [`Throttle::reserve_failure`]: it stands
+/// unless given back with [`Throttle::release_failure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedFailure {
+    before: Option<Backoff>,
+    after: Backoff,
+    /// The lock this failure started, in seconds, if it started one.
+    pub lock: Option<i64>,
+}
+
+/// An event counted in advance by [`Throttle::reserve_ip`]: it stands unless
+/// given back with [`Throttle::release_ip`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservedEvent {
+    at: i64,
+}
 
 /// The throttle state.
 #[derive(Debug, Default)]
@@ -589,6 +606,130 @@ impl Throttle {
         }
     }
 
+    /// Checks the lock of `key` and counts a failure for it **in one step**, at the
+    /// start of an attempt: concurrent attempts each see the failures of the ones
+    /// still running, so a burst of parallel guesses cannot all pass the check
+    /// before any is counted. The failure stands (the attempt failed, or ended
+    /// without a clear outcome) unless the attempt gives it back with
+    /// [`Throttle::release_failure`] or clears the counter with
+    /// [`Throttle::success`].
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] while locked (nothing is counted).
+    pub fn reserve_failure(
+        &self,
+        scope: Scope,
+        key: &str,
+        policy: BackoffPolicy,
+        now: i64,
+    ) -> Result<ReservedFailure, RetryAfter> {
+        let cap = self.cap();
+        let mut st = self.lock(now);
+        let table = st.backoffs.entry(scope).or_default();
+        let before = table.map.get(key).copied();
+        if let Some(b) = before.filter(|b| b.locked_until > now) {
+            return Err(RetryAfter(b.locked_until - now));
+        }
+        table.make_room(key, cap, now);
+        let b = table.map.entry(key.to_owned()).or_insert(Backoff {
+            failures: 0,
+            last_failure: now,
+            locked_until: 0,
+            forget_after: policy.forget_after,
+        });
+        if now - b.last_failure >= policy.forget_after {
+            b.failures = 0;
+        }
+        b.failures = b.failures.saturating_add(1);
+        b.last_failure = now;
+        let lock = policy.lock_seconds(b.failures);
+        if lock > 0 {
+            b.locked_until = now + lock;
+        }
+        Ok(ReservedFailure {
+            before,
+            after: *b,
+            lock: (lock > 0).then_some(lock),
+        })
+    }
+
+    /// Gives back a failure counted by [`Throttle::reserve_failure`] when the
+    /// attempt turned out not to be a guess (the password was never checked).
+    /// If nothing else changed the entry since, it is restored exactly; otherwise
+    /// one failure is taken off, and a lock this failure started is lifted unless
+    /// the remaining failures still call for one.
+    pub fn release_failure(
+        &self,
+        scope: Scope,
+        key: &str,
+        reserved: ReservedFailure,
+        policy: BackoffPolicy,
+        now: i64,
+    ) {
+        let mut st = self.lock(now);
+        let Some(table) = st.backoffs.get_mut(&scope) else {
+            return;
+        };
+        let Some(b) = table.map.get_mut(key) else {
+            return;
+        };
+        if *b == reserved.after {
+            match reserved.before {
+                Some(before) => *b = before,
+                None => {
+                    table.map.remove(key);
+                }
+            }
+            return;
+        }
+        b.failures = b.failures.saturating_sub(1);
+        if policy.lock_seconds(b.failures) == 0 && b.locked_until == reserved.after.locked_until {
+            b.locked_until = reserved.before.map_or(0, |p| p.locked_until);
+        }
+    }
+
+    /// [`Throttle::hit_ip`] (check and count in one step) for an event that may
+    /// be given back with [`Throttle::release_ip`].
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] when either limit is reached (nothing is counted).
+    pub fn reserve_ip(
+        &self,
+        scope: Scope,
+        ip: IpAddr,
+        limit: WindowLimit,
+        now: i64,
+    ) -> Result<ReservedEvent, RetryAfter> {
+        self.hit_ip(scope, ip, limit, now)?;
+        Ok(ReservedEvent { at: now })
+    }
+
+    /// Gives back an event counted by [`Throttle::reserve_ip`], if its window is
+    /// still the current one.
+    pub fn release_ip(
+        &self,
+        scope: Scope,
+        ip: IpAddr,
+        limit: WindowLimit,
+        reserved: ReservedEvent,
+        now: i64,
+    ) {
+        let keys = self.ip_keys(ip, limit);
+        let mut st = self.lock(now);
+        let Some(table) = st.windows.get_mut(&scope) else {
+            return;
+        };
+        for (k, _) in &keys {
+            if let Some(w) = table.map.get_mut(k) {
+                if w.start <= reserved.at && reserved.at < w.start + w.span {
+                    w.count = w.count.saturating_sub(1);
+                }
+            }
+        }
+    }
+
     /// Clears `key`'s failure counter after a success.
     pub fn success(&self, scope: Scope, key: &str, now: i64) {
         let mut st = self.lock(now);
@@ -697,6 +838,47 @@ mod tests {
         // Another /48 is unaffected.
         let other: IpAddr = "2001:db8:2::1".parse().unwrap();
         t.hit_ip(Scope::LoginIpAttempts, other, limit, 100).unwrap();
+    }
+
+    #[test]
+    fn reserved_failures_are_seen_by_parallel_attempts_and_can_be_given_back() {
+        let t = Throttle::default();
+        let p = BackoffPolicy {
+            free_failures: 2,
+            ..Policies::default().login_pair
+        };
+        let first = t.reserve_failure(Scope::LoginPair, "x", p, 100).unwrap();
+        let second = t.reserve_failure(Scope::LoginPair, "x", p, 100).unwrap();
+        assert_eq!(
+            second.lock,
+            Some(p.lock_seconds(2)),
+            "the second starts the lock"
+        );
+        // A third, while both still run, is refused.
+        assert!(t.reserve_failure(Scope::LoginPair, "x", p, 100).is_err());
+        // The first was not a guess: given back, but the second's lock stays.
+        t.release_failure(Scope::LoginPair, "x", first, p, 100);
+        assert!(t.reserve_failure(Scope::LoginPair, "x", p, 100).is_err());
+        // The second also not: back to nothing, unlocked.
+        t.release_failure(Scope::LoginPair, "x", second, p, 100);
+        let again = t.reserve_failure(Scope::LoginPair, "x", p, 100).unwrap();
+        assert_eq!(again.lock, None);
+    }
+
+    #[test]
+    fn reserved_ip_events_count_until_given_back() {
+        let t = Throttle::default();
+        let ip: IpAddr = "198.51.100.1".parse().unwrap();
+        let limit = WindowLimit { max: 1, window: 60 };
+        let r = t
+            .reserve_ip(Scope::LoginIpFailures, ip, limit, 100)
+            .unwrap();
+        assert!(t
+            .reserve_ip(Scope::LoginIpFailures, ip, limit, 100)
+            .is_err());
+        t.release_ip(Scope::LoginIpFailures, ip, limit, r, 100);
+        t.reserve_ip(Scope::LoginIpFailures, ip, limit, 100)
+            .unwrap();
     }
 
     #[test]

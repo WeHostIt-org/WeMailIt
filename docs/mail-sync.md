@@ -88,11 +88,18 @@ When several people use one WeMailIt server:
 - **Your mail stays yours.** Every account belongs to the person who added it. Nobody
   else can see, sync, open, reply to or remove it, and asking for someone else's
   folder or message looks exactly like asking for one that does not exist.
+- **A Mail Account session sees only mail from the server that checked it.** If you
+  signed in with your Mail Account, you see only your accounts on the IMAP server that
+  checked your password. When the administrator changes that server, Mail Account
+  sessions end and stored mailbox passwords are deleted, so nobody who controls a new
+  server can open mail synced from the old one. See
+  [Whose Mail a Session Opens](sign-in.md#whose-mail-a-session-opens).
 - **Only the configured mail servers.** The WeMailIt web server connects only to the
   mail servers the administrator configured (the Mail Server, and Mailbox Login's
-  custom IMAP server), on their configured ports. It refuses addresses inside its own
-  network and cloud metadata services unless the configured mail server is one of them
-  (for example a Mailcow next to WeMailIt on a private network). See
+  custom IMAP server), each only on its own configured port. It refuses addresses
+  inside its own network and cloud metadata services, unless the administrator named
+  the mail server by such an address, or stated that the named mail server is on a
+  private network (for example a Mailcow next to WeMailIt). See
   [Sign-In](sign-in.md#mail-servers-and-the-connection-policy).
 - **Mailboxes come from Mailbox Login.** In the web client a mailbox is added when its
   owner signs in with their Mail Account (if the administrator allows it). There is no
@@ -100,8 +107,9 @@ When several people use one WeMailIt server:
 - **Fair use.** By default each person can have up to 20 accounts. Sync is one at a
   time per person (pressing Sync while one runs says it is busy) and at most 20 times
   in 5 minutes. Each person has up to 4 connections to mail servers at once, and the
-  whole server up to 64. The administrator can change these limits (see
-  [Install](install.md#mail-limits)).
+  whole server up to 64. Mailbox Login password checks have their own 8 connections,
+  so sign-in keeps working while syncs are busy. The administrator can change these
+  limits (see [Install](install.md#mail-limits)).
 - **Error messages are short.** They say what kind of problem happened (for example
   "Could not connect to the mail server.") but not technical details; the
   administrator finds those in the server log.
@@ -112,7 +120,8 @@ Passwords are never written to the local mail store (`mail.db`), to logs or to e
 messages. On the web server the mailbox password from your Mail Account sign-in is
 stored encrypted with the server's master key, bound to you and that mailbox (see
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
-stops accepting it, it is deleted and you are asked to sign in again. The desktop app
+stops accepting it (only a clear "wrong password" answer counts; a temporary failure
+does not), it is deleted and you are asked to sign in again. The desktop app
 does not store passwords yet; storing them in your system's keychain comes later.
 
 ## Not Supported Yet

@@ -199,12 +199,14 @@ pub fn apply_mail_server(
     conn: &Connection,
     keys: &Keyring,
     mail: Option<&(MailServer, SecretChange)>,
+    private_network: bool,
     now: i64,
 ) -> anyhow::Result<()> {
     match mail {
         None => store::delete_mail_server(conn),
         Some((m, change)) => {
             store::put_mail_server(conn, m, now)?;
+            store::set_mail_server_private_network(conn, private_network)?;
             match change {
                 SecretChange::Keep => {}
                 SecretChange::Remove => store::delete_secret(conn, store::MAILCOW_API_KEY)?,
@@ -271,11 +273,13 @@ fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsView> {
 }
 
 fn mail_server_view(conn: &Connection) -> anyhow::Result<Option<MailServerView>> {
+    let private_network = store::mail_server_private_network(conn)?;
     Ok(match store::mail_server(conn)? {
         None => None,
         Some(MailServer::Mailcow { host }) => Some(MailServerView::Mailcow {
             host,
             api_key_set: store::secret_exists(conn, store::MAILCOW_API_KEY)?,
+            private_network,
         }),
         Some(MailServer::Other {
             imap,
@@ -287,8 +291,94 @@ fn mail_server_view(conn: &Connection) -> anyhow::Result<Option<MailServerView>>
             smtp,
             sieve_host,
             dav_url,
+            private_network,
         }),
     })
+}
+
+/// Which servers vouch for mail access: the IMAP server that checks Mailbox
+/// Login passwords, and the Mail Server's IMAP server that stored mail passwords
+/// were checked against (fingerprints).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MailTrust {
+    verifier: Option<String>,
+    mail_imap: Option<String>,
+}
+
+fn mail_trust(conn: &Connection) -> anyhow::Result<MailTrust> {
+    let server = store::mail_server(conn)?;
+    let sign_in = store::sign_in(conn)?;
+    Ok(MailTrust {
+        verifier: crate::mail::verifier_fingerprint(
+            server.as_ref(),
+            sign_in.as_ref().map(|s| &s.mailbox),
+        ),
+        mail_imap: server
+            .as_ref()
+            .map(|s| crate::mail::mail_server_endpoints(s).0.fingerprint()),
+    })
+}
+
+/// Inside the caller's transaction, withdraws what servers that no longer vouch
+/// vouched for: when the server that checks Mailbox Login passwords changed,
+/// every Mailbox Login session ends and the stored mail passwords checked against
+/// the old one are deleted; when the Mail Server changed, the stored passwords
+/// checked against the old one are deleted. Recorded in the audit log with the
+/// counts. Returns the counts (`None` if nothing changed).
+fn withdraw_old_trust(
+    conn: &Connection,
+    before: &MailTrust,
+    after: &MailTrust,
+    current: &CurrentSession,
+    ip: &str,
+    now: i64,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    let verifier_changed = before.verifier != after.verifier;
+    let mail_server_changed = before.mail_imap != after.mail_imap;
+    if !verifier_changed && !mail_server_changed {
+        return Ok(None);
+    }
+    let mut sessions = 0;
+    let mut passwords = 0;
+    if verifier_changed {
+        sessions = store::delete_method_sessions(conn, store::SESSION_METHOD_MAILBOX, false, &[])?;
+        if let Some(old) = &before.verifier {
+            passwords += store::delete_mail_secrets_verified_at(conn, old)?;
+        }
+    }
+    if let (true, Some(old)) = (mail_server_changed, &before.mail_imap) {
+        passwords += store::delete_mail_secrets_verified_at(conn, old)?;
+    }
+    let details = serde_json::json!({
+        "verifierChanged": verifier_changed,
+        "mailServerChanged": mail_server_changed,
+        "mailboxSessionsEnded": sessions,
+        "mailPasswordsDeleted": passwords,
+    });
+    audit_admin(
+        conn,
+        current,
+        ip,
+        "mail.trust_withdrawn",
+        details.clone(),
+        now,
+    )?;
+    Ok(Some(details))
+}
+
+/// Refuses a change that affects whose mail can be read from a recovery session.
+fn refuse_from_recovery(current: &CurrentSession, what: &str) -> Result<(), AppError> {
+    if current.session.kind == store::SessionKind::Recovery {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::Forbidden,
+            format!(
+                "The recovery sign-in cannot change {what}. Sign in normally with your \
+                 WeMailIt password to change it."
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn audit_admin(
@@ -457,8 +547,22 @@ pub async fn put_sign_in(
                 return Ok(Err(AppError::validation(fields)));
             }
             let before = sign_in_view(&tx)?;
+            // Mailbox Login decides whose mail a sign-in opens: from a recovery
+            // session it can only be turned off, nothing else.
+            let mut turned_off = before.mailbox_login.clone();
+            turned_off.enabled = false;
+            if cfg.mailbox != before.mailbox_login && cfg.mailbox != turned_off {
+                if let Err(refused) =
+                    refuse_from_recovery(&current, "Mailbox Login (except turning it off)")
+                {
+                    return Ok(Err(refused));
+                }
+            }
+            let trust_before = mail_trust(&tx)?;
             let changes = apply_sign_in(&tx, st.keys(), &cfg, now)?;
             let after = sign_in_view(&tx)?;
+            let trust =
+                withdraw_old_trust(&tx, &trust_before, &mail_trust(&tx)?, &current, &ip, now)?;
             let mut sections = Vec::new();
             if before.local_accounts != after.local_accounts {
                 sections.push("localAccounts");
@@ -484,6 +588,7 @@ pub async fn put_sign_in(
                     "singleSignOnEnabled": after.single_sign_on.enabled,
                     "providers": changes,
                     "sessionsRevoked": revoked,
+                    "mailTrustWithdrawn": trust,
                 }),
                 now,
             )?;
@@ -580,6 +685,8 @@ pub async fn put_mail_server(
     current: CurrentSession,
     ApiJson(body): ApiJson<MailServerInput>,
 ) -> ApiResult<Json<MailServerResponse>> {
+    refuse_from_recovery(&current, "the mail server")?;
+    let private_network = body.private_network();
     let mut errors = Errors::default();
     let mail = validate_mail_server(&mut errors, "", &body);
     if !errors.is_empty() {
@@ -613,7 +720,10 @@ pub async fn put_mail_server(
                 );
                 return Ok(Err(AppError::validation(e.into_vec())));
             }
-            apply_mail_server(&tx, st.keys(), Some(&mail), now)?;
+            let trust_before = mail_trust(&tx)?;
+            let private_before = store::mail_server_private_network(&tx)?;
+            apply_mail_server(&tx, st.keys(), Some(&mail), private_network, now)?;
+            let trust = withdraw_old_trust(&tx, &trust_before, &mail_trust(&tx)?, &current, &ip, now)?;
             let api_key = match (&mail.1, had_key) {
                 (SecretChange::Set(_), _) => "replaced",
                 (SecretChange::Remove, true) => "removed",
@@ -628,7 +738,14 @@ pub async fn put_mail_server(
                 &current,
                 &ip,
                 "settings.mail_server.updated",
-                serde_json::json!({ "kind": kind, "apiKey": api_key, "hostChanged": host_changed }),
+                serde_json::json!({
+                    "kind": kind,
+                    "apiKey": api_key,
+                    "hostChanged": host_changed,
+                    "privateNetwork": private_network,
+                    "privateNetworkChanged": private_network != private_before,
+                    "mailTrustWithdrawn": trust,
+                }),
                 now,
             )?;
             let view = mail_server_view(&tx)?;
@@ -668,6 +785,7 @@ pub async fn delete_mail_server(
     ClientIp(ip): ClientIp,
     current: CurrentSession,
 ) -> ApiResult<Json<MailServerResponse>> {
+    refuse_from_recovery(&current, "the mail server")?;
     let now = state.clock().now();
     let st = state.clone();
     let ip = ip.to_string();
@@ -685,8 +803,17 @@ pub async fn delete_mail_server(
                     "Mailbox Login uses this mail server. Turn Mailbox Login off or give it a different server first.",
                 )));
             }
-            apply_mail_server(&tx, st.keys(), None, now)?;
-            audit_admin(&tx, &current, &ip, "settings.mail_server.removed", serde_json::json!({}), now)?;
+            let trust_before = mail_trust(&tx)?;
+            apply_mail_server(&tx, st.keys(), None, false, now)?;
+            let trust = withdraw_old_trust(&tx, &trust_before, &mail_trust(&tx)?, &current, &ip, now)?;
+            audit_admin(
+                &tx,
+                &current,
+                &ip,
+                "settings.mail_server.removed",
+                serde_json::json!({ "mailTrustWithdrawn": trust }),
+                now,
+            )?;
             tx.commit()?;
             Ok(Ok(()))
         })

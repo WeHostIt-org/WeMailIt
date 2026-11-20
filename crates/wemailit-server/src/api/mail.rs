@@ -17,6 +17,13 @@
 //! another person, a missing id and a malformed id all give the same `404
 //! not_found` with the same body.
 //!
+//! Which of the person's accounts a session sees depends on how it signed in
+//! ([`MailScope`]): a WeMailIt-password session sees all of them; a Mailbox Login
+//! session only those at the IMAP server that checked its password (recorded on
+//! the session), through [`wemailit_core::OwnerHandle::restricted_to_imap`], so
+//! whoever controls another checking server cannot open mail synced elsewhere;
+//! any other session (single sign-on) cannot open mail yet (`403`).
+//!
 //! # What is exposed
 //!
 //! Read-only: accounts, folders, conversations, messages, and message text. HTML
@@ -30,7 +37,8 @@
 //! Engine errors map to statuses as in `docs/development.md`; messages are fixed
 //! texts, never the engine's or the mail server's. When the mail server rejects
 //! the stored password (`authentication_failed`), the stored password is deleted
-//! and the person's Mailbox Login sessions are ended (see
+//! if it is still the version the request started with, and the person's Mailbox
+//! Login sessions created before the password still stored are ended (see
 //! [`super::mailbox_login`]).
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
@@ -84,19 +92,61 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
         ));
     }
     let hash = current.token_hash;
-    let method = state
+    let owner = crate::mail::owner_of(&current.session.user.public_id)
+        .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    let owner_text = owner.as_str().to_owned();
+    let (origin, versions) = state
         .db()
-        .call(move |c| store::session_method(c, &hash))
+        .call(move |c| {
+            Ok((
+                store::session_origin(c, &hash)?,
+                store::mail_secret_versions(c, &owner_text)?,
+            ))
+        })
         .await
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    let scope = match origin {
+        Some(o) if o.method == store::SESSION_METHOD_LOCAL => MailScope::Everything,
+        Some(o) if o.method == store::SESSION_METHOD_MAILBOX => match o.verified_endpoint {
+            Some(endpoint) => MailScope::CheckedBy(endpoint),
+            // No record of which server checked it: open nothing.
+            None => return Err(Box::new(AppError::unauthenticated().into_response())),
+        },
+        // Any other method (Single Sign-On, once it exists) proves no mailbox
+        // and gets no mail until it has its own rule: fail closed.
+        _ => {
+            return Err(Box::new(
+                AppError::new(
+                    StatusCode::FORBIDDEN,
+                    ErrorCode::Forbidden,
+                    "This sign-in cannot open mail. Sign in with your WeMailIt password or \
+                     your mailbox password.",
+                )
+                .into_response(),
+            ))
+        }
+    };
     let access = MailAccess::new(
         state,
         &current.session.user,
-        method.as_deref() == Some(store::SESSION_METHOD_MAILBOX),
+        &scope,
+        versions,
+        state.clock().now(),
     )
     .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     req.extensions_mut().insert(access);
     Ok(())
+}
+
+/// Which of the person's mail accounts a session may open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailScope {
+    /// All of them: a WeMailIt password sign-in proves who the person is.
+    Everything,
+    /// Only accounts whose IMAP server has this fingerprint: a Mailbox Login
+    /// session, whose password check proves control of a mailbox at that server
+    /// only.
+    CheckedBy(String),
 }
 
 /// The capability handed to mail handlers. Its fields are private to this
@@ -126,6 +176,11 @@ mod access {
         user_id: i64,
         user_email: String,
         mailbox_session: bool,
+        /// The version of each stored IMAP password, by account, when the request
+        /// started: a rejection removes exactly the password that was used.
+        versions: Vec<(i64, i64)>,
+        /// When the request started.
+        started: i64,
     }
 
     impl std::fmt::Debug for MailAccess {
@@ -155,15 +210,28 @@ mod access {
 
     impl MailAccess {
         /// Built only by the guard, from the authenticated session's user.
-        pub(super) fn new(state: &AppState, user: &User, mailbox_session: bool) -> Result<Self> {
+        pub(super) fn new(
+            state: &AppState,
+            user: &User,
+            scope: &super::MailScope,
+            versions: Vec<(i64, i64)>,
+            started: i64,
+        ) -> Result<Self> {
             let owner = crate::mail::owner_of(&user.public_id)?;
+            let handle = state.engine().for_owner(owner);
+            let (handle, mailbox_session) = match scope {
+                super::MailScope::Everything => (handle, false),
+                super::MailScope::CheckedBy(imap) => (handle.restricted_to_imap(imap), true),
+            };
             Ok(Self {
-                handle: state.engine().for_owner(owner),
+                handle,
                 ctx: Arc::new(Ctx {
                     state: state.clone(),
                     user_id: user.id,
                     user_email: user.email.clone(),
                     mailbox_session,
+                    versions,
+                    started,
                 }),
             })
         }
@@ -205,13 +273,21 @@ mod access {
             })
         }
 
-        /// The mail server rejected the stored password of `account`: delete the
-        /// stored password and end the person's Mailbox Login sessions. Returns
+        /// The mail server rejected the stored password of `account`: delete
+        /// that stored password — compared by version, so a newer one stored
+        /// meanwhile (a sign-in with the new password) is kept — and end the
+        /// person's Mailbox Login sessions that are older than the password still
+        /// stored (all those from before this request if it was deleted). Returns
         /// the error to answer with.
         pub async fn password_rejected(&self, account: AccountId) -> AppError {
             let ctx = self.ctx.clone();
             let owner = self.handle.owner().as_str().to_owned();
             let now = ctx.state.clock().now();
+            let used = ctx
+                .versions
+                .iter()
+                .find(|(a, _)| *a == account.0)
+                .map(|(_, v)| *v);
             let done = ctx
                 .state
                 .db()
@@ -219,11 +295,24 @@ mod access {
                     let ctx = ctx.clone();
                     move |c| {
                         let tx = store::write_tx(c)?;
-                        let secrets = store::delete_mail_account_secrets(&tx, &owner, account.0)?;
-                        let sessions = store::delete_user_method_sessions(
+                        let secrets = match used {
+                            Some(version) => store::delete_mail_account_secrets_if_version(
+                                &tx, &owner, account.0, version,
+                            )?,
+                            None => 0,
+                        };
+                        // Sessions from after the password still stored (if any)
+                        // signed in with it: keep them.
+                        let created_before =
+                            match store::mail_secret_updated_at(&tx, &owner, account.0)? {
+                                Some(stored_at) => stored_at,
+                                None => ctx.started + 1,
+                            };
+                        let sessions = store::delete_user_method_sessions_before(
                             &tx,
                             ctx.user_id,
                             store::SESSION_METHOD_MAILBOX,
+                            created_before,
                         )?;
                         store::audit(
                             &tx,

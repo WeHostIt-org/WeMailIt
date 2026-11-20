@@ -126,6 +126,8 @@ struct Inner {
     engine: Engine,
     /// Permits for Mailbox Login password checks.
     mailbox_checks: tokio::sync::Semaphore,
+    /// Mailbox Login checks running or waiting, per client address throttle key.
+    mailbox_clients: Mutex<std::collections::HashMap<String, usize>>,
     mail_options: MailOptions,
     /// Owners with a sync started from the API that has not finished.
     syncing: Mutex<HashSet<String>>,
@@ -194,6 +196,7 @@ impl AppState {
                 keys,
                 engine,
                 mailbox_checks: tokio::sync::Semaphore::new(options.mail.verify_concurrency.max(1)),
+                mailbox_clients: Mutex::new(std::collections::HashMap::new()),
                 mail_options: options.mail,
                 syncing: Mutex::new(HashSet::new()),
                 throttle: Throttle::new(options.throttle),
@@ -244,6 +247,11 @@ impl AppState {
     /// Permits for Mailbox Login password checks.
     pub(crate) fn mailbox_checks(&self) -> &tokio::sync::Semaphore {
         &self.inner.mailbox_checks
+    }
+
+    /// Mailbox Login checks running or waiting, per client address throttle key.
+    pub(crate) fn mailbox_clients(&self) -> &Mutex<std::collections::HashMap<String, usize>> {
+        &self.inner.mailbox_clients
     }
 
     /// Mail engine and Mailbox Login options.

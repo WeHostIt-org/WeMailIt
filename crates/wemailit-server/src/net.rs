@@ -109,6 +109,22 @@ impl TrustedProxies {
         self.0.iter().any(|n| n.contains(ip))
     }
 
+    /// The entries that trust far more than a proxy: an IPv4 range as large as a
+    /// whole private (RFC 1918) block or larger (`/16` or shorter, so it also
+    /// covers `192.168.0.0/16`, `172.16.0.0/12` and `10.0.0.0/8`), or an IPv6
+    /// range of a whole `/48` site or larger (such as `fc00::/7`). Every host in
+    /// such a range could fake its client address. Logged as a warning at start.
+    pub fn broad_entries(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|n| match n.addr {
+                IpAddr::V4(_) => n.prefix <= 16,
+                IpAddr::V6(_) => n.prefix <= 48,
+            })
+            .map(|n| format!("{}/{}", n.addr, n.prefix))
+            .collect()
+    }
+
     /// The client address for a request from `peer` with `headers`.
     pub fn client_ip(&self, peer: IpAddr, headers: &HeaderMap) -> IpAddr {
         let peer = peer.to_canonical();
@@ -230,6 +246,31 @@ mod tests {
         assert!(IpNet::parse("fd00::/8").unwrap().contains(ip("fd12::1")));
         assert!(IpNet::parse("10.0.0.0/33").is_err());
         assert!(IpNet::parse("nonsense").is_err());
+    }
+
+    #[test]
+    fn whole_private_blocks_and_larger_are_reported_as_broad() {
+        let list = TrustedProxies::parse(
+            "127.0.0.1,10.252.57.1,172.18.0.0/24,192.168.0.0/16,172.16.0.0/12,10.0.0.0/8,\
+             0.0.0.0/0,fd12:3456:789a::/64,fc00::/7,::1",
+        )
+        .unwrap();
+        assert_eq!(
+            list.broad_entries(),
+            [
+                "192.168.0.0/16",
+                "172.16.0.0/12",
+                "10.0.0.0/8",
+                "0.0.0.0/0",
+                "fc00::/7"
+            ]
+        );
+        assert_eq!(
+            TrustedProxies::parse("10.252.57.1")
+                .unwrap()
+                .broad_entries(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

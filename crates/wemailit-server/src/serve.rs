@@ -10,6 +10,10 @@
 //! - **Request timeout** ([`REQUEST_TIMEOUT`], 30 seconds, applied in
 //!   [`crate::app`]): reading the body and producing the response must finish in
 //!   this time, or the server answers `408 Request Timeout`.
+//! - **Write timeout** ([`ServeLimits::write_timeout`], 30 seconds): when the
+//!   client accepts no response data for this long (it stopped reading), the
+//!   connection is closed, so a slow reader cannot hold a connection and the
+//!   response's resources indefinitely.
 //! - **Connection cap** ([`ServeLimits::max_connections`], 1024): beyond this many
 //!   open connections, new ones wait in the operating system's accept queue until
 //!   one closes.
@@ -18,8 +22,12 @@
 
 use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use axum::{body::Body, extract::ConnectInfo, Router};
 use hyper::{body::Incoming, server::conn::http1, Request};
@@ -40,6 +48,9 @@ pub struct ServeLimits {
     pub max_connections: usize,
     /// How long shutdown waits for open requests to finish.
     pub shutdown_grace: Duration,
+    /// How long a write may wait for the client to accept data before the
+    /// connection is closed.
+    pub write_timeout: Duration,
 }
 
 impl Default for ServeLimits {
@@ -48,7 +59,98 @@ impl Default for ServeLimits {
             header_read_timeout: Duration::from_secs(10),
             max_connections: 1024,
             shutdown_grace: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(30),
         }
+    }
+}
+
+/// A stream whose writes fail with [`std::io::ErrorKind::TimedOut`] once the peer
+/// has accepted no data for the timeout (it stopped reading). Reads are passed
+/// through unchanged.
+#[derive(Debug)]
+pub struct WriteTimeout<S> {
+    inner: S,
+    timeout: Duration,
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteTimeout<S> {
+    /// Wraps `inner`.
+    pub fn new(inner: S, timeout: Duration) -> Self {
+        Self {
+            inner,
+            timeout,
+            timer: None,
+        }
+    }
+}
+
+impl<S: Unpin> WriteTimeout<S> {
+    /// Polls a write operation; while it is pending, a timer runs, reset by every
+    /// completed operation.
+    fn timed<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        op: impl FnOnce(Pin<&mut S>, &mut Context<'_>) -> Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        if let Poll::Ready(result) = op(Pin::new(&mut self.inner), cx) {
+            self.timer = None;
+            return Poll::Ready(result);
+        }
+        let timeout = self.timeout;
+        let timer = self
+            .timer
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+        match timer.as_mut().poll(cx) {
+            Poll::Ready(()) => {
+                self.timer = None;
+                Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the client accepted no data in time",
+                )))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for WriteTimeout<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for WriteTimeout<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        self.timed(cx, |s, cx| s.poll_write(cx, buf))
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        self.timed(cx, |s, cx| s.poll_write_vectored(cx, bufs))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.timed(cx, AsyncWrite::poll_flush)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.timed(cx, AsyncWrite::poll_shutdown)
     }
 }
 
@@ -100,6 +202,7 @@ pub async fn serve(
         let app = app.clone();
         let mut close_rx = close_rx.clone();
         let header_timeout = limits.header_read_timeout;
+        let write_timeout = limits.write_timeout;
         tokio::spawn(async move {
             let _permit = permit;
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
@@ -112,6 +215,7 @@ pub async fn serve(
                 .timer(TokioTimer::new())
                 .header_read_timeout(header_timeout)
                 .keep_alive(true);
+            let stream = WriteTimeout::new(stream, write_timeout);
             let conn = builder.serve_connection(TokioIo::new(stream), service);
             let mut conn = std::pin::pin!(conn);
             tokio::select! {
@@ -137,4 +241,30 @@ pub async fn serve(
         tracing::warn!("some connections were still open at shutdown");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use super::*;
+
+    /// A client that stops reading: the write fails after the timeout instead of
+    /// waiting forever; one that reads in time is unaffected.
+    #[tokio::test(start_paused = true)]
+    async fn writes_to_a_client_that_stops_reading_time_out() {
+        let (server, mut client) = tokio::io::duplex(8);
+        let mut server = WriteTimeout::new(server, Duration::from_secs(30));
+        // Fits the pipe; then the client reads it, and the timer starts over.
+        server.write_all(&[1; 8]).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(29)).await;
+        let mut buf = [0; 8];
+        client.read_exact(&mut buf).await.unwrap();
+        server.write_all(&[2; 8]).await.unwrap();
+        // The pipe is full and nobody reads.
+        let started = tokio::time::Instant::now();
+        let err = server.write_all(&[3; 8]).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+    }
 }

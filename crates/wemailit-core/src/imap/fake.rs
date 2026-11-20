@@ -283,6 +283,9 @@ pub(crate) struct FakeState {
     pub users: Vec<(String, String)>,
     /// TCP connections accepted.
     pub connections: u32,
+    /// When set, `LOGIN` and `AUTHENTICATE` are answered with this status (for
+    /// example `NO [UNAVAILABLE] Try again later`) whatever the credentials.
+    pub login_reply: Option<String>,
 }
 
 impl FakeState {
@@ -702,7 +705,9 @@ async fn session<S: Io>(
                     let offered = String::from_utf8_lossy(p).to_string();
                     state.lock().unwrap().passwords.push(offered);
                 }
+                let forced = state.lock().unwrap().login_reply.clone();
                 status = match ok {
+                    _ if forced.is_some() => forced.unwrap_or_default(),
                     Some((u, p)) if state.lock().unwrap().accepts(config, &u, &p) => {
                         conn.authenticated = true;
                         state.lock().unwrap().logins += 1;
@@ -734,7 +739,10 @@ async fn session<S: Io>(
                     }
                     _ => false,
                 };
-                status = if config.auth_plain && accepted {
+                let forced = state.lock().unwrap().login_reply.clone();
+                status = if let Some(reply) = forced {
+                    reply
+                } else if config.auth_plain && accepted {
                     conn.authenticated = true;
                     state.lock().unwrap().logins += 1;
                     "OK AUTHENTICATE completed".into()

@@ -179,6 +179,26 @@ BEGIN
     DELETE FROM mail_secrets WHERE user_id = NEW.id;
 END;
 ",
+    // Which mail server vouched for what. A Mailbox Login session records the IMAP
+    // server that checked its password (`verified_endpoint`, a
+    // `ServerEndpoint::fingerprint`) and opens only accounts at that server; a
+    // stored mail password records the Mail Server it was checked against and a
+    // random `version` for compare-and-delete. Mailbox Login sessions from before
+    // this have no record and are ended. `users.origin` marks people created by
+    // Mailbox Login (for the cap on them); people without a WeMailIt password are
+    // assumed to be such. `mail_server.private_network`: the administrator stated
+    // that the Mail Server is on a private network.
+    r"
+ALTER TABLE sessions ADD COLUMN verified_endpoint TEXT;
+ALTER TABLE mail_secrets ADD COLUMN verified_endpoint TEXT;
+ALTER TABLE mail_secrets ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mail_server ADD COLUMN private_network INTEGER NOT NULL DEFAULT 0
+    CHECK (private_network IN (0, 1));
+ALTER TABLE users ADD COLUMN origin TEXT;
+UPDATE users SET origin = 'mailbox_login'
+ WHERE role = 'user' AND id NOT IN (SELECT user_id FROM password_credentials);
+DELETE FROM sessions WHERE method = 'mailbox_login';
+",
 ];
 
 /// Limits on the audit log, applied whenever an entry is written and at start-up.
@@ -572,8 +592,13 @@ pub fn insert_user(conn: &Connection, u: &NewUser<'_>, now: i64) -> Result<i64> 
     Ok(conn.last_insert_rowid())
 }
 
+/// `users.origin` of people created by Mailbox Login.
+pub const ORIGIN_MAILBOX_LOGIN: &str = "mailbox_login";
+
 /// The user with this normalised email, created (role `user`, no WeMailIt
-/// password) if there is none. Returns the user and whether it was created.
+/// password, origin [`ORIGIN_MAILBOX_LOGIN`]) if there is none and fewer than
+/// `max_created` people were created that way. Returns the user and whether it
+/// was created, or `None` when there is no such user and the cap is reached.
 ///
 /// # Errors
 ///
@@ -583,17 +608,17 @@ pub fn find_or_create_mailbox_user(
     email: &str,
     new_public_id: &str,
     name: &str,
+    max_created: u32,
     now: i64,
-) -> Result<(User, bool)> {
+) -> Result<Option<(User, bool)>> {
     let created = conn.execute(
-        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 'user', 0, ?4, ?4)
+        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at, updated_at, origin)
+         SELECT ?1, ?2, ?3, 'user', 0, ?4, ?4, ?6
+          WHERE (SELECT COUNT(*) FROM users WHERE origin = ?6) < ?5
          ON CONFLICT (email) DO NOTHING",
-        params![new_public_id, email, name, now],
+        params![new_public_id, email, name, now, max_created, ORIGIN_MAILBOX_LOGIN],
     )? == 1;
-    let (user, _) =
-        user_with_password(conn, email)?.ok_or_else(|| anyhow!("user vanished after insert"))?;
-    Ok((user, created))
+    Ok(user_with_password(conn, email)?.map(|(user, _)| (user, created)))
 }
 
 /// Stores or replaces a user's password hash.
@@ -861,6 +886,72 @@ pub fn session_method(conn: &Connection, hash: &[u8]) -> Result<Option<String>> 
         .optional()?)
 }
 
+/// How a session was signed in: its method and, for Mailbox Login, the IMAP
+/// server that checked the password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionOrigin {
+    /// The sign-in method (see [`SESSION_METHOD_LOCAL`]).
+    pub method: String,
+    /// The `ServerEndpoint::fingerprint` of the IMAP server that checked a
+    /// Mailbox Login password.
+    pub verified_endpoint: Option<String>,
+}
+
+/// The [`SessionOrigin`] of a session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn session_origin(conn: &Connection, hash: &[u8]) -> Result<Option<SessionOrigin>> {
+    Ok(conn
+        .query_row(
+            "SELECT method, verified_endpoint FROM sessions WHERE token_hash = ?1",
+            params![hash],
+            |r| {
+                Ok(SessionOrigin {
+                    method: r.get(0)?,
+                    verified_endpoint: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Records which IMAP server checked the password of a (Mailbox Login) session.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_session_verified_endpoint(
+    conn: &Connection,
+    hash: &[u8],
+    endpoint: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET verified_endpoint = ?2 WHERE token_hash = ?1",
+        params![hash, endpoint],
+    )?;
+    Ok(())
+}
+
+/// Deletes the sessions of one user signed in with `method` and created before
+/// `created_before`. Returns how many were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_user_method_sessions_before(
+    conn: &Connection,
+    user_id: i64,
+    method: &str,
+    created_before: i64,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND method = ?2 AND created_at < ?3",
+        params![user_id, method, created_before],
+    )?)
+}
+
 /// Deletes every session that was signed in with `method` (an exact method, or with
 /// `prefix = true` every method starting with it), except the session `keep`.
 /// Returns how many were deleted.
@@ -997,6 +1088,36 @@ pub fn put_mail_server(conn: &Connection, m: &MailServer, now: i64) -> Result<()
         "INSERT OR REPLACE INTO mail_server (id, kind, mailcow_host, imap, smtp, sieve_host, dav_url, updated_at)
          VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![kind, host, imap, smtp, sieve, dav, now],
+    )?;
+    Ok(())
+}
+
+/// Whether the administrator stated that the Mail Server is on a private network
+/// (`false` without a Mail Server).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mail_server_private_network(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT private_network FROM mail_server WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Sets [`mail_server_private_network`] (no effect without a Mail Server).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn set_mail_server_private_network(conn: &Connection, private_network: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE mail_server SET private_network = ?1 WHERE id = 1",
+        params![private_network],
     )?;
     Ok(())
 }
@@ -1345,17 +1466,20 @@ pub fn put_mail_secret(
     conn: &Connection,
     row: &MailSecretRow,
     sealed: &Sealed,
+    stamp: &MailSecretStamp,
     now: i64,
 ) -> Result<bool> {
     let n = conn.execute(
         "INSERT INTO mail_secrets
-             (owner, user_id, account, kind, key_id, algorithm, nonce, ciphertext, updated_at)
-         SELECT ?1, u.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM users u
+             (owner, user_id, account, kind, key_id, algorithm, nonce, ciphertext, updated_at,
+              verified_endpoint, version)
+         SELECT ?1, u.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM users u
           WHERE 'user:' || u.public_id = ?1 AND u.disabled = 0
          ON CONFLICT (owner, account, kind) DO UPDATE SET
              user_id = excluded.user_id, key_id = excluded.key_id,
              algorithm = excluded.algorithm, nonce = excluded.nonce,
-             ciphertext = excluded.ciphertext, updated_at = excluded.updated_at",
+             ciphertext = excluded.ciphertext, updated_at = excluded.updated_at,
+             verified_endpoint = excluded.verified_endpoint, version = excluded.version",
         params![
             row.owner,
             row.account,
@@ -1364,10 +1488,87 @@ pub fn put_mail_secret(
             SECRET_ALGORITHM,
             sealed.nonce,
             sealed.ciphertext,
-            now
+            now,
+            stamp.verified_endpoint,
+            stamp.version
         ],
     )?;
     Ok(n == 1)
+}
+
+/// What a stored mail password is tagged with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailSecretStamp {
+    /// The `ServerEndpoint::fingerprint` of the Mail Server's IMAP server when it
+    /// was stored (`None` without a Mail Server).
+    pub verified_endpoint: Option<String>,
+    /// A fresh random number, so a later compare-and-delete removes exactly this
+    /// value and never a newer one.
+    pub version: i64,
+}
+
+/// The version of each stored IMAP password of `owner`, by account.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mail_secret_versions(conn: &Connection, owner: &str) -> Result<Vec<(i64, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT account, version FROM mail_secrets WHERE owner = ?1 AND kind = 'imap-password'",
+    )?;
+    let rows = stmt
+        .query_map(params![owner], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Deletes every mail secret of one account of `owner`, but only if its IMAP
+/// password still has `version`. Returns how many were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_mail_account_secrets_if_version(
+    conn: &Connection,
+    owner: &str,
+    account: i64,
+    version: i64,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM mail_secrets WHERE owner = ?1 AND account = ?2
+           AND EXISTS (SELECT 1 FROM mail_secrets WHERE owner = ?1 AND account = ?2
+                         AND kind = 'imap-password' AND version = ?3)",
+        params![owner, account, version],
+    )?)
+}
+
+/// When the IMAP password of one account of `owner` was stored, if it is.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mail_secret_updated_at(conn: &Connection, owner: &str, account: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT updated_at FROM mail_secrets
+              WHERE owner = ?1 AND account = ?2 AND kind = 'imap-password'",
+            params![owner, account],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Deletes every mail secret checked against the Mail Server `endpoint` (a
+/// fingerprint), and those with no record of it. Returns how many were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_mail_secrets_verified_at(conn: &Connection, endpoint: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM mail_secrets WHERE verified_endpoint IS NULL OR verified_endpoint = ?1",
+        params![endpoint],
+    )?)
 }
 
 /// Loads the sealed mail secret of `row`.

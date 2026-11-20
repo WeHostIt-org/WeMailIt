@@ -331,6 +331,90 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     alice.handle.fetch_body(messages[1]).await.unwrap();
 }
 
+/// A handle restricted to one IMAP server sees nothing of the owner's accounts at
+/// other servers — not even cached bodies — exactly as if they did not exist, and
+/// cannot add an account at another server.
+#[tokio::test]
+async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
+    let engine = engine(EngineLimits::default());
+    // Two accounts of the same owner, at different IMAP servers.
+    let other = user(&engine, alice_id(), "alice@example.org").await;
+    let checked = user(&engine, alice_id(), "alice@example.com").await;
+    other
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    other
+        .imap
+        .add("INBOX", &Spec::new("a2@example.org", "Other"));
+    other.handle.sync_account(other.account.id).await.unwrap();
+    let inbox = other
+        .handle
+        .list_folders(other.account.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Inbox))
+        .unwrap();
+    let page = other
+        .handle
+        .list_conversations(inbox.id, Paging::first(10))
+        .await
+        .unwrap();
+    let mut messages = Vec::new();
+    for c in &page.items {
+        let conversation = other.handle.conversation(c.id).await.unwrap();
+        messages.extend(conversation.messages.iter().map(|m| m.id));
+    }
+    other.handle.fetch_body(messages[0]).await.unwrap();
+    let hidden = Ids {
+        account: other.account.id,
+        folder: inbox.id,
+        conversation: page.items[0].id,
+        cached: messages[0],
+        message: messages[1],
+    };
+    let missing = Ids {
+        account: AccountId(9_000),
+        folder: FolderId(9_000),
+        conversation: ConversationId(9_000),
+        cached: MessageId(9_000),
+        message: MessageId(9_001),
+    };
+
+    let restricted = engine
+        .for_owner(alice_id())
+        .restricted_to_imap(&checked.account.config.imap.fingerprint());
+    let logins = other.imap.with(|s| s.logins);
+    for &op in Operation::ALL {
+        let from_hidden = attempt(&restricted, checked.account.id, op, hidden).await;
+        let from_missing = attempt(&restricted, checked.account.id, op, missing).await;
+        for (i, (h, m)) in from_hidden.iter().zip(&from_missing).enumerate() {
+            let h = h.as_ref().expect_err("a hidden account's id was accepted");
+            assert_eq!(h.code, ErrorCode::NotFound, "{}[{i}]: {h:?}", op.name());
+            assert_eq!(Some(h), m.as_ref().err(), "{}[{i}]", op.name());
+        }
+    }
+    assert_eq!(other.imap.with(|s| s.logins), logins, "hidden server used");
+    assert_eq!(
+        restricted.accounts().await.unwrap(),
+        std::slice::from_ref(&checked.account)
+    );
+    let refused = restricted
+        .add_account(
+            other.account.config.clone(),
+            Secret::from(other.password.as_str()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput);
+    // The unrestricted handle still sees both.
+    assert_eq!(
+        engine.for_owner(alice_id()).accounts().await.unwrap().len(),
+        2
+    );
+    restricted.list_folders(checked.account.id).await.unwrap();
+}
+
 /// The same holds for ids passed to the internal scope directly, and the error
 /// is exactly the one for a missing id (internal detail included).
 #[tokio::test]

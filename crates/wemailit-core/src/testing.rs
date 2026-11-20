@@ -132,4 +132,12 @@ impl FakeImap {
     pub fn connections(&self) -> u32 {
         self.server.with(|s| s.connections)
     }
+
+    /// From now on answers every login with `reply` (for example
+    /// `NO [UNAVAILABLE] Try again later`), whatever the credentials; `None`
+    /// checks them again.
+    pub fn set_login_reply(&self, reply: Option<&str>) {
+        let reply = reply.map(str::to_owned);
+        self.server.with(|s| s.login_reply = reply);
+    }
 }

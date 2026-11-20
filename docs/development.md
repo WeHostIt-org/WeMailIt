@@ -518,6 +518,13 @@ reserved for it; store migration 3 gave every existing account this owner).
 - `owner_tests.rs` enumerates every operation through a macro-generated `Operation`
   list and matches on it exhaustively: a new `OwnerHandle` method does not compile
   until the cross-owner test covers it.
+- `OwnerHandle::restricted_to_imap(fingerprint)` narrows a handle to the owner's
+  accounts whose IMAP endpoint has that `ServerEndpoint::fingerprint()`
+  (`security://host:port`, host lowercased without a trailing dot). Other accounts
+  answer `not_found` exactly like missing ids, on every operation, including cached
+  bodies; `add_account` at another IMAP server is refused (`invalid_input`, field
+  `imap`). The server gives a Mailbox Login session a handle restricted to the server
+  that checked its password (see [Sign-In](sign-in.md#whose-mail-a-session-opens)).
 
 ### Connect Policy
 
@@ -541,7 +548,14 @@ An administrator overrides the `server` rules with `allow_host(entry)` and
 `allow_port(port)`. An entry is a host name (all its addresses are allowed), an IP
 address, or a CIDR network. Cloud metadata addresses are only allowed by an entry for
 exactly that address, never by a host name or a network; unspecified, multicast and
-broadcast are never allowed. There is no other switch.
+broadcast are never allowed.
+
+`allow_endpoint(host, port, private_network)` allows one (host, port) pair only, which
+is what the server uses for its configured mail servers: the port is allowed for that
+host and no other. An IP-address host allows exactly that address. A host name is
+still vetted like any other unless `private_network` is set, in which case it may
+resolve to non-public addresses other than cloud metadata (the administrator's
+explicit `privateNetwork` statement). There is no other switch.
 
 ### Client Errors
 
@@ -633,6 +647,7 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
 | `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
 | `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
+| `max_verify_connections` | 8 | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other. |
 | `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
@@ -679,11 +694,22 @@ certificate, users, messages, `hold`, login and connection counters) and
 `TestHooks::trust_roots`, which makes an `Engine` trust that one certificate. Enable
 the feature only from `[dev-dependencies]`; it does not compile without
 `debug_assertions`. Without it, `TestHooks` is an empty struct and changes nothing.
+With it, `wemailit_core::TEST_SUPPORT` holds a marker string, and `wemailit-server`
+refuses to start (`serve`) when it is set, whatever the build profile. CI job
+`rust:release-has-no-test-code` builds the release server and fails if the binary
+contains the marker.
 
-`Engine::verify_login` checks a mailbox password with one IMAP login (no account is
-stored, under an internal owner's connection limit) for the server's Mailbox Login,
-and `Engine::set_policy` replaces the connect policy at run time (the mode cannot
-change), so the server can follow the administrator's mail server settings.
+`Engine::verify_login_within` checks a mailbox password with one IMAP login (no account
+is stored; its own connection pool, `max_verify_connections`) for the server's Mailbox
+Login, and reports how far it got on failure (`VerifyFailureKind`):
+`BeforeCredentials` (lookup, connect, TLS, greeting), `Rejected` (`NO` with
+`AUTHENTICATIONFAILED`, `ALERT` or no code), `Unavailable` (any other refusal) or
+`NoAnswer` (timeout or disconnect after the password was sent).
+`may_have_been_checked()` is true for `Rejected` and `NoAnswer`, the outcomes the
+server counts as guesses. Server-supplied refusal text is logged only at `debug`, sanitised and
+at most 200 characters. `Engine::set_policy` replaces the connect policy at run time
+(the mode cannot change), so the server can follow the administrator's mail server
+settings.
 
 Sending is tested with `smtp/fake.rs`, an in-process SMTP submission server with
 switchable implicit TLS / STARTTLS (offering `AUTH` only after TLS, like Postfix on

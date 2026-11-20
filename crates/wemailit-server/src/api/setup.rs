@@ -604,6 +604,7 @@ fn validate_complete(body: &SetupCompleteRequest) -> ApiResult<Validated> {
         (status = 429, description = "`rate_limited`: the server is busy (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // one transaction: each setup step in order
 pub async fn complete(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -628,6 +629,10 @@ pub async fn complete(
     let two_step = admin.two_step_at_first_sign_in;
     let ip_text = ip.to_string();
     let setup_hash = setup.token_hash;
+    let private_network = body
+        .mail_server
+        .as_ref()
+        .is_some_and(MailServerInput::private_network);
 
     let result = state
         .db()
@@ -643,7 +648,7 @@ pub async fn complete(
                 return Ok(Err(AppError::setup_completed()));
             }
             store::put_general(&tx, &general, now)?;
-            apply_mail_server(&tx, st.keys(), mail.as_ref(), now)?;
+            apply_mail_server(&tx, st.keys(), mail.as_ref(), private_network, now)?;
             let providers = apply_sign_in(&tx, st.keys(), &sign_in, now)?;
 
             let public_id = new_public_id()?;

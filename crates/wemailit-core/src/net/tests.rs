@@ -149,6 +149,57 @@ fn server_policy_allows_only_standard_ports_plus_extras() {
 }
 
 #[test]
+fn endpoint_entries_allow_one_host_and_port_only() {
+    let policy = ConnectPolicy::server()
+        .allow_endpoint("Mail.Example.org.", 2993, false)
+        .unwrap()
+        .allow_endpoint("10.0.0.5", 1143, false)
+        .unwrap()
+        .allow_endpoint("mail.internal", 993, true)
+        .unwrap();
+    // The extra port is allowed for that host only.
+    assert!(policy.check_endpoint_port("mail.example.org", 2993).is_ok());
+    assert!(policy.check_endpoint_port("other.example", 2993).is_err());
+    assert!(policy.check_endpoint_port("10.0.0.5", 1143).is_ok());
+    assert!(policy.check_endpoint_port("10.0.0.6", 1143).is_err());
+    // A public name without the private-network statement stays vetted: it may
+    // not resolve to a private address.
+    assert!(policy
+        .check_endpoint_address("mail.example.org", 2993, ip("8.8.8.8"))
+        .is_ok());
+    assert!(policy
+        .check_endpoint_address("mail.example.org", 2993, ip("10.0.0.9"))
+        .is_err());
+    // An address entry allows exactly that address, on that port.
+    assert!(policy
+        .check_endpoint_address("10.0.0.5", 1143, ip("10.0.0.5"))
+        .is_ok());
+    assert!(policy
+        .check_endpoint_address("10.0.0.5", 993, ip("10.0.0.5"))
+        .is_err());
+    // A name stated to be on a private network may resolve to private
+    // addresses, on its port only, and never to metadata addresses.
+    assert!(policy
+        .check_endpoint_address("mail.internal", 993, ip("172.16.0.4"))
+        .is_ok());
+    assert!(policy
+        .check_endpoint_address("mail.internal", 143, ip("172.16.0.4"))
+        .is_err());
+    assert!(policy
+        .check_endpoint_address("mail.internal", 993, ip("169.254.169.254"))
+        .is_err());
+    assert!(policy
+        .check_endpoint_address("mail.internal", 993, ip("0.0.0.0"))
+        .is_err());
+    assert!(ConnectPolicy::server()
+        .allow_endpoint("x", 0, false)
+        .is_err());
+    assert!(ConnectPolicy::server()
+        .allow_endpoint("bad host", 993, false)
+        .is_err());
+}
+
+#[test]
 fn allow_list_overrides_by_name_address_and_network() {
     let policy = ConnectPolicy::server()
         .allow_host("Mail.Internal.Example.")

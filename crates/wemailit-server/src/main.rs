@@ -46,6 +46,7 @@ Configuration is read from environment variables:
   WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER  ... per person                (default 4)
   WEMAILIT_MAIL_MAX_MESSAGE_MB            largest message downloaded    (default 64)
   WEMAILIT_MAILBOX_LOGIN_CONCURRENCY      mailbox password checks at once (default 4)
+  WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE       people Mailbox Login may create (default 1000)
 ";
 
 fn main() -> ExitCode {
@@ -79,6 +80,7 @@ fn main() -> ExitCode {
 }
 
 fn run_server() -> Result<()> {
+    refuse_test_build(wemailit_core::TEST_SUPPORT)?;
     let config = Config::from_env()?;
     init_logging(&config)?;
     tokio::runtime::Builder::new_multi_thread()
@@ -86,6 +88,19 @@ fn run_server() -> Result<()> {
         .build()
         .context("starting async runtime")?
         .block_on(serve(config))
+}
+
+/// Refuses to serve from a build with the engine's test hooks compiled in (the
+/// `test-support` feature, for tests only), whatever the build profile.
+fn refuse_test_build(marker: Option<&str>) -> Result<()> {
+    match marker {
+        Some(marker) => anyhow::bail!(
+            "this wemailit-server was built with test-only code ({marker}) and must not \
+             serve; build it without the test-support feature (cargo build --release -p \
+             wemailit-server)"
+        ),
+        None => Ok(()),
+    }
 }
 
 fn init_logging(config: &Config) -> Result<()> {
@@ -121,6 +136,15 @@ async fn serve(config: Config) -> Result<()> {
              share the proxy's sign-in limits. Exposing WeMailIt directly is not supported."
         );
     }
+    for range in config.trusted_proxies.broad_entries() {
+        tracing::warn!(
+            range = %range,
+            "WEMAILIT_TRUSTED_PROXIES trusts a whole private network block or more: every \
+             host in it can claim any client address and dodge the per-address sign-in \
+             limits. List only the address your reverse proxy connects from (see \
+             docs/install.md)."
+        );
+    }
     // Before the key: a generated key file goes into the data directory.
     wemailit_server::create_data_dir(&config.data_dir)?;
     let keys = Keyring::load(&|k| std::env::var(k).ok(), &config.data_dir)?;
@@ -151,6 +175,7 @@ async fn serve(config: Config) -> Result<()> {
         data_dir = %config.data_dir.display(),
         version = wemailit_core::VERSION,
         max_connections = limits.max_connections,
+        write_timeout_seconds = limits.write_timeout.as_secs(),
         "wemailit-server listening"
     );
     wemailit_server::serve::serve(listener, app, limits, shutdown_signal())
@@ -221,4 +246,16 @@ fn healthcheck() -> Result<()> {
     );
     println!("ok");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_with_test_code_refuses_to_serve() {
+        let err = refuse_test_build(Some("MARKER")).unwrap_err().to_string();
+        assert!(err.contains("test-only code"), "{err}");
+        assert!(refuse_test_build(None).is_ok());
+    }
 }

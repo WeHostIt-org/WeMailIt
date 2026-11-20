@@ -6,29 +6,49 @@
 //!    method_disabled`): both are public facts (`GET /auth/methods`).
 //! 2. The **same throttles as a WeMailIt password sign-in**, in the same order and
 //!    with the same keys (per address, per (address, account) pair, the account's
-//!    budget, the server-wide ceiling on anonymous checks). Nothing has been
-//!    contacted yet.
+//!    budget, the server-wide ceiling on anonymous checks). Each is checked and
+//!    counted in one step at the start: the attempt is counted as a failure
+//!    before the mail server is contacted and given back only on success or when
+//!    the password demonstrably was not checked (see "What counts" below).
+//!    Nothing has been contacted yet.
 //! 3. The address must be valid and in the allowed domains, a password must be
 //!    given, and the server that checks passwords must be configured. Otherwise:
 //!    the uniform `401`, counted as a failure, **without contacting any server**.
-//! 4. A permit from the server-wide pool of Mailbox Login checks
+//! 4. At most [`MailOptions::verify_per_client`] checks per client address (its
+//!    throttle key) may be running or waiting; more get `429` at once. Then a
+//!    permit from the server-wide pool of Mailbox Login checks
 //!    ([`MailOptions::verify_concurrency`], waiting at most
 //!    [`MailOptions::verify_wait`]; else `429`).
-//! 5. The IMAP login itself ([`wemailit_core::Engine::verify_login`]) against the
-//!    IMAP server **the administrator configured** (the Mail Server's, or Mailbox
-//!    Login's custom one), never a host derived from the address or the request,
-//!    under the engine's connect policy and within [`MailOptions::verify_timeout`].
+//! 5. The IMAP login itself ([`wemailit_core::Engine::verify_login_within`])
+//!    against the IMAP server **the administrator configured** (the Mail Server's,
+//!    or Mailbox Login's custom one), never a host derived from the address or the
+//!    request, under the engine's connect policy and its own connection limit,
+//!    within [`MailOptions::verify_timeout`].
+//!
+//! # What counts
+//!
+//! An attempt counts as a guess (it is not given back) when the password may
+//! have reached the mail server's check: a rejection (`NO [AUTHENTICATIONFAILED]`
+//! or a `NO` without a code), and **also a timeout or broken connection after
+//! the password was sent** — the mail server may have checked it, so a client
+//! must not get free guesses by making the answer late. It is given back when the
+//! password was never sent (name resolution, connecting, TLS or the greeting
+//! failed, or no check slot was free) or the server explicitly said it cannot
+//! check passwords now (`NO [UNAVAILABLE]` or any other response code, `BAD`).
+//! An attempt that is cut short in any other way (the client went away, an
+//! internal error) keeps counting.
 //!
 //! # Uniform failure
 //!
 //! Every failure after step 2 is the same `401 invalid_credentials` with the same
 //! body: unknown mailbox, wrong password, mail server unreachable or too slow,
-//! disallowed domain, malformed address, and a mailbox whose WeMailIt person is an
-//! administrator or disabled. The cause is logged (without the address or
-//! password). No local account is looked up before the mail server has accepted
-//! the password, so the time taken does not depend on whether a local account
-//! exists. A rejected password counts against the throttles like a wrong WeMailIt
-//! password; an unreachable server does not (and gives the budget token back).
+//! disallowed domain, malformed address, a mailbox whose WeMailIt person is an
+//! administrator or disabled, and a new mailbox once
+//! [`MailOptions::max_mailbox_people`] people were created this way (recorded in
+//! the audit log as `auth.mailbox_people_limit`, not counted). The cause is
+//! logged (without the address or password). No local account is looked up
+//! before the mail server has accepted the password, so the time taken does not
+//! depend on whether a local account exists.
 //!
 //! # Precedence with Local Accounts
 //!
@@ -39,6 +59,16 @@
 //! sign in with their WeMailIt password, so whoever controls the mail server cannot
 //! become an administrator. A person with both a WeMailIt password and a mailbox
 //! can use either; the session records which (`mailbox_login`).
+//!
+//! # What a Mailbox Login session opens
+//!
+//! The session records the IMAP server that checked the password (its
+//! [`wemailit_core::ServerEndpoint::fingerprint`]), and its mail access is
+//! restricted to the person's accounts **at that server** (see `api::mail`):
+//! the check proves control of a mailbox there and nothing else. If the server
+//! that checks passwords changes between the check and the session being stored,
+//! the sign-in fails (uncounted). When an administrator changes that server,
+//! every Mailbox Login session ends (see `api::admin`).
 //!
 //! # What is stored, and when
 //!
@@ -56,9 +86,9 @@
 //! A password change on the mail server does not end WeMailIt sessions by itself
 //! (the server is not told). The next sync or message download that the mail
 //! server refuses with the stored password deletes that stored password and ends
-//! every Mailbox Login session of the person (see `api::mail`); signing in with
-//! the new mailbox password stores it again. Sessions from a WeMailIt password
-//! stay, and see `mail_authentication_failed` until then.
+//! the person's Mailbox Login sessions from before it (see `api::mail`); signing
+//! in with the new mailbox password stores it again. Sessions from a WeMailIt
+//! password stay, and see `mail_authentication_failed` until then.
 
 use std::net::IpAddr;
 
@@ -66,11 +96,11 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use wemailit_core::{ErrorCode as MailCode, Secret};
+use wemailit_core::{ErrorCode as MailCode, Secret, VerifyFailureKind};
 
 use super::auth::{
-    self, audit_anonymous, check_throttles, record_failure, rules, signed_in_response,
-    start_session, Mode,
+    self, audit_anonymous, check_throttles, record_failure, release, rules, signed_in_response,
+    start_session, succeeded, Mode,
 };
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::cookie;
@@ -90,8 +120,10 @@ enum Refusal {
     NoPassword,
     NoServer,
     PasswordRejected,
+    NoAnswer,
     ServerUnavailable,
     AccountNotUsable,
+    PeopleLimit,
 }
 
 impl Refusal {
@@ -101,14 +133,16 @@ impl Refusal {
             Self::NoPassword => "no password given",
             Self::NoServer => "the server that checks mailbox passwords is not configured",
             Self::PasswordRejected => "the mail server did not accept the login",
+            Self::NoAnswer => "the mail server did not answer after the password was sent",
             Self::ServerUnavailable => "the mail server could not check the password",
             Self::AccountNotUsable => "the person is an administrator or disabled",
+            Self::PeopleLimit => "the limit on people created by Mailbox Login is reached",
         }
     }
 
     /// Whether this counts as a wrong password for the throttles.
     fn counts(self) -> bool {
-        !matches!(self, Self::ServerUnavailable)
+        !matches!(self, Self::ServerUnavailable | Self::PeopleLimit)
     }
 }
 
@@ -172,18 +206,18 @@ pub(super) async fn sign_in(
         }
         let imap = mail::mailbox_imap(server.as_ref(), &settings)
             .ok_or(BusyOrRefusal::Refused(Refusal::NoServer))?;
-        verify(state, &imap, &email, &password).await?;
-        Ok(email)
+        verify(state, ip, &imap, &email, &password).await?;
+        Ok((email, imap.fingerprint()))
     }
     .await;
     if let Err(BusyOrRefusal::Refused(why)) = &checked {
         tracing::info!(reason = why.as_str(), "mailbox sign-in refused");
     }
 
-    let email = match checked {
-        Ok(email) => email,
+    let (email, verified) = match checked {
+        Ok(found) => found,
         Err(BusyOrRefusal::Busy) => {
-            refund(state, &r, &mut attempt, now);
+            release(state, Mode::Standard, &r, &mut attempt, now);
             return Err(busy());
         }
         Err(BusyOrRefusal::Refused(why)) => {
@@ -195,23 +229,44 @@ pub(super) async fn sign_in(
     let name = email.split('@').next().unwrap_or_default().to_owned();
     let public_id = super::admin::new_public_id()?;
     let lookup = email.clone();
-    let (user, created) = state
+    let max_people = state.mail_options().max_mailbox_people;
+    let found = state
         .db()
-        .call(move |c| store::find_or_create_mailbox_user(c, &lookup, &public_id, &name, now))
+        .call(move |c| {
+            store::find_or_create_mailbox_user(c, &lookup, &public_id, &name, max_people, now)
+        })
         .await?;
+    let Some((user, created)) = found else {
+        let why = Refusal::PeopleLimit;
+        tracing::warn!(
+            limit = max_people,
+            "mailbox sign-in refused: the limit on people created by Mailbox Login is reached"
+        );
+        return fail(state, &r, &mut attempt, why, now).await;
+    };
     if user.role == Role::Administrator || user.disabled {
         let why = Refusal::AccountNotUsable;
         tracing::info!(reason = why.as_str(), "mailbox sign-in refused");
         return fail(state, &r, &mut attempt, why, now).await;
     }
 
-    let throttle = state.throttle();
-    throttle.success(r.pair_scope, &attempt.pair, now);
-    throttle.mark_known(&attempt.pair, now);
-    refund(state, &r, &mut attempt, now);
-
-    let (token, body) =
-        open_session(state, headers, &user, attempt.ip_text.clone(), created, now).await?;
+    let Some((token, body)) = open_session(
+        state,
+        headers,
+        &user,
+        attempt.ip_text.clone(),
+        created,
+        &verified,
+        now,
+    )
+    .await?
+    else {
+        // The server that checks passwords changed while this one was checked.
+        let why = Refusal::ServerUnavailable;
+        tracing::info!("mailbox sign-in refused: the password-checking server changed meanwhile");
+        return fail(state, &r, &mut attempt, why, now).await;
+    };
+    succeeded(state, Mode::Standard, &r, &mut attempt, now);
 
     let auto_add = settings.auto_add_mailbox && settings.server == MailboxServerChoice::MailServer;
     if let (true, Some(server)) = (auto_add, server) {
@@ -220,23 +275,39 @@ pub(super) async fn sign_in(
     Ok(signed_in_response(state, &token, body, None))
 }
 
-/// Stores a Mailbox Login session (replacing the one the request came with) and
-/// records the sign-in.
+/// Stores a Mailbox Login session (replacing the one the request came with),
+/// recording `verified` as the IMAP server that checked the password, and
+/// records the sign-in. `None` (nothing stored) if the server that checks
+/// Mailbox Login passwords is no longer `verified`.
 async fn open_session(
     state: &AppState,
     headers: &HeaderMap,
     user: &User,
     ip_text: String,
     created: bool,
+    verified: &str,
     now: i64,
-) -> ApiResult<(zeroize::Zeroizing<String>, auth::SessionResponse)> {
+) -> ApiResult<Option<(zeroize::Zeroizing<String>, auth::SessionResponse)>> {
     let old = cookie(headers, auth::session_cookie(state).name).map(|t| hash_token(&t));
     let st = state.clone();
     let session_user = user.clone();
+    let verified = verified.to_owned();
     Ok(state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            let server = store::mail_server(&tx)?;
+            let sign_in = store::sign_in(&tx)?;
+            let current = mail::verifier_fingerprint(
+                server.as_ref(),
+                sign_in
+                    .as_ref()
+                    .filter(|s| s.mailbox.enabled)
+                    .map(|s| &s.mailbox),
+            );
+            if current.as_deref() != Some(verified.as_str()) {
+                return Ok(None);
+            }
             let out = start_session(
                 &tx,
                 st.keys(),
@@ -247,6 +318,7 @@ async fn open_session(
                 old,
                 now,
             )?;
+            store::set_session_verified_endpoint(&tx, &hash_token(&out.0), Some(&verified))?;
             store::audit(
                 &tx,
                 &NewAudit {
@@ -259,7 +331,7 @@ async fn open_session(
                 now,
             )?;
             tx.commit()?;
-            Ok(out)
+            Ok(Some(out))
         })
         .await?)
 }
@@ -270,59 +342,104 @@ enum BusyOrRefusal {
     Refused(Refusal),
 }
 
-/// Logs in to `imap` within the check pool and the time limit.
+/// One of a client address's Mailbox Login checks running or waiting; frees
+/// its place when dropped.
+struct ClientSlot {
+    state: AppState,
+    key: String,
+}
+
+impl ClientSlot {
+    /// Takes a place for the client address `ip`, or `None` if it already has
+    /// [`MailOptions::verify_per_client`] checks running or waiting.
+    fn take(state: &AppState, ip: IpAddr) -> Option<Self> {
+        let key = crate::net::throttle_key(ip);
+        let max = state.mail_options().verify_per_client.max(1);
+        let mut map = state
+            .mailbox_clients()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = map.entry(key.clone()).or_insert(0);
+        if *n >= max {
+            return None;
+        }
+        *n += 1;
+        Some(Self {
+            state: state.clone(),
+            key,
+        })
+    }
+}
+
+impl Drop for ClientSlot {
+    fn drop(&mut self) {
+        let mut map = self
+            .state
+            .mailbox_clients()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = map.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// Logs in to `imap` within the per-client cap, the check pool and the time
+/// limit.
 async fn verify(
     state: &AppState,
+    ip: IpAddr,
     imap: &wemailit_core::ServerEndpoint,
     email: &str,
     password: &SecretString,
 ) -> Result<(), BusyOrRefusal> {
     let options: &MailOptions = state.mail_options();
+    let Some(_slot) = ClientSlot::take(state, ip) else {
+        tracing::info!("mailbox sign-in: too many checks running for one client address");
+        return Err(BusyOrRefusal::Busy);
+    };
     let Ok(Ok(_permit)) =
         tokio::time::timeout(options.verify_wait, state.mailbox_checks().acquire()).await
     else {
         return Err(BusyOrRefusal::Busy);
     };
     let secret = Secret::new(password.expose().to_owned());
-    let outcome = tokio::time::timeout(
-        options.verify_timeout,
-        state.engine().verify_login(imap, email, &secret),
-    )
-    .await;
-    match outcome {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) if e.code == MailCode::AuthenticationFailed => {
-            Err(BusyOrRefusal::Refused(Refusal::PasswordRejected))
-        }
-        Ok(Err(e)) if e.code == MailCode::Busy => Err(BusyOrRefusal::Busy),
-        Ok(Err(e)) => {
+    let outcome = state
+        .engine()
+        .verify_login_within(imap, email, &secret, Some(options.verify_timeout))
+        .await;
+    let Err(failure) = outcome else {
+        return Ok(());
+    };
+    match failure.kind {
+        VerifyFailureKind::Rejected => Err(BusyOrRefusal::Refused(Refusal::PasswordRejected)),
+        VerifyFailureKind::NoAnswer => {
             tracing::warn!(
-                code = e.code.as_str(),
+                code = failure.error.code.as_str(),
+                "mailbox sign-in: no answer from the mail server after the password was sent; \
+                 counted as a failed attempt"
+            );
+            Err(BusyOrRefusal::Refused(Refusal::NoAnswer))
+        }
+        VerifyFailureKind::BeforeCredentials if failure.error.code == MailCode::Busy => {
+            Err(BusyOrRefusal::Busy)
+        }
+        _ => {
+            tracing::warn!(
+                code = failure.error.code.as_str(),
+                stage = failure.kind.as_str(),
                 "mailbox sign-in: the mail server could not check the password"
             );
             Err(BusyOrRefusal::Refused(Refusal::ServerUnavailable))
         }
-        Err(_) => {
-            tracing::warn!(
-                limit_seconds = options.verify_timeout.as_secs(),
-                "mailbox sign-in: the mail server did not answer in time"
-            );
-            Err(BusyOrRefusal::Refused(Refusal::ServerUnavailable))
-        }
     }
 }
 
-fn refund(state: &AppState, r: &auth::ModeRules, attempt: &mut auth::Attempt, now: i64) {
-    if attempt.took_token {
-        state
-            .throttle()
-            .refund(r.budget_scope, &attempt.account, now);
-        attempt.took_token = false;
-    }
-}
-
-/// The uniform failure: counted (or, for an unreachable server, the token given
-/// back), recorded, `401 invalid_credentials`.
+/// The uniform failure: counted (or, when the password was not checked, what
+/// was counted in advance given back), recorded, `401 invalid_credentials`.
 async fn fail(
     state: &AppState,
     r: &auth::ModeRules,
@@ -333,10 +450,14 @@ async fn fail(
     if why.counts() {
         record_failure(state, Mode::Standard, r, attempt, now).await?;
     } else {
-        refund(state, r, attempt, now);
+        release(state, Mode::Standard, r, attempt, now);
+        let action = match why {
+            Refusal::PeopleLimit => "auth.mailbox_people_limit",
+            _ => "auth.mailbox_check_unavailable",
+        };
         audit_anonymous(
             state,
-            "auth.mailbox_check_unavailable",
+            action,
             &attempt.account,
             &attempt.ip_text,
             serde_json::json!({}),
@@ -364,8 +485,14 @@ async fn add_mailbox(
             return;
         }
     };
-    let handle = state.engine().for_owner(owner);
     let config = mail::account_config(server, email, &user.name);
+    // Only the accounts at the server that just checked the password: an account
+    // at an earlier Mail Server stays hidden (and untouched) rather than being
+    // replaced by a sign-in that server never checked.
+    let handle = state
+        .engine()
+        .for_owner(owner)
+        .restricted_to_imap(&config.imap.fingerprint());
     let secret = Secret::new(password.expose().to_owned());
     let task = tokio::spawn(async move {
         let accounts = handle.accounts().await?;
@@ -377,8 +504,8 @@ async fn add_mailbox(
                 handle.set_password(a.id, secret).await
             }
             Some(a) => {
-                // The Mail Server changed: the old account can no longer be reached
-                // (the connect policy no longer allows it). Replace it.
+                // Same IMAP server, other settings (for example the SMTP side
+                // changed): replace the account.
                 handle.remove_account(a.id).await?;
                 handle.add_account(config, secret).await.map(drop)
             }

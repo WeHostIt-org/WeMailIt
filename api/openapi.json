@@ -2777,6 +2777,10 @@
                 "enum": [
                   "mailcow"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "The administrator states that the mail server is on a private network:\nits host name may resolve to private addresses. Default `false`: a host\nname must resolve to public addresses only (an IP address entered as\nthe host is always allowed exactly)."
               }
             }
           },
@@ -2805,6 +2809,10 @@
                 "enum": [
                   "other"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "The administrator states that the mail servers are on a private\nnetwork: their host names may resolve to private addresses. Default\n`false`: host names must resolve to public addresses only (an IP\naddress entered as a host is always allowed exactly)."
               },
               "sieveHost": {
                 "type": [
@@ -2847,6 +2855,7 @@
             "required": [
               "host",
               "apiKeySet",
+              "privateNetwork",
               "kind"
             ],
             "properties": {
@@ -2863,6 +2872,10 @@
                 "enum": [
                   "mailcow"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "Whether the administrator stated that the server is on a private\nnetwork."
               }
             }
           },
@@ -2872,6 +2885,7 @@
             "required": [
               "imap",
               "smtp",
+              "privateNetwork",
               "kind"
             ],
             "properties": {
@@ -2891,6 +2905,10 @@
                 "enum": [
                   "other"
                 ]
+              },
+              "privateNetwork": {
+                "type": "boolean",
+                "description": "Whether the administrator stated that the servers are on a private\nnetwork."
               },
               "sieveHost": {
                 "type": [

@@ -405,6 +405,12 @@ pub enum MailServerInput {
         #[serde(default, deserialize_with = "double_option")]
         #[schema(value_type = Option<String>, format = Password, write_only)]
         api_key: Option<Option<SecretString>>,
+        /// The administrator states that the mail server is on a private network:
+        /// its host name may resolve to private addresses. Default `false`: a host
+        /// name must resolve to public addresses only (an IP address entered as
+        /// the host is always allowed exactly).
+        #[serde(default)]
+        private_network: bool,
     },
     /// Any IMAP and SMTP server, entered by hand.
     #[serde(rename_all = "camelCase")]
@@ -419,7 +425,28 @@ pub enum MailServerInput {
         /// Optional CalDAV and CardDAV base URL (https only).
         #[serde(default)]
         dav_url: Option<String>,
+        /// The administrator states that the mail servers are on a private
+        /// network: their host names may resolve to private addresses. Default
+        /// `false`: host names must resolve to public addresses only (an IP
+        /// address entered as a host is always allowed exactly).
+        #[serde(default)]
+        private_network: bool,
     },
+}
+
+impl MailServerInput {
+    /// Whether the administrator states that the mail server is on a private
+    /// network.
+    pub fn private_network(&self) -> bool {
+        match self {
+            Self::Mailcow {
+                private_network, ..
+            }
+            | Self::Other {
+                private_network, ..
+            } => *private_network,
+        }
+    }
 }
 
 /// What to do with a stored secret on update.
@@ -461,7 +488,9 @@ pub fn validate_mail_server(
     input: &MailServerInput,
 ) -> (MailServer, SecretChange) {
     match input {
-        MailServerInput::Mailcow { host: h, api_key } => {
+        MailServerInput::Mailcow {
+            host: h, api_key, ..
+        } => {
             let host = host(errors, &format!("{field}.host"), h);
             let change = match api_key {
                 None => SecretChange::Keep,
@@ -486,6 +515,7 @@ pub fn validate_mail_server(
             smtp,
             sieve_host,
             dav_url,
+            ..
         } => {
             let imap = endpoint(errors, &format!("{field}.imap"), imap);
             let smtp = endpoint(errors, &format!("{field}.smtp"), smtp);
@@ -522,6 +552,9 @@ pub enum MailServerView {
         host: String,
         /// Whether a Mailcow API key is stored. The key itself is never returned.
         api_key_set: bool,
+        /// Whether the administrator stated that the server is on a private
+        /// network.
+        private_network: bool,
     },
     /// Hand-entered servers.
     #[serde(rename_all = "camelCase")]
@@ -534,6 +567,9 @@ pub enum MailServerView {
         sieve_host: Option<String>,
         /// DAV URL.
         dav_url: Option<String>,
+        /// Whether the administrator stated that the servers are on a private
+        /// network.
+        private_network: bool,
     },
 }
 

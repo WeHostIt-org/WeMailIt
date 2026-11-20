@@ -73,6 +73,51 @@ pub struct EngineInfo {
     pub version: &'static str,
 }
 
+/// How far a failed [`Engine::verify_login_within`] got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VerifyFailureKind {
+    /// Failed before the password was sent: invalid input, no free connection,
+    /// name resolution, connecting, TLS or the greeting. The password was not
+    /// tried.
+    BeforeCredentials,
+    /// The server rejected the login or password.
+    Rejected,
+    /// The server answered that it cannot check passwords right now (for example
+    /// `NO [UNAVAILABLE]`): the password was not tried.
+    Unavailable,
+    /// The password was sent but no clear answer came (timeout, broken
+    /// connection, unexpected reply): the server may have checked it.
+    NoAnswer,
+}
+
+impl VerifyFailureKind {
+    /// A short name for logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeCredentials => "before_credentials",
+            Self::Rejected => "rejected",
+            Self::Unavailable => "unavailable",
+            Self::NoAnswer => "no_answer",
+        }
+    }
+
+    /// Whether the password may have been checked by the server, so the attempt
+    /// counts as a guess.
+    pub fn may_have_been_checked(self) -> bool {
+        matches!(self, Self::Rejected | Self::NoAnswer)
+    }
+}
+
+/// A failed [`Engine::verify_login_within`].
+#[derive(Debug, Clone)]
+pub struct VerifyFailure {
+    /// The client-safe error.
+    pub error: MailError,
+    /// How far the check got.
+    pub kind: VerifyFailureKind,
+}
+
 /// Where the local mail store lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreLocation {
@@ -126,6 +171,10 @@ pub struct EngineLimits {
     /// Mail-server connections open at once per owner; at most
     /// `max_connections`. Default: 4.
     pub max_connections_per_owner: usize,
+    /// Connections open at once for password checks ([`Engine::verify_login`]),
+    /// counted apart from `max_connections`: checks never take connections from
+    /// syncs, and syncs never from checks. Default: 8.
+    pub max_verify_connections: usize,
     /// How long an operation waits for a free connection slot before failing as
     /// busy. Default: 10 seconds.
     pub connection_wait: Duration,
@@ -160,6 +209,7 @@ impl Default for EngineLimits {
             max_messages_per_account: 250_000,
             max_connections: 64,
             max_connections_per_owner: 4,
+            max_verify_connections: 8,
             connection_wait: Duration::from_secs(10),
             account_checks_per_owner: 5,
             account_check_interval: Duration::from_mins(1),
@@ -191,6 +241,7 @@ impl EngineLimits {
                 "limits.max_connections_per_owner",
                 self.max_connections_per_owner,
             ),
+            ("limits.max_verify_connections", self.max_verify_connections),
         ] {
             if value == 0 || value > Self::MAX_CONCURRENCY {
                 return Err(Error::invalid_config(
@@ -729,6 +780,9 @@ struct Inner {
     body_fetches: Arc<Semaphore>,
     /// Mail-server connections, engine-wide and per owner.
     connections: Arc<ConnectionLimiter>,
+    /// Connections of password checks ([`Engine::verify_login`]), apart from
+    /// `connections`.
+    verify_connections: Arc<ConnectionLimiter>,
     /// Credential checks per owner.
     checks: Mutex<RateLimiter>,
     /// Idempotency keys whose send runs in this process.
@@ -809,6 +863,12 @@ enum KeyClaim {
     New(InFlight),
     /// Already sent: the earlier outcome.
     Replay(SendOutcome),
+}
+
+/// Whether a scope restricted to the IMAP fingerprint `only` (if any) sees
+/// `account`.
+fn visible(only: Option<&str>, account: &Account) -> bool {
+    only.is_none_or(|only| account.config.imap.fingerprint() == only)
 }
 
 fn account_not_found(id: AccountId) -> Error {
@@ -1014,6 +1074,14 @@ impl Engine {
                 .clamp(1, EngineLimits::MAX_CONCURRENCY),
             limits.connection_wait,
         ));
+        let verify_slots = limits
+            .max_verify_connections
+            .clamp(1, EngineLimits::MAX_CONCURRENCY);
+        let verify_connections = Arc::new(ConnectionLimiter::new(
+            verify_slots,
+            verify_slots,
+            limits.connection_wait,
+        ));
         let checks = Mutex::new(RateLimiter::new(
             limits.account_checks_per_owner.max(1),
             limits.account_check_interval,
@@ -1030,6 +1098,7 @@ impl Engine {
                 gates: Mutex::new(HashMap::new()),
                 body_fetches,
                 connections,
+                verify_connections,
                 checks,
                 sends_in_flight: Mutex::new(HashSet::new()),
             }),
@@ -1050,6 +1119,7 @@ impl Engine {
         Scope {
             engine: self.clone(),
             owner,
+            imap_only: None,
         }
     }
 
@@ -1103,17 +1173,18 @@ impl Engine {
     /// IMAP server **its administrator configured**, never one derived from the
     /// request.
     ///
-    /// The connection is made under the [`ConnectPolicy`] and the connection
-    /// limits, counted under one reserved internal owner, so at most
-    /// [`EngineLimits::max_connections_per_owner`] checks run at once in the whole
-    /// engine (further ones wait up to [`EngineLimits::connection_wait`], then fail
-    /// as busy). The detailed error is logged; the returned error is client-safe.
+    /// The connection is made under the [`ConnectPolicy`] and its own connection
+    /// limit, [`EngineLimits::max_verify_connections`] (further checks wait up to
+    /// [`EngineLimits::connection_wait`], then fail as busy). The returned error is
+    /// client-safe; the code is logged, and the server's own words only at debug
+    /// level, shortened.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::AuthenticationFailed`] for a wrong login or password,
     /// [`ErrorCode::InvalidInput`] for an unencrypted transport or an empty
-    /// password, [`ErrorCode::ConnectionFailed`], [`ErrorCode::ServerRejected`],
+    /// password, [`ErrorCode::ConnectionFailed`], [`ErrorCode::ServerRejected`]
+    /// (also when the server cannot check passwords right now),
     /// [`ErrorCode::Timeout`], [`ErrorCode::Busy`].
     pub async fn verify_login(
         &self,
@@ -1121,17 +1192,61 @@ impl Engine {
         login: &str,
         password: &Secret,
     ) -> Result<(), MailError> {
-        let result = self.verify_login_inner(imap, login, password).await;
-        result.map_err(|err| {
-            let mail = MailError::from_internal(&err, self.inner.detailed_connect_errors);
-            tracing::info!(
-                operation = "verify_login",
-                code = mail.code.as_str(),
-                error = %err,
-                "mailbox password check failed"
-            );
-            mail
-        })
+        self.verify_login_within(imap, login, password, None)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// [`Engine::verify_login`], given up after `limit` (if any), saying how far
+    /// the check got when it failed: a host that limits password guesses must
+    /// count every attempt whose password reached the server and was not
+    /// explicitly left unchecked — including one that timed out waiting for the
+    /// answer, which the server may well have checked.
+    ///
+    /// # Errors
+    ///
+    /// A [`VerifyFailure`] with the client-safe error and its
+    /// [`VerifyFailureKind`].
+    pub async fn verify_login_within(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+        limit: Option<Duration>,
+    ) -> Result<(), VerifyFailure> {
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let check = self.verify_login_inner(imap, login, password, &sent);
+        let result = match limit {
+            Some(limit) => tokio::time::timeout(limit, check)
+                .await
+                .unwrap_or(Err(Error::Timeout("checking the mailbox password"))),
+            None => check.await,
+        };
+        let Err(err) = result else {
+            return Ok(());
+        };
+        let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
+        let kind = match &err {
+            Error::AuthenticationFailed(_) => VerifyFailureKind::Rejected,
+            _ if !sent => VerifyFailureKind::BeforeCredentials,
+            Error::AuthUnavailable(_) => VerifyFailureKind::Unavailable,
+            _ => VerifyFailureKind::NoAnswer,
+        };
+        let error = MailError::from_internal(&err, self.inner.detailed_connect_errors);
+        tracing::info!(
+            operation = "verify_login",
+            code = error.code.as_str(),
+            stage = kind.as_str(),
+            "mailbox password check failed"
+        );
+        // The error text may quote the mail server, which an attacker can make say
+        // anything: shortened, without control characters, and only at debug.
+        tracing::debug!(
+            operation = "verify_login",
+            detail = %crate::error::server_text(&err.to_string()),
+            "mailbox password check failure detail"
+        );
+        Err(VerifyFailure { error, kind })
     }
 
     async fn verify_login_inner(
@@ -1139,13 +1254,14 @@ impl Engine {
         imap: &crate::config::ServerEndpoint,
         login: &str,
         password: &Secret,
+        sent: &std::sync::atomic::AtomicBool,
     ) -> Result<()> {
         self.inner.connector.check_transport(imap)?;
         if password.is_empty() || login.is_empty() {
             return Err(Error::invalid_config("password", "must not be empty"));
         }
         let owner = OwnerId::new(VERIFY_OWNER)?;
-        let permit = self.inner.connections.acquire(&owner).await?;
+        let permit = self.inner.verify_connections.acquire(&owner).await?;
         let mut session = self
             .inner
             .connector
@@ -1153,6 +1269,8 @@ impl Engine {
             .await
             .map_err(Error::connect("IMAP"))?;
         session.hold(permit);
+        // From here the password may reach the server.
+        sent.store(true, std::sync::atomic::Ordering::SeqCst);
         session.login(login, password).await?;
         session.logout().await;
         Ok(())
@@ -1264,6 +1382,10 @@ impl Engine {
 pub(crate) struct Scope {
     engine: Engine,
     owner: OwnerId,
+    /// When set, only the owner's accounts whose IMAP endpoint has this
+    /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
+    /// exist for this scope (see [`OwnerHandle::restricted_to_imap`]).
+    imap_only: Option<Arc<str>>,
 }
 
 /// Tests reach the engine's test accessors through a scope.
@@ -1287,6 +1409,11 @@ impl Scope {
 
     pub(crate) fn owner(&self) -> &OwnerId {
         &self.owner
+    }
+
+    /// Whether this scope may see `account` (see `imap_only`).
+    fn sees(&self, account: &Account) -> bool {
+        visible(self.imap_only.as_deref(), account)
     }
 
     /// The client-safe form of `err` under this engine's policy.
@@ -1329,6 +1456,7 @@ impl Scope {
         self.db()
             .read(move |s| s.account(&owner, id))
             .await?
+            .filter(|a| self.sees(a))
             .ok_or_else(|| account_not_found(id))
     }
 
@@ -1439,6 +1567,16 @@ impl Scope {
         password: Secret,
     ) -> Result<Account> {
         config.validate()?;
+        if self
+            .imap_only
+            .as_deref()
+            .is_some_and(|only| config.imap.fingerprint() != only)
+        {
+            return Err(Error::invalid_config(
+                "imap",
+                "must be the mail server this sign-in was checked against",
+            ));
+        }
         self.inner().connector.check_transport(&config.imap)?;
         self.inner().smtp.check_transport(&config.smtp)?;
         if password.is_empty() {
@@ -1507,7 +1645,9 @@ impl Scope {
 
     pub(crate) async fn accounts(&self) -> Result<Vec<Account>> {
         let owner = self.owner.clone();
-        self.db().read(move |s| s.accounts(&owner)).await
+        let mut accounts = self.db().read(move |s| s.accounts(&owner)).await?;
+        accounts.retain(|a| self.sees(a));
+        Ok(accounts)
     }
 
     pub(crate) async fn set_password(&self, account: AccountId, password: Secret) -> Result<()> {
@@ -1584,14 +1724,27 @@ impl Scope {
 
     pub(crate) async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
         let owner = self.owner.clone();
+        let only = self.imap_only.clone();
         self.db()
             .read(move |s| {
-                if s.account(&owner, account)?.is_none() {
+                if !s
+                    .account(&owner, account)?
+                    .is_some_and(|a| visible(only.as_deref(), &a))
+                {
                     return Err(account_not_found(account));
                 }
                 s.folders(&owner, account)
             })
             .await
+    }
+
+    /// Fails with `not_found` unless this scope sees the account `account` (a
+    /// no-op without a restriction).
+    async fn check_visible(&self, account: AccountId, not_found: Error) -> Result<()> {
+        if self.imap_only.is_none() {
+            return Ok(());
+        }
+        self.account(account).await.map(drop).map_err(|_| not_found)
     }
 
     // -------------------------------------------------------------------- sync
@@ -1693,6 +1846,8 @@ impl Scope {
         let (Some(info), Some(path)) = (info, path) else {
             return Err(folder_not_found(folder));
         };
+        self.check_visible(info.account_id, folder_not_found(folder))
+            .await?;
         if !info.selectable {
             return Err(Error::CommandFailed {
                 command: "SELECT",
@@ -1729,6 +1884,16 @@ impl Scope {
         folder: FolderId,
         paging: Paging,
     ) -> Result<ConversationPage> {
+        if self.imap_only.is_some() {
+            let owner = self.owner.clone();
+            let info = self
+                .db()
+                .read(move |s| s.folder(&owner, folder))
+                .await?
+                .ok_or_else(|| folder_not_found(folder))?;
+            self.check_visible(info.account_id, folder_not_found(folder))
+                .await?;
+        }
         let owner = self.owner.clone();
         self.db()
             .read(move |s| s.conversations_in_folder(&owner, folder, paging))
@@ -1738,24 +1903,38 @@ impl Scope {
 
     pub(crate) async fn conversation(&self, id: ConversationId) -> Result<Conversation> {
         let owner = self.owner.clone();
-        self.db()
+        let not_found = || Error::NotFound {
+            what: "conversation",
+            id: id.0,
+        };
+        let conversation = self
+            .db()
             .read(move |s| s.conversation(&owner, id))
             .await?
-            .ok_or(Error::NotFound {
-                what: "conversation",
-                id: id.0,
-            })
+            .ok_or_else(not_found)?;
+        self.check_visible(conversation.account_id, not_found())
+            .await?;
+        Ok(conversation)
     }
 
     pub(crate) async fn message(&self, id: MessageId) -> Result<MessageSummary> {
         let owner = self.owner.clone();
-        self.db()
+        let message = self
+            .db()
             .read(move |s| s.message(&owner, id))
             .await?
-            .ok_or_else(|| message_not_found(id))
+            .ok_or_else(|| message_not_found(id))?;
+        self.check_visible(message.account_id, message_not_found(id))
+            .await?;
+        Ok(message)
     }
 
     pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
+        if self.imap_only.is_some() {
+            // Before the cache: a cached body of an account this scope does not
+            // see is not found, like any other part of that account.
+            self.message(id).await?;
+        }
         let owner = self.owner.clone();
         if let Some(raw) = self.db().call(move |s| s.raw_body(&owner, id)).await? {
             return Ok(blocking(move || parse_message(id, &raw)).await?.body);
@@ -2272,6 +2451,20 @@ impl OwnerHandle {
     /// The owner this handle acts for.
     pub fn owner(&self) -> &OwnerId {
         self.scope.owner()
+    }
+
+    /// This handle restricted to the owner's accounts whose IMAP endpoint has the
+    /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
+    /// `imap`: every other account, and its folders, conversations, messages and
+    /// cached bodies, behaves exactly like one that does not exist
+    /// ([`ErrorCode::NotFound`]), and [`OwnerHandle::add_account`] refuses an
+    /// account at another IMAP server. For a host whose sign-in was checked
+    /// against one mail server (the server's Mailbox Login): that check proves
+    /// control of that server's mailbox only, so it must open nothing else.
+    #[must_use]
+    pub fn restricted_to_imap(mut self, imap: &str) -> Self {
+        self.scope.imap_only = Some(Arc::from(imap));
+        self
     }
 
     /// Maps an internal error to the client-safe one and logs the detail.

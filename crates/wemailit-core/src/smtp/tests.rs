@@ -161,7 +161,8 @@ async fn no_supported_mechanism_is_an_auth_error() {
         .authenticate("ada@example.org", &password())
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::AuthenticationFailed(_)), "{err:?}");
+    // A server configuration problem, not a wrong password.
+    assert!(matches!(err, Error::AuthUnavailable(_)), "{err:?}");
 }
 
 #[tokio::test]
