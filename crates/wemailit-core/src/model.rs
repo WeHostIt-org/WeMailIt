@@ -299,6 +299,33 @@ pub struct Attachment {
     pub content_id: Option<String>,
 }
 
+/// The decoded content of one attachment
+/// ([`OwnerHandle::fetch_attachment`](crate::OwnerHandle::fetch_attachment)).
+///
+/// **`filename` and `content_type` are the sender's, untrusted.** Never use them to
+/// decide how to show or store the data without sanitising them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachmentContent {
+    /// Position among the message's attachments (0-based), as in [`Attachment::index`].
+    pub index: u32,
+    /// File name, decoded, as the message gives it.
+    pub filename: Option<String>,
+    /// MIME type as the message gives it, lower case, e.g. `application/pdf`.
+    pub content_type: String,
+    /// The content, transfer-decoded (base64 or quoted-printable removed).
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for AttachmentContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachmentContent")
+            .field("index", &self.index)
+            .field("content_type", &self.content_type)
+            .field("size", &self.data.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The decoded content of a message.
 ///
 /// **`html` is the sender's HTML, unsanitised.** Front-ends must sanitise it and

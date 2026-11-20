@@ -1,9 +1,9 @@
 # The Mail Window
 
 > **Web client: your own mail.** After you sign in, the web client shows the mail the
-> WeMailIt server has synced for you. You can read it and write, reply to and forward
-> messages (see [Writing and Sending](#writing-and-sending)); changing mail (moving,
-> deleting, flags) is not available yet.
+> WeMailIt server has synced for you. You can read it, download its attachments, and
+> write, reply to and forward messages (see [Writing and Sending](#writing-and-sending));
+> changing mail (moving, deleting, flags) is not available yet.
 >
 > **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
 > It shows a built-in, fictional sample mailbox so you can see how the window works.
@@ -60,7 +60,14 @@ your mailbox was added but has never been synced: press Sync.
   a message that has only an HTML version says "This message is formatted (HTML) only.
   Showing formatted messages is not available yet." Remote images and links in HTML are
   therefore never loaded.
-- Attachments are listed by name and size; opening or saving them is not available yet.
+- **Attachments** are listed by name and size under the message. Click one to download
+  it: your browser saves it as a file (it is never opened or shown inside WeMailIt), the
+  message is not marked as read, and the chip says "Downloading…" meanwhile. One
+  attachment can be at most **40 MB** (the administrator can change this with
+  `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, or one tried while several downloads
+  are still running, shows the reason under the attachments instead. The name offered
+  for saving is cleaned of characters that are unsafe in file names. **Save All** and
+  previewing attachments are not available yet.
 - The contact sidebar shows the person's address only: there is no address book yet.
 - The status bar says "Mail Synced by WeMailIt Server (IMAP) · Read And Send", and the
   time of the last sync. Storage use is not shown, because it is not known yet.
@@ -95,7 +102,12 @@ of the composer. What happens when a message is sent, and the limits, are descri
   formatting; anything else (images, colours, fonts, scripts) is removed.
 - **The original** is quoted below a reply or forward as plain text, collapsed; Show
   Quoted Message shows it. Forwarding includes only the original's text: including its
-  attachments is **not available yet**.
+  attachments is **not available yet**. **Send** stays unavailable until the original
+  has loaded, so a reply never goes out without its quote by accident; pointing at it
+  or reading it with a screen reader says why. If the original cannot be loaded, the
+  composer says "The Quoted Message Is Not Included" (or "The Original Message Is Not
+  Included" for a forward) with the reason, and Send works again: the message then goes
+  out without the original.
 - **Attachments**: Attach or drag files onto the message. The composer shows each
   file's size and the total against the server's limits, and says what to remove when
   something is too large; the message cannot be sent until it fits. If the message
@@ -121,11 +133,12 @@ be edited meanwhile. Then:
 
 You can browse folders, filter and sort the list, open conversations, expand and
 collapse messages, sync (web client), write, reply to and forward messages (web
-client), collapse the contact sidebar, and change the theme and density. With the
-desktop app's sample data you can also browse tags.
+client), download attachments (web client), collapse the contact sidebar, and change
+the theme and density. With the desktop app's sample data you can also browse tags;
+its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: search, Archive, Delete, Tag,
-Flag, opening or saving attachments, contact actions, and reviewing quarantined
+Flag, Save All and previewing attachments, contact actions, and reviewing quarantined
 messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked

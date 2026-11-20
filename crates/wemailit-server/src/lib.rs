@@ -140,6 +140,10 @@ struct Inner {
     syncing: Mutex<HashSet<String>>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
+    /// Attachment downloads in progress, per user (see `api::mail`).
+    downloading: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Server-wide permits for attachment downloads in progress.
+    download_permits: Arc<tokio::sync::Semaphore>,
     /// Server-wide permits for send requests in progress.
     send_permits: Arc<tokio::sync::Semaphore>,
     /// Sent-copy outcomes by idempotency key (see `api::send`).
@@ -216,6 +220,9 @@ impl AppState {
                 keys,
                 engine,
                 mailbox_checks: tokio::sync::Semaphore::new(options.mail.verify_concurrency.max(1)),
+                download_permits: Arc::new(tokio::sync::Semaphore::new(
+                    options.mail.download_concurrency.max(1),
+                )),
                 send_permits: Arc::new(tokio::sync::Semaphore::new(
                     options.mail.send_concurrency.max(1),
                 )),
@@ -223,6 +230,7 @@ impl AppState {
                 mail_options: options.mail,
                 syncing: Mutex::new(HashSet::new()),
                 sending: Mutex::new(HashSet::new()),
+                downloading: Mutex::new(std::collections::HashMap::new()),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
@@ -299,6 +307,16 @@ impl AppState {
     /// Server-wide permits for send requests in progress.
     pub(crate) fn send_permits(&self) -> &Arc<tokio::sync::Semaphore> {
         &self.inner.send_permits
+    }
+
+    /// Attachment downloads in progress, per user.
+    pub(crate) fn downloading(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
+        &self.inner.downloading
+    }
+
+    /// Server-wide permits for attachment downloads in progress.
+    pub(crate) fn download_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.download_permits
     }
 
     /// Sent-copy outcomes by idempotency key.

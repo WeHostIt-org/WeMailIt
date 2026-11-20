@@ -28,6 +28,8 @@
 //!
 //! Reading: accounts, folders, conversations, messages, and message text. HTML
 //! bodies are **not** returned (they are not sanitised); `hasHtml` says one exists.
+//! Attachments are listed with the text and downloaded one at a time as inert
+//! files (see [`super::download`]).
 //! Sync is rate limited per person, one at a time per person (`409
 //! sync_in_progress` while one runs). Sending, the draft limits and Sent-copy
 //! outcomes are in [`super::send`], under the same access class. Accounts are
@@ -60,7 +62,7 @@ use wemailit_core::{
     AccountId, ConversationId, ErrorCode as MailCode, FolderId, MailError, MessageId, Paging,
 };
 
-pub use self::access::{MailAccess, SendSlot};
+pub use self::access::{DownloadSlot, MailAccess, SendSlot};
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use crate::store::{self, SessionKind};
 use crate::AppState;
@@ -212,6 +214,31 @@ mod access {
         }
     }
 
+    /// One attachment download of a person in progress, holding one of the
+    /// server-wide download permits; both are released when it is dropped (after
+    /// the response body was sent, or the connection closed).
+    pub struct DownloadSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for DownloadSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .downloading()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&self.user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&self.user_id);
+                }
+            }
+        }
+    }
+
     /// One running sync of an owner; ends the "in progress" mark when dropped.
     pub struct SyncSlot {
         state: AppState,
@@ -350,6 +377,55 @@ mod access {
                      again.",
                 ))
             }
+        }
+
+        /// Counts an attachment download of this person and takes a server-wide
+        /// download permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` while the person has
+        /// [`DOWNLOADS_PER_PERSON`](crate::mail::DOWNLOADS_PER_PERSON) downloads
+        /// running or all permits are taken.
+        pub fn begin_download(&self) -> Result<DownloadSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
+            {
+                let mut map = state
+                    .downloading()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let n = map.entry(user_id).or_insert(0);
+                if *n >= crate::mail::DOWNLOADS_PER_PERSON {
+                    return Err(super::super::send::mail_busy(
+                        "Other downloads of yours are still running. Wait for them to finish \
+                         and try again.",
+                    ));
+                }
+                *n += 1;
+            }
+            if let Ok(permit) = state.download_permits().clone().try_acquire_owned() {
+                // From here the slot undoes the count when dropped.
+                return Ok(DownloadSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                });
+            }
+            let mut map = state
+                .downloading()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&user_id);
+                }
+            }
+            Err(super::super::send::mail_busy(
+                "The server is handing out many attachments right now. Wait a moment and try \
+                 again.",
+            ))
         }
 
         /// Checks that one more message to `recipients` recipients fits in the
@@ -795,10 +871,16 @@ pub struct ConversationView {
     pub messages: Vec<MailMessageView>,
 }
 
-/// An attachment (metadata only; downloads are not offered yet).
+/// An attachment (metadata). Download it with `GET
+/// /mail/messages/{messageId}/attachments/{index}`.
+///
+/// `filename` and `contentType` are the sender's: show them as text only.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailAttachmentView {
+    /// Position among the message's attachments (0-based), the `index` of the
+    /// download route.
+    pub index: u32,
     /// File name.
     pub filename: Option<String>,
     /// MIME type.
@@ -1098,6 +1180,7 @@ pub async fn body(
             .attachments
             .into_iter()
             .map(|a| MailAttachmentView {
+                index: a.index,
                 filename: a.filename,
                 content_type: a.content_type,
                 size: a.size,

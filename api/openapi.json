@@ -3453,6 +3453,153 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/attachments/{index}": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Download one attachment of a message.",
+        "description": "Always a download (`Content-Disposition: attachment`) of type\n`application/octet-stream`, whatever the message says, with a sanitised file\nname. The message is not marked as read.",
+        "operationId": "attachment",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "description": "The attachment's `index` from `GET /mail/messages/{messageId}/body` (0-based)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The attachment, transfer-decoded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment` with the sanitised file name (`filename` and RFC 5987 `filename*`)"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours, or no such attachment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`message_too_large`: the attachment (or its message) is larger than this server downloads",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`: the mail server rejected the stored password, or none is stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: the mail connections are busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/messages/{messageId}/body": {
       "get": {
         "tags": [
@@ -4181,6 +4328,11 @@
             "description": "Seconds to wait before retrying (`rate_limited`)."
           }
         }
+      },
+      "AttachmentFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The `OpenAPI` schema of a download: binary data (documentation only)."
       },
       "AttachmentInput": {
         "type": "object",
@@ -4921,8 +5073,9 @@
       },
       "MailAttachmentView": {
         "type": "object",
-        "description": "An attachment (metadata only; downloads are not offered yet).",
+        "description": "An attachment (metadata). Download it with `GET\n/mail/messages/{messageId}/attachments/{index}`.\n\n`filename` and `contentType` are the sender's: show them as text only.",
         "required": [
+          "index",
           "contentType",
           "size",
           "inline"
@@ -4938,6 +5091,12 @@
               "null"
             ],
             "description": "File name."
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Position among the message's attachments (0-based), the `index` of the\ndownload route.",
+            "minimum": 0
           },
           "inline": {
             "type": "boolean",

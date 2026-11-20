@@ -44,6 +44,7 @@
 pub mod account;
 pub mod admin;
 pub mod auth;
+pub mod download;
 pub mod error;
 pub mod extract;
 pub mod mail;
@@ -489,6 +490,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mail::conversation,
         )
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/attachments/{index}",
+            download::attachment,
+        )
         .mail(Method::GET, "/mail/limits", send::limits)
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
@@ -831,6 +837,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::sync_folder,
         mail::conversation,
         mail::body,
+        download::attachment,
         send::limits,
         send::send,
         send::sent_copy,

@@ -231,6 +231,44 @@ class Transport {
     }
     return { status: res.status, headers: res.headers, body: parsed };
   }
+
+  /**
+   * A GET whose successful answer is a file (not JSON): its bytes as a `Blob` of type
+   * `application/octet-stream`, whatever the answer claims. Errors are JSON like elsewhere.
+   */
+  async download(path: string): Promise<Reply & { file: Blob | null }> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${API_BASE}${path}`, {
+        method: "GET",
+        headers: { Accept: "application/octet-stream, application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+    } catch {
+      throw new ApiError("Cannot reach the server", 0);
+    }
+    const json = res.headers.get("Content-Type")?.includes("json") === true;
+    if (res.status === 200 && !json) {
+      let bytes: ArrayBuffer;
+      try {
+        bytes = await res.arrayBuffer();
+      } catch {
+        throw new ApiError("The download was interrupted. Try again.", 0);
+      }
+      const file = new Blob([bytes], { type: "application/octet-stream" });
+      return { status: res.status, headers: res.headers, body: null, file };
+    }
+    let parsed: unknown = null;
+    if (json) {
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+    }
+    return { status: res.status, headers: res.headers, body: parsed, file: null };
+  }
 }
 
 // ---------------------------------------------------------------- parsing
@@ -1181,6 +1219,31 @@ class HttpMailClient implements MailClient {
     if (!isObject(body) || typeof body.hasHtml !== "boolean")
       throw new ApiError("Unexpected message from the server", 200);
     return body as unknown as MessageBodyWire;
+  }
+
+  /**
+   * GET /mail/messages/{id}/attachments/{index} → 200 the bytes (always a download of
+   * type `application/octet-stream`); 413 larger than the server downloads; 429 too many
+   * downloads at once; 404 gone or not yours.
+   */
+  async attachment(messageId: string, index: number): Promise<Blob> {
+    const reply = await this.http.download(
+      `/mail/messages/${encodeURIComponent(messageId)}/attachments/${String(index)}`,
+    );
+    if (reply.file) return reply.file;
+    if (reply.status === 413)
+      throw new ApiError(
+        "This attachment is larger than the server allows for downloads.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        "Other downloads are still running. Wait for them to finish and try again.",
+        429,
+        "mail_busy",
+      );
+    throw mailFailure(reply, "Downloading the attachment");
   }
 
   /** GET /mail/limits → 200 `MailLimitsView`. */

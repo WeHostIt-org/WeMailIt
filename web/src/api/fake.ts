@@ -86,6 +86,12 @@ export const FAKE_LIMITS: MailLimits = {
   maxRequestBytes: 51 * MIB,
 };
 
+/** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
+export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
+
+/** See `FakeServer.nextDownloads`. */
+export type FakeDownloadTrouble = "busy" | "unavailable";
+
 /**
  * Recipient addresses with special effects in the fake "mail server", for tests and for
  * trying the composer in development: an address starting with `refuse` is refused
@@ -305,7 +311,13 @@ export interface Exchange {
   response: unknown;
 }
 
-type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
+/** `file`: a binary answer (a download) instead of a JSON `body`. */
+type Answer = {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+  file?: Uint8Array<ArrayBuffer>;
+};
 
 const err = (
   status: number,
@@ -413,6 +425,15 @@ export class FakeServer implements ApiClients {
    * example after the administrator changed the mail server).
    */
   readonly nextSends: FakeSendTrouble[] = [];
+  /**
+   * What the next attachment downloads meet, one entry per request: `busy` is
+   * `429 mail_busy` (too many downloads at once), `unavailable` `502`.
+   */
+  readonly nextDownloads: FakeDownloadTrouble[] = [];
+  /** Tests: message body requests wait for this before they are answered (null: at once). */
+  bodyHold: Promise<void> | null = null;
+  /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
+  readonly failingBodies = new Set<string>();
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
   sentCopyMode: "saved" | "pending" | "no_sent_folder" | "failed" = "saved";
   pendingPolls = 2;
@@ -596,6 +617,7 @@ export class FakeServer implements ApiClients {
     if (this.unreachable) throw new TypeError("Failed to fetch");
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^.*?\/api\/v1/, "");
+    if (this.bodyHold && /^\/mail\/messages\/[^/]+\/body$/.test(path)) await this.bodyHold;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     let request: unknown = undefined;
@@ -616,6 +638,8 @@ export class FakeServer implements ApiClients {
     this.exchanges.push({ method, path, request, status: answer.status, response: answer.body });
     // The request was carried out, but the answer never reaches the browser.
     if (this.responseLost()) throw new TypeError("Failed to fetch");
+    if (answer.file)
+      return new Response(answer.file, { status: answer.status, headers: answer.headers ?? {} });
     return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
       status: answer.status,
       headers: {
@@ -2091,6 +2115,44 @@ export class FakeServer implements ApiClients {
     if (sent) sent.totalCount += 1;
   }
 
+  /**
+   * GET /mail/messages/{id}/attachments/{index}: the bytes with the server's download
+   * headers (the recorded `response` is undefined: the answer is not JSON). The same 404
+   * for a missing message, a foreign one and a missing attachment, as on the server.
+   */
+  private download(box: FakeMailbox, messageId: string, index: string): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    if (!/^\d{1,10}$/.test(index)) return notFound;
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    const body = message?.body as { attachments?: { index: number; size: number }[] } | undefined;
+    const meta = body?.attachments?.find((a) => a.index === Number(index));
+    if (!meta) return notFound;
+    const trouble = this.nextDownloads.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    if (meta.size > FAKE_MAX_DOWNLOAD_BYTES)
+      return err(413, "message_too_large", "This attachment is larger than this server downloads.");
+    const file = box.files.get(`${messageId}/${index}`) ?? new Uint8Array(meta.size);
+    return {
+      status: 200,
+      file,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="attachment"`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin",
+      },
+    };
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -2125,6 +2187,13 @@ export class FakeServer implements ApiClients {
     }
     if (route === "POST accounts/{id}/send")
       return id === box.account.id ? this.sendMessage(box, body) : notFound;
+    if (
+      method === "GET" &&
+      parts.length === 4 &&
+      parts[0] === "messages" &&
+      parts[2] === "attachments"
+    )
+      return this.download(box, id, parts[3] ?? "");
     const folder = box.folders.find((f) => f.id === id);
     switch (route) {
       case "GET accounts/{id}/folders":
@@ -2172,6 +2241,8 @@ export class FakeServer implements ApiClients {
         });
       }
       case "GET messages/{id}/body": {
+        if (this.failingBodies.has(id))
+          return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
         const message = box.synced
           ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === id)
           : undefined;
@@ -2203,6 +2274,8 @@ interface FakeMailbox {
   }[];
   /** Nothing is listed until the first sync, as on the server. */
   synced: boolean;
+  /** Attachment bytes by `messageId/index` (missing: zero bytes of the listed size). */
+  files: Map<string, Uint8Array<ArrayBuffer>>;
   /** Sends by idempotency key (the engine keeps them per account). */
   sends: Map<
     string,
@@ -2246,11 +2319,13 @@ function fakeMailbox(email: string): FakeMailbox {
     unreadCount: 0,
     lastSyncedAt: null,
   });
+  const csv = new TextEncoder().encode("Quarter,Revenue\nQ1,120\nQ2,135\nQ3,150\nQ4,170\n");
   return {
     account: { id: "a1", email, displayName: FAKE_MAILBOX.name },
     folders: [folder("f1", "INBOX", "inbox"), folder("f2", "Sent", "sent")],
     synced: false,
     sends: new Map(),
+    files: new Map([["m3/0", csv]]),
     conversations: [
       {
         folderId: "f1",
@@ -2338,7 +2413,21 @@ function fakeMailbox(email: string): FakeMailbox {
               text: "The numbers are attached.",
               hasHtml: true,
               attachments: [
-                { filename: "numbers.csv", contentType: "text/csv", size: 18_000, inline: false },
+                {
+                  index: 0,
+                  filename: "numbers.csv",
+                  contentType: "text/csv",
+                  size: csv.length,
+                  inline: false,
+                },
+                // Above the download limit: the server answers 413.
+                {
+                  index: 1,
+                  filename: "all-quarters.zip",
+                  contentType: "application/zip",
+                  size: 60 * MIB,
+                  inline: false,
+                },
               ],
             },
           },

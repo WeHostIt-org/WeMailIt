@@ -47,11 +47,11 @@ use crate::config::AccountConfig;
 use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::imap::conn::MAX_RESPONSE;
 use crate::imap::session::{too_many_folders, Connector, Session};
-use crate::mime::parse_message;
+use crate::mime::{extract_attachment, parse_message, ParsedMessage};
 use crate::model::{
-    Account, AccountId, AccountSyncReport, Conversation, ConversationId, ConversationPage,
-    EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, MessageBody,
-    MessageId, MessageSummary, Paging, SendReport, SentCopy,
+    Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
+    ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
+    MessageBody, MessageId, MessageSummary, Paging, SendReport, SentCopy,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -143,6 +143,12 @@ pub struct EngineLimits {
     /// Bytes of downloaded bodies cached per account; the least recently used are
     /// evicted beyond it. Default: 512 MiB.
     pub body_cache_per_account: u64,
+    /// Largest attachment [`OwnerHandle::fetch_attachment`] hands out, decoded, in
+    /// bytes (at most 256 MiB). The whole message must also be within
+    /// `max_body_size`, transfer encoding included (base64 adds a third), so the
+    /// default fits a base64 attachment of this size into the default message
+    /// limit. Default: 40 MiB.
+    pub max_attachment_download_size: usize,
     /// Soft time budget of one sync: when it is used up, the sync stops between
     /// fetch batches and folders and reports the rest as partial or deferred; the
     /// next sync continues. Default: 10 minutes.
@@ -199,6 +205,7 @@ impl Default for EngineLimits {
             max_body_fetches: 16,
             max_body_fetches_per_account: 2,
             body_cache_per_account: 512 * 1024 * 1024,
+            max_attachment_download_size: 40 * 1024 * 1024,
             sync_budget: Duration::from_mins(10),
             sync_timeout: Duration::from_mins(20),
             max_draft_size: 25 * 1024 * 1024,
@@ -227,6 +234,14 @@ impl EngineLimits {
         if self.max_body_size == 0 || self.max_body_size > MAX_RESPONSE {
             return Err(Error::invalid_config(
                 "limits.max_body_size",
+                format!("must be between 1 and {MAX_RESPONSE} bytes"),
+            ));
+        }
+        if self.max_attachment_download_size == 0
+            || self.max_attachment_download_size > MAX_RESPONSE
+        {
+            return Err(Error::invalid_config(
+                "limits.max_attachment_download_size",
                 format!("must be between 1 and {MAX_RESPONSE} bytes"),
             ));
         }
@@ -907,6 +922,12 @@ fn message_not_found(id: MessageId) -> Error {
         what: "message",
         id: id.0,
     }
+}
+
+/// A complete message, from the body cache or just downloaded (then also parsed).
+enum Loaded {
+    Cached(Vec<u8>),
+    Downloaded(Vec<u8>, ParsedMessage),
 }
 
 /// Completes when the account is marked as being removed.
@@ -1947,6 +1968,32 @@ impl Scope {
     }
 
     pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
+        match self.load_message(id).await? {
+            Loaded::Cached(raw) => Ok(blocking(move || parse_message(id, &raw)).await?.body),
+            Loaded::Downloaded(_, parsed) => Ok(parsed.body),
+        }
+    }
+
+    pub(crate) async fn fetch_attachment(
+        &self,
+        id: MessageId,
+        index: u32,
+    ) -> Result<AttachmentContent> {
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        let limit = self.inner().limits.max_attachment_download_size;
+        blocking(move || extract_attachment(&raw, index, limit))
+            .await?
+            .ok_or(Error::NotFound {
+                what: "attachment",
+                id: i64::from(index),
+            })
+    }
+
+    /// The complete message: from the body cache, or downloaded (and cached)
+    /// like [`OwnerHandle::fetch_body`] does.
+    async fn load_message(&self, id: MessageId) -> Result<Loaded> {
         if self.imap_only.is_some() {
             // Before the cache: a cached body of an account this scope does not
             // see is not found, like any other part of that account.
@@ -1954,7 +2001,7 @@ impl Scope {
         }
         let owner = self.owner.clone();
         if let Some(raw) = self.db().call(move |s| s.raw_body(&owner, id)).await? {
-            return Ok(blocking(move || parse_message(id, &raw)).await?.body);
+            return Ok(Loaded::Cached(raw));
         }
         let owner = self.owner.clone();
         let location = self
@@ -1987,7 +2034,7 @@ impl Scope {
         account: &Account,
         id: MessageId,
         location: MessageLocation,
-    ) -> Result<MessageBody> {
+    ) -> Result<Loaded> {
         let mut session = self.login(account).await?;
         let selected = session.examine(&location.folder_path).await?;
         if selected.uidvalidity != location.uidvalidity {
@@ -2010,23 +2057,24 @@ impl Scope {
         let has_attachments = parsed.has_attachments;
         let snippet = parsed.snippet.clone();
         let quota = self.inner().limits.body_cache_per_account;
-        let stored = self
+        let (stored, raw) = self
             .db()
             .call(move |s| {
-                s.store_body(
+                let stored = s.store_body(
                     id,
                     &location,
                     &raw,
                     has_attachments,
                     snippet.as_deref(),
                     quota,
-                )
+                )?;
+                Ok((stored, raw))
             })
             .await?;
         if !stored {
             return Err(message_not_found(id));
         }
-        Ok(parsed.body)
+        Ok(Loaded::Downloaded(raw, parsed))
     }
 
     // ----------------------------------------------------------------- sending
@@ -2686,6 +2734,24 @@ owner_operations! {
     /// [`EngineLimits::max_body_size`], connection and server errors.
     FetchBody => fn fetch_body(id: MessageId) -> MessageBody;
 
+    /// The decoded content of attachment `index` ([`Attachment::index`]) of a
+    /// message. Takes the complete message from the body cache, or downloads and
+    /// caches it exactly like [`OwnerHandle::fetch_body`] (without setting `\Seen`,
+    /// within the same download limits); nothing else is cached. The content is
+    /// held in memory, at most [`EngineLimits::max_attachment_download_size`] bytes.
+    ///
+    /// The file name and content type are the sender's: untrusted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as for [`OwnerHandle::fetch_body`], and for an
+    /// index the message has no attachment at; [`ErrorCode::TooLarge`] above
+    /// [`EngineLimits::max_attachment_download_size`] (or a message above
+    /// [`EngineLimits::max_body_size`]); connection and server errors.
+    ///
+    /// [`Attachment::index`]: crate::Attachment::index
+    FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
+
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
     /// Returns as soon as the SMTP server has accepted the message: the
@@ -2817,7 +2883,9 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 11] = [
+        let bad: [fn(&mut EngineLimits); 13] = [
+            |l| l.max_attachment_download_size = 0,
+            |l| l.max_attachment_download_size = MAX_RESPONSE + 1,
             |l| l.max_body_fetches_per_account = 0,
             |l| l.sync_timeout = l.sync_budget / 2,
             |l| l.max_accounts_per_owner = 0,
@@ -2904,6 +2972,7 @@ mod tests {
         assert_send(&handle.sync_account(AccountId(1)));
         assert_send(&handle.sync_folder(FolderId(1)));
         assert_send(&handle.fetch_body(MessageId(1)));
+        assert_send(&handle.fetch_attachment(MessageId(1), 0));
         assert_send(&handle.remove_account(AccountId(1)));
         assert_send(&handle.send_message(AccountId(1), Draft::default(), None));
         assert_send(&handle.set_password(AccountId(1), Secret::from("x")));

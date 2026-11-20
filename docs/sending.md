@@ -25,6 +25,10 @@ cannot send yet.
 - **Threads replies.** A reply carries the information that lets your and your
   recipients' mail programs show it in the same conversation as the original. Forwards
   are linked to the original too.
+- **Never drops the quote silently.** A reply or forward quotes the original's text
+  below yours. The composer keeps **Send** unavailable until the original has loaded;
+  if it cannot be loaded, the composer says that the original is not included and why,
+  and you can then send the message knowingly without it.
 - **Saves a copy in your Sent folder.** Mailcow does not do this by itself, so
   WeMailIt stores the message in *Sent*, marked as read, and it appears in the
   conversation. WeMailIt reports that the message was sent as soon as the server

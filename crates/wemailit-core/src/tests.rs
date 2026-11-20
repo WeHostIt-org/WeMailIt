@@ -10,7 +10,9 @@ use crate::imap::fake::{
     FakeConfig, FakeMailbox, FakeServer, FakeTls, Hold, SearchStyle, Spec, TestCert,
 };
 use crate::imap::session::{Connector, Unsolicited, MAX_VANISHED_RANGES};
-use crate::model::{Account, AccountId, Folder, FolderRole, MessageSummary, Paging, SyncStrategy};
+use crate::model::{
+    Account, AccountId, Folder, FolderRole, MessageId, MessageSummary, Paging, SyncStrategy,
+};
 use crate::owner::OwnerId;
 use crate::secret::{Secret, SecretKey, SecretKind};
 use crate::smtp::client::SmtpConnector;
@@ -1429,4 +1431,227 @@ async fn unmarked_spam_folder_is_junk() {
     let spam = f.message_at("Spam", 1).await;
     let inbox = f.message_at("INBOX", 1).await;
     assert_ne!(spam.conversation_id, inbox.conversation_id);
+}
+
+// ------------------------------------------------------------- attachments
+
+/// A message with attachments in several encodings, a nested multipart, an inline
+/// image and file names a sender may use to attack a client.
+fn attachments_message() -> Vec<u8> {
+    let long_name = format!("{}.txt", "l".repeat(300));
+    format!(
+        "From: Bob <bob@example.org>\r\n\
+To: ada@example.org\r\n\
+Subject: Files\r\n\
+Date: Mon, 03 Jun 2024 10:00:00 +0000\r\n\
+Message-ID: <files@example.org>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"outer\"\r\n\
+\r\n\
+--outer\r\n\
+Content-Type: multipart/alternative; boundary=\"alt\"\r\n\
+\r\n\
+--alt\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+See the files.\r\n\
+--alt\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>See the files.</p>\r\n\
+--alt--\r\n\
+--outer\r\n\
+Content-Type: application/pdf; name=\"report.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+JVBERi0xLjQK\r\n\
+--outer\r\n\
+Content-Type: text/csv; charset=utf-8\r\n\
+Content-Disposition: attachment; filename*=UTF-8''Gr%C3%BC%C3%9Fe.csv\r\n\
+Content-Transfer-Encoding: quoted-printable\r\n\
+\r\n\
+a;b=0D=0A=C3=A4;=3D=\r\n\
+x\r\n\
+--outer\r\n\
+Content-Type: multipart/mixed; boundary=\"inner\"\r\n\
+\r\n\
+--inner\r\n\
+Content-Type: text/html; name=\"../../etc/passwd\"\r\n\
+Content-Disposition: attachment; filename=\"../../etc/passwd\"\r\n\
+\r\n\
+<script>alert(1)</script>\r\n\
+--inner\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename*=UTF-8''evil%0D%0AX-Header%3A%201.txt\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+AAEC/w==\r\n\
+--inner--\r\n\
+--outer\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+Content-Disposition: attachment; filename=\"{long_name}\"\r\n\
+\r\n\
+long\r\n\
+--outer\r\n\
+Content-Type: image/png\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+Content-ID: <logo@example.org>\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+iVBORw0K\r\n\
+--outer--\r\n"
+    )
+    .into_bytes()
+}
+
+/// The fixture with [`attachments_message`] synced into INBOX; returns its id.
+async fn with_attachments(f: &Fixture) -> MessageId {
+    let uid = f.server.add_raw("INBOX", &attachments_message());
+    f.engine.sync_account(f.account.id).await.unwrap();
+    f.message_at("INBOX", uid).await.id
+}
+
+#[tokio::test]
+async fn attachments_are_decoded_from_one_download_without_marking_read() {
+    let f = setup(FakeConfig::default()).await;
+    let id = with_attachments(&f).await;
+    let unread = f.folder("INBOX").await.unread_count;
+    let logins = f.server.with(|s| s.logins);
+    f.clear_commands();
+
+    // Without the body read first: downloaded once and cached.
+    let pdf = f.engine.fetch_attachment(id, 0).await.unwrap();
+    assert_eq!(f.server.with(|s| s.logins), logins + 1);
+    assert_eq!(pdf.filename.as_deref(), Some("report.pdf"));
+    assert_eq!(pdf.content_type, "application/pdf");
+    assert_eq!(pdf.data, b"%PDF-1.4\n");
+    assert!(
+        !format!("{pdf:?}").contains("PDF-1.4"),
+        "no content in Debug"
+    );
+
+    // The body lists them with the same indexes; everything else is from the cache.
+    let body = f.engine.fetch_body(id).await.unwrap();
+    let names: Vec<Option<&str>> = body
+        .attachments
+        .iter()
+        .map(|a| a.filename.as_deref())
+        .collect();
+    let long_name = format!("{}.txt", "l".repeat(300));
+    assert_eq!(
+        names,
+        [
+            Some("report.pdf"),
+            Some("Grüße.csv"),
+            Some("../../etc/passwd"),
+            Some("evil\r\nX-Header: 1.txt"),
+            Some(long_name.as_str()),
+        ]
+    );
+    for a in &body.attachments {
+        let content = f.engine.fetch_attachment(id, a.index).await.unwrap();
+        assert_eq!(content.index, a.index);
+        assert_eq!(
+            content.filename, a.filename,
+            "names are passed on untouched"
+        );
+        assert_eq!(content.content_type, a.content_type);
+        assert_eq!(u64::try_from(content.data.len()).unwrap(), a.size);
+    }
+    // Quoted-printable, soft line break and all.
+    let csv = f.engine.fetch_attachment(id, 1).await.unwrap();
+    assert_eq!(csv.data, "a;b\r\nä;=x".as_bytes());
+    // Inside the nested multipart: the HTML is handed out as data, never rendered.
+    let html = f.engine.fetch_attachment(id, 2).await.unwrap();
+    assert_eq!(html.content_type, "text/html");
+    assert_eq!(html.data, b"<script>alert(1)</script>");
+    assert_eq!(
+        f.engine.fetch_attachment(id, 3).await.unwrap().data,
+        [0, 1, 2, 255]
+    );
+
+    assert_eq!(f.server.with(|s| s.logins), logins + 1, "one download");
+    let commands = f.commands();
+    assert!(
+        commands.iter().any(|c| c.contains("BODY.PEEK[]")),
+        "{commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|c| c.contains(" STORE ") || c.starts_with("STORE")),
+        "nothing changed on the server"
+    );
+    assert_eq!(f.folder("INBOX").await.unread_count, unread);
+    assert!(!f.engine.message(id).await.unwrap().flags.seen);
+}
+
+#[tokio::test]
+async fn a_missing_attachment_is_not_found() {
+    let f = setup(FakeConfig::default()).await;
+    let id = with_attachments(&f).await;
+    // The inline image is part of the body, not an attachment.
+    for index in [5, 6, u32::MAX] {
+        let err = f.engine.fetch_attachment(id, index).await.unwrap_err();
+        assert!(matches!(err, Error::NotFound { .. }), "{err:?}");
+    }
+    let err = f
+        .engine
+        .fetch_attachment(MessageId(9_999), 0)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NotFound { .. }), "{err:?}");
+    // A message without attachments.
+    let uid = f
+        .server
+        .add("INBOX", &Spec::new("plain@example.org", "Plain"));
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let plain = f.message_at("INBOX", uid).await;
+    let err = f.engine.fetch_attachment(plain.id, 0).await.unwrap_err();
+    assert!(matches!(err, Error::NotFound { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn attachments_above_the_limit_are_refused() {
+    let f = setup_with_limits(EngineLimits {
+        max_attachment_download_size: 9,
+        max_body_size: 4000,
+        ..EngineLimits::default()
+    })
+    .await;
+    let id = with_attachments(&f).await;
+    // 9 bytes: exactly the limit.
+    assert_eq!(
+        f.engine.fetch_attachment(id, 0).await.unwrap().data.len(),
+        9
+    );
+    // The long name's part (4 bytes) is fine; the HTML (25 bytes) is not.
+    assert!(f.engine.fetch_attachment(id, 4).await.is_ok());
+    let err = f.engine.fetch_attachment(id, 2).await.unwrap_err();
+    assert!(
+        matches!(err, Error::AttachmentTooLarge { size: 25, limit: 9 }),
+        "{err:?}"
+    );
+    assert_eq!(
+        crate::error::MailError::from_internal(&err, false).code,
+        crate::error::ErrorCode::TooLarge
+    );
+    // A message above the download limit is not downloaded at all.
+    let uid = f.server.add(
+        "INBOX",
+        &Spec {
+            body: "x".repeat(5000),
+            ..Spec::new("big@example.org", "Big").with_attachment()
+        },
+    );
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let big = f.message_at("INBOX", uid).await;
+    let logins = f.server.with(|s| s.logins);
+    let err = f.engine.fetch_attachment(big.id, 0).await.unwrap_err();
+    assert!(
+        matches!(err, Error::BodyTooLarge { limit: 4000, .. }),
+        "{err:?}"
+    );
+    assert_eq!(f.server.with(|s| s.logins), logins, "nothing downloaded");
 }

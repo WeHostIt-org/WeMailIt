@@ -617,6 +617,9 @@ export interface ConversationWire {
 
 /** Wire: `MailAttachmentView`. */
 export interface MailAttachmentWire {
+  /** Position among the message's attachments (0-based): the download route's `index`. */
+  index: number;
+  /** The sender's: show as text only. */
   filename?: string | null;
   contentType: string;
   size: number;
@@ -763,6 +766,11 @@ export interface MailClient {
   ): Promise<ConversationPageWire>;
   conversation(conversationId: string): Promise<ConversationWire>;
   body(messageId: string): Promise<MessageBodyWire>;
+  /**
+   * The bytes of one attachment (`index` from `MailAttachmentWire`). Throws an `ApiError`
+   * whose message can be shown as it is (too large, busy, gone…).
+   */
+  attachment(messageId: string, index: number): Promise<Blob>;
   syncAccount(accountId: string): Promise<SyncResult>;
 }
 

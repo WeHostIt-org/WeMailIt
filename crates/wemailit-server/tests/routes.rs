@@ -109,6 +109,7 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/folders/{folderId}/sync"),
     ("GET", "/mail/conversations/{conversationId}"),
     ("GET", "/mail/messages/{messageId}/body"),
+    ("GET", "/mail/messages/{messageId}/attachments/{index}"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second

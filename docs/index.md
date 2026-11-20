@@ -7,7 +7,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 > with single sign-on (which does not open mail yet),
 > with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server when they press Sync,
-> and they can **write, reply to and forward messages**. Changing mail (moving,
+> they can **download attachments** and **write, reply to and forward messages**. Changing mail (moving,
 > deleting, flags) is not available yet. The desktop app still shows built-in sample
 > mail and cannot send.
 
@@ -45,6 +45,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Desktop app on Linux | Not yet tested |
 | Mail window: folders, threaded list, reading pane, theme, density | Available |
 | Reading your own mail in the web client (plain text, manual Sync; see [The Mail Window](mail-window.md)) | Available |
+| Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
 | Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server; desktop app planned |
 | Reading real mail in the desktop app | Planned |
 | Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |

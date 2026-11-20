@@ -37,6 +37,13 @@ export interface MailSource {
   /** The body of a message whose `bodyText` is null. Plain text only. */
   getBody(messageId: string): Promise<MessageBody>;
 
+  /**
+   * The bytes of one attachment of a message from `getBody` (its `Attachment.id`). Throws
+   * an error whose message can be shown as it is. Sources without it (sample data) show
+   * attachments without a download.
+   */
+  downloadAttachment?(messageId: string, attachmentId: string): Promise<Blob>;
+
   /** Address book entry for an address, or null when there is none. */
   getContact(address: string): Promise<Contact | null>;
 

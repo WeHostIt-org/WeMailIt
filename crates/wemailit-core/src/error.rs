@@ -179,6 +179,16 @@ pub enum Error {
         limit: u64,
     },
 
+    /// An attachment is larger than the engine hands out
+    /// ([`EngineLimits::max_attachment_download_size`](crate::EngineLimits::max_attachment_download_size)).
+    #[error("attachment of {size} bytes exceeds the download limit of {limit} bytes")]
+    AttachmentTooLarge {
+        /// Decoded size of the attachment in bytes.
+        size: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
+
     /// More of something than the engine handles (for example folders). Engine
     /// text only.
     #[error("too large: {0}")]
@@ -469,6 +479,10 @@ impl MailError {
             Error::BodyTooLarge { limit, .. } => Self::new(
                 C::TooLarge,
                 format!("The message is larger than WeMailIt downloads ({limit} bytes)."),
+            ),
+            Error::AttachmentTooLarge { limit, .. } => Self::new(
+                C::TooLarge,
+                format!("The attachment is larger than WeMailIt downloads ({limit} bytes)."),
             ),
             Error::TooMany(what) => Self::new(C::TooLarge, format!("{what}.")),
             Error::Busy(what) => Self::new(C::Busy, format!("{what}.")),

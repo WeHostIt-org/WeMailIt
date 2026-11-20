@@ -69,6 +69,8 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("folderId", inbox),
         ("conversationId", conversation),
         ("messageId", message),
+        // The message's first attachment (every test mailbox's message has one).
+        ("index", "0".to_owned()),
     ])
 }
 
@@ -153,7 +155,7 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
                 "subject": "To myself", "text": "Hello." })
         })
     };
-    for (k, v) in &a_ids {
+    for (k, v) in a_ids.iter().filter(|(k, _)| **k != "index") {
         assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");
     }
     let missing: HashMap<&'static str, String> =

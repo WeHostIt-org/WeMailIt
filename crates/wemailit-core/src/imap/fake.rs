@@ -392,6 +392,26 @@ impl FakeServer {
         })
     }
 
+    /// Appends a complete raw message (described like an `APPEND`); returns its UID.
+    pub fn add_raw(&self, mailbox: &str, raw: &[u8]) -> u32 {
+        self.with(|s| {
+            let mb = s.mailbox_mut(mailbox);
+            let (envelope, bodystructure) = describe(raw);
+            let uid = mb.uidnext;
+            mb.uidnext += 1;
+            mb.highestmodseq += 1;
+            mb.messages.push(FakeMessage {
+                uid,
+                flags: Vec::new(),
+                modseq: mb.highestmodseq,
+                raw: raw.to_vec(),
+                envelope,
+                bodystructure,
+            });
+            uid
+        })
+    }
+
     pub fn set_flags(&self, mailbox: &str, uid: u32, flags: &[&str]) {
         self.with(|s| {
             let mb = s.mailbox_mut(mailbox);

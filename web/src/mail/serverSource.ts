@@ -65,9 +65,10 @@ function person(a: MailAddressWire): Person {
 
 const fromSeconds = (s: number | null | undefined) => new Date((s ?? 0) * 1000);
 
-function attachment(a: MailAttachmentWire, index: number): Attachment {
+/** The id is the server's `index`, the download route's (inline parts are left out). */
+function attachment(a: MailAttachmentWire): Attachment {
   return {
-    id: String(index),
+    id: String(a.index),
     fileName: a.filename ?? "Unnamed Attachment",
     mimeType: a.contentType,
     sizeBytes: a.size,
@@ -251,6 +252,13 @@ export class ServerMailSource implements MailSource {
       hasHtml: body.hasHtml,
       attachments: body.attachments.filter((a) => !a.inline).map(attachment),
     };
+  }
+
+  downloadAttachment(messageId: string, attachmentId: string): Promise<Blob> {
+    const index = Number(attachmentId);
+    if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index))
+      return Promise.reject(new Error("This attachment cannot be downloaded."));
+    return this.client.attachment(messageId, index);
   }
 
   getContact(): Promise<Contact | null> {

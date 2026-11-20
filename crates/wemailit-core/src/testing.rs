@@ -104,6 +104,44 @@ impl FakeImap {
         self.server.add(mailbox, &spec)
     }
 
+    /// [`FakeImap::add_message`] with one attachment after the text: `a.pdf`
+    /// (`application/pdf`, base64, the 9 bytes `%PDF-1.4\n`). Returns its UID.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn add_message_with_attachment(
+        &self,
+        mailbox: &str,
+        message_id: &str,
+        subject: &str,
+        body: &str,
+    ) -> u32 {
+        let mut spec = Spec::new(message_id, subject).with_attachment();
+        body.clone_into(&mut spec.body);
+        self.server.add(mailbox, &spec)
+    }
+
+    /// Adds a complete raw RFC 5322 message to `mailbox`. Returns its UID.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn add_raw_message(&self, mailbox: &str, raw: &[u8]) -> u32 {
+        self.server.add_raw(mailbox, raw)
+    }
+
+    /// Whether any command with this verb (for example `STORE`) was received.
+    pub fn received(&self, verb: &str) -> bool {
+        self.server.with(|s| {
+            s.commands.iter().any(|c| {
+                c.split_whitespace()
+                    .take(3)
+                    .any(|w| w.eq_ignore_ascii_case(verb))
+            })
+        })
+    }
+
     /// Stalls the next command with this verb (for example `LIST`) before
     /// answering it. Returns two notifiers: the first is notified when the command
     /// has arrived, notify the second to let it be answered.

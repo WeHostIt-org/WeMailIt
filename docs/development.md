@@ -325,6 +325,17 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   SMTP `535` is `send_sign_in_rejected` and `454`, `421` and `534` are
   `mail_server_unavailable`, and neither changes the stored password or the session
   (the fake's `auth_reply` option).
+- **Attachment downloads** (`tests/attachments.rs`) cover: the download headers
+  (`attachment` with a sanitised `filename` and RFC 5987 `filename*`, always
+  `application/octet-stream`, `nosniff`, `no-store`, the sandbox CSP,
+  `Cross-Origin-Resource-Policy: same-origin`, no cookies) and that no `STORE` reaches
+  the fake (the message stays unread); hostile names and types (`../`, CR/LF, a
+  right-to-left override, 400 characters, `text/html`, SVG); another person's message
+  and a missing attachment give the same `404` as a missing message; an attachment over
+  `WEMAILIT_MAIL_MAX_ATTACHMENT_MB` is `413`; the per-person and server-wide download
+  limits are `429 mail_busy`; after trust is withdrawn, a WeMailIt-password session
+  still gets a cached message but an uncached one is refused without a connection, and
+  the Mailbox Login session has ended (`401`).
 - **The mail-path security review** (`tests/mail_security.rs`) runs the review's
   attacks against two fake server pairs, the real one and one an administrator
   controls: re-pointing Mailbox Login or the Mail Server opens none of the victim's
@@ -386,6 +397,21 @@ view reloads. Bodies of server mail are loaded per message (`bodyText: null`, th
 `getBody`) and rendered as React text nodes only; the server never sends HTML.
 `renderApp()` in tests uses the sample source unless given `source: "server"`.
 
+**Attachments.** `getBody` lists a message's attachments with the server's `index` as
+their id (inline parts are left out). A source that can download implements the
+optional `MailSource.downloadAttachment` (`ServerMailSource`, through
+`MailClient.attachment`, `GET /mail/messages/{id}/attachments/{index}`); the reading
+pane then shows each attachment as a **Download** button, fetches the bytes into a
+`Blob` of type `application/octet-stream` and hands it to the browser with an
+`<a download>` (`mail/saveFile.ts`, which also cleans the name like the server does).
+Nothing is opened, previewed or rendered, and names and types are shown as text only.
+One download runs at a time per message view; a refusal (`413`, `429 mail_busy`,
+`404`…) is shown under the attachments in the reading pane's error style. Without
+`downloadAttachment` (`SampleMailSource`) the attachments stay inert ("Open …", Not
+Available Yet), and **Save All** is inert everywhere. The fake answers the route with
+real bytes (`response: undefined` in the recorded exchange, as the answer is not JSON),
+`413` above 40 MiB and `FakeServer.nextDownloads` for `busy` and `unavailable`.
+
 #### Sending From The Web Client
 
 Composing is offered only with the server's mail: `App` passes `ComposeServices`
@@ -407,6 +433,12 @@ reply stay inert.
   last attempt still ambiguous) shows **May Have Been Sent** and the composer then
   offers only Open Sent Folder and Close: there is no Send button, and Ctrl+Enter does
   nothing. `http.ts` maps answers to `SendResult`; `send()` never throws.
+- **The quote rule.** A reply or forward fetches the original with `getBody` for the
+  quote. Until that has loaded or failed (`quotePending` in `Composer.tsx`), Send is
+  `aria-disabled` with a hidden explanation in `aria-describedby`, and neither a click
+  nor Ctrl+Enter sends. If it failed, a `callout warn` in the composer's banners says
+  the original is not included and why, and Send works: the message goes out without
+  the quote. Tests use `FakeServer.bodyHold` and `failingBodies`.
 - **The From address** is chosen among the person's own accounts; the request carries
   that account's address, and the server refuses any other (`422 not_allowed`).
 - **Attachment limits** (`limits.ts`). Each file at most `maxAttachmentBytes`, at most
@@ -657,7 +689,9 @@ Engine API (all `async` except construction):
   the account; nothing on the server).
 - `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
 - `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
-  `fetch_body(message)`.
+  `fetch_body(message)`, `fetch_attachment(message, index) -> AttachmentContent`
+  (transfer-decoded bytes plus the sender's file name and type, both untrusted; the
+  `index` is the attachment's position in `MessageBody::attachments`).
 - `send_message(account, Draft, Option<IdempotencyKey>) -> SendOutcome { report,
   sent_copy, replayed }`: compose, submit over SMTP and return; then, in the
   background, `APPEND` to the Sent folder with `\Seen` and sync that folder.
@@ -858,6 +892,7 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_body_size` | 64 MiB (at most 256 MiB) | Larger messages are not downloaded (`BodyTooLarge`); also the response limit of the body fetch. |
 | `max_body_fetches` / `max_body_fetches_per_account` | 16 / 2 | Concurrent `fetch_body` downloads; further calls wait. |
 | `body_cache_per_account` | 512 MiB | Cached bodies per account; least recently used are evicted, larger bodies are not cached. |
+| `max_attachment_download_size` | 40 MiB (1 B to 256 MiB) | Largest decoded attachment `fetch_attachment` returns (`AttachmentTooLarge`, code `too_large`). The size is checked before decoding and again after. `fetch_attachment` reuses the body path: the cached raw message, or one `BODY.PEEK[]` download (which fills the cache, never sets `\Seen`, and is bounded by `max_body_size` and the body-fetch slots and timeouts); the part is then decoded off the async runtime. There is no separate attachment cache. |
 | `sync_budget` | 10 min | Soft: a sync stops between fetch batches and folders (`FolderSyncReport::partial`, `AccountSyncReport::deferred`); the next sync continues. At least one batch is always fetched. |
 | `sync_timeout` | 20 min | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`. |
 | `max_draft_size` | 25 MiB | Text + HTML + attachment data of a draft. |

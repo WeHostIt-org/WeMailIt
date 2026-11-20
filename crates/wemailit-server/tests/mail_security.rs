@@ -74,6 +74,7 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("folderId", inbox),
         ("conversationId", conversation),
         ("messageId", message),
+        ("index", "0".to_owned()),
         // Sent-copy outcomes: tests that send replace it with a key they used.
         ("idempotencyKey", "no-such-send".to_owned()),
     ])
@@ -134,6 +135,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "conversationId",
         "messageId",
         "idempotencyKey",
+        "index",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -157,6 +159,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/limits",
         "/mail/accounts/{accountId}/send",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+        "/mail/messages/{messageId}/attachments/{index}",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

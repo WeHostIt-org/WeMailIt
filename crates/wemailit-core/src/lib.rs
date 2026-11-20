@@ -89,10 +89,10 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{Error, ErrorCode, MailError, Result};
 pub use model::{
-    Account, AccountId, AccountSyncReport, Attachment, Conversation, ConversationId,
-    ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure, FolderId,
-    FolderRole, FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary, Paging,
-    RejectedRecipient, SendReport, SentCopy, SyncStrategy,
+    Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
+    ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
+    FolderId, FolderRole, FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary,
+    Paging, RejectedRecipient, SendReport, SentCopy, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

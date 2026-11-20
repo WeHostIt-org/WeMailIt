@@ -24,13 +24,14 @@ pub const ADA_PASSWORD: &str = "Mailbox-Secret-Ada-4q8Lr2";
 pub const BEA: &str = "bea@example.org";
 pub const BEA_PASSWORD: &str = "Mailbox-Secret-Bea-9w3Kp7";
 
-/// Starts a fake IMAP server with Ada and Bea and one message, and a set-up server
+/// Starts a fake IMAP server with Ada and Bea and one message (with the attachment
+/// `a.pdf`), and a set-up server
 /// whose Mail Server is that fake.
 pub async fn start() -> (FakeImap, TestServer) {
     let fake = FakeImap::start().await;
     fake.add_user(ADA, ADA_PASSWORD);
     fake.add_user(BEA, BEA_PASSWORD);
-    fake.add_message(
+    fake.add_message_with_attachment(
         "INBOX",
         "<first@example.org>",
         "Quarterly Numbers",
@@ -113,7 +114,7 @@ pub async fn start_with(
     let imap = FakeImap::start().await;
     imap.add_user(ADA, ADA_PASSWORD);
     imap.add_user(BEA, BEA_PASSWORD);
-    imap.add_message(
+    imap.add_message_with_attachment(
         "INBOX",
         "<first@example.org>",
         "Quarterly Numbers",

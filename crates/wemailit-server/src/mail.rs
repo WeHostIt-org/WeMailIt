@@ -37,6 +37,9 @@ use crate::store::{self, Db, MailSecretRow};
 /// File name of the engine's mail store inside the data directory.
 pub const MAIL_DB_FILE_NAME: &str = "mail.db";
 
+/// Attachment downloads one person may have running at once.
+pub const DOWNLOADS_PER_PERSON: usize = 2;
+
 /// Prefix of a mail secret's associated data.
 const SECRET_NAME_PREFIX: &str = "mail_account_secret/";
 
@@ -57,6 +60,11 @@ pub struct MailOptions {
     /// Send requests whose bodies may be read and sent at once (server-wide); one
     /// per person on top of that. Each holds up to `maxRequestBytes` in memory.
     pub send_concurrency: usize,
+    /// Attachment downloads that may run at once (server-wide); at most
+    /// [`DOWNLOADS_PER_PERSON`] per person on top of that. Each holds the message
+    /// (at most the engine's `max_body_size`) and the attachment (at most
+    /// `max_attachment_download_size`) in memory until it is sent.
+    pub download_concurrency: usize,
     /// How long a send request waits for the Sent copy before answering
     /// `pending` (the save continues; ask again with `GET
     /// /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`).
@@ -82,6 +90,7 @@ impl Default for MailOptions {
             verify_timeout: Duration::from_secs(15),
             auto_add_wait: Duration::from_secs(8),
             send_concurrency: 4,
+            download_concurrency: 4,
             sent_copy_wait: Duration::from_secs(5),
             verify_per_client: 2,
             max_mailbox_people: 1000,

@@ -135,6 +135,8 @@ export function Composer({
   const target = draft?.context?.target;
   const bodyMissing =
     draft?.context !== null && draft?.context?.body === null && draft.context.bodyError === null;
+  /** A reply or forward whose original has neither loaded nor failed yet: Send waits. */
+  const quotePending = draft?.kind === "reply" && (!draft.context || bodyMissing);
   useEffect(() => {
     if (!target || !bodyMissing) return;
     let cancelled = false;
@@ -358,7 +360,9 @@ export function Composer({
   };
 
   const trySend = async (opts: { skipSubject?: boolean; skipAttach?: boolean } = {}) => {
-    if (busy) return;
+    // A reply or forward waits for its original (or for it to fail): sending earlier would
+    // leave out the quote without saying so.
+    if (busy || quotePending) return;
     const to = fields.to.current?.commit() ?? draft.to;
     const cc = fields.cc.current?.commit() ?? draft.cc;
     const bcc = fields.bcc.current?.commit() ?? draft.bcc;
@@ -488,6 +492,7 @@ export function Composer({
   const ctx = draft.context;
   const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
   const origAttachments = ctx?.body?.attachments ?? [];
+  const quoteFailed = draft.kind === "reply" && ctx && ctx.bodyError !== null ? ctx : null;
 
   return (
     <section
@@ -579,9 +584,23 @@ export function Composer({
           </div>
         </div>
       ) : (
-        draft.banner && (
+        (draft.banner ?? quoteFailed) && (
           <div className="cmp-banners">
-            <BannerView banner={draft.banner} address={account?.address ?? ""} />
+            {quoteFailed && (
+              <div className="callout warn" role="status">
+                <Icon name="alert" />
+                <div>
+                  <strong>
+                    {draft.mode === "forward"
+                      ? "The Original Message Is Not Included"
+                      : "The Quoted Message Is Not Included"}
+                  </strong>
+                  <p>The original could not be loaded: {quoteFailed.bodyError}</p>
+                  <p>You can still send this message. It goes out without the original.</p>
+                </div>
+              </div>
+            )}
+            {draft.banner && <BannerView banner={draft.banner} address={account?.address ?? ""} />}
           </div>
         )
       )}
@@ -995,10 +1014,12 @@ export function Composer({
               type="button"
               className="btn btn-primary send"
               title="Send (Ctrl+Enter)"
-              aria-disabled={busy || (check?.problems.length ?? 0) > 0 || undefined}
-              {...(check && check.problems.length > 0
-                ? { "aria-describedby": `${id}-atterr` }
-                : {})}
+              aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
+              {...(quotePending
+                ? { "aria-describedby": `${id}-quotewait` }
+                : check && check.problems.length > 0
+                  ? { "aria-describedby": `${id}-atterr` }
+                  : {})}
               onClick={() => {
                 void trySend();
               }}
@@ -1006,6 +1027,11 @@ export function Composer({
               <Icon name={busy ? "loader" : "send"} size="sm" className={busy ? "spin" : ""} />
               <span>{busy ? "Sending…" : "Send"}</span>
             </button>
+            {quotePending && (
+              <span className="visually-hidden" id={`${id}-quotewait`}>
+                Send is available once the original message has loaded for the quote.
+              </span>
+            )}
             <button
               type="button"
               className="btn btn-secondary"

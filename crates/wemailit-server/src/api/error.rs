@@ -74,7 +74,8 @@ pub enum ErrorCode {
     MailServerUnavailable,
     /// The mail server did not answer in time (504).
     MailServerTimeout,
-    /// The message is larger than this server downloads, or (sending) a message or
+    /// The message (or, downloading an attachment, the attachment) is larger than
+    /// this server downloads, or (sending) a message or
     /// attachment is larger than the limits from `GET /mail/limits` or than the
     /// mail server accepts (413). Nothing was sent.
     MessageTooLarge,
@@ -83,6 +84,8 @@ pub enum ErrorCode {
     /// in the request (`to[0]`, `cc[1]`, `bcc[2]` …), `code` the SMTP reply code
     /// (e.g. `"550"`) and `message` the mail server's short reason.
     RecipientsRefused,
+    /// Downloading an attachment: two other downloads of this person, or as many
+    /// as the server allows at once, are running; nothing was changed (429).
     /// Sending: another message of this person is being sent, the server is
     /// sending as many messages as it allows at once, or the mail connections are
     /// busy (429). Nothing was sent by this request; retrying it with the same

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 import { useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT, replyKey } from "../compose/composeState.ts";
@@ -13,6 +13,7 @@ import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
+import { saveFile } from "./saveFile.ts";
 
 interface ReadingPaneProps {
   conversation: Conversation | null;
@@ -349,6 +350,7 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
           <LoadedContent messageId={m.id} bodyId={bodyId} />
         ) : (
           <MessageContent
+            messageId={m.id}
             bodyId={bodyId}
             text={m.bodyText}
             signature={m.signature}
@@ -361,19 +363,23 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
 
 /** A plain-text body with its signature and attachments. */
 function MessageContent({
+  messageId,
   bodyId,
   text,
   signature,
   attachments,
   note,
 }: {
+  messageId?: string;
   bodyId: string;
   text: string;
   signature?: string | undefined;
   attachments: Attachment[];
   note?: string | undefined;
 }) {
-  // Plain text only: every line is rendered as a React text node, never as HTML.
+  // Plain text only: every line is rendered as a React text node, never as HTML. The
+  // attachments' names are the sender's and are text too.
+  const { download, downloading, failure } = useAttachmentDownload(messageId);
   const blocks = bodyBlocks(text);
   const totalSize = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
   return (
@@ -427,25 +433,85 @@ function MessageContent({
           <div className="attach-strip">
             {attachments.map((a) => {
               const badge = fileBadge(a.fileName);
-              return (
+              const face = (
+                <>
+                  <span className={`file-badge file-${badge.tone}`}>{badge.label}</span>
+                  <span className="finfo">
+                    <span className="fname">{a.fileName}</span>
+                    <span className="fsize">
+                      {downloading === a.id ? "Downloading…" : fileSize(a.sizeBytes)}
+                    </span>
+                  </span>
+                </>
+              );
+              return download ? (
+                <button
+                  key={a.id}
+                  type="button"
+                  className="attach"
+                  aria-label={`Download ${a.fileName}, ${fileSize(a.sizeBytes)}`}
+                  aria-busy={downloading === a.id}
+                  onClick={() => {
+                    void download(a);
+                  }}
+                >
+                  {face}
+                </button>
+              ) : (
                 <InertButton
                   key={a.id}
                   label={`Open ${a.fileName}, ${fileSize(a.sizeBytes)}`}
                   className="attach"
                 >
-                  <span className={`file-badge file-${badge.tone}`}>{badge.label}</span>
-                  <span className="finfo">
-                    <span className="fname">{a.fileName}</span>
-                    <span className="fsize">{fileSize(a.sizeBytes)}</span>
-                  </span>
+                  {face}
                 </InertButton>
               );
             })}
           </div>
+          {failure && (
+            <p className="reader-error attach-error" role="alert">
+              Cannot download {failure.fileName}: {failure.message}
+            </p>
+          )}
         </div>
       )}
     </>
   );
+}
+
+/**
+ * Downloading attachments of one message, when the source can (the server's mail): one
+ * download at a time from here, the file handed to the browser to save, never opened.
+ * Sample data cannot: its attachments stay "Not Available Yet".
+ */
+function useAttachmentDownload(messageId: string | undefined) {
+  const source = useMailSource();
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ fileName: string; message: string } | null>(null);
+  const busy = useRef(false);
+  const fetchFile = source.downloadAttachment?.bind(source);
+  const download =
+    fetchFile && messageId !== undefined
+      ? async (a: Attachment) => {
+          if (busy.current) return;
+          busy.current = true;
+          setDownloading(a.id);
+          setFailure(null);
+          try {
+            saveFile(await fetchFile(messageId, a.id), a.fileName);
+          } catch (error) {
+            const message =
+              error instanceof Error && error.message
+                ? error.message
+                : "The download failed. Try again.";
+            setFailure({ fileName: a.fileName, message });
+          } finally {
+            busy.current = false;
+            setDownloading(null);
+          }
+        }
+      : null;
+  return { download, downloading, failure };
 }
 
 /**
@@ -479,6 +545,7 @@ function LoadedContent({ messageId, bodyId }: { messageId: string; bodyId: strin
       : undefined;
   return (
     <MessageContent
+      messageId={messageId}
       bodyId={bodyId}
       text={body.text ?? ""}
       attachments={body.attachments}

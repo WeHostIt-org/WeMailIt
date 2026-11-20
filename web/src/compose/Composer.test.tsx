@@ -388,6 +388,62 @@ describe("Reply, Reply All and Forward", () => {
     expect(request?.text).toContain("> ");
   });
 
+  it("keeps Send unavailable until the original has loaded, and says why", async () => {
+    const fake = await openServerMail();
+    // The reading pane has shown the original already; the composer fetches it again.
+    expect(await screen.findByText(/formatted \(HTML\) only/)).toBeInTheDocument();
+    let release: () => void = () => undefined;
+    fake.bodyHold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
+    const composer = await screen.findByRole("region", { name: "Reply To Test Sender" });
+    expect(await within(composer).findByText("Test Sender")).toBeInTheDocument();
+    const send = sendButton(composer);
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveAccessibleDescription(
+      "Send is available once the original message has loaded for the quote.",
+    );
+    type(composer, { body: "Thanks!" });
+    fireEvent.click(send);
+    fireEvent.keyDown(composer, { key: "Enter", ctrlKey: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(within(composer).queryByText(/^Sending To/)).toBeNull();
+    expect(sendRequests(fake)).toEqual([]);
+
+    release();
+    await waitFor(() => {
+      expect(sendButton(composer)).not.toHaveAttribute("aria-disabled");
+    });
+    expect(sendButton(composer)).not.toHaveAttribute("aria-describedby");
+    fireEvent.click(sendButton(composer));
+    expect(await screen.findByText("Reply Sent")).toBeInTheDocument();
+    expect(sendRequests(fake)[0]?.text).toContain("> ");
+  });
+
+  it("says when the original could not be loaded and sends without it knowingly", async () => {
+    const fake = await openServerMail();
+    expect(await screen.findByText(/formatted \(HTML\) only/)).toBeInTheDocument();
+    fake.failingBodies.add("m2");
+    fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
+    const composer = await screen.findByRole("region", { name: "Reply To Test Sender" });
+    const notice = await within(composer).findByRole("status");
+    expect(notice).toHaveTextContent("The Quoted Message Is Not Included");
+    expect(notice).toHaveTextContent(
+      "The original could not be loaded: The mail server cannot be reached right now. Try again later.",
+    );
+    expect(notice).toHaveTextContent("You can still send this message.");
+    expect(sendButton(composer)).not.toHaveAttribute("aria-disabled");
+    type(composer, { body: "Thanks!" });
+    fireEvent.click(sendButton(composer));
+    expect(await screen.findByText("Reply Sent")).toBeInTheDocument();
+    const [request] = sendRequests(fake);
+    expect(request?.link).toEqual({ kind: "reply", messageId: "m2" });
+    expect(request?.text).not.toContain("> ");
+  });
+
   it("shows the original's attachments for Forward as not available yet", async () => {
     await openServerMail();
     fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));

@@ -224,6 +224,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/folders/{folderId}/conversations",
       "/mail/conversations/{conversationId}",
       "/mail/messages/{messageId}/body",
+      "/mail/messages/{messageId}/attachments/{index}",
       "/mail/limits",
       "/mail/accounts/{accountId}/send",
       "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
@@ -422,11 +423,30 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.conversations(inbox, { offset: 0, limit: 0 })).rejects.toThrow();
     await expect(mail.body("not-mine")).rejects.toMatchObject({ status: 404 });
     await expect(mail.folders("not-mine")).rejects.toMatchObject({ status: 404 });
+    // Attachments: the bytes (not JSON), too large, busy, missing and foreign alike.
+    const numbers = page.items.find((c) => c.hasAttachments)?.id ?? "";
+    const withFiles = (await mail.conversation(numbers)).messages[0]?.id ?? "";
+    const listed = (await mail.body(withFiles)).attachments;
+    expect(listed.map((a) => a.index)).toEqual([0, 1]);
+    const file = await mail.attachment(withFiles, 0);
+    expect(file.type).toBe("application/octet-stream");
+    expect(file.size).toBe(listed[0]?.size);
+    await expect(mail.attachment(withFiles, 1)).rejects.toMatchObject({ status: 413 });
+    fake.nextDownloads.push("busy", "unavailable");
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+    });
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 502 });
+    await expect(mail.attachment(withFiles, 2)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.attachment("not-mine", 0)).rejects.toMatchObject({ status: 404 });
     await auth.logout();
     await expect(mail.accounts()).rejects.toMatchObject({ status: 401 });
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 401 });
     // The recovery sign-in cannot open mail.
     await auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password);
     await expect(mail.accounts()).rejects.toMatchObject({ status: 403 });
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 403 });
     expectContract(fake);
     // Bodies are text: nothing in any answer is HTML to render.
     for (const e of fake.exchanges.filter((x) => x.path.endsWith("/body") && x.status === 200))

@@ -21,6 +21,7 @@
 //! | `WEMAILIT_MAIL_MAX_CONNECTIONS` | `64` | Mail server connections open at once (server-wide) |
 //! | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person |
 //! | `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
+//! | `WEMAILIT_MAIL_MAX_ATTACHMENT_MB` | `40` | Largest attachment downloaded (decoded), in MiB (1–256) |
 //! | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once (server-wide) |
 //! | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates (1–1000000) |
 //! | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people single sign-on creates (1–1000000) |
@@ -96,6 +97,8 @@ pub struct MailLimits {
     pub max_connections_per_user: usize,
     /// Largest downloaded message, in MiB.
     pub max_message_mb: usize,
+    /// Largest downloaded attachment (decoded), in MiB.
+    pub max_attachment_mb: usize,
     /// Mailbox Login checks at once, server-wide.
     pub mailbox_login_concurrency: usize,
     /// Most people Mailbox Login creates.
@@ -111,6 +114,7 @@ impl Default for MailLimits {
             max_connections: engine.max_connections,
             max_connections_per_user: engine.max_connections_per_owner,
             max_message_mb: engine.max_body_size / (1024 * 1024),
+            max_attachment_mb: engine.max_attachment_download_size / (1024 * 1024),
             mailbox_login_concurrency: crate::mail::MailOptions::default().verify_concurrency,
             mailbox_login_max_people: crate::mail::MailOptions::default().max_mailbox_people,
         }
@@ -126,6 +130,7 @@ impl MailLimits {
         options.limits.max_connections = self.max_connections;
         options.limits.max_connections_per_owner = self.max_connections_per_user;
         options.limits.max_body_size = self.max_message_mb * 1024 * 1024;
+        options.limits.max_attachment_download_size = self.max_attachment_mb * 1024 * 1024;
         options.verify_concurrency = self.mailbox_login_concurrency;
         options.max_mailbox_people = self.mailbox_login_max_people;
         options
@@ -160,6 +165,11 @@ impl MailLimits {
                 get("WEMAILIT_MAIL_MAX_MESSAGE_MB").as_deref(),
                 d.max_message_mb,
             )?,
+            max_attachment_mb: parse_number(
+                "WEMAILIT_MAIL_MAX_ATTACHMENT_MB",
+                get("WEMAILIT_MAIL_MAX_ATTACHMENT_MB").as_deref(),
+                d.max_attachment_mb,
+            )?,
             mailbox_login_concurrency: parse_number(
                 "WEMAILIT_MAILBOX_LOGIN_CONCURRENCY",
                 get("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY").as_deref(),
@@ -187,6 +197,9 @@ impl MailLimits {
         }
         if !(1..=256).contains(&limits.max_message_mb) {
             bail!("WEMAILIT_MAIL_MAX_MESSAGE_MB must be 1 to 256");
+        }
+        if !(1..=256).contains(&limits.max_attachment_mb) {
+            bail!("WEMAILIT_MAIL_MAX_ATTACHMENT_MB must be 1 to 256");
         }
         if !(1..=64).contains(&limits.mailbox_login_concurrency) {
             bail!("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY must be 1 to 64");
@@ -382,6 +395,8 @@ mod tests {
         assert!(bad("WEMAILIT_MAIL_MAX_CONNECTIONS", "0"));
         assert!(bad("WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER", "100"));
         assert!(bad("WEMAILIT_MAIL_MAX_MESSAGE_MB", "1000"));
+        assert!(bad("WEMAILIT_MAIL_MAX_ATTACHMENT_MB", "0"));
+        assert!(bad("WEMAILIT_MAIL_MAX_ATTACHMENT_MB", "257"));
         assert!(bad("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY", "0"));
         assert!(bad("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE", "0"));
         assert!(bad("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER", "lots"));
@@ -394,9 +409,11 @@ mod tests {
         let o = cfg.mail.options();
         assert_eq!(o.limits.max_accounts_per_owner, 20);
         assert_eq!(o.limits.max_body_size, 64 * 1024 * 1024);
+        assert_eq!(o.limits.max_attachment_download_size, 40 * 1024 * 1024);
         let cfg = Config::from_lookup(|k| match k {
             "WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER" => Some("3".into()),
             "WEMAILIT_MAIL_MAX_MESSAGE_MB" => Some("10".into()),
+            "WEMAILIT_MAIL_MAX_ATTACHMENT_MB" => Some("5".into()),
             "WEMAILIT_MAILBOX_LOGIN_CONCURRENCY" => Some("2".into()),
             "WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE" => Some("50".into()),
             _ => None,
@@ -405,6 +422,7 @@ mod tests {
         let o = cfg.mail.options();
         assert_eq!(o.limits.max_accounts_per_owner, 3);
         assert_eq!(o.limits.max_body_size, 10 * 1024 * 1024);
+        assert_eq!(o.limits.max_attachment_download_size, 5 * 1024 * 1024);
         assert_eq!(o.verify_concurrency, 2);
         assert_eq!(o.max_mailbox_people, 50);
         assert_eq!(MailLimits::default().options().max_mailbox_people, 1000);

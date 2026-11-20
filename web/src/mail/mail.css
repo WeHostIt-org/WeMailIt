@@ -706,6 +706,15 @@
   background: var(--color-surface-hover);
 }
 
+.attach[aria-busy="true"] {
+  cursor: progress;
+}
+
+.attach-error {
+  margin-top: var(--space-4);
+  margin-bottom: var(--space-0);
+}
+
 .file-badge {
   width: var(--avatar-md);
   height: var(--avatar-md);

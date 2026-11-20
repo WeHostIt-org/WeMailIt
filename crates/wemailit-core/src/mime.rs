@@ -1,10 +1,10 @@
 //! MIME parsing on top of `mail-parser`: full message bodies, snippets, RFC 2047
 //! header decoding and dates.
 
-use mail_parser::{DateTime, MessageParser, PartKind};
+use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
 
 use crate::error::{Error, Result};
-use crate::model::{Attachment, MessageBody, MessageId};
+use crate::model::{Attachment, AttachmentContent, MessageBody, MessageId};
 use crate::thread::clean_message_id;
 
 /// Maximum snippet length in bytes.
@@ -42,17 +42,10 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
 
     let mut attachments = Vec::new();
     for (index, part) in message.attachments().enumerate() {
-        let content_type = part.content_type().map_or_else(
-            || "application/octet-stream".to_owned(),
-            |ct| match ct.subtype() {
-                Some(sub) => format!("{}/{}", ct.ctype(), sub).to_ascii_lowercase(),
-                None => ct.ctype().to_ascii_lowercase(),
-            },
-        );
         attachments.push(Attachment {
             index: u32::try_from(index).unwrap_or(u32::MAX),
             filename: part.attachment_name().map(str::to_owned),
-            content_type,
+            content_type: content_type_of(&part),
             size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
             inline: part.is_inline(),
             content_id: part.content_id().and_then(clean_message_id),
@@ -74,6 +67,62 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
         has_attachments,
         snippet,
     })
+}
+
+/// The lower-case `type/subtype` of a part (`application/octet-stream` without one).
+fn content_type_of(part: &MessagePart<'_>) -> String {
+    part.content_type().map_or_else(
+        || "application/octet-stream".to_owned(),
+        |ct| match ct.subtype() {
+            Some(sub) => format!("{}/{}", ct.ctype(), sub).to_ascii_lowercase(),
+            None => ct.ctype().to_ascii_lowercase(),
+        },
+    )
+}
+
+/// The decoded content of attachment `index` (as numbered by [`parse_message`]) of a
+/// complete message; `None` if it has no such attachment.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed,
+/// [`Error::AttachmentTooLarge`] when the decoded attachment is larger than
+/// `limit` bytes (checked before it is decoded).
+pub(crate) fn extract_attachment(
+    raw: &[u8],
+    index: u32,
+    limit: usize,
+) -> Result<Option<AttachmentContent>> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let Some(part) = usize::try_from(index)
+        .ok()
+        .and_then(|i| message.attachments().nth(i))
+    else {
+        return Ok(None);
+    };
+    let size = part.decoded_len();
+    if size > limit {
+        return Err(Error::AttachmentTooLarge {
+            size: u64::try_from(size).unwrap_or(u64::MAX),
+            limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        });
+    }
+    let data = part.decoded().into_owned();
+    // `decoded_len` may estimate malformed input; the decoded bytes decide.
+    if data.len() > limit {
+        return Err(Error::AttachmentTooLarge {
+            size: u64::try_from(data.len()).unwrap_or(u64::MAX),
+            limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        });
+    }
+    Ok(Some(AttachmentContent {
+        index,
+        filename: part.attachment_name().map(str::to_owned),
+        content_type: content_type_of(&part),
+        data,
+    }))
 }
 
 /// What the sync extracts from the partial header and body fetched with each new
