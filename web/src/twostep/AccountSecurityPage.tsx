@@ -6,7 +6,15 @@
  * setup key and new recovery codes are shown in a dialog and kept in its state only.
  */
 
-import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SubmitEvent,
+} from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import {
@@ -132,10 +140,12 @@ export function AccountSecurityPage({
     reload();
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (load.kind === "loading") return;
     const target = focusNext.current;
     focusNext.current = null;
+    // A dialog opened before the page finished loading keeps the focus.
+    if (document.activeElement?.closest('[aria-modal="true"]')) return;
     if (target === "page") titleRef.current?.focus();
     else if (target === "twoStep") twoStepRef.current?.focus();
     else if (target === "sessions") sessionsRef.current?.focus();

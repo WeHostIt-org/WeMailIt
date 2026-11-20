@@ -7,7 +7,7 @@
  * message, not that it was delivered; the Sent copy is reported as the server said.
  */
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 import type { SentCopyStatus } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -83,7 +83,7 @@ export function SentToast({ notice }: { notice: Extract<Notice, { kind: "sent" }
 export function PartialResult({ notice }: { notice: Extract<Notice, { kind: "partial" }> }) {
   const compose = useCompose();
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     heading.current?.focus();
   }, []);
   const nameOf = (address: string) =>

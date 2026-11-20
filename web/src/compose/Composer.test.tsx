@@ -353,7 +353,8 @@ describe("Reply, Reply All and Forward", () => {
     const fake = await openServerMail();
     fireEvent.click(await screen.findByRole("button", { name: "Reply All" }));
     let composer = await screen.findByRole("region", { name: "Reply To All" });
-    expect(within(composer).getByText("Test Sender")).toBeInTheDocument();
+    // The recipients are filled in once the conversation's messages are known.
+    expect(await within(composer).findByText("Test Sender")).toBeInTheDocument();
 
     fireEvent.click(within(composer).getByRole("button", { name: "Forward" }));
     composer = screen.getByRole("region", { name: "Forward Message" });
@@ -371,6 +372,10 @@ describe("Reply, Reply All and Forward", () => {
       "aria-expanded",
       "false",
     );
+    // The original is fetched for the quote; it is sent only once it has arrived.
+    await waitFor(() => {
+      expect(within(composer).queryByText("Loading the original…")).toBeNull();
+    });
     type(composer, { body: "Thanks!" });
     fireEvent.click(sendButton(composer));
     expect(await screen.findByText("Reply Sent")).toBeInTheDocument();

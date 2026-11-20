@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 
-/** Moves focus to an element when `key` changes (and on mount): a new step's heading. */
+/**
+ * Moves focus to an element when `key` changes (and on mount): a new step's heading. A
+ * layout effect, so focus moves in the same commit that shows the step (a passive effect
+ * could run after the step is visible).
+ */
 export function useFocusOn<T extends HTMLElement>(key: unknown): Ref<T> {
   const ref = useRef<T>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     ref.current?.focus();
   }, [key]);
   return ref;

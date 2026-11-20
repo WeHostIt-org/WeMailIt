@@ -138,14 +138,14 @@ describe("sign-in page", () => {
     );
     type("Password", FAKE_MAILBOX.password);
     submit();
+
+    // Nothing is synced yet: the window says so, and the chip is the Sync button.
+    expect(await screen.findByRole("heading", { name: "Not Synced Yet" })).toBeInTheDocument();
     expect(fake.sent("/auth/login").at(-1)).toEqual({
       email: FAKE_MAILBOX.email,
       password: FAKE_MAILBOX.password,
       method: "mailbox_login",
     });
-
-    // Nothing is synced yet: the window says so, and the chip is the Sync button.
-    expect(await screen.findByRole("heading", { name: "Not Synced Yet" })).toBeInTheDocument();
     expect(screen.queryByText("Sample Data")).not.toBeInTheDocument();
     expect(screen.queryByText(/Sample Data · Not Synced/)).not.toBeInTheDocument();
     expect(screen.getByText(/Mail Synced by WeMailIt Server/)).toBeInTheDocument();

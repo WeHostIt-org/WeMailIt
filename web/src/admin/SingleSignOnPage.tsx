@@ -5,7 +5,7 @@
  * Provider does not exist yet, so that button is "Not Available Yet".
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type {
@@ -123,10 +123,12 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
     };
   }, [admin, revision]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const target = focusNext.current;
     if (!target || (!data && !loadError)) return;
     focusNext.current = null;
+    // A dialog opened before the page finished loading keeps the focus.
+    if (document.activeElement?.closest('[aria-modal="true"]')) return;
     if (target === "page") titleRef.current?.focus();
     else document.getElementById(target)?.focus();
   });

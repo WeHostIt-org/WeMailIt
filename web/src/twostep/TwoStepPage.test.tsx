@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../App.tsx";
@@ -83,7 +83,11 @@ describe("two-step verification at sign-in: the code prompt", () => {
     for (let i = 0; i < 5; i++) {
       typeIn("6-Digit Code", "000000");
       click("Verify");
-      await screen.findByText(/That code is not right/);
+      // The message stays from the first answer; each answer empties the field.
+      await waitFor(() => {
+        expect(screen.getByLabelText("6-Digit Code")).toHaveValue("");
+      });
+      expect(screen.getByText(/That code is not right/)).toBeVisible();
     }
     typeIn("6-Digit Code", "000000");
     click("Verify");

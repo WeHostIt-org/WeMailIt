@@ -17,7 +17,14 @@ async function openPage(name: "Account Security" | "Administration", options: Fa
   return fake;
 }
 
-const pageTitle = (name: string) => screen.findByRole("heading", { level: 1, name });
+/** The page's title, once the page has loaded (the title shows while it loads). */
+async function pageTitle(name: string) {
+  const title = await screen.findByRole("heading", { level: 1, name });
+  await waitFor(() => {
+    expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
+  });
+  return title;
+}
 const click = (name: string | RegExp) => {
   fireEvent.click(screen.getByRole("button", { name }));
 };

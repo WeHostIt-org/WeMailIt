@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import { Icon } from "../ui/Icon.tsx";
 
@@ -21,7 +21,7 @@ interface UnreachableProps {
 /** The server could not be asked; never fall through to the mail window. */
 export function StartUnreachable({ detail, onRetry }: UnreachableProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     headingRef.current?.focus();
   }, []);
 
