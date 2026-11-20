@@ -28,21 +28,30 @@
 //! 4. ID token validation ([`crate::oidc::jwt`]): signature by `kid` against the
 //!    provider's keys (one refresh for an unknown `kid`, at most once a minute),
 //!    `iss`, `aud`/`azp`, times, `nonce`, `sub`.
-//! 5. The person is found by (provider, issuer, client id, subject), **never by
+//! 5. In one transaction: the sign-in settings and the provider are read again;
+//!    unless single sign-on is on and the provider still has the flow's id,
+//!    issuer and client id, the sign-in is refused (`settings_changed`). The
+//!    person is found by (provider, issuer, client id, subject), **never by
 //!    email**. Without a link, a person is created (role `user`) only when the
-//!    provider creates people automatically, no person has that email address
-//!    (an existing account is never linked or taken over), and fewer than
+//!    provider creates people automatically, the address (from the configured
+//!    claim) is ASCII only, no person has that email address (an existing
+//!    account is never linked or taken over), and fewer than
 //!    `WEMAILIT_SSO_MAX_PEOPLE` were created this way. With "require verified
-//!    email" the token must say `email_verified: true`.
+//!    email" the token must say `email_verified: true`, and since that vouches
+//!    only for the standard `email` claim, a configured claim other than `email`
+//!    must hold the same address as `email` (`email_claim_unverified`).
 //!
-//!    **Re-link.** Before that, when no link matches and the token carries an
-//!    email with `email_verified` exactly `true` (whatever "require verified
-//!    email" says): if the person with that address holds an administrator's
-//!    unexpired permission to re-link to this provider, recorded under its current
-//!    issuer and client id ([`store::take_relink`]), the permission is used up
-//!    (compare and delete) and the subject is linked to them, in the same
-//!    transaction as the rest; recorded as `sso.relinked`. Otherwise nothing
-//!    changes.
+//!    **Re-link.** Before that, when no link matches and the token's standard
+//!    `email` claim (whatever claim the provider is set to read) is ASCII only,
+//!    with `email_verified` exactly `true` (whatever "require verified email"
+//!    says): if the person with that address holds an administrator's unexpired
+//!    permission to re-link to this provider, recorded under its current issuer
+//!    and client id ([`store::find_relink`]), that person signs in. The link is
+//!    made and the permission used up (compare and delete) only in the
+//!    transaction that opens the session, after every rule is checked again
+//!    ([`store::complete_relink`]): now, or when the second step is done
+//!    ([`super::two_step`]); recorded as `sso.relinked`. A sign-in whose second
+//!    step is never done changes nothing.
 //! 6. Disabled people are refused; administrators unless the administrator
 //!    setting allows single sign-on for them.
 //! 7. [`super::two_step::open_after_first_step`] opens the session or a pending
@@ -65,7 +74,7 @@ use super::extract::{clear_cookie, cookie, set_cookie, ClientIp, CookieSpec};
 use super::two_step::{pending_cookie, FirstStepDone, Opened};
 use crate::crypto::{ct_eq, hash_token, Token};
 use crate::oidc::{jwt, Discovery, Flow, ProviderError, ProviderRef};
-use crate::settings::{normalize_email, NewPeoplePolicy};
+use crate::settings::{is_ascii_email, normalize_email, NewPeoplePolicy};
 use crate::store::{
     self, NewAudit, Role, SessionKind, SsoCreateRefused, SsoIdentity, StoredProvider,
 };
@@ -308,19 +317,32 @@ fn parse_answer(query: Option<&str>) -> Answer {
 /// What the ID token says about the person.
 struct Person {
     subject: String,
+    /// The address in the provider's configured claim, normalised.
     email: Option<String>,
+    /// `email_verified` says `true` (the JSON value or the string some providers
+    /// send). It vouches for the standard `email` claim only.
     email_verified: bool,
-    /// `email_verified` is the JSON value `true` (not the string some providers
-    /// send): required for a re-link, whatever the provider's setting.
-    email_verified_exactly: bool,
+    /// The configured claim's address is vouched for: `email_verified` is true
+    /// and the `email` claim holds the same address (trivially when the
+    /// configured claim is `email`).
+    configured_email_verified: bool,
+    /// The address a re-link may use: the standard `email` claim, normalised and
+    /// ASCII only, with `email_verified` exactly the JSON value `true`, whatever
+    /// claim the provider is set to read and whatever its "require verified
+    /// email" says.
+    relink_email: Option<String>,
     name: String,
 }
 
 fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person {
     let s = |k: &str| claims.get(k).and_then(Value::as_str);
     let email = s(email_claim).and_then(normalize_email);
+    let standard_email = s("email").and_then(normalize_email);
     let email_verified_exactly = matches!(claims.get("email_verified"), Some(Value::Bool(true)));
     let email_verified = email_verified_exactly || s("email_verified") == Some("true");
+    let configured_email_verified =
+        email_verified && email.is_some() && email.as_deref() == standard_email.as_deref();
+    let relink_email = standard_email.filter(|e| email_verified_exactly && is_ascii_email(e));
     let name: String = s("name")
         .unwrap_or_default()
         .chars()
@@ -342,7 +364,8 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
         subject: s("sub").unwrap_or_default().to_owned(),
         email,
         email_verified,
-        email_verified_exactly,
+        configured_email_verified,
+        relink_email,
         name,
     }
 }
@@ -384,7 +407,8 @@ async fn validate(
 
 enum Outcome {
     Opened(Opened),
-    Refused(&'static str),
+    /// The reason class, and the address the token named (for the audit log).
+    Refused(&'static str, Option<String>),
 }
 
 /// The provider's answer: finish single sign-on.
@@ -494,8 +518,6 @@ pub async fn callback(
         }
     };
     drop(id_token);
-    let who = person(&claims, &p.email_claim);
-
     // Find (or create) the person and open the session, in one transaction.
     let Ok(public_id) = super::admin::new_public_id() else {
         return refuse(&state, &ip_text, &slug, "internal", None).await;
@@ -509,87 +531,93 @@ pub async fn callback(
         ip_text.clone(),
     );
     let st = state.clone();
-    let prov = p.clone();
-    let person_email = who.email.clone();
     let max_people = state.oidc().options().max_people;
-    let first_ip = ip_text.clone();
     let outcome = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // The settings again, inside the transaction: everything above ran on
+            // a copy read before the provider was asked. The flow must still name
+            // the provider as it is now, with single sign-on on.
+            let settings = store::sign_in(&tx)?;
+            let prov = store::providers(&tx)?
+                .into_iter()
+                .find(|x| x.public_id == flow.provider_id);
+            let Some(prov) = prov.filter(|x| {
+                settings.as_ref().is_some_and(|s| s.sso_enabled)
+                    && x.issuer == flow.issuer
+                    && x.client_id == flow.client_id
+            }) else {
+                return Ok(Outcome::Refused("settings_changed", None));
+            };
+            let allow_admins = settings.is_some_and(|s| s.sso_allow_administrators);
+            let who = person(&claims, &prov.email_claim);
+            let refused = |reason| Ok(Outcome::Refused(reason, who.email.clone()));
             let id = SsoIdentity {
                 provider_id: &prov.public_id,
                 issuer: &prov.issuer,
                 client_id: &prov.client_id,
                 subject: &who.subject,
             };
-            let allow_admins = store::sign_in(&tx)?.is_some_and(|s| s.sso_allow_administrators);
-            let relinked = match (&who.email, who.email_verified_exactly) {
-                // No link: a permission to re-link, by verified email only.
-                (Some(email), true) if store::sso_identity_user(&tx, &id)?.is_none() => {
-                    store::take_relink(&tx, &id, email, now)?
-                }
+            let linked = store::sso_identity_user(&tx, &id)?;
+            // No link: a permission to re-link, by the verified `email` claim
+            // only. Nothing is linked or used up here; that happens with the
+            // session (now, or after the second step).
+            let relink = match (&linked, &who.relink_email) {
+                (None, Some(email)) => store::find_relink(&tx, &id, email, now)?,
                 _ => None,
             };
-            let (user, created) = if let Some(user) = relinked.clone() {
-                (user, false)
-            } else if let Some(user) = store::sso_identity_user(&tx, &id)? {
-                (user, false)
+            let (user, created, relink) = if let Some((user, r)) = relink {
+                (user, false, Some(r))
+            } else if let Some(user) = linked {
+                (user, false, None)
             } else {
-                {
-                    let Some(email) = &who.email else {
-                        return Ok(Outcome::Refused("email_missing"));
-                    };
-                    if prov.require_verified_email && !who.email_verified {
-                        return Ok(Outcome::Refused("email_unverified"));
+                let Some(email) = &who.email else {
+                    return refused("email_missing");
+                };
+                if !is_ascii_email(email) {
+                    return refused("email_not_ascii");
+                }
+                if prov.require_verified_email {
+                    if !who.email_verified {
+                        return refused("email_unverified");
                     }
-                    if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
-                        return Ok(Outcome::Refused("not_added"));
+                    // `email_verified` vouches for the `email` claim only.
+                    if !who.configured_email_verified {
+                        return refused("email_claim_unverified");
                     }
-                    match store::create_sso_user(
-                        &tx, &id, &public_id, email, &who.name, max_people, now,
-                    )? {
-                        Ok(user) => (user, true),
-                        Err(SsoCreateRefused::EmailTaken) => {
-                            return Ok(Outcome::Refused("account_exists"))
-                        }
-                        Err(SsoCreateRefused::Limit) => {
-                            return Ok(Outcome::Refused("people_limit"))
-                        }
-                    }
+                }
+                if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
+                    return refused("not_added");
+                }
+                match store::create_sso_user(
+                    &tx, &id, &public_id, email, &who.name, max_people, now,
+                )? {
+                    Ok(user) => (user, true, None),
+                    Err(SsoCreateRefused::EmailTaken) => return refused("account_exists"),
+                    Err(SsoCreateRefused::Limit) => return refused("people_limit"),
                 }
             };
             if user.disabled {
-                return Ok(Outcome::Refused("disabled"));
+                return refused("disabled");
             }
             if user.role == Role::Administrator && !allow_admins {
-                // Also undoes a re-link made above (the transaction is not committed).
-                return Ok(Outcome::Refused("administrator"));
+                return refused("administrator");
             }
-            if relinked.is_some() {
-                store::audit(
-                    &tx,
-                    &NewAudit {
-                        actor_user_id: Some(user.id),
-                        actor: &user.email,
-                        action: "sso.relinked",
-                        client_ip: Some(&first_ip),
-                        details: serde_json::json!({ "provider": prov.slug }),
-                    },
-                    now,
-                )?;
+            if relink.is_none() {
+                store::touch_sso_identity(&tx, &id, now)?;
             }
-            store::touch_sso_identity(&tx, &id, now)?;
+            let relinked = relink.is_some();
             let opened = super::two_step::open_after_first_step(
                 &tx,
                 st.keys(),
                 &user,
-                &first,
+                &first.with_relink(relink),
                 serde_json::json!({
                     "method": "single_sign_on",
                     "provider": prov.slug,
                     "personCreated": created,
-                    "relinked": relinked.is_some(),
+                    "relinked": relinked,
                 }),
                 now,
             )?;
@@ -599,8 +627,8 @@ pub async fn callback(
         .await;
     match outcome {
         Ok(Outcome::Opened(opened)) => signed_in(&state, opened),
-        Ok(Outcome::Refused(reason)) => {
-            refuse(&state, &ip_text, &slug, reason, person_email.as_deref()).await
+        Ok(Outcome::Refused(reason, email)) => {
+            refuse(&state, &ip_text, &slug, reason, email.as_deref()).await
         }
         Err(e) => {
             tracing::error!(error = %e, "single sign-on: database error");

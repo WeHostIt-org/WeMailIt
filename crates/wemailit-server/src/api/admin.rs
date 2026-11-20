@@ -70,7 +70,7 @@ pub struct ProviderChanges {
     /// Ids of providers whose client id changed.
     pub client_id_changed: Vec<String>,
     /// Single sign-on identity links deleted because a provider's issuer or client
-    /// id changed. The people stay, but they cannot sign in with single sign-on
+    /// id changed, or the provider was removed. The people stay, but they cannot sign in with single sign-on
     /// until an administrator allows them to re-link on the Single Sign-On page:
     /// a new sign-in finds an existing person with their address and is refused
     /// (an existing person is never linked by email alone).
@@ -120,20 +120,41 @@ fn check_provider_secrets(
 
 /// How many single sign-on identity links saving `cfg` would delete: those of
 /// existing providers whose issuer (other than by a trailing `/`) or client id
-/// changes.
+/// changes, and those of providers that are removed.
 fn identity_links_at_risk(conn: &Connection, cfg: &SignInConfig) -> anyhow::Result<i64> {
     let stored = store::providers(conn)?;
     let mut n = 0;
-    for p in &cfg.providers {
-        let Some(id) = &p.existing_id else { continue };
-        let Some(old) = stored.iter().find(|s| &s.public_id == id) else {
-            continue;
+    for old in &stored {
+        let kept = cfg
+            .providers
+            .iter()
+            .find(|p| p.existing_id.as_deref() == Some(old.public_id.as_str()));
+        let removes_links = match kept {
+            None => true,
+            Some(p) => !same_issuer(&old.issuer, &p.issuer) || old.client_id != p.client_id,
         };
-        if !same_issuer(&old.issuer, &p.issuer) || old.client_id != p.client_id {
-            n += store::sso_identity_count(conn, id)?;
+        if removes_links {
+            n += store::sso_identity_count(conn, &old.public_id)?;
         }
     }
     Ok(n)
+}
+
+/// Whether saving `cfg` changes who an existing provider lets in or how it reads
+/// the address: its email claim, "require verified email" or who gets in. Such
+/// a change needs a fresh "Confirm It Is You".
+fn provider_rules_changed(conn: &Connection, cfg: &SignInConfig) -> anyhow::Result<bool> {
+    let stored = store::providers(conn)?;
+    Ok(cfg.providers.iter().any(|p| {
+        p.existing_id
+            .as_ref()
+            .and_then(|id| stored.iter().find(|s| &s.public_id == id))
+            .is_some_and(|old| {
+                old.email_claim != p.email_claim
+                    || old.require_verified_email != p.require_verified_email
+                    || old.new_people != p.new_people
+            })
+    }))
 }
 
 /// Saves validated sign-in settings and providers (inside the caller's transaction).
@@ -171,7 +192,9 @@ pub fn apply_sign_in(
         if keep.contains(p.public_id.as_str()) {
             taken.insert(p.slug.clone());
         } else {
-            store::delete_provider(conn, &p.public_id)?;
+            // Its links could never match again; the caller has made sure the
+            // administrator accepted losing them (`removeIdentityLinks`).
+            changes.identity_links_removed += store::delete_provider(conn, &p.public_id)?;
             changes.removed.push(p.public_id.clone());
             changes.forget.push(p.public_id.clone());
         }
@@ -444,8 +467,9 @@ async fn drop_orphaned_mailbox_passwords(state: &AppState) {
     }
 }
 
-/// Refuses a change that affects whose mail can be read from a recovery session.
-fn refuse_from_recovery(current: &CurrentSession, what: &str) -> Result<(), AppError> {
+/// Refuses a change that affects whose mail can be read, or who can sign in as
+/// whom, from a recovery session.
+pub(super) fn refuse_from_recovery(current: &CurrentSession, what: &str) -> Result<(), AppError> {
     if current.session.kind == store::SessionKind::Recovery {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
@@ -575,17 +599,21 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 /// Turning a method off ends the sessions signed in with it (except recovery
 /// sessions and the caller's own session); so does removing an SSO provider.
 ///
-/// Changing `localAccounts.twoStepPolicy` needs a fresh "Confirm It Is You" (`POST
-/// /account/confirm`); otherwise `403 confirm_required` and nothing is saved. A
-/// stricter policy applies from each person's next sign-in: sessions already open
-/// are not ended.
+/// Changing `localAccounts.twoStepPolicy`, turning on
+/// `singleSignOn.allowAdministrators`, or changing an existing provider's
+/// `emailClaim`, `requireVerifiedEmail` or `newPeople` needs a fresh "Confirm It
+/// Is You" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing
+/// is saved. A stricter policy applies from each person's next sign-in: sessions
+/// already open are not ended. Changing a provider's `emailClaim` withdraws its
+/// permissions to re-link.
 ///
 /// Changing an existing provider's issuer (a trailing `/` alone does not count)
 /// or client id deletes its single sign-on identity links and ends every single
 /// sign-on session, and withdraws its permissions to re-link. The people stay but
 /// cannot sign in with single sign-on until an administrator allows them to
-/// re-link (`/admin/single-sign-on`). Such a change is refused with `409
-/// conflict`, saying how many links it would remove, unless
+/// re-link (`/admin/single-sign-on`). Removing a provider deletes its links too
+/// (its people cannot be re-linked to another provider). Such a change is refused
+/// with `409 conflict`, saying how many links it would remove, unless
 /// `singleSignOn.removeIdentityLinks` is `true`.
 #[utoipa::path(
     put,
@@ -597,8 +625,8 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 200, description = "Saved", body = SignInMethodsView),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes)", body = ApiError),
-        (status = 409, description = "`conflict`: the change would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, or a provider's email claim, verified-email rule or who gets in changes)", body = ApiError),
+        (status = 409, description = "`conflict`: the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -646,23 +674,29 @@ pub async fn put_sign_in(
             // So is letting administrators in through single sign-on.
             let admins_allowed_now =
                 cfg.sso_allow_administrators && !before.single_sign_on.allow_administrators;
-            if (policy_changed || admins_allowed_now) && current.session.confirmed_until <= now {
+            // And how an existing provider reads the address and whom it lets in
+            // (email claim, "require verified email", who gets in).
+            let rules_changed = provider_rules_changed(&tx, &cfg)?;
+            if (policy_changed || admins_allowed_now || rules_changed)
+                && current.session.confirmed_until <= now
+            {
                 return Ok(Err(AppError::confirm_required()));
             }
-            // Changing a provider's issuer or client id deletes its identity
-            // links, and those people cannot sign in with single sign-on until an
-            // administrator allows them to re-link. Only with an explicit
-            // acknowledgement.
+            // Changing a provider's issuer or client id, or removing it, deletes
+            // its identity links, and those people cannot sign in with single
+            // sign-on until an administrator allows them to re-link (not at all
+            // for a removed provider). Only with an explicit acknowledgement.
             let at_risk = identity_links_at_risk(&tx, &cfg)?;
             if at_risk > 0 && !body.single_sign_on.remove_identity_links {
                 return Ok(Err(AppError::new(
                     StatusCode::CONFLICT,
                     ErrorCode::Conflict,
                     format!(
-                        "This change of a provider's issuer or client id removes {at_risk} \
-                         single sign-on identity link{}. Those people can then no longer sign \
-                         in with single sign-on until an administrator allows them to \
-                         re-link on the Single Sign-On page. To go ahead, \
+                        "This change of a provider's issuer or client id, or removal of a \
+                         provider, removes {at_risk} single sign-on identity link{}. Those \
+                         people can then no longer sign in with single sign-on until an \
+                         administrator allows them to re-link on the Single Sign-On page \
+                         (not at all with a removed provider). To go ahead, \
                          send the change again with singleSignOn.removeIdentityLinks set to true.",
                         if at_risk == 1 { "" } else { "s" }
                     ),
@@ -707,6 +741,7 @@ pub async fn put_sign_in(
                     "localAccountsEnabled": after.local_accounts.enabled,
                     "twoStepPolicy": after.local_accounts.two_step_policy,
                     "twoStepPolicyChanged": policy_changed,
+                    "providerRulesChanged": rules_changed,
                     "mailboxLoginEnabled": after.mailbox_login.enabled,
                     "singleSignOnEnabled": after.single_sign_on.enabled,
                     "singleSignOnAdministratorsAllowed": after.single_sign_on.allow_administrators,

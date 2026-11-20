@@ -1064,7 +1064,7 @@
           "admin"
         ],
         "summary": "Replace the sign-in method configuration.",
-        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.\n\nChanging `localAccounts.twoStepPolicy` needs a fresh \"Confirm It Is You\" (`POST\n/account/confirm`); otherwise `403 confirm_required` and nothing is saved. A\nstricter policy applies from each person's next sign-in: sessions already open\nare not ended.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session, and withdraws its permissions to re-link. The people stay but\ncannot sign in with single sign-on until an administrator allows them to\nre-link (`/admin/single-sign-on`). Such a change is refused with `409\nconflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.\n\nChanging `localAccounts.twoStepPolicy`, turning on\n`singleSignOn.allowAdministrators`, or changing an existing provider's\n`emailClaim`, `requireVerifiedEmail` or `newPeople` needs a fresh \"Confirm It\nIs You\" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing\nis saved. A stricter policy applies from each person's next sign-in: sessions\nalready open are not ended. Changing a provider's `emailClaim` withdraws its\npermissions to re-link.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session, and withdraws its permissions to re-link. The people stay but\ncannot sign in with single sign-on until an administrator allows them to\nre-link (`/admin/single-sign-on`). Removing a provider deletes its links too\n(its people cannot be re-linked to another provider). Such a change is refused\nwith `409 conflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.",
         "operationId": "put_sign_in",
         "requestBody": {
           "content": {
@@ -1108,7 +1108,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes)",
+            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, or a provider's email claim, verified-email rule or who gets in changes)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1118,7 +1118,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: the change would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved",
+            "description": "`conflict`: the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -1152,7 +1152,7 @@
           "admin"
         ],
         "summary": "The providers (never their client secrets) and the people who sign in with\neach.",
-        "description": "Per provider: everyone not disabled who is linked to it or may re-link to it,\nand everyone created by single sign-on who has no link to any provider. Expired\npermissions to re-link are swept first. Subjects are not returned.",
+        "description": "Per provider: everyone not disabled who is linked to it or may re-link to it,\nand everyone created by single sign-on whose link to it was removed and who\nhas no link to any provider. Expired\npermissions to re-link are swept first. Subjects are not returned.",
         "operationId": "get_single_sign_on",
         "responses": {
           "200": {
@@ -1198,7 +1198,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Allow everyone who is not linked to a provider to re-link (as\n[`allow_relink`] for each), leaving out those who cannot be: administrators\nwhile \"Allow Administrators\" is off, and people with a WeMailIt password.\nNeeds a fresh \"Confirm It Is You\". One `sso.relink_allowed` entry per person.",
+        "summary": "Allow everyone listed as not linked to a provider to re-link (as\n[`allow_relink`] for each), leaving out those who cannot be: administrators\nwhile \"Allow Administrators\" is off, and people with a WeMailIt password.\nNeeds a fresh \"Confirm It Is You\"; refused from the recovery sign-in. One\n`sso.relink_allowed` entry for the whole action (`bulk: true`, how many were\nallowed and left out, and up to 200 of their addresses).",
         "operationId": "allow_relink_all",
         "parameters": [
           {
@@ -1267,7 +1267,7 @@
           "admin"
         ],
         "summary": "Allow one person to re-link to a provider.",
-        "description": "For 7 days, once: the next single sign-on through this provider with a\nverified email address (`email_verified: true`, even when the provider does not\nrequire it) equal to theirs links that sign-in to them. Only for people created\nby single sign-on who are not linked to the provider, not disabled and have no\nWeMailIt password; administrators only while \"Allow Administrators\" is on.\nReplaces an earlier permission. Needs a fresh \"Confirm It Is You\". Recorded as\n`sso.relink_allowed`.",
+        "description": "For 7 days, once: the next single sign-on through this provider whose `email`\nclaim equals their address and is verified (`email_verified: true`, even when\nthe provider does not require it) links that sign-in to them. Only for people\ncreated by single sign-on whose link to this provider was removed, who are\nlinked to no provider, not disabled and have no WeMailIt password;\nadministrators only while \"Allow Administrators\" is on. Replaces an earlier\npermission. Needs a fresh \"Confirm It Is You\"; refused from the recovery\nsign-in. Recorded as `sso.relink_allowed`.",
         "operationId": "allow_relink",
         "parameters": [
           {
@@ -6318,7 +6318,7 @@
           },
           "removeIdentityLinks": {
             "type": "boolean",
-            "description": "Accept that this change deletes single sign-on identity links. Changing\nan existing provider's issuer (other than a trailing `/`) or client id\ndeletes that provider's links: the people stay, but cannot sign in with\nsingle sign-on until an administrator allows them to re-link\n(`/admin/single-sign-on`). Without `true` such a\nchange is refused with `409 conflict` saying how many links it would\nremove. Default `false`; ignored when no link would be removed."
+            "description": "Accept that this change deletes single sign-on identity links. Changing\nan existing provider's issuer (other than a trailing `/`) or client id,\nor removing a provider, deletes that provider's links: the people stay,\nbut cannot sign in with single sign-on until an administrator allows them\nto re-link (`/admin/single-sign-on`; not possible for a removed\nprovider). Without `true` such a\nchange is refused with `409 conflict` saying how many links it would\nremove. Default `false`; ignored when no link would be removed."
           }
         },
         "additionalProperties": false
@@ -6558,7 +6558,7 @@
               "string",
               "null"
             ],
-            "description": "Claim holding the email address. Default `email` (`preferred_username` for\nEntra ID)."
+            "description": "Claim holding the email address. Default `email` (`preferred_username` for\nEntra ID). `email_verified` vouches only for the `email` claim: with\nanother claim and `requireVerifiedEmail`, a new person is created only\nwhen the `email` claim holds the same address. Re-linking always uses the\n`email` claim. Changing it on an existing provider needs a fresh \"Confirm\nIt Is You\" and withdraws its permissions to re-link."
           },
           "id": {
             "type": [
@@ -6577,7 +6577,7 @@
           },
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
-            "description": "Default `create_automatically`."
+            "description": "Default `create_automatically`. Changing it on an existing provider needs\na fresh \"Confirm It Is You\"."
           },
           "privateNetwork": {
             "type": "boolean",
@@ -6585,7 +6585,7 @@
           },
           "requireVerifiedEmail": {
             "type": "boolean",
-            "description": "Refuse sign-in unless the provider marks the address verified. Default `true`."
+            "description": "Refuse creating a person unless the provider marks the address verified\n(`email_verified` for the `email` claim; see `emailClaim`). Default\n`true`. Changing it on an existing provider needs a fresh \"Confirm It Is\nYou\"."
           },
           "scopes": {
             "type": "array",

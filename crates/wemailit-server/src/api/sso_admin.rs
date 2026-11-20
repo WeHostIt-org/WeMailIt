@@ -12,16 +12,20 @@
 //! permission (person, provider, the provider's current issuer and client id,
 //! who allowed it) that lasts [`store::RELINK_SECONDS`] and works once. The next
 //! single sign-on through that provider whose ID token is fully valid, matches no
-//! link, and carries that person's email address with `email_verified` exactly
-//! `true` links the token's subject to the person (see [`super::oidc`]).
+//! link, and carries that person's email address in the `email` claim (whatever
+//! claim the provider is set to read) with `email_verified` exactly `true` links
+//! the token's subject to the person (see [`super::oidc`]); with a second step,
+//! only once that is done.
 //!
-//! Only people created by single sign-on, without a WeMailIt password, not
-//! disabled and not linked to the provider can be allowed; administrators only
-//! while "Allow Administrators" is on (checked again when it is used). A change
-//! of the provider's issuer or client id, removing the provider, disabling the
-//! person or the person being linked withdraws the permission. Allowing,
+//! Only people created by single sign-on whose link to this provider was removed,
+//! without a WeMailIt password, not disabled and linked to no provider can be
+//! allowed; administrators only while "Allow Administrators" is on (checked again
+//! when it is used). Not from the recovery sign-in. A change of the provider's
+//! issuer, client id or email claim, removing the provider, disabling the person
+//! or the person being linked anywhere withdraws the permission. Allowing,
 //! cancelling and using a permission are recorded in the audit log
-//! (`sso.relink_allowed`, `sso.relink_cancelled`, `sso.relinked`).
+//! (`sso.relink_allowed`, one entry for the bulk action; `sso.relink_cancelled`,
+//! `sso.relinked`).
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -263,6 +267,13 @@ fn refused(why: RelinkRefused) -> AppError {
         }
         RelinkRefused::Disabled => "This person is disabled.",
         RelinkRefused::Linked => "This person is already linked to this provider.",
+        RelinkRefused::LinkedElsewhere => {
+            "This person is linked to another provider and signs in with it; they cannot be \
+             re-linked here."
+        }
+        RelinkRefused::NeverLinked => {
+            "Only people whose link to this provider was removed can be allowed to re-link."
+        }
         RelinkRefused::Administrator => {
             "Administrators can be re-linked only while \"Allow Administrators\" is on."
         }
@@ -276,6 +287,10 @@ fn provider(conn: &Connection, id: &str) -> anyhow::Result<Option<StoredProvider
         .find(|p| p.public_id == id))
 }
 
+/// At most this many addresses are named in the audit entry of "Allow Re-Link
+/// For All Not Linked" (the entry gives the full count).
+const BULK_AUDIT_TARGETS: usize = 200;
+
 fn allow_admins(conn: &Connection) -> anyhow::Result<bool> {
     Ok(store::sign_in(conn)?.is_some_and(|s| s.sso_allow_administrators))
 }
@@ -284,7 +299,8 @@ fn allow_admins(conn: &Connection) -> anyhow::Result<bool> {
 /// each.
 ///
 /// Per provider: everyone not disabled who is linked to it or may re-link to it,
-/// and everyone created by single sign-on who has no link to any provider. Expired
+/// and everyone created by single sign-on whose link to it was removed and who
+/// has no link to any provider. Expired
 /// permissions to re-link are swept first. Subjects are not returned.
 #[utoipa::path(
     get,
@@ -315,13 +331,14 @@ pub async fn get_single_sign_on(
 
 /// Allow one person to re-link to a provider.
 ///
-/// For 7 days, once: the next single sign-on through this provider with a
-/// verified email address (`email_verified: true`, even when the provider does not
-/// require it) equal to theirs links that sign-in to them. Only for people created
-/// by single sign-on who are not linked to the provider, not disabled and have no
-/// WeMailIt password; administrators only while "Allow Administrators" is on.
-/// Replaces an earlier permission. Needs a fresh "Confirm It Is You". Recorded as
-/// `sso.relink_allowed`.
+/// For 7 days, once: the next single sign-on through this provider whose `email`
+/// claim equals their address and is verified (`email_verified: true`, even when
+/// the provider does not require it) links that sign-in to them. Only for people
+/// created by single sign-on whose link to this provider was removed, who are
+/// linked to no provider, not disabled and have no WeMailIt password;
+/// administrators only while "Allow Administrators" is on. Replaces an earlier
+/// permission. Needs a fresh "Confirm It Is You"; refused from the recovery
+/// sign-in. Recorded as `sso.relink_allowed`.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
@@ -346,6 +363,7 @@ pub async fn allow_relink(
     Path((provider_id, user_id)): Path<(String, String)>,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     let now = state.clock().now();
+    super::admin::refuse_from_recovery(&current, "who may re-link to single sign-on")?;
     super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
     let st = state.clone();
@@ -387,10 +405,12 @@ pub async fn allow_relink(
     Ok(Json(view))
 }
 
-/// Allow everyone who is not linked to a provider to re-link (as
+/// Allow everyone listed as not linked to a provider to re-link (as
 /// [`allow_relink`] for each), leaving out those who cannot be: administrators
 /// while "Allow Administrators" is off, and people with a WeMailIt password.
-/// Needs a fresh "Confirm It Is You". One `sso.relink_allowed` entry per person.
+/// Needs a fresh "Confirm It Is You"; refused from the recovery sign-in. One
+/// `sso.relink_allowed` entry for the whole action (`bulk: true`, how many were
+/// allowed and left out, and up to 200 of their addresses).
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
@@ -411,6 +431,7 @@ pub async fn allow_relink_all(
     Path(provider_id): Path<String>,
 ) -> ApiResult<Json<AllowRelinkAllResponse>> {
     let now = state.clock().now();
+    super::admin::refuse_from_recovery(&current, "who may re-link to single sign-on")?;
     super::account::require_proof(&current, now)?;
     let ip = ip.to_string();
     let st = state.clone();
@@ -423,6 +444,9 @@ pub async fn allow_relink_all(
             };
             let admins = allow_admins(&tx)?;
             let (mut allowed, mut left_out) = (0u32, 0u32);
+            let mut targets = Vec::new();
+            let mut expires = None;
+            let mut truncated = false;
             for row in store::sso_people(&tx, &p.public_id, now)? {
                 if row.link.is_some() || row.allowance.is_some() {
                     continue;
@@ -431,24 +455,38 @@ pub async fn allow_relink_all(
                     left_out += 1;
                     continue;
                 }
-                let expires_at =
-                    store::allow_relink(&tx, &p, &row.user, &current.session.user, now)?;
-                audit_admin(
+                expires = Some(store::allow_relink(
                     &tx,
-                    &current,
-                    &ip,
-                    "sso.relink_allowed",
-                    serde_json::json!({
-                        "provider": p.slug,
-                        "target": row.user.email,
-                        "targetId": row.user.public_id,
-                        "expiresAt": expires_at,
-                        "bulk": true,
-                    }),
+                    &p,
+                    &row.user,
+                    &current.session.user,
                     now,
-                )?;
+                )?);
+                if targets.len() < BULK_AUDIT_TARGETS {
+                    targets.push(row.user.email);
+                } else {
+                    truncated = true;
+                }
                 allowed += 1;
             }
+            // One entry for the whole action: one per person could push older
+            // entries out of the capped audit log.
+            audit_admin(
+                &tx,
+                &current,
+                &ip,
+                "sso.relink_allowed",
+                serde_json::json!({
+                    "provider": p.slug,
+                    "bulk": true,
+                    "allowed": allowed,
+                    "leftOut": left_out,
+                    "targets": targets,
+                    "targetsTruncated": truncated,
+                    "expiresAt": expires,
+                }),
+                now,
+            )?;
             let view = page(&tx, &st, now)?;
             tx.commit()?;
             Ok(Ok(AllowRelinkAllResponse {

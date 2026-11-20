@@ -66,6 +66,8 @@ struct Spec {
     verified_claim: Option<Value>,
     nonce: Option<String>,
     signer: Signer,
+    /// More claims (for example `preferred_username`); `null` removes one.
+    extra: Value,
 }
 
 impl Spec {
@@ -81,9 +83,14 @@ impl Spec {
             verified_claim: None,
             nonce: None,
             signer: Signer::Es256,
+            extra: json!({}),
         }
     }
 }
+
+/// Runs once when the provider answers the next token request (while the server
+/// is between its first look at the settings and its transaction).
+type TokenHook = Box<dyn FnOnce() + Send>;
 
 struct Grant {
     nonce: String,
@@ -101,6 +108,7 @@ struct IdpState {
     token_requests: usize,
     issued: Vec<String>,
     paths: Vec<String>,
+    on_token: Option<TokenHook>,
 }
 
 /// The fake identity provider.
@@ -204,6 +212,10 @@ impl FakeIdp {
             .unwrap()
             .by_code
             .insert(code.to_owned(), spec);
+    }
+
+    fn on_token(&self, hook: TokenHook) {
+        self.state.lock().unwrap().on_token = Some(hook);
     }
 
     fn patch_discovery(&self, patch: Value) {
@@ -310,6 +322,9 @@ async fn handle(
                 url::form_urlencoded::parse(&body).into_owned().collect();
             let mut st = st.lock().unwrap();
             st.token_requests += 1;
+            if let Some(hook) = st.on_token.take() {
+                hook();
+            }
             let expected_auth = format!(
                 "Basic {}",
                 base64::engine::general_purpose::STANDARD
@@ -364,6 +379,15 @@ fn mint(spec: &Spec, nonce: &str, keys: &Keys, issuer: &str) -> String {
     });
     if let Some(e) = &spec.email {
         claims["email"] = json!(e);
+    }
+    if let Value::Object(extra) = &spec.extra {
+        for (k, v) in extra {
+            if v.is_null() {
+                claims.as_object_mut().unwrap().remove(k);
+            } else {
+                claims[k] = v.clone();
+            }
+        }
     }
     let input = format!(
         "{}.{}",
@@ -751,6 +775,8 @@ fn sign_in_body(current: &Value) -> Value {
         .map(|p| {
             json!({ "id": p["id"], "type": p["type"], "buttonName": p["buttonName"],
                     "issuer": p["issuer"], "clientId": p["clientId"],
+                    "emailClaim": p["emailClaim"], "newPeople": p["newPeople"],
+                    "requireVerifiedEmail": p["requireVerifiedEmail"],
                     "privateNetwork": p["privateNetwork"] })
         })
         .collect();
@@ -1347,13 +1373,13 @@ async fn re_link_needs_email_verified_exactly_true() {
     let idp = FakeIdp::start().await;
     let s = stranded(&idp).await;
     let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
     // The provider does not require verified addresses for anything else.
     let current = a.get("/api/v1/admin/settings/sign-in").await.json();
     let mut body = sign_in_body(&current);
     body["singleSignOn"]["providers"][0]["requireVerifiedEmail"] = json!(false);
     let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    a.confirm_password(ADMIN_PASSWORD).await;
     assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
 
     let mut unverified = token(&s, "sub-sam-2", SAM);
@@ -1430,13 +1456,17 @@ async fn another_issuer_or_client_id_change_withdraws_the_permission() {
     assert!(page["providers"][0]["issuerChangedAt"].is_i64(), "{page}");
 }
 
-/// An administrator created by single sign-on, without a password, not linked.
+/// An administrator created by single sign-on, without a password, whose link to
+/// the provider was removed.
 async fn add_sso_administrator(s: &TestServer) {
     sql(
         s,
         "INSERT INTO users (public_id, email, name, role, created_at, updated_at, origin)
          VALUES ('pub-casey', 'casey@example.net', 'Casey Ford', 'administrator', 1, 1,
-                 'single_sign_on')",
+                 'single_sign_on');
+         INSERT INTO sso_link_history (user_id, provider_id, unlinked_at)
+         SELECT u.id, p.public_id, 1 FROM users u, sso_providers p
+          WHERE u.email = 'casey@example.net'",
     )
     .await;
 }
@@ -1689,12 +1719,21 @@ async fn allow_for_all_leaves_out_administrators_and_needs_proof() {
     assert_eq!(status(SAM), "relink_allowed");
     assert_eq!(status("kim@example.net"), "relink_allowed");
     assert_eq!(status("casey@example.net"), "not_linked");
-    let allowed = audit_entries(&mut a)
-        .await
+    // One entry for the whole action, with the count and the people.
+    let log = audit_entries(&mut a).await;
+    let allowed: Vec<&Value> = log
         .iter()
         .filter(|e| e["action"] == "sso.relink_allowed")
-        .count();
-    assert_eq!(allowed, 2);
+        .collect();
+    assert_eq!(allowed.len(), 1, "{allowed:?}");
+    let d = &allowed[0]["details"];
+    assert_eq!(allowed[0]["actor"], ADMIN_EMAIL);
+    assert_eq!(d["bulk"], true);
+    assert_eq!(d["allowed"], 2);
+    assert_eq!(d["leftOut"], 1);
+    assert_eq!(d["provider"], SLUG);
+    assert_eq!(d["targets"], json!([SAM, "kim@example.net"]));
+    assert_eq!(d["targetsTruncated"], false);
 }
 
 #[tokio::test]
@@ -1724,4 +1763,456 @@ async fn the_page_never_shows_the_secret_or_subjects() {
     for hidden in [CLIENT_SECRET, "sub-sam", "sub-kim"] {
         assert!(!log.body.contains(hidden), "{hidden} in the audit log");
     }
+}
+
+/// Changes the first provider of the sign-in settings with `f` and saves them.
+async fn change_provider(a: &mut Client<'_>, f: impl FnOnce(&mut Value)) -> Res {
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    f(&mut body["singleSignOn"]["providers"][0]);
+    a.put("/api/v1/admin/settings/sign-in", &body).await
+}
+
+/// `spec` with more claims.
+fn with_claims(mut spec: Spec, extra: Value) -> Spec {
+    spec.extra = extra;
+    spec
+}
+
+#[tokio::test]
+async fn re_link_uses_the_verified_email_claim_whatever_claim_is_configured() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = change_provider(&mut a, |p| p["emailClaim"] = json!("preferred_username")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+
+    // Sam's address only in the configured claim (which `email_verified` says
+    // nothing about); the verified `email` is someone else's: refused.
+    let mut c = browser(&s, 2);
+    let spec = with_claims(
+        token(&s, "sub-mallory", "mallory@example.org"),
+        json!({ "preferred_username": SAM }),
+    );
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_refused(&r, &c);
+    // No `email` claim at all: refused too.
+    let mut c = browser(&s, 3);
+    let mut spec = with_claims(
+        token(&s, "sub-mallory", SAM),
+        json!({ "preferred_username": SAM }),
+    );
+    spec.email = None;
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_refused(&r, &c);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    let (_, sam) = row(&mut a, SAM).await;
+    assert_eq!(sam["status"], "relink_allowed", "{sam}");
+
+    // Sam's verified `email`, whatever the configured claim holds: re-linked.
+    let mut c = browser(&s, 4);
+    let spec = with_claims(
+        token(&s, "sub-sam-2", SAM),
+        json!({ "preferred_username": "sam.r" }),
+    );
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(signed_in_as(&mut c).await, SAM);
+}
+
+#[tokio::test]
+async fn a_configured_claim_other_than_email_must_match_the_verified_email() {
+    let idp = FakeIdp::start().await;
+    let mut body = setup_body(&idp);
+    body["signInMethods"]["singleSignOn"]["providers"][0]["emailClaim"] =
+        json!("preferred_username");
+    let s = server_with(&idp, body).await;
+    // `email_verified` vouches for `email`, not for `preferred_username`.
+    let mut c = browser(&s, 1);
+    let spec = with_claims(
+        token(&s, "sub-lee", "lee@example.org"),
+        json!({ "preferred_username": "boss@example.org" }),
+    );
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_refused(&r, &c);
+    assert_eq!(refusals(&s).await, vec!["email_claim_unverified"]);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+    // The same address in both (any case): created with it.
+    let mut c = browser(&s, 2);
+    let spec = with_claims(
+        token(&s, "sub-lee", "Lee@Example.org"),
+        json!({ "preferred_username": "lee@example.org" }),
+    );
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(signed_in_as(&mut c).await, "lee@example.org");
+}
+
+#[tokio::test]
+async fn changing_who_a_provider_lets_in_needs_proof_and_an_email_claim_change_withdraws_permissions(
+) {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+    let allowances = "SELECT count(*) FROM sso_relink_allowances";
+
+    // Without a fresh "Confirm It Is You": refused, nothing saved.
+    let mut b = admin(&s).await;
+    for change in [
+        json!({ "emailClaim": "preferred_username" }),
+        json!({ "requireVerifiedEmail": false }),
+        json!({ "newPeople": "administrator_added_only" }),
+    ] {
+        let r = change_provider(&mut b, |p| {
+            for (k, v) in change.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+        })
+        .await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "confirm_required"),
+            "{change}: {}",
+            r.body
+        );
+    }
+    let current = b.get("/api/v1/admin/settings/sign-in").await.json();
+    let p = &current["singleSignOn"]["providers"][0];
+    assert_eq!(
+        (
+            &p["emailClaim"],
+            &p["requireVerifiedEmail"],
+            &p["newPeople"]
+        ),
+        (
+            &json!("email"),
+            &json!(true),
+            &json!("create_automatically")
+        )
+    );
+    // Other changes need none.
+    let r = change_provider(&mut b, |p| p["buttonName"] = json!("Example Login")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, allowances).await, 1);
+
+    // With it: saved. Only an email claim change withdraws the permission.
+    b.confirm_password(ADMIN_PASSWORD).await;
+    let r = change_provider(&mut b, |p| p["requireVerifiedEmail"] = json!(false)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, allowances).await, 1);
+    let r = change_provider(&mut b, |p| p["emailClaim"] = json!("preferred_username")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, allowances).await, 0);
+    let (_, sam) = row(&mut b, SAM).await;
+    assert_eq!(sam["status"], "not_linked", "{sam}");
+}
+
+#[tokio::test]
+async fn only_people_whose_link_to_this_provider_was_removed_can_be_allowed() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    // Lee: created by single sign-on, never linked to this provider.
+    sql(
+        &s,
+        "INSERT INTO users (public_id, email, name, role, created_at, updated_at, origin)
+         VALUES ('pub-lee', 'lee@example.net', 'Lee', 'user', 1, 1, 'single_sign_on')",
+    )
+    .await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let (_, lee) = row(&mut a, "lee@example.net").await;
+    assert_eq!(lee, Value::Null, "{lee}");
+    let r = allow(&mut a, &s, "lee@example.net").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+
+    // Sam, whose link here was removed, linked to another provider since: not
+    // listed here, and cannot be allowed here.
+    sql(
+        &s,
+        "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
+                                    client_id, scopes, email_claim, new_people,
+                                    require_verified_email, created_at, updated_at)
+         VALUES ('p-other', 'other', 1, 'generic', 'Other', 'https://other.example.com', 'c',
+                 'openid', 'email', 'create_automatically', 1, 1, 1);
+         INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
+         SELECT id, 'p-other', 'https://other.example.com', 'c', 'sub-o', 1
+           FROM users WHERE email = 'sam@example.net'",
+    )
+    .await;
+    let (provider, sam) = row(&mut a, SAM).await;
+    assert_eq!(sam, Value::Null, "{sam}");
+    let r = allow(&mut a, &s, SAM).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    // The bulk action leaves both out.
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/allow-relink-all"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["allowed"], 0);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_allow_re_link() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    let mut rec = browser(&s, 9);
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    // Even with a fresh "Confirm It Is You".
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    let r = allow(&mut rec, &s, SAM).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    let (provider, _) = row(&mut rec, SAM).await;
+    let r = rec
+        .post(
+            &format!("{PAGE}/providers/{provider}/allow-relink-all"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn removing_a_provider_with_links_needs_the_acknowledgement_and_deletes_them() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin(&s).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"] = json!({ "enabled": false, "providers": [] });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(
+        r.body.contains("removes 1 single sign-on identity link."),
+        "{}",
+        r.body
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_providers").await, 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    body["singleSignOn"]["removeIdentityLinks"] = json!(true);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_providers").await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    assert_eq!(session(&mut c).await.status, StatusCode::UNAUTHORIZED);
+}
+
+/// Turns two-step verification on for `email` with a known secret.
+async fn give_two_step(s: &TestServer, email: &str) -> Vec<u8> {
+    let secret = vec![0x5a; 20];
+    let (email, plain, st) = (email.to_owned(), secret.clone(), s.state.clone());
+    s.state
+        .db()
+        .call(move |c| {
+            let (id, public_id): (i64, String) = c.query_row(
+                "SELECT id, public_id FROM users WHERE email = ?1",
+                [&email],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let slot = wemailit_server::two_step::secret_slot(&public_id);
+            let sealed = st.keys().seal(&slot, &plain)?;
+            wemailit_server::store::put_two_step_credential(c, id, &sealed, 0, 1)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    secret
+}
+
+/// Enters the code `offset` steps from now at the browser's pending sign-in.
+async fn enter_code(c: &mut Client<'_>, secret: &[u8], offset: i64) -> Res {
+    let pending = c.get("/api/v1/auth/two-step").await;
+    if pending.status == StatusCode::OK {
+        c.csrf = pending.json()["csrfToken"].as_str().map(str::to_owned);
+    }
+    let step = wemailit_server::two_step::step_at(c.server.clock.now()) + offset;
+    let code = wemailit_server::two_step::code_at(secret, step);
+    c.post("/api/v1/auth/two-step/code", &json!({ "code": code }))
+        .await
+}
+
+#[tokio::test]
+async fn a_re_link_is_made_only_when_the_second_step_is_done() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    let secret = give_two_step(&s, SAM).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a
+        .put(
+            "/api/v1/admin/two-step",
+            &json!({ "policy": "optional", "askAfterMailboxLogin": true,
+                     "askAfterSingleSignOn": true, "allowTrustedBrowsers": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+
+    // Two browsers sign in at the provider as Sam: both wait for the second step.
+    let mut b1 = browser(&s, 2);
+    let r = sign_in(&mut b1, &idp, token(&s, "sub-sam-2", SAM)).await;
+    assert_eq!(location(&r), SIGNED_IN);
+    assert!(b1.cookies.contains_key(PENDING) && !b1.cookies.contains_key(SESSION));
+    let mut b2 = browser(&s, 3);
+    let r = sign_in(&mut b2, &idp, token(&s, "sub-sam-3", SAM)).await;
+    assert!(b2.cookies.contains_key(PENDING), "{r:?}");
+    // Nothing is linked or used up yet: a sign-in abandoned here changes nothing.
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        1
+    );
+    let (_, sam) = row(&mut a, SAM).await;
+    assert_eq!(sam["status"], "relink_allowed", "{sam}");
+
+    // The first to finish is linked to Sam and uses the permission up.
+    let r = enter_code(&mut b1, &secret, 0).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(signed_in_as(&mut b1).await, SAM);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM sso_identities WHERE subject = 'sub-sam-2'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+    let used = count(&s, "SELECT last_step FROM two_step_credentials").await;
+
+    // The other cannot finish: refused before its code is checked, so that code
+    // is not used up; nothing else is linked.
+    let r = enter_code(&mut b2, &secret, 1).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert_eq!(
+        count(&s, "SELECT last_step FROM two_step_credentials").await,
+        used
+    );
+    assert_eq!(session(&mut b2).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    let log = audit_entries(&mut a).await;
+    assert!(
+        log.iter()
+            .any(|e| e["action"] == "auth.sso_refused"
+                && e["details"]["reason"] == "relink_unavailable"),
+        "{log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|e| e["action"] == "sso.relinked").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_settings_change_during_the_callback_is_refused() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    // The client id changes while the provider answers the token request.
+    let db = s.state.db().clone();
+    idp.on_token(Box::new(move || {
+        db.call_sync(|c| {
+            Ok(c.execute_batch("UPDATE sso_providers SET client_id = 'other-client'")?)
+        })
+        .unwrap();
+    }));
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_refused(&r, &c);
+    // Single sign-on turned off meanwhile.
+    sql(&s, "UPDATE sso_providers SET client_id = 'wemailit'").await;
+    let db = s.state.db().clone();
+    idp.on_token(Box::new(move || {
+        db.call_sync(|c| {
+            Ok(c.execute_batch(
+                "UPDATE sign_in_methods
+                    SET settings = json_set(settings, '$.enabled', json('false'))
+                  WHERE method = 'single_sign_on'",
+            )?)
+        })
+        .unwrap();
+    }));
+    let mut c = browser(&s, 2);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-kim", "kim@example.net")).await;
+    assert_refused(&r, &c);
+    // Both recorded (merged into one entry with a count).
+    assert_eq!(refusals(&s).await, vec!["settings_changed"]);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT json_extract(details, '$.count') FROM audit_log
+              WHERE action = 'auth.sso_refused'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+}
+
+#[tokio::test]
+async fn non_ascii_addresses_never_create_or_re_link() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let kim = "kim@example.net";
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-kim", kim)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin(&s).await;
+    change_issuer_and_back(&mut a, &idp).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    assert_eq!(allow(&mut a, &s, kim).await.status, StatusCode::OK);
+    // The Kelvin sign (U+212A) is not `k`, whatever Unicode lowercasing says.
+    let mut c = browser(&s, 2);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-k", "\u{212A}im@example.net")).await;
+    assert_refused(&r, &c);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    let (_, row_kim) = row(&mut a, kim).await;
+    assert_eq!(row_kim["status"], "relink_allowed", "{row_kim}");
+    // A non-ASCII address creates nobody.
+    let mut c = browser(&s, 3);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-u", "\u{fc}nal@example.org")).await;
+    assert_refused(&r, &c);
+    assert_eq!(
+        refusals(&s).await.first().map(String::as_str),
+        Some("email_not_ascii")
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
 }

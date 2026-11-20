@@ -32,6 +32,10 @@ page. What it offers depends on the sign-in methods the administrator turned on 
   change it. WeMailIt only checks the type you chose: a mailbox password is never tried
   as a WeMailIt password, or the other way round.
 
+  Capital letters A to Z in the address do not matter. If your address has letters
+  outside A to Z (such as `ü`), type them in lower case: `Ünal@example.org` is not
+  accepted, `ünal@example.org` is.
+
   If the server has Mailbox Login turned on but no mail server to check passwords with,
   the page says "Mail Account sign-in is not available yet." and **Sign In** does
   nothing for a Mail Account.
@@ -42,7 +46,9 @@ page. What it offers depends on the sign-in methods the administrator turned on 
   address already exists: then single sign-on is refused, and you sign in the way you
   did before. If your administrator changed the provider, your link to it is removed and
   single sign-on is refused until they allow you to re-link; then signing in once links
-  you again. A button is greyed out when the server is not ready for it (the
+  you again (when a second step is asked, only once you have completed it). Single
+  sign-on works only with an email address made of plain ASCII letters, digits and
+  symbols. A button is greyed out when the server is not ready for it (the
   administrator has not finished setting it up). People who signed in this way cannot
   open their mail yet, and administrators cannot use it unless the administrator
   allowed it.

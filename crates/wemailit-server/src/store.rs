@@ -15,11 +15,11 @@
 //! | `sign_in_methods` | One row per method with its settings as JSON |
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
 //! | `sso_identities` | Links of a provider's (issuer, client id, subject) to a person; never matched by email |
-//! | `sso_relink_allowances` | An administrator's one-time, 7-day permission for one person to be linked again (by verified email), under the provider's issuer and client id at the time |
+//! | `sso_relink_allowances` | An administrator's one-time, 7-day permission for one person whose link to the provider was removed to be linked again (by the verified `email` claim), under the provider's issuer and client id at the time |
 //! | `sso_link_history` | Per person and provider: last sign-in, when the link was removed, when a re-link was cancelled and by whom |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
 //! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
-//! | `pending_sign_ins` | Hashes of pending sign-in tokens (password accepted, second step not done), stage, expiry |
+//! | `pending_sign_ins` | Hashes of pending sign-in tokens (password accepted, second step not done), stage, expiry, and a single sign-on re-link made only when the second step is done |
 //! | `two_step_credentials` | Authenticator secrets: AES-256-GCM ciphertexts (slot bound to the person), last accepted time step |
 //! | `two_step_pending_secrets` | Unconfirmed authenticator secrets (sealed), owned by one session or pending sign-in, with expiry |
 //! | `recovery_codes` | HMAC-SHA256 of each unused recovery code (keyed, per person); never the codes |
@@ -386,6 +386,60 @@ BEGIN
     DELETE FROM sso_relink_allowances
      WHERE user_id = NEW.user_id AND provider_id = NEW.provider_id;
 END;
+",
+    // Re-link hardening. A change of a provider's email claim also withdraws its
+    // permissions to re-link. A link to any provider withdraws all of the person's
+    // permissions (only people with no link anywhere may re-link). Removing a
+    // provider deletes its identity links (they could never match again); links
+    // left behind by providers removed earlier are deleted. A pending sign-in can
+    // carry an intended re-link (`relink_*`), made only when its second step is
+    // done. People unlinked before `sso_link_history` existed have no history
+    // row; it is added only where the provider is certain (see `docs/sign-in.md`,
+    // "Re-Linking People"): exactly one provider, the person created by single
+    // sign-on after it was added and linked nowhere, and no provider removal on
+    // record. `unlinked_at` is then the provider's last change.
+    r"
+DROP TRIGGER sso_relink_provider_changed;
+CREATE TRIGGER sso_relink_provider_changed
+AFTER UPDATE OF issuer, client_id, email_claim ON sso_providers
+WHEN OLD.issuer IS NOT NEW.issuer OR OLD.client_id IS NOT NEW.client_id
+  OR OLD.email_claim IS NOT NEW.email_claim
+BEGIN
+    DELETE FROM sso_relink_allowances WHERE provider_id = NEW.public_id;
+END;
+DROP TRIGGER sso_relink_provider_removed;
+CREATE TRIGGER sso_relink_provider_removed AFTER DELETE ON sso_providers
+BEGIN
+    DELETE FROM sso_relink_allowances WHERE provider_id = OLD.public_id;
+    DELETE FROM sso_link_history WHERE provider_id = OLD.public_id;
+    DELETE FROM sso_identities WHERE provider_id = OLD.public_id;
+END;
+DROP TRIGGER sso_relink_person_linked;
+CREATE TRIGGER sso_relink_person_linked AFTER INSERT ON sso_identities
+BEGIN
+    DELETE FROM sso_relink_allowances WHERE user_id = NEW.user_id;
+END;
+
+ALTER TABLE pending_sign_ins ADD COLUMN relink_allowance_id INTEGER;
+ALTER TABLE pending_sign_ins ADD COLUMN relink_provider_id TEXT;
+ALTER TABLE pending_sign_ins ADD COLUMN relink_issuer TEXT;
+ALTER TABLE pending_sign_ins ADD COLUMN relink_client_id TEXT;
+ALTER TABLE pending_sign_ins ADD COLUMN relink_subject TEXT;
+ALTER TABLE pending_sign_ins ADD COLUMN relink_email TEXT;
+
+INSERT INTO sso_link_history (user_id, provider_id, unlinked_at)
+SELECT u.id, p.public_id, p.updated_at FROM users u, sso_providers p
+ WHERE (SELECT COUNT(*) FROM sso_providers) = 1
+   AND u.origin = 'single_sign_on'
+   AND u.created_at >= p.created_at
+   AND NOT EXISTS (SELECT 1 FROM sso_identities i WHERE i.user_id = u.id)
+   AND NOT EXISTS (SELECT 1 FROM audit_log a
+                    WHERE a.action = 'settings.sign_in.updated'
+                      AND json_array_length(a.details, '$.providers.removed') > 0)
+ON CONFLICT (user_id, provider_id) DO UPDATE SET
+    unlinked_at = COALESCE(sso_link_history.unlinked_at, excluded.unlinked_at);
+
+DELETE FROM sso_identities WHERE provider_id NOT IN (SELECT public_id FROM sso_providers);
 ",
 ];
 
@@ -1852,17 +1906,24 @@ pub fn upsert_provider(
     Ok(())
 }
 
-/// Deletes a provider and its client secret.
+/// Deletes a provider, its client secret and its identity links (they could
+/// never match again; the people stay). Its permissions to re-link and link
+/// history go with it (database triggers). Returns how many links were deleted.
 ///
 /// # Errors
 ///
 /// SQLite errors.
-pub fn delete_provider(conn: &Connection, public_id: &str) -> Result<()> {
+pub fn delete_provider(conn: &Connection, public_id: &str) -> Result<usize> {
+    let links = conn.execute(
+        "DELETE FROM sso_identities WHERE provider_id = ?1",
+        params![public_id],
+    )?;
     conn.execute(
         "DELETE FROM sso_providers WHERE public_id = ?1",
         params![public_id],
     )?;
-    delete_secret(conn, &sso_secret_name(public_id))
+    delete_secret(conn, &sso_secret_name(public_id))?;
+    Ok(links)
 }
 
 // ---------------------------------------------------------------------------
@@ -2157,6 +2218,11 @@ pub enum RelinkRefused {
     Disabled,
     /// Already linked to this provider.
     Linked,
+    /// Linked to another provider: they sign in with that one.
+    LinkedElsewhere,
+    /// Their link to this provider was never removed (they were never linked to
+    /// it, or nothing records it).
+    NeverLinked,
     /// An administrator, and "Allow Administrators" is off.
     Administrator,
 }
@@ -2174,8 +2240,8 @@ pub fn delete_expired_relink_allowances(conn: &Connection, now: i64) -> Result<u
 }
 
 /// The people of one provider's Single Sign-On page: everyone not disabled who is
-/// linked to it or may re-link to it, and everyone created by single sign-on who
-/// has no link to any provider. By name.
+/// linked to it or may re-link to it, and everyone created by single sign-on
+/// whose link to it was removed and who has no link to any provider. By name.
 ///
 /// # Errors
 ///
@@ -2194,7 +2260,7 @@ pub fn sso_people(conn: &Connection, provider_id: &str, now: i64) -> Result<Vec<
                   ON a.user_id = u.id AND a.provider_id = ?1 AND a.expires_at > ?2
           WHERE u.disabled = 0
             AND (i.id IS NOT NULL OR a.id IS NOT NULL
-                 OR (u.origin = ?3
+                 OR (u.origin = ?3 AND h.unlinked_at IS NOT NULL
                      AND NOT EXISTS (SELECT 1 FROM sso_identities o WHERE o.user_id = u.id)))
           ORDER BY u.name COLLATE NOCASE, u.id"
     ))?;
@@ -2269,10 +2335,13 @@ pub fn relink_refused(
         params![user.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let linked: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = ?1 AND provider_id = ?2)",
+    let (linked, linked_elsewhere, unlinked): (bool, bool, bool) = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = ?1 AND provider_id = ?2),
+                EXISTS (SELECT 1 FROM sso_identities WHERE user_id = ?1 AND provider_id <> ?2),
+                EXISTS (SELECT 1 FROM sso_link_history
+                         WHERE user_id = ?1 AND provider_id = ?2 AND unlinked_at IS NOT NULL)",
         params![user.id, provider_id],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     Ok(if origin.as_deref() != Some(ORIGIN_SINGLE_SIGN_ON) {
         Some(RelinkRefused::NotSingleSignOn)
@@ -2282,6 +2351,10 @@ pub fn relink_refused(
         Some(RelinkRefused::Disabled)
     } else if linked {
         Some(RelinkRefused::Linked)
+    } else if linked_elsewhere {
+        Some(RelinkRefused::LinkedElsewhere)
+    } else if !unlinked {
+        Some(RelinkRefused::NeverLinked)
     } else if user.role == Role::Administrator && !allow_administrators {
         Some(RelinkRefused::Administrator)
     } else {
@@ -2358,26 +2431,55 @@ pub fn cancel_relink(
     Ok(true)
 }
 
-/// Uses a permission to re-link, at a single sign-on callback whose ID token was
-/// fully validated, matched no link, and carried `email` with `email_verified`
-/// exactly `true`. Inside the caller's transaction: finds the person with that
-/// address who holds an unexpired permission for this provider, recorded under the
-/// issuer and client id of `id` (the provider's current ones); checks that they
-/// may still re-link (created by single sign-on, no WeMailIt password, not
-/// disabled, not linked to this provider); deletes the permission (compare and
-/// delete: exactly one row, so it is used once even under a race); and links the
-/// subject to them. Administrators are checked by the caller as at every single
-/// sign-on. Returns the person, or `None` when nothing applies.
+/// A re-link a single sign-on found applicable but has not made yet: which
+/// permission it uses, the identity it links and the verified address it matched.
+/// Kept on a pending sign-in until the second step is done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRelink {
+    /// `sso_relink_allowances.id`.
+    pub allowance_id: i64,
+    /// Provider public id.
+    pub provider_id: String,
+    /// Issuer the identity was issued under.
+    pub issuer: String,
+    /// Client id.
+    pub client_id: String,
+    /// Subject.
+    pub subject: String,
+    /// The verified address (`email` claim, normalised) that matched the person.
+    pub email: String,
+}
+
+impl PendingRelink {
+    /// The identity to link.
+    pub fn identity(&self) -> SsoIdentity<'_> {
+        SsoIdentity {
+            provider_id: &self.provider_id,
+            issuer: &self.issuer,
+            client_id: &self.client_id,
+            subject: &self.subject,
+        }
+    }
+}
+
+/// Finds a permission to re-link that a single sign-on callback can use: its ID
+/// token was fully validated, matched no link, and carried the `email` claim with
+/// `email_verified` exactly `true` (`email`, normalised). Inside the caller's
+/// transaction: the person with that address who holds an unexpired permission
+/// for this provider, recorded under the issuer and client id of `id` (the
+/// provider's current ones), and who may still re-link ([`relink_refused`];
+/// administrators are let through here and checked by the caller as at every
+/// single sign-on). Changes nothing: [`complete_relink`] uses the permission.
 ///
 /// # Errors
 ///
 /// SQLite errors.
-pub fn take_relink(
+pub fn find_relink(
     conn: &Connection,
     id: &SsoIdentity<'_>,
     email: &str,
     now: i64,
-) -> Result<Option<User>> {
+) -> Result<Option<(User, PendingRelink)>> {
     let row = conn
         .query_row(
             &format!(
@@ -2394,34 +2496,123 @@ pub fn take_relink(
         return Ok(None);
     };
     let user = build_user(row)?;
-    // Administrators are let through here and refused by the caller's check while
-    // "Allow Administrators" is off (the transaction is then rolled back).
     if relink_refused(conn, &user, id.provider_id, true)?.is_some()
         || sso_identity_user(conn, id)?.is_some()
     {
         return Ok(None);
     }
+    Ok(Some((
+        user,
+        PendingRelink {
+            allowance_id,
+            provider_id: id.provider_id.to_owned(),
+            issuer: id.issuer.to_owned(),
+            client_id: id.client_id.to_owned(),
+            subject: id.subject.to_owned(),
+            email: email.to_owned(),
+        },
+    )))
+}
+
+/// Whether `r` can still be made for the person `user_id` now, checking every
+/// re-link rule again (inside the caller's transaction): single sign-on is on;
+/// the provider still has the issuer and client id the permission and identity
+/// were recorded under; the permission is unexpired and unchanged; the person
+/// still has that address and may re-link ([`relink_refused`], administrators
+/// only while "Allow Administrators" is on); and the identity is linked to
+/// nobody. Returns the provider, or the reason class (`settings_changed`,
+/// `administrator`, `relink_unavailable`).
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn relink_usable(
+    conn: &Connection,
+    user_id: i64,
+    r: &PendingRelink,
+    now: i64,
+) -> Result<std::result::Result<StoredProvider, &'static str>> {
+    let settings = sign_in(conn)?;
+    let provider = providers(conn)?
+        .into_iter()
+        .find(|p| p.public_id == r.provider_id);
+    let Some(provider) = provider.filter(|p| {
+        settings.as_ref().is_some_and(|s| s.sso_enabled)
+            && p.issuer == r.issuer
+            && p.client_id == r.client_id
+    }) else {
+        return Ok(Err("settings_changed"));
+    };
+    let allow_admins = settings.is_some_and(|s| s.sso_allow_administrators);
+    let Some(user) = user_by_id(conn, user_id)?.filter(|u| u.email == r.email) else {
+        return Ok(Err("relink_unavailable"));
+    };
+    let allowance: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_relink_allowances
+                         WHERE id = ?1 AND user_id = ?2 AND provider_id = ?3 AND issuer = ?4
+                           AND client_id = ?5 AND expires_at > ?6)",
+        params![
+            r.allowance_id,
+            user.id,
+            r.provider_id,
+            r.issuer,
+            r.client_id,
+            now
+        ],
+        |row| row.get(0),
+    )?;
+    if !allowance || sso_identity_user(conn, &r.identity())?.is_some() {
+        return Ok(Err("relink_unavailable"));
+    }
+    Ok(
+        match relink_refused(conn, &user, &r.provider_id, allow_admins)? {
+            None => Ok(provider),
+            Some(RelinkRefused::Administrator) => Err("administrator"),
+            Some(_) => Err("relink_unavailable"),
+        },
+    )
+}
+
+/// Makes the re-link `r` for the person `user_id` (inside the caller's
+/// transaction, which opens the session): checks [`relink_usable`], deletes the
+/// permission (compare and delete: exactly one row, so it is used once even when
+/// two sign-ins race for it) and links the identity to the person. Returns the
+/// provider, or why it was not made (then nothing changed).
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn complete_relink(
+    conn: &Connection,
+    user_id: i64,
+    r: &PendingRelink,
+    now: i64,
+) -> Result<std::result::Result<StoredProvider, &'static str>> {
+    let provider = match relink_usable(conn, user_id, r, now)? {
+        Ok(p) => p,
+        Err(why) => return Ok(Err(why)),
+    };
     let taken = conn.execute(
-        "DELETE FROM sso_relink_allowances WHERE id = ?1 AND expires_at > ?2",
-        params![allowance_id, now],
+        "DELETE FROM sso_relink_allowances WHERE id = ?1 AND user_id = ?2 AND expires_at > ?3",
+        params![r.allowance_id, user_id, now],
     )?;
     if taken != 1 {
-        return Ok(None);
+        return Ok(Err("relink_unavailable"));
     }
     conn.execute(
         "INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at,
                                      last_used_at, relinked)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
         params![
-            user.id,
-            id.provider_id,
-            id.issuer,
-            id.client_id,
-            id.subject,
+            user_id,
+            r.provider_id,
+            r.issuer,
+            r.client_id,
+            r.subject,
             now
         ],
     )?;
-    Ok(Some(user))
+    Ok(Ok(provider))
 }
 
 // ---------------------------------------------------------------------------
@@ -2884,6 +3075,8 @@ pub struct PendingSignIn {
     pub label: String,
     /// Expiry.
     pub expires_at: i64,
+    /// A single sign-on re-link made only when the sign-in completes.
+    pub relink: Option<PendingRelink>,
 }
 
 /// A new pending sign-in.
@@ -2909,6 +3102,8 @@ pub struct NewPendingSignIn<'a> {
     pub label: &'a str,
     /// Expiry.
     pub expires_at: i64,
+    /// A single sign-on re-link to make when the sign-in completes.
+    pub relink: Option<&'a PendingRelink>,
 }
 
 /// Maximum pending sign-ins per person; the oldest are removed beyond this.
@@ -2927,8 +3122,10 @@ pub fn insert_pending_sign_in(conn: &Connection, p: &NewPendingSignIn<'_>, now: 
     )?;
     conn.execute(
         "INSERT INTO pending_sign_ins (token_hash, user_id, kind, method, verified_endpoint, stage,
-                                       required_for, client_ip, label, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                       required_for, client_ip, label, created_at, expires_at,
+                                       relink_allowance_id, relink_provider_id, relink_issuer,
+                                       relink_client_id, relink_subject, relink_email)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         params![
             p.token_hash,
             p.user_id,
@@ -2940,7 +3137,13 @@ pub fn insert_pending_sign_in(conn: &Connection, p: &NewPendingSignIn<'_>, now: 
             p.client_ip,
             p.label,
             now,
-            p.expires_at
+            p.expires_at,
+            p.relink.map(|r| r.allowance_id),
+            p.relink.map(|r| r.provider_id.as_str()),
+            p.relink.map(|r| r.issuer.as_str()),
+            p.relink.map(|r| r.client_id.as_str()),
+            p.relink.map(|r| r.subject.as_str()),
+            p.relink.map(|r| r.email.as_str()),
         ],
     )?;
     conn.execute(
@@ -2968,12 +3171,39 @@ pub fn live_pending_sign_in(
         .query_row(
             &format!(
                 "SELECT {USER_COLS}, p.kind, p.method, p.verified_endpoint, p.stage, p.second_step,
-                        p.required_for, p.codes_reason, p.client_ip, p.label, p.expires_at
+                        p.required_for, p.codes_reason, p.client_ip, p.label, p.expires_at,
+                        p.relink_allowance_id, p.relink_provider_id, p.relink_issuer,
+                        p.relink_client_id, p.relink_subject, p.relink_email
                  FROM pending_sign_ins p JOIN users u ON u.id = p.user_id
                  WHERE p.token_hash = ?1 AND p.expires_at > ?2 AND u.disabled = 0"
             ),
             params![hash, now],
             |r| {
+                let relink = match (
+                    r.get::<_, Option<i64>>(n + 10)?,
+                    r.get::<_, Option<String>>(n + 11)?,
+                    r.get::<_, Option<String>>(n + 12)?,
+                    r.get::<_, Option<String>>(n + 13)?,
+                    r.get::<_, Option<String>>(n + 14)?,
+                    r.get::<_, Option<String>>(n + 15)?,
+                ) {
+                    (
+                        Some(allowance_id),
+                        Some(provider_id),
+                        Some(issuer),
+                        Some(client_id),
+                        Some(subject),
+                        Some(email),
+                    ) => Some(PendingRelink {
+                        allowance_id,
+                        provider_id,
+                        issuer,
+                        client_id,
+                        subject,
+                        email,
+                    }),
+                    _ => None,
+                };
                 Ok((
                     user_from_row(r)?,
                     [
@@ -2990,6 +3220,7 @@ pub fn live_pending_sign_in(
                         r.get::<_, Option<String>>(n + 7)?,
                     ],
                     r.get::<_, i64>(n + 9)?,
+                    relink,
                 ))
             },
         )
@@ -2999,6 +3230,7 @@ pub fn live_pending_sign_in(
         [kind, method, stage, second, label],
         [verified, required, reason, ip],
         expires_at,
+        relink,
     )) = row
     else {
         return Ok(None);
@@ -3015,6 +3247,7 @@ pub fn live_pending_sign_in(
         client_ip: ip,
         label,
         expires_at,
+        relink,
     }))
 }
 

@@ -32,6 +32,18 @@ verified (on by default). The provider's redirect URL is
 `https://<your server>/auth/oidc/<slug>/callback`, where the slug comes from the button
 name when the provider is first saved and never changes afterwards.
 
+**Email addresses.** Addresses are compared after trimming and lowercasing **ASCII
+letters only** (`Dana@Example.COM` is `dana@example.com`). Other letters are never
+folded: Unicode case rules would turn some characters into different ASCII ones (the
+Kelvin sign `K`, U+212A, becomes `k`), so one address could name another person.
+Domains must be ASCII. A local part with non-ASCII letters is accepted only when it has
+no capital letters (`ünal@example.org` works, `Ünal@example.org` is refused as not a
+valid address, not read as `ünal@…`). Earlier versions lowercased with Unicode rules,
+so stored addresses are already in that form and keep matching when typed in lower
+case; someone who used to type capital non-ASCII letters must type them in lower case
+now. Single sign-on creates and re-links people only with ASCII addresses
+(`email_not_ascii`).
+
 The sign-in page asks the server which methods to show (`GET /api/v1/auth/methods`).
 That answer is public and contains only what a sign-in page needs: which methods are
 on, whether they work in this version, provider button names, and the domains allowed
@@ -263,14 +275,22 @@ its issuer and its client id. **Never by email address.**
 - **New subject.** A new person (role **user**) is created and linked, but only when
   all of these hold:
   - the provider is set to create new people automatically;
-  - the token has an email address in the configured claim, and, with "require
-    verified email" on (the default), `email_verified` is `true`;
+  - the token has an email address in the configured claim, and it is ASCII only;
+  - with "require verified email" on (the default), `email_verified` is `true`. That
+    claim vouches only for the standard `email` claim, so when the provider is set to
+    read another claim (for example `preferred_username`), the `email` claim must hold
+    the same address (case aside), otherwise the sign-in is refused
+    (`email_claim_unverified`);
   - **no person has that email address yet**;
   - fewer than `WEMAILIT_SSO_MAX_PEOPLE` people (default 1000) were created this way.
 
-  Microsoft Entra ID usually sends no `email_verified`, so with "require verified
-  email" on nobody new can sign in through it. Turn it off for Entra only if the
-  addresses in your tenant are managed by your organisation.
+  **Microsoft Entra ID.** The Entra preset reads `preferred_username` and Entra usually
+  sends no `email_verified`. So with "require verified email" on (the default), nobody
+  new can sign in through Entra; and even where a token does say `email_verified`, it
+  is refused unless its `email` claim equals `preferred_username`. Either turn
+  "require verified email" off for Entra, and only if the addresses in your tenant are
+  managed by your organisation (then `preferred_username` is used as it is), or set the
+  email claim to `email` if your tenant sends a verified `email`.
 - **The address belongs to an existing person.** The sign-in is refused. WeMailIt
   never links a provider identity to an existing account (WeMailIt password, Mailbox
   Login or administrator), so whoever controls the identity provider cannot take over
@@ -311,8 +331,18 @@ route).
   has no page for these settings yet.)
 - Adding or removing only a trailing `/` on the issuer is not a change: the links and
   sessions stay (the stored links follow the new spelling).
+- **Removing a provider** deletes its identity links too (they could never match
+  again), so it is refused with the same `409 conflict` while the provider has links,
+  until it is sent with `"removeIdentityLinks": true`. Its people stay, but cannot be
+  re-linked to another provider (re-link is only for a person whose link to that same
+  provider was removed): they sign in another way. Removing a provider also cancels
+  its re-link permissions and forgets its link history.
 - Removing a provider, or turning Single Sign-On off, ends the sessions signed in
-  through it. Removing a provider also cancels its re-link permissions.
+  through it.
+- Changing a provider's **email claim**, **require verified email** or **who gets in**
+  needs a fresh "Confirm It Is You" (`403 confirm_required` otherwise; nothing is
+  saved), as these decide who can get in as whom. Changing the email claim also
+  cancels every outstanding re-link permission for that provider.
 
 ### The Single Sign-On Page
 
@@ -325,7 +355,7 @@ Sign-On** in the side navigation (next to Two-Step Verification). It shows:
   setting, the same for every provider). **Change Provider** is not available yet: use
   the administrator settings API.
 - **People**: everyone who signs in with that provider, or whose link to it was
-  removed, with their status (**Linked**, **Not Linked**, or **Re-Link Allowed** with
+  removed and who has no link to any provider, with their status (**Linked**, **Not Linked**, or **Re-Link Allowed** with
   the days left) and their last single sign-on sign-in. Disabled people are not listed.
 - A notice at the top while anyone is **Not Linked**, saying how many people cannot
   sign in and why.
@@ -335,12 +365,16 @@ Sign-On** in the side navigation (next to Two-Step Verification). It shows:
 After an issuer or client id change, the people whose link was removed are **Not
 Linked**. An administrator can choose **Allow Re-Link** for one person, or **Allow
 Re-Link For All Not Linked** for everyone it can apply to. Both ask "Confirm It Is
-You" first, then a dialog that says exactly what will happen.
+You" first, then a dialog that says exactly what will happen. Neither works from the
+recovery sign-in (`403 forbidden`).
 
 What it does: the **next time** that person signs in through the provider, and the
 provider says their email address is **verified** and it matches the email address of
 their WeMailIt account, WeMailIt links that sign-in to the existing account. After
-that they sign in as usual.
+that they sign in as usual. When a second step is asked after single sign-on, the link
+is made only when the second step is done, in the same step that opens the session;
+until then nothing is linked and the permission is not used, so a sign-in abandoned
+at the second step changes nothing.
 
 The risk, in plain words: **whoever signs in at the provider with that email address
 gets that WeMailIt account.** Only allow it if you trust the provider to confirm
@@ -348,26 +382,45 @@ email addresses. The rules that limit the risk:
 
 - It works **once**, and lapses after **7 days**. It can be cancelled on the page until
   then (**Cancel Re-Link** does not ask to confirm: it only takes access away).
-- The email must be **verified**: the token must carry `email_verified` exactly
-  `true`, even when the provider's "Require Verified Email" is off.
+- The email must be **verified**, and it is always the standard **`email` claim**:
+  the token must carry `email_verified` exactly `true` (even when the provider's
+  "Require Verified Email" is off), and the address is read from `email` whatever
+  claim the provider is set to read (`email_verified` says nothing about other
+  claims). A token without an `email` claim never re-links anyone. The address must
+  be ASCII only.
 - It is tied to the provider's **current issuer and client id**. Another change of
-  either cancels it.
-- It only applies to people **created by single sign-on**, with **no WeMailIt
-  password**, **not disabled** and **not linked** to that provider. Disabling the
-  person, or the person becoming linked, cancels it.
+  either, or of the provider's email claim, cancels it.
+- It only applies to people **created by single sign-on** whose **link to this
+  provider was removed**, with **no WeMailIt password**, **not disabled** and **linked
+  to no provider** (someone linked to another provider signs in with that one).
+  Disabling the person, or the person becoming linked to any provider, cancels it.
+  People never linked to the provider are not listed for it and cannot be allowed.
 - **Administrators** only while **Allow Administrators** is on, checked when it is
   allowed and again when it is used. With it off their row shows the action disabled,
   and the bulk action leaves them out.
 - A provider identity already linked to someone else is never moved: that sign-in goes
   to the person it is linked to, and the permission stays unused.
 - The sign-in still goes through the usual checks afterwards (disabled people,
-  administrators, the second step if one is asked).
+  administrators, the second step if one is asked). When the second step is done,
+  every rule above is checked again (single sign-on still on, the provider's issuer
+  and client id unchanged, the permission still there, the person's address, not
+  linked); if any fails, the sign-in is refused and the code entered is not used up.
+  Two sign-ins waiting for their second step with the same permission cannot both
+  finish: the first one uses it.
 - Allowing, cancelling and using it are recorded in the audit log (below). Nobody is
   ever deleted.
 
 The permission is a record on the server (the person, the provider, its issuer and
 client id, who allowed it and when it expires). Expired permissions are removed by the
 server's regular clean-up.
+
+**People unlinked before this version.** Whose link to which provider was removed is
+recorded only since re-linking was added. For people unlinked before, the upgrade adds
+that record only where the provider is certain: exactly one provider exists, the
+person was created by single sign-on after it was added and is linked to no provider,
+and the audit log records no provider removal (the date shown is the provider's last
+change). Anyone else unlinked before cannot be re-linked: they are not listed. There is
+no way yet to link them by hand.
 
 ### Connections to the Provider
 
@@ -379,9 +432,11 @@ and the token request. All of them:
   then checks the address it actually connected to. Private, loopback and link-local
   addresses are refused, unless the provider is set with `"privateNetwork": true`
   (API only, default off): then only the issuer's own host and port may be private.
-  Cloud metadata addresses (such as `169.254.169.254` or `fd00:ec2::254`) are always
-  refused, also when the issuer names one directly and on a private network; such an
-  issuer is not even saved (`validation_failed`, `not_allowed`);
+  Cloud metadata addresses (such as `169.254.169.254` or `fd00:ec2::254`, also inside
+  IPv6 forms that carry them: IPv4-mapped, NAT64 `64:ff9b::/96`, and the local-use
+  NAT64 prefix `64:ff9b:1::/48` in any RFC 6052 layout) are always refused, also when
+  the issuer names one directly and on a private network; such an issuer is not even
+  saved (`validation_failed`, `not_allowed`);
 - do not follow redirects, wait at most 10 seconds, and read at most 256 KiB;
 - run at most 8 at a time.
 
@@ -407,14 +462,21 @@ The audit log records `auth.signed_in` (with `method: single_sign_on`, the provi
 and whether the person was created), `auth.second_step_required`, and
 `auth.sso_refused` with the provider and a reason class: for example
 `state_invalid`, `code_refused`, `token_signature`, `token_audience`, `token_time`,
-`email_unverified`, `account_exists`, `administrator`, `people_limit`,
-`provider_address_refused` or `cross_site_start`. Setting up or changing providers is recorded with the
-settings (`issuerChanged`, `clientIdChanged`, `identityLinksRemoved`,
-`identityLinksMoved`). Re-linking is recorded as `sso.relink_allowed` (with the
-provider, the person and the expiry; one entry per person for the bulk action),
-`sso.relink_cancelled` and `sso.relinked` (when the person signed in and was linked
-again; the `auth.signed_in` entry then has `relinked: true`). Secrets and
-tokens are never recorded.
+`email_unverified`, `email_claim_unverified`, `email_not_ascii`, `account_exists`,
+`administrator`, `people_limit`, `settings_changed` (single sign-on was turned off, or
+the provider's issuer or client id changed or it was removed, while the sign-in was in
+progress; checked again in the transaction that signs the person in),
+`provider_address_refused` or `cross_site_start`; and `relink_unavailable` (with
+`secondStep: true`) when a re-link waiting for its second step can no longer be made.
+Setting up or changing providers is recorded with the settings (`issuerChanged`,
+`clientIdChanged`, `identityLinksRemoved`, `identityLinksMoved`,
+`providerRulesChanged`). Re-linking is recorded as `sso.relink_allowed` (with the
+provider, the person and the expiry; the bulk action writes **one** entry with
+`bulk: true`, how many were allowed and left out, and up to 200 of their addresses,
+so it cannot push older entries out of the capped log), `sso.relink_cancelled` and
+`sso.relinked` (when the person signed in and was linked again, written with the
+session; the `auth.signed_in` entry then has `relinked: true`). Secrets and tokens are
+never recorded.
 
 ## Passwords
 
@@ -852,6 +914,14 @@ filesystem is otherwise read-only.
 
 ## Known Limitations
 
+- **A single sign-on link cannot be removed by hand.** If the wrong provider identity
+  was re-linked to someone, the Single Sign-On page cannot remove that one link yet
+  (nor disable the person); only changing the provider's issuer or client id, or
+  removing the provider, removes links, and then all of them. A re-link still waiting
+  for its second step is stopped by cancelling the permission.
+- **People unlinked before re-linking existed** may not be listed for re-link (see
+  [Re-Linking People](#re-linking-people)), and there is no way yet to link a person to
+  a provider identity by hand.
 - **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
   memory** (at most 1000 such sign-ins) so that nothing is stored before the second
   step. It is dropped (and its memory wiped) when the sign-in finishes, fails, is

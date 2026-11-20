@@ -17,7 +17,9 @@
 //! The `server` preset refuses loopback, private, link-local, shared (CGNAT),
 //! multicast, broadcast, unspecified, documentation and other reserved addresses,
 //! cloud metadata addresses, and IPv6 forms that embed such an IPv4 address
-//! (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`); it only
+//! (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; the
+//! local-use NAT64 prefix `64:ff9b:1::/48` is private, and a cloud metadata
+//! address when it embeds one in any RFC 6052 layout); it only
 //! allows the standard mail ports. An administrator allow-list of host names,
 //! addresses and networks, and of extra ports, overrides the address rules.
 
@@ -177,9 +179,29 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     None
 }
 
+/// Whether an address in the local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215)
+/// embeds a cloud metadata IPv4 address. The operator picks the length of the
+/// translation prefix inside it, so every RFC 6052 layout a /48 can carry is
+/// checked: /48, /56, /64 and /96 (octet 8, the `u` octet, is never part of the
+/// address).
+fn local_nat64_embeds_metadata(ip: Ipv6Addr) -> bool {
+    if !in_v6(ip, Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48) {
+        return false;
+    }
+    let o = ip.octets();
+    [
+        [o[6], o[7], o[9], o[10]],    // /48
+        [o[7], o[9], o[10], o[11]],   // /56
+        [o[9], o[10], o[11], o[12]],  // /64
+        [o[12], o[13], o[14], o[15]], // /96
+    ]
+    .into_iter()
+    .any(|v4| METADATA_V4.contains(&Ipv4Addr::from(v4)))
+}
+
 pub(crate) fn classify_v6(ip: Ipv6Addr) -> AddressClass {
     use AddressClass::{LinkLocal, Loopback, Metadata, Multicast, Private, Public, Reserved};
-    if METADATA_V6.contains(&ip) {
+    if METADATA_V6.contains(&ip) || local_nat64_embeds_metadata(ip) {
         return Metadata;
     }
     if ip.is_unspecified() {

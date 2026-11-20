@@ -263,7 +263,13 @@ fn a_database_from_before_re_link_migrates() {
         assert_eq!(changed, (None, None));
         let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
         assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
-        assert_eq!(count("SELECT COUNT(*) FROM sso_link_history")?, 0);
+        // Kim (created by single sign-on, linked nowhere, one provider) is
+        // recorded as unlinked from it; Sam is linked.
+        assert_eq!(
+            count("SELECT COUNT(*) FROM sso_link_history WHERE user_id = 2 AND unlinked_at = 1")?,
+            1
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM sso_link_history")?, 1);
 
         let allow = |user: i64| {
             conn.execute(
@@ -305,4 +311,155 @@ fn a_database_from_before_re_link_migrates() {
         Ok(())
     })
     .unwrap();
+}
+
+/// The schema before the re-link hardening: migrations 1 to 7.
+const BEFORE_RELINK_HARDENING_SCHEMA: usize = 7;
+
+fn at_schema(dir: &TempDir, schema: usize, data: &str) {
+    let mut conn = Connection::open(dir.path().join(DB_FILE_NAME)).unwrap();
+    for (i, sql) in MIGRATIONS.iter().take(schema).enumerate() {
+        let tx = conn.transaction().unwrap();
+        tx.execute_batch(sql).unwrap();
+        tx.pragma_update(None, "user_version", i64::try_from(i + 1).unwrap())
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    conn.execute_batch(data).unwrap();
+}
+
+const PROVIDER_P1: &str = "INSERT INTO sso_providers (public_id, slug, position, provider_type,
+        button_name, issuer, client_id, scopes, email_claim, new_people, require_verified_email,
+        created_at, updated_at)
+    VALUES ('p1', 'example-sso', 0, 'authentik', 'Example SSO', 'https://sso.example.com/',
+            'wemailit', 'openid', 'email', 'create_automatically', 1, 10, 50);";
+
+/// A database from before the re-link hardening (schema 7) migrates: an email
+/// claim change withdraws permissions to re-link, a link to any provider
+/// withdraws all of the person's permissions, removing a provider deletes its
+/// links, links of providers removed earlier are deleted, pending sign-ins carry
+/// no re-link, and people unlinked before link history existed are recorded only
+/// where the provider is certain.
+#[test]
+fn a_database_from_before_the_re_link_hardening_migrates() {
+    let dir = TempDir::new();
+    at_schema(
+        &dir,
+        BEFORE_RELINK_HARDENING_SCHEMA,
+        &format!(
+            "{PROVIDER_P1}
+             INSERT INTO users (id, public_id, email, name, role, created_at, updated_at, origin)
+               VALUES (1, 'pub-sam', 'sam@example.net', 'Sam', 'user', 20, 20, 'single_sign_on'),
+                      (2, 'pub-kim', 'kim@example.net', 'Kim', 'user', 20, 20, 'single_sign_on'),
+                      (3, 'pub-old', 'old@example.net', 'Old', 'user', 5, 5, 'single_sign_on'),
+                      (4, 'pub-gone', 'gone@example.net', 'Gone', 'user', 20, 20,
+                       'single_sign_on'),
+                      (5, 'pub-mo', 'mo@example.net', 'Mo', 'user', 20, 20, 'mailbox_login');
+             INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject,
+                                         created_at)
+               VALUES (1, 'p1', 'https://sso.example.com/', 'wemailit', 'sub-sam', 20),
+                      (4, 'p-removed', 'https://old.example.com/', 'x', 'sub-gone', 20);
+             INSERT INTO pending_sign_ins (token_hash, user_id, kind, method, stage, label,
+                                           created_at, expires_at)
+               VALUES (x'01', 1, 'standard', 'single_sign_on:p1', 'code', 'Firefox', 1, 99);"
+        ),
+    );
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
+        // Only Kim: created after the provider was added, linked nowhere. Not Old
+        // (created before it), not Gone (linked to a removed provider), not Mo.
+        let unlinked: Vec<(i64, String, i64)> = conn
+            .prepare("SELECT user_id, provider_id, unlinked_at FROM sso_link_history")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(unlinked, [(2, "p1".to_owned(), 50)]);
+        // The link of the removed provider is gone; Sam's stays.
+        assert_eq!(
+            count("SELECT COUNT(*) FROM sso_identities WHERE provider_id = 'p-removed'")?,
+            0
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM sso_identities")?, 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM pending_sign_ins WHERE relink_allowance_id IS NULL")?,
+            1
+        );
+
+        let allow = |user: i64, provider: &str| {
+            conn.execute(
+                "INSERT OR REPLACE INTO sso_relink_allowances
+                   (user_id, provider_id, issuer, client_id, created_by, created_at, expires_at)
+                 VALUES (?1, ?2, 'https://sso.example.com/', 'wemailit', 'dana@example.com',
+                         1, 999999)",
+                params![user, provider],
+            )
+        };
+        // An email claim change withdraws it; saving the same value does not.
+        allow(2, "p1")?;
+        conn.execute("UPDATE sso_providers SET email_claim = 'email'", [])?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 1);
+        conn.execute(
+            "UPDATE sso_providers SET email_claim = 'preferred_username'",
+            [],
+        )?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        // A link to any provider withdraws every permission of the person.
+        allow(2, "p1")?;
+        allow(2, "p2")?;
+        conn.execute(
+            "INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject,
+                                         created_at)
+             VALUES (2, 'p3', 'https://other.example.com/', 'c', 'sub-kim', 1)",
+            [],
+        )?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        // Removing a provider deletes its links and history; the people stay.
+        conn.execute("DELETE FROM sso_providers WHERE public_id = 'p1'", [])?;
+        assert_eq!(
+            count("SELECT COUNT(*) FROM sso_identities WHERE provider_id = 'p1'")?,
+            0
+        );
+        assert_eq!(count("SELECT COUNT(*) FROM sso_link_history")?, 0);
+        assert_eq!(count("SELECT COUNT(*) FROM users")?, 5);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// No history is made up when the provider is not certain: with two providers,
+/// or when the audit log records a provider removal.
+#[test]
+fn unlinked_people_are_not_assigned_to_an_uncertain_provider() {
+    let second_provider = "INSERT INTO sso_providers (public_id, slug, position, provider_type,
+            button_name, issuer, client_id, scopes, email_claim, new_people,
+            require_verified_email, created_at, updated_at)
+        VALUES ('p2', 'other', 1, 'generic', 'Other', 'https://other.example.com/', 'c',
+                'openid', 'email', 'create_automatically', 1, 10, 10);";
+    let removal_on_record = r#"INSERT INTO audit_log (at, actor, action, details)
+        VALUES (30, 'dana@example.com', 'settings.sign_in.updated',
+                '{"providers":{"added":[],"removed":["p0"]}}');"#;
+    for extra in [second_provider, removal_on_record] {
+        let dir = TempDir::new();
+        at_schema(
+            &dir,
+            BEFORE_RELINK_HARDENING_SCHEMA,
+            &format!(
+                "{PROVIDER_P1}
+                 {extra}
+                 INSERT INTO users (id, public_id, email, name, role, created_at, updated_at,
+                                    origin)
+                   VALUES (2, 'pub-kim', 'kim@example.net', 'Kim', 'user', 20, 20,
+                           'single_sign_on');"
+            ),
+        );
+        let db = Db::open(dir.path()).unwrap();
+        db.call_sync(|conn| {
+            let n: i64 =
+                conn.query_row("SELECT COUNT(*) FROM sso_link_history", [], |r| r.get(0))?;
+            assert_eq!(n, 0, "{extra}");
+            Ok(())
+        })
+        .unwrap();
+    }
 }

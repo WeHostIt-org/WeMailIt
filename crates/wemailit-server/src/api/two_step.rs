@@ -311,9 +311,19 @@ pub struct FirstStepDone {
     label: String,
     replaces: Option<[u8; 32]>,
     trusted: Option<[u8; 32]>,
+    relink: Option<store::PendingRelink>,
 }
 
 impl FirstStepDone {
+    /// A single sign-on that re-links its identity to the person: the link is
+    /// made in the transaction that opens the session, at once or after the
+    /// second step ([`store::complete_relink`]).
+    #[must_use]
+    pub fn with_relink(mut self, relink: Option<store::PendingRelink>) -> Self {
+        self.relink = relink;
+        self
+    }
+
     /// Collects the cookies (session to replace, trusted browser) and label of
     /// the request.
     pub fn from_request(
@@ -336,6 +346,91 @@ impl FirstStepDone {
             label: super::auth::label_of(headers),
             replaces: cookie(headers, session_cookie(state).name).map(|t| hash_token(&t)),
             trusted: cookie(headers, trusted_cookie(state).name).map(|t| hash_token(&t)),
+            relink: None,
+        }
+    }
+}
+
+/// Makes a single sign-on re-link (inside the transaction that opens the
+/// session), checking every re-link rule again, and records it as
+/// `sso.relinked`. Returns the reason class when it can no longer be made (then
+/// nothing changed).
+fn make_relink(
+    conn: &Connection,
+    user: &User,
+    r: &store::PendingRelink,
+    ip_text: &str,
+    now: i64,
+) -> anyhow::Result<Result<(), &'static str>> {
+    let provider = match store::complete_relink(conn, user.id, r, now)? {
+        Ok(p) => p,
+        Err(why) => return Ok(Err(why)),
+    };
+    store::audit(
+        conn,
+        &NewAudit {
+            actor_user_id: Some(user.id),
+            actor: &user.email,
+            action: "sso.relinked",
+            client_ip: Some(ip_text),
+            details: serde_json::json!({ "provider": provider.slug }),
+        },
+        now,
+    )?;
+    Ok(Ok(()))
+}
+
+/// A pending sign-in whose re-link can no longer be made: it ends, and the
+/// refusal is recorded like any single sign-on refusal.
+fn end_relink_sign_in(
+    conn: &Connection,
+    p: &PendingSignIn,
+    hash: &[u8; 32],
+    why: &str,
+    now: i64,
+) -> anyhow::Result<()> {
+    store::delete_pending_sign_in(conn, hash)?;
+    let provider = match &p.relink {
+        Some(r) => store::providers(conn)?
+            .into_iter()
+            .find(|x| x.public_id == r.provider_id)
+            .map_or_else(|| r.provider_id.clone(), |x| x.slug),
+        None => String::new(),
+    };
+    store::audit(
+        conn,
+        &NewAudit {
+            actor_user_id: Some(p.user.id),
+            actor: &p.user.email,
+            action: "auth.sso_refused",
+            client_ip: p.client_ip.as_deref(),
+            details: serde_json::json!({
+                "provider": provider,
+                "reason": why,
+                "secondStep": true,
+            }),
+        },
+        now,
+    )
+}
+
+/// Whether a pending sign-in carries a re-link that can no longer be made. If
+/// so, it is ended (see [`end_relink_sign_in`]); checked before any code or
+/// set-up is used.
+fn relink_gone(
+    conn: &Connection,
+    p: &PendingSignIn,
+    hash: &[u8; 32],
+    now: i64,
+) -> anyhow::Result<bool> {
+    let Some(r) = &p.relink else {
+        return Ok(false);
+    };
+    match store::relink_usable(conn, p.user.id, r, now)? {
+        Ok(_) => Ok(false),
+        Err(why) => {
+            end_relink_sign_in(conn, p, hash, why, now)?;
+            Ok(true)
         }
     }
 }
@@ -434,6 +529,13 @@ pub fn open_after_first_step(
     };
     let (stage, required_for) = match ts::plan(policy, &settings, &user, step, trusted) {
         Plan::Session(second_step) => {
+            // A single sign-on re-link is made with the session it opens. The
+            // caller checked it in this transaction a moment ago.
+            if let Some(r) = &first.relink {
+                if let Err(why) = make_relink(conn, &user, r, &first.ip_text, now)? {
+                    anyhow::bail!("a re-link checked in this transaction cannot be made: {why}");
+                }
+            }
             // The session this browser had ends only when the new one opens. A
             // sign-in that still needs its second step leaves it (and its
             // cookie) alone until that is done (`complete_in`).
@@ -518,6 +620,9 @@ fn store_pending(
             client_ip: Some(&first.ip_text),
             label: &first.label,
             expires_at,
+            // A re-link waits for the second step: nothing is linked and the
+            // permission is not used until then (`complete_in`).
+            relink: first.relink.as_ref(),
         },
         now,
     )?;
@@ -551,6 +656,7 @@ fn store_pending(
         client_ip: Some(first.ip_text.clone()),
         label: first.label.clone(),
         expires_at,
+        relink: first.relink.clone(),
     };
     let body = pending_body(keys, &token.value, &pending, settings);
     Ok(Opened::Pending {
@@ -940,6 +1046,14 @@ fn complete_in(
             return Ok(Err(AppError::unauthenticated()));
         }
     }
+    // A single sign-on re-link is made only now, with the session, after every
+    // re-link rule is checked again.
+    if let Some(r) = &p.relink {
+        if let Err(why) = make_relink(conn, &p.user, r, ip_text, now)? {
+            end_relink_sign_in(conn, p, hash, why, now)?;
+            return Ok(Err(AppError::unauthenticated()));
+        }
+    }
     // Only now, with the new session about to open, does the session this
     // browser had before end (see `open_after_first_step`).
     if let Some(old) = replaces {
@@ -995,6 +1109,7 @@ fn complete_in(
                 "method": SessionMethod::of(&p.method),
                 "secondStep": second_step.as_str(),
                 "browserTrusted": trusted.is_some(),
+                "relinked": p.relink.is_some(),
             }),
         },
         now,
@@ -1061,9 +1176,10 @@ pub async fn sweep_deferred_mailboxes(state: &AppState) -> anyhow::Result<()> {
 /// Why a pending sign-in cannot become a session now, checked inside the
 /// transaction **before** any code or recovery code is checked, so that a
 /// sign-in that cannot finish never uses one up: the pending sign-in is gone,
-/// expired or no longer at `stage`, or (Mailbox Login) the server that checks
-/// Mailbox Login passwords changed meanwhile (then the pending sign-in is
-/// deleted).
+/// expired or no longer at `stage`, (Mailbox Login) the server that checks
+/// Mailbox Login passwords changed meanwhile, or (single sign-on re-link) the
+/// re-link can no longer be made, for example the permission was used by another
+/// sign-in, cancelled or withdrawn (in both cases the pending sign-in is deleted).
 fn completion_refused(
     conn: &Connection,
     p: &PendingSignIn,
@@ -1090,6 +1206,9 @@ fn completion_refused(
             store::delete_pending_sign_in(conn, hash)?;
             return Ok(Some((AppError::unauthenticated(), true)));
         }
+    }
+    if relink_gone(conn, p, hash, now)? {
+        return Ok(Some((AppError::unauthenticated(), true)));
     }
     Ok(None)
 }
@@ -1531,12 +1650,18 @@ pub async fn confirm_setup(
             // The stage again, inside the transaction.
             match store::live_pending_sign_in(&tx, &hash, now)? {
                 Some(fresh) if fresh.stage == PendingStage::SetUp => {}
-                _ => return Ok(Err(None)),
+                _ => return Ok(Err(SetUpRefused::WrongStep)),
+            }
+            // A single sign-on re-link that can no longer be made: the sign-in
+            // ends before it changes anything about the person.
+            if relink_gone(&tx, &pending, &hash, now)? {
+                tx.commit()?;
+                return Ok(Err(SetUpRefused::Ended));
             }
             // Turned on meanwhile (in another sign-in or session): this pending
             // sign-in must not replace that authenticator or its codes.
             if store::two_step_credential(&tx, pending.user.id)?.is_some() {
-                return Ok(Err(None));
+                return Ok(Err(SetUpRefused::WrongStep));
             }
             let out = confirm_set_up_in(
                 &tx,
@@ -1548,7 +1673,11 @@ pub async fn confirm_setup(
                 now,
             )?;
             let SetUpOutcome::Confirmed(Some(codes)) = out else {
-                return Ok(Err(Some(matches!(out, SetUpOutcome::Wrong))));
+                return Ok(Err(if matches!(out, SetUpOutcome::Wrong) {
+                    SetUpRefused::WrongCode
+                } else {
+                    SetUpRefused::WrongStep
+                }));
             };
             let until = now + ts::PENDING_SET_UP_SECONDS;
             store::advance_pending_sign_in(
@@ -1592,15 +1721,30 @@ pub async fn confirm_setup(
             code_accepted(&state, &attempt, now);
             Ok(Json(shown(&codes)))
         }
-        Err(Some(true)) => {
+        Err(SetUpRefused::WrongCode) => {
             code_refused(&state, attempt, &p.user, &ip_text, now).await?;
             Err(AppError::invalid_code())
         }
-        Err(_) => {
+        Err(SetUpRefused::WrongStep) => {
             code_not_checked(&state, &attempt, now);
             Err(AppError::wrong_step())
         }
+        Err(SetUpRefused::Ended) => {
+            code_not_checked(&state, &attempt, now);
+            state.deferred_mailboxes().forget(&hash);
+            Err(AppError::unauthenticated())
+        }
     }
+}
+
+/// Why a new authenticator was not confirmed at sign-in.
+enum SetUpRefused {
+    /// The code is wrong.
+    WrongCode,
+    /// Not at stage `set_up`, nothing started, or turned on meanwhile.
+    WrongStep,
+    /// The sign-in ended (its single sign-on re-link can no longer be made).
+    Ended,
 }
 
 /// Make new recovery codes (stage `codes`): replaces all of them.
@@ -1625,6 +1769,7 @@ pub async fn new_recovery_codes(
     ApiJson(_empty): ApiJson<EmptyRequest>,
 ) -> ApiResult<Json<RecoveryCodesResponse>> {
     let now = state.clock().now();
+    let hash = current.token_hash;
     let p = current.pending;
     refuse_stage(&p, PendingStage::Codes)?;
     let st = state.clone();
@@ -1633,8 +1778,14 @@ pub async fn new_recovery_codes(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // A single sign-on re-link that can no longer be made ends the
+            // sign-in before it replaces the person's codes.
+            if relink_gone(&tx, &p, &hash, now)? {
+                tx.commit()?;
+                return Ok(Err(AppError::unauthenticated()));
+            }
             if store::two_step_credential(&tx, p.user.id)?.is_none() {
-                return Ok(None);
+                return Ok(Err(AppError::wrong_step()));
             }
             let codes = ts::replace_recovery_codes(&tx, st.keys(), &p.user, now)?;
             store::audit(
@@ -1649,12 +1800,11 @@ pub async fn new_recovery_codes(
                 now,
             )?;
             tx.commit()?;
-            Ok(Some(codes))
+            Ok(Ok(codes))
         })
         .await?;
-    codes
-        .map(|c| Json(shown(&c)))
-        .ok_or_else(AppError::wrong_step)
+    // (A sign-in with a re-link is a single sign-on: no mailbox waits for it.)
+    codes.map(|c| Json(shown(&c)))
 }
 
 /// Confirms the recovery codes were saved.

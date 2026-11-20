@@ -246,11 +246,21 @@ fn domains(errors: &mut Errors, field: &str, values: &[String]) -> Vec<String> {
     out
 }
 
-/// Normalises an email address (trimmed, lowercased) if it looks valid: one `@`, a
-/// local part of 1..=64 characters without spaces, quotes or control characters, and
-/// a domain accepted by [`parse_domain`]. At most 254 characters.
+/// Normalises an email address (trimmed, ASCII letters lowercased) if it looks
+/// valid: one `@`, a local part of 1..=64 characters without spaces, quotes or
+/// control characters, and a domain accepted by [`parse_domain`] (ASCII only). At
+/// most 254 characters.
+///
+/// Only ASCII letters are folded: Unicode case rules would turn other characters
+/// into ASCII ones (the Kelvin sign `K`, U+212A, becomes `k`), so a different
+/// address would name an existing person. A non-ASCII local part is accepted only
+/// when it has no upper or title case letters (it is then unchanged by Unicode
+/// lowercasing too, so addresses stored by earlier versions, which lowercased
+/// with Unicode rules, still match); otherwise the address is refused rather than
+/// silently read as another one. Single sign-on refuses non-ASCII addresses
+/// altogether ([`is_ascii_email`]).
 pub fn normalize_email(value: &str) -> Option<String> {
-    let v = value.trim().to_lowercase();
+    let v = value.trim().to_ascii_lowercase();
     if v.len() > 254 {
         return None;
     }
@@ -260,9 +270,18 @@ pub fn normalize_email(value: &str) -> Option<String> {
         && !local.contains('@')
         && !local
             .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '"');
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"')
+        && local
+            .chars()
+            .all(|c| c.is_ascii() || c.to_lowercase().eq(std::iter::once(c)));
     let domain = parse_domain(domain)?;
     local_ok.then(|| format!("{local}@{domain}"))
+}
+
+/// Whether a normalised address is ASCII only. Single sign-on creates and
+/// re-links people only with such addresses.
+pub fn is_ascii_email(normalized: &str) -> bool {
+    normalized.is_ascii()
 }
 
 fn https_url(errors: &mut Errors, field: &str, value: &str) -> Option<url::Url> {
@@ -744,17 +763,25 @@ pub struct SsoProviderInput {
     #[serde(default = "default_scopes")]
     pub scopes: Vec<String>,
     /// Claim holding the email address. Default `email` (`preferred_username` for
-    /// Entra ID).
+    /// Entra ID). `email_verified` vouches only for the `email` claim: with
+    /// another claim and `requireVerifiedEmail`, a new person is created only
+    /// when the `email` claim holds the same address. Re-linking always uses the
+    /// `email` claim. Changing it on an existing provider needs a fresh "Confirm
+    /// It Is You" and withdraws its permissions to re-link.
     #[serde(default)]
     pub email_claim: Option<String>,
     /// Administrators group. Optional. Stored only: single sign-on never makes
     /// anyone an administrator, whatever groups the provider reports.
     #[serde(default)]
     pub admin_group: Option<String>,
-    /// Default `create_automatically`.
+    /// Default `create_automatically`. Changing it on an existing provider needs
+    /// a fresh "Confirm It Is You".
     #[serde(default)]
     pub new_people: NewPeoplePolicy,
-    /// Refuse sign-in unless the provider marks the address verified. Default `true`.
+    /// Refuse creating a person unless the provider marks the address verified
+    /// (`email_verified` for the `email` claim; see `emailClaim`). Default
+    /// `true`. Changing it on an existing provider needs a fresh "Confirm It Is
+    /// You".
     #[serde(default = "yes")]
     pub require_verified_email: bool,
     /// The administrator states that this provider is on a private network: the
@@ -782,10 +809,11 @@ pub struct SingleSignOnInput {
     #[serde(default)]
     pub allow_administrators: bool,
     /// Accept that this change deletes single sign-on identity links. Changing
-    /// an existing provider's issuer (other than a trailing `/`) or client id
-    /// deletes that provider's links: the people stay, but cannot sign in with
-    /// single sign-on until an administrator allows them to re-link
-    /// (`/admin/single-sign-on`). Without `true` such a
+    /// an existing provider's issuer (other than a trailing `/`) or client id,
+    /// or removing a provider, deletes that provider's links: the people stay,
+    /// but cannot sign in with single sign-on until an administrator allows them
+    /// to re-link (`/admin/single-sign-on`; not possible for a removed
+    /// provider). Without `true` such a
     /// change is refused with `409 conflict` saying how many links it would
     /// remove. Default `false`; ignored when no link would be removed.
     #[serde(default)]
@@ -1288,6 +1316,27 @@ mod tests {
         assert_eq!(normalize_email("a b@example.com"), None);
         assert_eq!(normalize_email("a@b@example.com"), None);
         assert_eq!(normalize_email("dana@localhost"), None);
+    }
+
+    #[test]
+    fn only_ascii_letters_are_folded_in_email_addresses() {
+        // The Kelvin sign is not `k`: Unicode lowercasing would make it one.
+        assert_eq!(normalize_email("\u{212A}im@example.net"), None);
+        assert_eq!(normalize_email("\u{212A}IM@example.net"), None);
+        // Other non-ASCII capitals are refused rather than read as another address.
+        assert_eq!(normalize_email("\u{dc}nal@example.org"), None);
+        assert_eq!(normalize_email("\u{130}pek@example.org"), None);
+        // Lowercase non-ASCII local parts are kept as they are (as stored before).
+        assert_eq!(
+            normalize_email("\u{fc}nal@Example.ORG").as_deref(),
+            Some("\u{fc}nal@example.org")
+        );
+        assert_eq!(
+            normalize_email("Stra\u{df}e@example.org").as_deref(),
+            Some("stra\u{df}e@example.org")
+        );
+        assert!(!is_ascii_email("\u{fc}nal@example.org"));
+        assert!(is_ascii_email("kim@example.net"));
     }
 
     #[test]

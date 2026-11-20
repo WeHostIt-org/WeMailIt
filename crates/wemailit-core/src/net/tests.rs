@@ -211,6 +211,44 @@ fn endpoint_entries_allow_one_host_and_port_only() {
     }
     assert!(crate::is_cloud_metadata(ip("::ffff:169.254.169.254")));
     assert!(!crate::is_cloud_metadata(ip("10.0.0.5")));
+    assert!(crate::is_cloud_metadata(ip("64:ff9b::a9fe:a9fe")));
+}
+
+#[test]
+fn the_local_use_nat64_prefix_embedding_metadata_is_metadata() {
+    // 169.254.169.254 (a9.fe.a9.fe) and 100.100.100.200 (64.64.64.c8) in every
+    // RFC 6052 layout of 64:ff9b:1::/48; octet 8 (the `u` octet) is skipped.
+    for metadata in [
+        "64:ff9b:1::a9fe:a9fe",       // /96
+        "64:ff9b:1:0:0:0:6464:64c8",  // /96, Alibaba Cloud
+        "64:ff9b:1:abcd::a9fe:a9fe",  // /96 inside a longer local prefix
+        "64:ff9b:1:0:a9:fea9:fe00:0", // /64
+        "64:ff9b:1:00a9:00fe:a9fe::", // /56
+        "64:ff9b:1:a9fe:00a9:fe00::", // /48
+        "64:ff9b:1:6464:0064:c800::", // /48, Alibaba Cloud
+    ] {
+        assert!(crate::is_cloud_metadata(ip(metadata)), "{metadata}");
+        // A host stated to be on a private network still never reaches it.
+        let p = ConnectPolicy::server()
+            .allow_endpoint("idp.example.com", 443, true)
+            .unwrap();
+        assert!(
+            p.check_connect("idp.example.com", 443, ip(metadata))
+                .is_err(),
+            "{metadata} allowed on a private network"
+        );
+    }
+    let p = ConnectPolicy::server()
+        .allow_endpoint("idp.example.com", 443, true)
+        .unwrap();
+    assert!(p
+        .check_connect("idp.example.com", 443, ip("64:ff9b:1::a00:1"))
+        .is_ok());
+    // Other addresses in it stay private.
+    for private in ["64:ff9b:1::1", "64:ff9b:1::a00:1", "64:ff9b:1:a9fe::"] {
+        assert!(!crate::is_cloud_metadata(ip(private)), "{private}");
+        assert_eq!(classify(ip(private)), AddressClass::Private, "{private}");
+    }
     assert!(ConnectPolicy::server()
         .allow_endpoint("x", 0, false)
         .is_err());
