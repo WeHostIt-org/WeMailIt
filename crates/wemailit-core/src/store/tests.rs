@@ -1,9 +1,30 @@
 use super::*;
 
+/// The owner the tests store everything under.
+fn l() -> OwnerId {
+    OwnerId::local()
+}
+
+/// Shorthands for the owner-scoped calls whose results are optional.
+trait Local {
+    fn add_account(&mut self, config: &AccountConfig) -> Result<AccountId>;
+    fn page(&self, folder: FolderId, paging: Paging) -> Result<ConversationPage>;
+}
+
+impl Local for Store {
+    fn add_account(&mut self, config: &AccountConfig) -> Result<AccountId> {
+        Ok(self.insert_account(&l(), config, u32::MAX)?.unwrap())
+    }
+
+    fn page(&self, folder: FolderId, paging: Paging) -> Result<ConversationPage> {
+        Ok(self.conversations_in_folder(&l(), folder, paging)?.unwrap())
+    }
+}
+
 fn store_with_folders() -> (Store, AccountId, FolderId, FolderId) {
     let mut store = Store::open_in_memory().unwrap();
     let account = store
-        .insert_account(&AccountConfig::mailcow(
+        .add_account(&AccountConfig::mailcow(
             "Ada",
             "ada@example.org",
             "mail.example.org",
@@ -30,7 +51,7 @@ fn store_with_folders() -> (Store, AccountId, FolderId, FolderId) {
             ],
         )
         .unwrap();
-    let folders = store.folders(account).unwrap();
+    let folders = store.folders(&l(), account).unwrap();
     (store, account, folders[0].id, folders[1].id)
 }
 
@@ -53,11 +74,9 @@ fn msg(uid: u32, id: &str, subject: &str, refs: &[&str], date: i64) -> NewMessag
 }
 
 fn conv_of(store: &Store, folder: FolderId, uid: u32) -> ConversationId {
-    let summary = store
-        .conversations_in_folder(folder, Paging::first(100))
-        .unwrap();
+    let summary = store.page(folder, Paging::first(100)).unwrap();
     for c in summary.items {
-        let conv = store.conversation(c.id).unwrap().unwrap();
+        let conv = store.conversation(&l(), c.id).unwrap().unwrap();
         if conv
             .messages
             .iter()
@@ -104,11 +123,11 @@ fn ids_are_never_reused() {
         .conn
         .query_row("SELECT MAX(id) FROM messages", [], |r| r.get(0))
         .unwrap();
-    assert!(store.delete_account(account).unwrap());
+    assert!(store.delete_account(&l(), account).unwrap());
 
     let (next, next_inbox) = {
         let config = AccountConfig::mailcow("Eve", "eve@example.org", "mail.example.org");
-        let id = store.insert_account(&config).unwrap();
+        let id = store.add_account(&config).unwrap();
         store
             .replace_folders(
                 id,
@@ -121,7 +140,7 @@ fn ids_are_never_reused() {
                 }],
             )
             .unwrap();
-        (id, store.folders(id).unwrap()[0].id)
+        (id, store.folders(&l(), id).unwrap()[0].id)
     };
     assert!(next.0 > account.0, "{next:?} reuses {account:?}");
     assert!(next_inbox.0 > inbox.0);
@@ -175,17 +194,17 @@ fn migration_from_v1_keeps_data_and_stops_id_reuse() {
         store.schema_version().unwrap(),
         i64::try_from(migrations::MIGRATIONS.len()).unwrap()
     );
-    let accounts = store.accounts().unwrap();
+    let accounts = store.accounts(&l()).unwrap();
     assert_eq!(accounts.len(), 1);
     assert_eq!(accounts[0].id, AccountId(1));
-    let folders = store.folders(AccountId(1)).unwrap();
+    let folders = store.folders(&l(), AccountId(1)).unwrap();
     assert_eq!(folders[0].id, FolderId(5));
     assert_eq!(folders[0].total_count, 1);
-    let m = store.message(MessageId(11)).unwrap().unwrap();
+    let m = store.message(&l(), MessageId(11)).unwrap().unwrap();
     assert_eq!(m.conversation_id, ConversationId(7));
     assert_eq!(m.references, ["p@x"]);
     assert_eq!(
-        store.raw_body(MessageId(11)).unwrap().as_deref(),
+        store.raw_body(&l(), MessageId(11)).unwrap().as_deref(),
         Some(&[1u8, 2, 3, 4, 5][..])
     );
     assert_eq!(store.cached_body_bytes(AccountId(1)).unwrap(), 5);
@@ -203,12 +222,12 @@ fn migration_from_v1_keeps_data_and_stops_id_reuse() {
     assert_eq!(fk, 1, "foreign keys are back on");
     // Cascades still work after the rebuild.
     let config = AccountConfig::mailcow("Bob", "bob@example.org", "mail.example.org");
-    let a = store.insert_account(&config).unwrap();
+    let a = store.add_account(&config).unwrap();
     assert!(a.0 > 1);
-    assert!(store.delete_account(a).unwrap());
-    let b = store.insert_account(&config).unwrap();
+    assert!(store.delete_account(&l(), a).unwrap());
+    let b = store.add_account(&config).unwrap();
     assert!(b.0 > a.0, "{b:?} reuses {a:?}");
-    assert!(store.delete_account(AccountId(1)).unwrap());
+    assert!(store.delete_account(&l(), AccountId(1)).unwrap());
     let left: i64 = store
         .conn
         .query_row(
@@ -243,13 +262,13 @@ fn folder_list_is_capped() {
         .collect();
     let err = store.replace_folders(account, &many).unwrap_err();
     assert!(err.to_string().contains("folders"), "{err}");
-    assert_eq!(store.folders(account).unwrap().len(), 2);
+    assert_eq!(store.folders(&l(), account).unwrap().len(), 2);
     let started = std::time::Instant::now();
     store
         .replace_folders(account, &many[..MAX_FOLDERS])
         .unwrap();
-    assert_eq!(store.folders(account).unwrap().len(), MAX_FOLDERS);
-    assert_eq!(store.folders(account).unwrap()[0].id, inbox);
+    assert_eq!(store.folders(&l(), account).unwrap().len(), MAX_FOLDERS);
+    assert_eq!(store.folders(&l(), account).unwrap()[0].id, inbox);
     // Generous bound: the quadratic version took minutes here.
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
@@ -272,9 +291,7 @@ fn threads_by_references_across_folders() {
     assert_eq!(conv, conv_of(&store, inbox, 2));
     assert_eq!(conv, conv_of(&store, sent, 1));
 
-    let page = store
-        .conversations_in_folder(inbox, Paging::first(10))
-        .unwrap();
+    let page = store.page(inbox, Paging::first(10)).unwrap();
     assert_eq!(page.total, 1);
     let c = &page.items[0];
     assert_eq!(c.message_count, 3);
@@ -285,7 +302,7 @@ fn threads_by_references_across_folders() {
     assert_eq!(c.participants[0].address, "c@x-sender@example.org");
     assert_eq!(c.participants.len(), 3);
 
-    let full = store.conversation(conv).unwrap().unwrap();
+    let full = store.conversation(&l(), conv).unwrap().unwrap();
     let ids: Vec<_> = full
         .messages
         .iter()
@@ -315,13 +332,7 @@ fn reply_arriving_first_and_siblings_with_missing_parent_merge() {
         .unwrap();
     assert_eq!(conv_of(&store, inbox, 4), conv_of(&store, inbox, 1));
     assert_ne!(conv_of(&store, inbox, 3), conv_of(&store, inbox, 1));
-    assert_eq!(
-        store
-            .conversations_in_folder(inbox, Paging::first(10))
-            .unwrap()
-            .total,
-        2
-    );
+    assert_eq!(store.page(inbox, Paging::first(10)).unwrap().total, 2);
 }
 
 #[test]
@@ -422,7 +433,7 @@ fn store_with_junk() -> (Store, FolderId, FolderId, FolderId) {
         .unwrap();
     let id = |store: &Store, name: &str| {
         store
-            .folders(account)
+            .folders(&l(), account)
             .unwrap()
             .into_iter()
             .find(|f| f.name == name)
@@ -465,9 +476,7 @@ fn junk_and_trash_never_join_other_threads() {
         .unwrap();
     assert_eq!(conv_of(&store, inbox, 2), thread);
     assert_ne!(conv_of(&store, junk, 1), thread);
-    let page = store
-        .conversations_in_folder(inbox, Paging::first(10))
-        .unwrap();
+    let page = store.page(inbox, Paging::first(10)).unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].message_count, 2);
     assert_eq!(page.items[0].snippet.as_deref(), Some("snippet b@x"));
@@ -493,18 +502,14 @@ fn listing_ignores_messages_of_other_scopes() {
             params![thread.0, junk.0],
         )
         .unwrap();
-    let page = store
-        .conversations_in_folder(inbox, Paging::first(10))
-        .unwrap();
+    let page = store.page(inbox, Paging::first(10)).unwrap();
     let c = &page.items[0];
     assert_eq!(c.message_count, 1);
     assert_eq!(c.unread_count, 1);
     assert_eq!(c.latest_date, Some(100));
     assert_eq!(c.snippet.as_deref(), Some("snippet a@x"));
     assert_eq!(c.participants.len(), 1);
-    let junk_page = store
-        .conversations_in_folder(junk, Paging::first(10))
-        .unwrap();
+    let junk_page = store.page(junk, Paging::first(10)).unwrap();
     assert_eq!(junk_page.items[0].message_count, 1);
     assert_eq!(junk_page.items[0].subject.as_deref(), Some("Urgent"));
 }
@@ -565,7 +570,7 @@ fn duplicate_uid_updates_flags_only() {
     let mut again = msg(1, "a@x", "One", &[], 100);
     again.flags.seen = true;
     assert_eq!(store.insert_messages(inbox, &[again]).unwrap(), 0);
-    let folder = store.folder(inbox).unwrap().unwrap();
+    let folder = store.folder(&l(), inbox).unwrap().unwrap();
     assert_eq!((folder.total_count, folder.unread_count), (1, 0));
 }
 
@@ -597,10 +602,8 @@ fn flag_updates_count_only_real_changes() {
         )
         .unwrap();
     assert_eq!(changed, 1);
-    let page = store
-        .conversations_in_folder(inbox, Paging::first(10))
-        .unwrap();
-    let conv = store.conversation(page.items[1].id).unwrap().unwrap();
+    let page = store.page(inbox, Paging::first(10)).unwrap();
+    let conv = store.conversation(&l(), page.items[1].id).unwrap().unwrap();
     assert_eq!(conv.messages[0].flags, seen);
 }
 
@@ -622,13 +625,7 @@ fn removing_messages_cleans_up_conversations() {
     assert_eq!(store.remove_uids(inbox, &[1, 7]).unwrap(), 1);
     assert_eq!(store.uids(inbox).unwrap(), vec![2]);
     // The conversation survives through the copy in Sent.
-    assert_eq!(
-        store
-            .conversations_in_folder(sent, Paging::first(10))
-            .unwrap()
-            .total,
-        1
-    );
+    assert_eq!(store.page(sent, Paging::first(10)).unwrap().total, 1);
     store.reset_folder(sent, 99).unwrap();
     let left: i64 = store
         .conn
@@ -660,7 +657,7 @@ fn paging_and_ordering() {
         .collect();
     store.insert_messages(inbox, &messages).unwrap();
     let page = store
-        .conversations_in_folder(
+        .page(
             inbox,
             Paging {
                 offset: 2,
@@ -676,7 +673,7 @@ fn paging_and_ordering() {
         .collect();
     assert_eq!(subjects, ["Subject 5", "Subject 4", "Subject 3"]);
     let capped = store
-        .conversations_in_folder(
+        .page(
             inbox,
             Paging {
                 offset: 0,
@@ -716,7 +713,7 @@ fn replace_folders_removes_vanished_folders_and_their_messages() {
         )
         .unwrap();
     assert_eq!(removed, 1);
-    assert!(store.folder(sent).unwrap().is_none());
+    assert!(store.folder(&l(), sent).unwrap().is_none());
     // Sync state of surviving folders is kept.
     assert_eq!(store.sync_state(inbox).unwrap().highestmodseq, Some(77));
 }
@@ -728,13 +725,13 @@ fn bodies_are_cached() {
         .insert_messages(inbox, &[msg(1, "a@x", "One", &[], 100)])
         .unwrap();
     let id = store
-        .conversation(conv_of(&store, inbox, 1))
+        .conversation(&l(), conv_of(&store, inbox, 1))
         .unwrap()
         .unwrap()
         .messages[0]
         .id;
-    assert!(store.raw_body(id).unwrap().is_none());
-    let loc = store.message_location(id).unwrap().unwrap();
+    assert!(store.raw_body(&l(), id).unwrap().is_none());
+    let loc = store.message_location(&l(), id).unwrap().unwrap();
     assert_eq!(
         (loc.folder_path.as_str(), loc.uid, loc.size),
         ("INBOX", 1, 100)
@@ -742,15 +739,18 @@ fn bodies_are_cached() {
     assert!(store
         .store_body(id, &loc, b"raw", true, Some("new snippet"), u64::MAX)
         .unwrap());
-    assert_eq!(store.raw_body(id).unwrap().as_deref(), Some(&b"raw"[..]));
-    let m = store.message(id).unwrap().unwrap();
+    assert_eq!(
+        store.raw_body(&l(), id).unwrap().as_deref(),
+        Some(&b"raw"[..])
+    );
+    let m = store.message(&l(), id).unwrap().unwrap();
     assert!(m.has_attachments);
     assert_eq!(m.snippet.as_deref(), Some("new snippet"));
 }
 
 fn message_id_of(store: &Store, folder: FolderId, uid: u32) -> MessageId {
     store
-        .conversation(conv_of(store, folder, uid))
+        .conversation(&l(), conv_of(store, folder, uid))
         .unwrap()
         .unwrap()
         .messages
@@ -779,7 +779,7 @@ fn store_body_is_guarded_by_the_message_location() {
         .insert_messages(inbox, &[msg(1, "a@x", "One", &[], 100)])
         .unwrap();
     let id = message_id_of(&store, inbox, 1);
-    let loc = store.message_location(id).unwrap().unwrap();
+    let loc = store.message_location(&l(), id).unwrap().unwrap();
 
     // UIDVALIDITY changed.
     store.reset_folder(inbox, 2).unwrap();
@@ -796,9 +796,9 @@ fn store_body_is_guarded_by_the_message_location() {
     assert!(!store
         .store_body(new_id, &loc, b"old", false, None, u64::MAX)
         .unwrap());
-    assert!(store.raw_body(new_id).unwrap().is_none());
+    assert!(store.raw_body(&l(), new_id).unwrap().is_none());
     // Removed.
-    let loc = store.message_location(new_id).unwrap().unwrap();
+    let loc = store.message_location(&l(), new_id).unwrap().unwrap();
     store.remove_uids(inbox, &[1]).unwrap();
     assert!(!store
         .store_body(new_id, &loc, b"x", false, None, u64::MAX)
@@ -820,7 +820,7 @@ fn body_cache_is_bounded_per_account() {
         .collect();
     let quota = 20;
     for (n, id) in ids.iter().take(3).enumerate() {
-        let loc = store.message_location(*id).unwrap().unwrap();
+        let loc = store.message_location(&l(), *id).unwrap().unwrap();
         assert!(store
             .store_body(*id, &loc, &[0u8; 8], false, None, quota)
             .unwrap());
@@ -835,15 +835,149 @@ fn body_cache_is_bounded_per_account() {
         assert!(store.cached_body_bytes(account).unwrap() <= quota);
     }
     // Bodies 1 and 2 fit; 3 evicted the least recently used (1).
-    assert!(store.raw_body(ids[0]).unwrap().is_none());
-    assert!(store.raw_body(ids[1]).unwrap().is_some());
-    assert!(store.raw_body(ids[2]).unwrap().is_some());
+    assert!(store.raw_body(&l(), ids[0]).unwrap().is_none());
+    assert!(store.raw_body(&l(), ids[1]).unwrap().is_some());
+    assert!(store.raw_body(&l(), ids[2]).unwrap().is_some());
     // Too large for the quota: the summary is updated, the body not cached.
-    let loc = store.message_location(ids[3]).unwrap().unwrap();
+    let loc = store.message_location(&l(), ids[3]).unwrap().unwrap();
     assert!(store
         .store_body(ids[3], &loc, &[0u8; 21], true, None, quota)
         .unwrap());
-    assert!(store.raw_body(ids[3]).unwrap().is_none());
-    assert!(store.message(ids[3]).unwrap().unwrap().has_attachments);
+    assert!(store.raw_body(&l(), ids[3]).unwrap().is_none());
+    assert!(
+        store
+            .message(&l(), ids[3])
+            .unwrap()
+            .unwrap()
+            .has_attachments
+    );
     assert_eq!(store.cached_body_bytes(account).unwrap(), 16);
+}
+
+/// Migration 3: accounts from before owners existed belong to the local owner;
+/// owner-scoped lookups never return another owner's rows.
+#[test]
+fn migration_3_assigns_existing_accounts_to_the_local_owner() {
+    let dir = std::env::temp_dir().join(format!("wemailit-owners-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v2.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut conn = Connection::open(&path).unwrap();
+        migrations::migrate_to(&mut conn, 2).unwrap();
+        let config = to_json(&AccountConfig::mailcow(
+            "Ada",
+            "ada@example.org",
+            "mail.example.org",
+        ))
+        .unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts (id, config_json, created_at) VALUES (1, '{config}', 0), \
+               (2, '{config}', 0);
+             INSERT INTO folders (id, account_id, path, name, role, selectable) \
+               VALUES (5, 1, 'INBOX', 'INBOX', 'inbox', 1);"
+        ))
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.owners().unwrap(),
+        [(AccountId(1), l()), (AccountId(2), l())]
+    );
+    let bob = OwnerId::new("user:bob").unwrap();
+    let id = store
+        .insert_account(
+            &bob,
+            &AccountConfig::mailcow("Bob", "bob@example.org", "mail.example.org"),
+            5,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.accounts(&l()).unwrap().len(), 2);
+    assert_eq!(store.accounts(&bob).unwrap()[0].id, id);
+    // Bob sees nothing of the local owner's, by any id.
+    assert!(store.account(&bob, AccountId(1)).unwrap().is_none());
+    assert_eq!(store.folders(&bob, AccountId(1)).unwrap(), []);
+    assert!(store.folder(&bob, FolderId(5)).unwrap().is_none());
+    assert!(store.folder_path(&bob, FolderId(5)).unwrap().is_none());
+    assert!(store
+        .conversations_in_folder(&bob, FolderId(5), Paging::first(10))
+        .unwrap()
+        .is_none());
+    assert!(!store.delete_account(&bob, AccountId(1)).unwrap());
+    assert!(store.account(&l(), AccountId(1)).unwrap().is_some());
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn accounts_per_owner_are_capped() {
+    let mut store = Store::open_in_memory().unwrap();
+    let config = AccountConfig::mailcow("Ada", "ada@example.org", "mail.example.org");
+    let alice = OwnerId::new("user:alice").unwrap();
+    assert!(store.insert_account(&alice, &config, 2).unwrap().is_some());
+    assert!(store.insert_account(&alice, &config, 2).unwrap().is_some());
+    assert!(store.insert_account(&alice, &config, 2).unwrap().is_none());
+    // Per owner.
+    assert!(store.insert_account(&l(), &config, 2).unwrap().is_some());
+}
+
+#[test]
+fn send_keys_record_outcomes_and_expire() {
+    let (mut store, account, _, _) = store_with_folders();
+    assert_eq!(
+        store.send_key_begin(account, "k1", 3600, 10).unwrap(),
+        SendKeyState::New
+    );
+    assert_eq!(
+        store.send_key_begin(account, "k1", 3600, 10).unwrap(),
+        SendKeyState::Pending
+    );
+    store.send_key_finish(account, "k1", Some("{}")).unwrap();
+    store.send_key_sent_copy(account, "k1", "copy").unwrap();
+    assert_eq!(
+        store.send_key_begin(account, "k1", 3600, 10).unwrap(),
+        SendKeyState::Sent {
+            report_json: "{}".into(),
+            sent_copy_json: Some("copy".into())
+        }
+    );
+    store.send_key_begin(account, "k2", 3600, 10).unwrap();
+    store.send_key_finish(account, "k2", None).unwrap();
+    assert_eq!(
+        store.send_key_begin(account, "k2", 3600, 10).unwrap(),
+        SendKeyState::Unknown
+    );
+    store.send_key_begin(account, "k3", 3600, 10).unwrap();
+    store.send_key_forget(account, "k3").unwrap();
+    assert_eq!(
+        store.send_key_begin(account, "k3", 3600, 10).unwrap(),
+        SendKeyState::New
+    );
+    // Expired keys are forgotten.
+    store
+        .conn
+        .execute("UPDATE send_keys SET created_at = created_at - 7200", [])
+        .unwrap();
+    assert_eq!(
+        store.send_key_begin(account, "k1", 3600, 10).unwrap(),
+        SendKeyState::New
+    );
+    // At most `max_keys` per account: completed ones are forgotten first.
+    let count = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM send_keys", [], |r| r.get(0))
+            .unwrap()
+    };
+    for i in 0..5 {
+        let key = format!("n{i}");
+        store.send_key_begin(account, &key, 3600, 3).unwrap();
+        store.send_key_finish(account, &key, Some("{}")).unwrap();
+    }
+    // k1 (pending) and the three newest completed keys.
+    assert_eq!(count(&store), 4);
+    // Removing the account removes its keys.
+    assert!(store.delete_account(&l(), account).unwrap());
+    assert_eq!(count(&store), 0);
 }

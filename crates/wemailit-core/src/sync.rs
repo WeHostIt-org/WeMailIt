@@ -42,6 +42,15 @@
 //! continues where this one stopped. The engine also puts a hard timeout around the
 //! whole sync.
 //!
+//! Message cap: an account stores at most
+//! [`EngineLimits::max_messages_per_account`](crate::EngineLimits::max_messages_per_account)
+//! messages. Step 3 stores new messages in UID order while there is room; the
+//! rest are left for later exactly like a used-up time budget (`partial`, plus
+//! `quota_reached`, and `UIDNEXT` stays at the first message not stored), so the
+//! cap never breaks the expunge check or the flag ranges. Room freed by messages
+//! removed on the server may only be used by the next sync (removals found by the
+//! step-4 expunge check come after step 3).
+//!
 //! Converting fetched messages (`ENVELOPE` and header parsing) runs on the blocking
 //! thread pool, not on the async workers.
 
@@ -160,13 +169,48 @@ fn flag_updates(fetched: &[Fetched]) -> Vec<(u32, MessageFlags, Option<u64>)> {
         .collect()
 }
 
-/// Synchronises one folder over an authenticated session.
-pub(crate) async fn sync_folder(
+/// Synchronises one folder over an authenticated session. At most
+/// `max_messages` messages are stored for the folder's account.
+///
+/// The future is boxed: it is large, and callers hold it across other awaits.
+pub(crate) fn sync_folder<'a>(
+    session: &'a mut Session,
+    db: &'a Db,
+    folder: FolderId,
+    path: &'a str,
+    budget: SyncBudget,
+    max_messages: u64,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<FolderSyncReport>> + Send + 'a>> {
+    Box::pin(sync_folder_steps(
+        session,
+        db,
+        folder,
+        path,
+        budget,
+        max_messages,
+    ))
+}
+
+fn empty_report(folder: FolderId, strategy: SyncStrategy) -> FolderSyncReport {
+    FolderSyncReport {
+        folder_id: folder,
+        new_messages: 0,
+        flag_updates: 0,
+        removed: 0,
+        uidvalidity_reset: false,
+        strategy,
+        partial: false,
+        quota_reached: false,
+    }
+}
+
+async fn sync_folder_steps(
     session: &mut Session,
     db: &Db,
     folder: FolderId,
     path: &str,
     budget: SyncBudget,
+    max_messages: u64,
 ) -> Result<FolderSyncReport> {
     let mut local = db.call(move |s| s.sync_state(folder)).await?;
     let selected = session.select(path).await?;
@@ -182,15 +226,7 @@ pub(crate) async fn sync_folder(
     } else {
         SyncStrategy::Full
     };
-    let mut report = FolderSyncReport {
-        folder_id: folder,
-        new_messages: 0,
-        flag_updates: 0,
-        removed: 0,
-        uidvalidity_reset: false,
-        strategy,
-        partial: false,
-    };
+    let mut report = empty_report(folder, strategy);
 
     // 1. UIDVALIDITY.
     if local.uidvalidity != Some(uidvalidity) {
@@ -233,7 +269,15 @@ pub(crate) async fn sync_folder(
         first_missing: None,
     };
     if selected.exists > 0 && selected.uidnext.is_none_or(|next| next > first_new) {
-        let fetched = fetch_new(session, db, folder, first_new, budget, &mut report).await?;
+        let fetched = fetch_new(
+            session,
+            db,
+            folder,
+            first_new,
+            (budget, max_messages),
+            &mut report,
+        )
+        .await?;
         progress.max_stored = progress.max_stored.max(fetched.max_stored);
         progress.first_missing = fetched.first_missing;
     }
@@ -332,17 +376,25 @@ async fn sync_known(
 struct NewProgress {
     /// Highest UID stored (0 if none).
     max_stored: u32,
-    /// Lowest new UID the search found but the fetch did not return.
+    /// Lowest new UID the search found but that was not stored (not returned by
+    /// the fetch, not fetched for lack of time, or over the message limit).
     first_missing: Option<u32>,
 }
 
-/// Step 3: fetches and stores messages with UIDs from `first_new`.
+impl NewProgress {
+    fn missing(&mut self, uid: u32) {
+        self.first_missing = Some(self.first_missing.map_or(uid, |m| m.min(uid)));
+    }
+}
+
+/// Step 3: fetches and stores messages with UIDs from `first_new`, while the
+/// account has room for them (`max_messages`).
 async fn fetch_new(
     session: &mut Session,
     db: &Db,
     folder: FolderId,
     first_new: u32,
-    budget: SyncBudget,
+    (budget, max_messages): (SyncBudget, u64),
     report: &mut FolderSyncReport,
 ) -> Result<NewProgress> {
     let known: BTreeSet<u32> = db
@@ -365,8 +417,22 @@ async fn fetch_new(
     for (batch, chunk) in new_uids.chunks(FETCH_BATCH).enumerate() {
         if batch > 0 && budget.exhausted() {
             // Out of time: the next sync continues from here.
-            progress.first_missing.get_or_insert(chunk[0]);
+            progress.missing(chunk[0]);
             report.partial = true;
+            break;
+        }
+        // Do not download what cannot be stored.
+        let room = db
+            .call(move |s| s.message_room(folder, max_messages))
+            .await?;
+        let take = usize::try_from(room).unwrap_or(usize::MAX).min(chunk.len());
+        let (chunk, over) = chunk.split_at(take);
+        if let Some(&first_over) = over.first() {
+            progress.missing(first_over);
+            report.partial = true;
+            report.quota_reached = true;
+        }
+        if chunk.is_empty() {
             break;
         }
         let (mut fetched, mut too_deep) = session
@@ -401,14 +467,24 @@ async fn fetch_new(
         if let Some(&max) = received.last() {
             progress.max_stored = progress.max_stored.max(max);
         }
-        if progress.first_missing.is_none() {
-            // Chunks are ascending, so the first gap found is the lowest.
-            progress.first_missing = chunk.iter().copied().find(|u| !received.contains(u));
+        if let Some(gap) = chunk.iter().copied().find(|u| !received.contains(u)) {
+            progress.missing(gap);
         }
         let none_received = received.is_empty();
-        report.new_messages += db
-            .call(move |s| s.insert_messages(folder, &messages))
+        let (stored, unstored) = db
+            .call(move |s| s.insert_messages_capped(folder, &messages, max_messages))
             .await?;
+        report.new_messages += stored;
+        if let Some(uid) = unstored {
+            // Another folder's sync filled the account meanwhile.
+            progress.missing(uid);
+            report.partial = true;
+            report.quota_reached = true;
+        }
+        if report.quota_reached {
+            tracing::info!(folder = %folder, "message limit of the account reached");
+            break;
+        }
         if none_received {
             // The server answered a batch with none of the requested messages:
             // do not keep asking for more batches in this sync.

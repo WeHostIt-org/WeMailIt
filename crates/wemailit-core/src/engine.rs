@@ -1,7 +1,18 @@
-//! The engine handle that front-ends (desktop shell, HTTP server) hold on to.
+//! The engine handle that front-ends (desktop shell, HTTP server) hold on to, and
+//! the owner-scoped [`OwnerHandle`] through which all mail operations run.
 //!
-//! All mail operations are `async` and return plain, serialisable data from
-//! [`crate::model`], so the HTTP API and Tauri commands can expose them directly.
+//! ## Owners
+//!
+//! Every account belongs to one [`OwnerId`]. [`Engine::for_owner`] returns an
+//! [`OwnerHandle`], the **only** public way to reach accounts, folders,
+//! conversations, messages, bodies, sync and sending. Every store lookup made
+//! through it is constrained to its owner in the SQL itself (accounts are joined
+//! on `owner`), so an id of another owner behaves exactly like an id that does not
+//! exist: the same [`ErrorCode::NotFound`], returned by the same single lookup
+//! before any lock, gate, secret or connection is touched.
+//!
+//! Operations return [`MailError`], the client-safe error; the detailed internal
+//! [`Error`] is logged with the owner and the operation.
 //!
 //! ## Account lifecycle
 //!
@@ -10,8 +21,9 @@
 //!
 //! - It holds the gate's lifecycle lock **shared**, and re-reads the account from
 //!   the store after taking it, so it never acts on a stale snapshot. Syncs and the
-//!   Sent-folder save also hold the gate's sync lock (one at a time per account).
-//! - [`Engine::remove_account`] first signals removal, which ends every
+//!   Sent-folder save also hold the gate's sync lock (one at a time per account; a
+//!   second sync request is refused as busy instead of queuing).
+//! - [`OwnerHandle::remove_account`] first signals removal, which ends every
 //!   interruptible operation of the account at its next await point (queued ones
 //!   included), then takes the lifecycle lock **exclusively**, deletes the
 //!   account's secrets, then its data, and drops the gate.
@@ -19,29 +31,33 @@
 //!   holds an old id can reach a newer account, and a write that lands after a
 //!   removal fails on the store's foreign keys.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock, Semaphore};
+use tokio::time::Instant;
 
 use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
 use crate::config::AccountConfig;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::imap::conn::MAX_RESPONSE;
 use crate::imap::session::{too_many_folders, Connector, Session};
 use crate::mime::parse_message;
 use crate::model::{
     Account, AccountId, AccountSyncReport, Conversation, ConversationId, ConversationPage,
-    EmailAddress, Folder, FolderId, FolderRole, FolderSyncReport, MessageBody, MessageId,
-    MessageSummary, Paging, SendReport, SentCopy,
+    EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, MessageBody,
+    MessageId, MessageSummary, Paging, SendReport, SentCopy,
 };
-use crate::secret::{MemorySecretStore, Secret, SecretKey, SecretStore};
+use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
+use crate::owner::OwnerId;
+use crate::secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 use crate::smtp::client::SmtpConnector;
-use crate::store::{MessageLocation, RemoteFolder, Store, MAX_FOLDERS};
+use crate::store::{MessageLocation, RemoteFolder, SendKeyState, Store, MAX_FOLDERS};
 use crate::sync::{sync_folder, SyncBudget};
 
 /// Static information about the running engine.
@@ -62,13 +78,13 @@ pub enum StoreLocation {
     InMemory,
 }
 
-/// Resource limits of an engine. The defaults suit a server shared by many users;
-/// the desktop app may raise them. Start from [`EngineLimits::default`] and change
-/// fields.
+/// Resource and fairness limits of an engine. The defaults suit a server shared by
+/// many users; the desktop app may raise them. Start from
+/// [`EngineLimits::default`] and change fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EngineLimits {
-    /// Largest message [`Engine::fetch_body`] downloads, in bytes (at most
+    /// Largest message [`OwnerHandle::fetch_body`] downloads, in bytes (at most
     /// 256 MiB). Default: 64 MiB.
     pub max_body_size: usize,
     /// Body downloads running at once in the whole engine. Default: 16.
@@ -94,6 +110,33 @@ pub struct EngineLimits {
     pub max_attachments: usize,
     /// Largest single attachment, in bytes. Default: 20 MiB.
     pub max_attachment_size: usize,
+    /// Most accounts one owner may add. Default: 20.
+    pub max_accounts_per_owner: u32,
+    /// Most messages stored per account (all folders together). Sync stores the
+    /// oldest messages first (by UID within each folder) and stops at the cap;
+    /// it reports [`FolderSyncReport::quota_reached`]. Default: 250 000.
+    pub max_messages_per_account: u64,
+    /// Mail-server connections (IMAP and SMTP) open at once in the whole engine.
+    /// Default: 64.
+    pub max_connections: usize,
+    /// Mail-server connections open at once per owner; at most
+    /// `max_connections`. Default: 4.
+    pub max_connections_per_owner: usize,
+    /// How long an operation waits for a free connection slot before failing as
+    /// busy. Default: 10 seconds.
+    pub connection_wait: Duration,
+    /// Credential checks ([`OwnerHandle::add_account`]) an owner may make in a
+    /// burst. Default: 5.
+    pub account_checks_per_owner: u32,
+    /// One more credential check becomes available per owner after each such
+    /// interval, up to the burst. Default: 1 minute.
+    pub account_check_interval: Duration,
+    /// How long a [`OwnerHandle::send_message`] idempotency key is remembered.
+    /// Default: 24 hours.
+    pub send_key_retention: Duration,
+    /// Most idempotency keys remembered per account (the oldest completed ones are
+    /// forgotten first). Default: 1000.
+    pub max_send_keys_per_account: u32,
 }
 
 impl Default for EngineLimits {
@@ -109,12 +152,21 @@ impl Default for EngineLimits {
             max_recipients: 100,
             max_attachments: 50,
             max_attachment_size: 20 * 1024 * 1024,
+            max_accounts_per_owner: 20,
+            max_messages_per_account: 250_000,
+            max_connections: 64,
+            max_connections_per_owner: 4,
+            connection_wait: Duration::from_secs(10),
+            account_checks_per_owner: 5,
+            account_check_interval: Duration::from_mins(1),
+            send_key_retention: Duration::from_hours(24),
+            max_send_keys_per_account: 1000,
         }
     }
 }
 
 impl EngineLimits {
-    /// Most concurrent body downloads that can be configured.
+    /// Most concurrent body downloads or connections that can be configured.
     const MAX_CONCURRENCY: usize = 10_000;
 
     fn validate(&self) -> Result<()> {
@@ -130,6 +182,11 @@ impl EngineLimits {
                 "limits.max_body_fetches_per_account",
                 self.max_body_fetches_per_account,
             ),
+            ("limits.max_connections", self.max_connections),
+            (
+                "limits.max_connections_per_owner",
+                self.max_connections_per_owner,
+            ),
         ] {
             if value == 0 || value > Self::MAX_CONCURRENCY {
                 return Err(Error::invalid_config(
@@ -137,6 +194,12 @@ impl EngineLimits {
                     format!("must be between 1 and {}", Self::MAX_CONCURRENCY),
                 ));
             }
+        }
+        if self.max_connections_per_owner > self.max_connections {
+            return Err(Error::invalid_config(
+                "limits.max_connections_per_owner",
+                "must not exceed limits.max_connections",
+            ));
         }
         if self.sync_timeout.is_zero() || self.sync_timeout < self.sync_budget {
             return Err(Error::invalid_config(
@@ -152,12 +215,47 @@ impl EngineLimits {
                 return Err(Error::invalid_config(field, "must not be 0"));
             }
         }
+        for (field, value) in [
+            ("limits.max_accounts_per_owner", self.max_accounts_per_owner),
+            (
+                "limits.account_checks_per_owner",
+                self.account_checks_per_owner,
+            ),
+            (
+                "limits.max_send_keys_per_account",
+                self.max_send_keys_per_account,
+            ),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
+        }
+        if self.max_messages_per_account == 0 {
+            return Err(Error::invalid_config(
+                "limits.max_messages_per_account",
+                "must not be 0",
+            ));
+        }
+        for (field, value) in [
+            ("limits.connection_wait", self.connection_wait),
+            ("limits.account_check_interval", self.account_check_interval),
+        ] {
+            if value.is_zero() {
+                return Err(Error::invalid_config(field, "must be positive"));
+            }
+        }
+        if self.send_key_retention < Duration::from_secs(1) {
+            return Err(Error::invalid_config(
+                "limits.send_key_retention",
+                "must be at least one second",
+            ));
+        }
         Ok(())
     }
 }
 
 /// Options for [`Engine::open`]. Build with [`EngineOptions::new`] and change
-/// [`EngineOptions::limits`] if needed.
+/// [`EngineOptions::limits`] or [`EngineOptions::policy`] if needed.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct EngineOptions {
@@ -165,28 +263,88 @@ pub struct EngineOptions {
     pub store: StoreLocation,
     /// Where account passwords are kept. Never the mail store.
     pub secrets: Arc<dyn SecretStore>,
-    /// Resource limits.
+    /// Resource and fairness limits.
     pub limits: EngineLimits,
+    /// Which mail servers the engine may connect to. Default:
+    /// [`ConnectPolicy::server`]; the desktop app passes
+    /// [`ConnectPolicy::desktop`].
+    pub policy: ConnectPolicy,
 }
 
 impl EngineOptions {
-    /// Options with the default [`EngineLimits`].
+    /// Options with the default [`EngineLimits`] and the `server`
+    /// [`ConnectPolicy`].
     pub fn new(store: StoreLocation, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
             store,
             secrets,
             limits: EngineLimits::default(),
+            policy: ConnectPolicy::server(),
         }
     }
 }
 
-/// The result of [`Engine::send_message`]: the message **was sent**.
+/// A caller-chosen key that makes [`OwnerHandle::send_message`] idempotent: a
+/// second send with the same key on the same account, within
+/// [`EngineLimits::send_key_retention`], does not send again but returns the first
+/// send's outcome.
+///
+/// 1 to 128 ASCII letters, digits and `.`, `_`, `:` or `-` (for example a UUID
+/// the client generated when the user pressed Send).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// Longest key, in bytes.
+    pub const MAX_LEN: usize = 128;
+
+    /// Builds a key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] (field `idempotency_key`) if the value is empty,
+    /// too long or contains other characters.
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.is_empty()
+            || value.len() > Self::MAX_LEN
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err(Error::invalid_config(
+                "idempotency_key",
+                format!(
+                    "must be 1 to {} ASCII letters, digits, '.', '_', ':' or '-'",
+                    Self::MAX_LEN
+                ),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The key as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for IdempotencyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "IdempotencyKey({})", self.0)
+    }
+}
+
+/// The result of [`OwnerHandle::send_message`]: the message **was sent**.
 #[derive(Debug)]
 pub struct SendOutcome {
     /// What the SMTP server accepted and refused.
     pub report: SendReport,
     /// The copy for the Sent folder, which is saved in the background.
     pub sent_copy: SentCopyHandle,
+    /// The message was sent by an earlier call with the same idempotency key; this
+    /// call sent nothing.
+    pub replayed: bool,
 }
 
 /// The pending outcome of saving a sent message to the Sent folder. The save runs
@@ -198,12 +356,72 @@ pub struct SentCopyHandle {
 }
 
 impl SentCopyHandle {
+    fn ready(copy: SentCopy) -> Self {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(copy);
+        Self { rx }
+    }
+
     /// Waits for the save to finish. Never an error: a failure is
     /// [`SentCopy::Failed`] (the message was sent all the same; do not resend).
     pub async fn outcome(self) -> SentCopy {
         self.rx.await.unwrap_or_else(|_| SentCopy::Failed {
-            reason: "the engine stopped before the Sent copy was saved".into(),
+            error: MailError::new(
+                ErrorCode::Internal,
+                "WeMailIt stopped before the Sent copy was saved.",
+            ),
         })
+    }
+}
+
+/// The Sent-copy outcome as remembered with an idempotency key.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum StoredSentCopy {
+    Saved {
+        folder_id: i64,
+        message_id: Option<i64>,
+    },
+    NoSentFolder,
+    Failed {
+        code: ErrorCode,
+        message: String,
+    },
+}
+
+impl StoredSentCopy {
+    fn from_copy(copy: &SentCopy) -> Option<Self> {
+        match copy {
+            SentCopy::Saved {
+                folder_id,
+                message_id,
+            } => Some(Self::Saved {
+                folder_id: folder_id.0,
+                message_id: message_id.map(|m| m.0),
+            }),
+            SentCopy::NoSentFolder => Some(Self::NoSentFolder),
+            SentCopy::Failed { error } => Some(Self::Failed {
+                code: error.code,
+                message: error.message.clone(),
+            }),
+            SentCopy::Unknown => None,
+        }
+    }
+
+    fn into_copy(self) -> SentCopy {
+        match self {
+            Self::Saved {
+                folder_id,
+                message_id,
+            } => SentCopy::Saved {
+                folder_id: FolderId(folder_id),
+                message_id: message_id.map(MessageId),
+            },
+            Self::NoSentFolder => SentCopy::NoSentFolder,
+            Self::Failed { code, message } => SentCopy::Failed {
+                error: MailError::new(code, message),
+            },
+        }
     }
 }
 
@@ -218,42 +436,71 @@ where
         .map_err(|e| Error::Internal(format!("background task failed: {e}")))?
 }
 
+// ------------------------------------------------------------------- the store
+
+/// Read-only connections of a file database used beside the writer.
+#[derive(Debug)]
+struct Readers {
+    path: PathBuf,
+    /// Bounds the open reader connections.
+    slots: Arc<Semaphore>,
+    idle: Mutex<Vec<Store>>,
+}
+
+/// Most read-only connections per engine.
+const MAX_READERS: usize = 4;
+
 /// Lazily opened store, shared by all clones of an [`Engine`]. SQLite work runs on
 /// Tokio's blocking pool.
+///
+/// A file database has one writer connection behind a mutex and up to
+/// [`MAX_READERS`] read-only connections (WAL mode: reads do not wait for the
+/// writer). An in-memory database has the writer only.
 #[derive(Clone)]
 pub(crate) struct Db {
     location: Arc<StoreLocation>,
     store: Arc<Mutex<Option<Store>>>,
+    readers: Option<Arc<Readers>>,
 }
 
-impl std::fmt::Debug for Db {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Db {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Db")
             .field("location", &self.location)
             .finish_non_exhaustive()
     }
 }
 
+fn poisoned<T>(_: T) -> Error {
+    Error::Internal("store lock poisoned".into())
+}
+
 impl Db {
     fn new(location: StoreLocation) -> Self {
+        let readers = match &location {
+            StoreLocation::File(path) => Some(Arc::new(Readers {
+                path: path.clone(),
+                slots: Arc::new(Semaphore::new(MAX_READERS)),
+                idle: Mutex::new(Vec::new()),
+            })),
+            StoreLocation::InMemory => None,
+        };
         Self {
             location: Arc::new(location),
             store: Arc::new(Mutex::new(None)),
+            readers,
         }
     }
 
     fn open_now(&self) -> Result<()> {
-        let mut guard = self
-            .store
-            .lock()
-            .map_err(|_| Error::Internal("store lock poisoned".into()))?;
+        let mut guard = self.store.lock().map_err(poisoned)?;
         if guard.is_none() {
             *guard = Some(open_store(&self.location)?);
         }
         Ok(())
     }
 
-    /// Runs `f` with the store on the blocking thread pool.
+    /// Runs `f` with the writer connection on the blocking thread pool.
     pub(crate) async fn call<T, F>(&self, f: F) -> Result<T>
     where
         T: Send + 'static,
@@ -261,10 +508,7 @@ impl Db {
     {
         let db = self.clone();
         blocking(move || {
-            let mut guard = db
-                .store
-                .lock()
-                .map_err(|_| Error::Internal("store lock poisoned".into()))?;
+            let mut guard = db.store.lock().map_err(poisoned)?;
             if guard.is_none() {
                 *guard = Some(open_store(&db.location)?);
             }
@@ -275,6 +519,45 @@ impl Db {
         })
         .await
     }
+
+    /// Runs `f` in one read transaction (one consistent snapshot) on a read-only
+    /// connection, or on the writer for an in-memory database.
+    pub(crate) async fn read<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Store) -> Result<T> + Send + 'static,
+    {
+        let Some(readers) = self.readers.clone() else {
+            return self.call(move |s| s.read(f)).await;
+        };
+        // Make sure the writer has created and migrated the file.
+        self.call(|_| Ok(())).await?;
+        let permit = readers
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Internal("reader pool closed".into()))?;
+        blocking(move || {
+            let reused = readers.idle.lock().map_err(poisoned)?.pop();
+            let store = match reused {
+                Some(store) => store,
+                None => Store::open_reader(&readers.path)?,
+            };
+            let result = store.read(f);
+            // At most MAX_READERS exist (the permits), so the idle list is bounded.
+            readers.idle.lock().map_err(poisoned)?.push(store);
+            drop(permit);
+            result
+        })
+        .await
+    }
+
+    /// Whether reads use separate read-only connections (tests).
+    #[cfg(test)]
+    pub(crate) fn has_readers(&self) -> bool {
+        self.readers.is_some()
+    }
 }
 
 fn open_store(location: &StoreLocation) -> Result<Store> {
@@ -283,6 +566,8 @@ fn open_store(location: &StoreLocation) -> Result<Store> {
         StoreLocation::InMemory => Store::open_in_memory(),
     }
 }
+
+// ----------------------------------------------------------- account gates
 
 /// Per-account coordination (see the module docs).
 #[derive(Debug)]
@@ -297,6 +582,86 @@ struct Gate {
     removing: watch::Sender<bool>,
 }
 
+/// Per-owner token buckets for credential checks.
+#[derive(Debug)]
+struct RateLimiter {
+    burst: u32,
+    interval: Duration,
+    buckets: HashMap<OwnerId, Bucket>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bucket {
+    tokens: u32,
+    /// When `tokens` was last brought up to date.
+    at: Instant,
+}
+
+impl RateLimiter {
+    fn new(burst: u32, interval: Duration) -> Self {
+        Self {
+            burst,
+            interval,
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn refill(burst: u32, interval: Duration, bucket: Bucket, now: Instant) -> Bucket {
+        let elapsed = now.saturating_duration_since(bucket.at);
+        let steps = elapsed.as_nanos() / interval.as_nanos().max(1);
+        if steps == 0 {
+            return bucket;
+        }
+        let tokens = u128::from(bucket.tokens)
+            .saturating_add(steps)
+            .min(u128::from(burst));
+        let tokens = u32::try_from(tokens).unwrap_or(burst);
+        let at = if tokens >= burst {
+            now
+        } else {
+            u32::try_from(steps)
+                .ok()
+                .and_then(|s| interval.checked_mul(s))
+                .and_then(|d| bucket.at.checked_add(d))
+                .unwrap_or(now)
+        };
+        Bucket { tokens, at }
+    }
+
+    /// Takes one check of `owner` if one is available.
+    fn try_take(&mut self, owner: &OwnerId, now: Instant) -> bool {
+        let (burst, interval) = (self.burst, self.interval);
+        // Owners whose bucket is full again are as good as new: forget them, so
+        // the map only holds owners that checked recently.
+        self.buckets
+            .retain(|_, b| Self::refill(burst, interval, *b, now).tokens < burst);
+        let bucket = self.buckets.get(owner).map_or(
+            Bucket {
+                tokens: burst,
+                at: now,
+            },
+            |b| Self::refill(burst, interval, *b, now),
+        );
+        if bucket.tokens == 0 {
+            self.buckets.insert(owner.clone(), bucket);
+            return false;
+        }
+        self.buckets.insert(
+            owner.clone(),
+            Bucket {
+                tokens: bucket.tokens - 1,
+                ..bucket
+            },
+        );
+        true
+    }
+
+    #[cfg(test)]
+    fn tracked(&self) -> usize {
+        self.buckets.len()
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
     db: Db,
@@ -304,10 +669,18 @@ struct Inner {
     connector: Connector,
     smtp: SmtpConnector,
     limits: EngineLimits,
+    /// Whether client errors may say why a connection failed (desktop policy).
+    detailed_connect_errors: bool,
     /// Gates of accounts with operations in progress; dropped when unused.
     gates: Mutex<HashMap<AccountId, Arc<Gate>>>,
     /// Body downloads of the whole engine.
     body_fetches: Arc<Semaphore>,
+    /// Mail-server connections, engine-wide and per owner.
+    connections: Arc<ConnectionLimiter>,
+    /// Credential checks per owner.
+    checks: Mutex<RateLimiter>,
+    /// Idempotency keys whose send runs in this process.
+    sends_in_flight: Mutex<HashSet<(AccountId, String)>>,
 }
 
 /// A counted reference to an account's gate. The gate is dropped from the map when
@@ -337,8 +710,11 @@ impl Drop for GateRef {
 enum Access {
     /// Shared with other operations; ends when the account is removed.
     Shared,
-    /// Like `Shared`, and exclusive among syncs and Sent-folder saves.
+    /// Like `Shared`, and exclusive among syncs and Sent-folder saves; refused as
+    /// busy if one is running.
     Sync,
+    /// Like `Sync`, but waits for the running one (the Sent-folder save).
+    SyncWait,
     /// Shared, and never cut short: SMTP submission, where stopping half-way would
     /// leave the outcome unknown. Removal waits for it.
     Uninterruptible,
@@ -362,9 +738,44 @@ impl AccountAccess {
     }
 }
 
+/// Marks an idempotency key as being sent in this process; unmarks it on drop.
+struct InFlight {
+    inner: Arc<Inner>,
+    entry: (AccountId, String),
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.inner.sends_in_flight.lock() {
+            set.remove(&self.entry);
+        }
+    }
+}
+
+enum KeyClaim {
+    /// First use of the key: send, holding the claim.
+    New(InFlight),
+    /// Already sent: the earlier outcome.
+    Replay(SendOutcome),
+}
+
 fn account_not_found(id: AccountId) -> Error {
     Error::NotFound {
         what: "account",
+        id: id.0,
+    }
+}
+
+fn folder_not_found(id: FolderId) -> Error {
+    Error::NotFound {
+        what: "folder",
+        id: id.0,
+    }
+}
+
+fn message_not_found(id: MessageId) -> Error {
+    Error::NotFound {
+        what: "message",
         id: id.0,
     }
 }
@@ -464,7 +875,12 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ the engine
+
 /// Handle to the mail engine. Cheap to clone; clones share state.
+///
+/// The engine itself only offers start-up and information calls; mail operations
+/// run through an [`OwnerHandle`] from [`Engine::for_owner`].
 #[derive(Debug, Clone)]
 pub struct Engine {
     inner: Arc<Inner>,
@@ -478,8 +894,9 @@ impl Default for Engine {
 
 impl Engine {
     /// Creates an **ephemeral** engine: an in-memory mail store and an in-memory
-    /// secret store, with the default [`EngineLimits`]. Nothing survives the
-    /// process. Use [`Engine::open`] for a persistent store.
+    /// secret store, with the default [`EngineLimits`] and the `server`
+    /// [`ConnectPolicy`]. Nothing survives the process. Use [`Engine::open`] for a
+    /// persistent store or another policy.
     pub fn new() -> Self {
         Self::build(
             Db::new(StoreLocation::InMemory),
@@ -490,8 +907,8 @@ impl Engine {
         )
     }
 
-    /// Opens an engine with the given store, secret store and limits. The store is
-    /// opened and migrated immediately.
+    /// Opens an engine with the given store, secret store, limits and connect
+    /// policy. The store is opened and migrated immediately.
     ///
     /// # Errors
     ///
@@ -501,11 +918,12 @@ impl Engine {
         options.limits.validate()?;
         let db = Db::new(options.store);
         db.open_now()?;
+        let policy = options.policy;
         Ok(Self::build(
             db,
             options.secrets,
-            Connector::default(),
-            SmtpConnector::default(),
+            Connector::default().with_dialer(Dialer::new(policy.clone())),
+            SmtpConnector::default().with_dialer(Dialer::new(policy)),
             options.limits,
         ))
     }
@@ -522,6 +940,20 @@ impl Engine {
                 .max_body_fetches
                 .clamp(1, EngineLimits::MAX_CONCURRENCY),
         ));
+        let connections = Arc::new(ConnectionLimiter::new(
+            limits
+                .max_connections
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+            limits
+                .max_connections_per_owner
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+            limits.connection_wait,
+        ));
+        let checks = Mutex::new(RateLimiter::new(
+            limits.account_checks_per_owner.max(1),
+            limits.account_check_interval,
+        ));
+        let detailed_connect_errors = !connector.policy().is_server();
         Self {
             inner: Arc::new(Inner {
                 db,
@@ -529,54 +961,31 @@ impl Engine {
                 connector,
                 smtp,
                 limits,
+                detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
                 body_fetches,
+                connections,
+                checks,
+                sends_in_flight: Mutex::new(HashSet::new()),
             }),
         }
     }
 
-    /// An ephemeral engine with a custom IMAP connector (tests only).
-    #[cfg(test)]
-    pub(crate) fn with_connector(connector: Connector) -> Self {
-        Self::with_connectors(connector, SmtpConnector::default())
+    /// The handle for `owner`'s accounts and mail. Cheap; make one per request.
+    ///
+    /// The engine trusts `owner`: the host must pass the id of the authenticated
+    /// user (see [`OwnerId`]).
+    pub fn for_owner(&self, owner: OwnerId) -> OwnerHandle {
+        OwnerHandle {
+            scope: self.scope(owner),
+        }
     }
 
-    /// An ephemeral engine with custom IMAP and SMTP connectors (tests only).
-    #[cfg(test)]
-    pub(crate) fn with_connectors(connector: Connector, smtp: SmtpConnector) -> Self {
-        Self::with_limits(connector, smtp, EngineLimits::default())
-    }
-
-    /// An ephemeral engine with custom connectors and limits (tests only).
-    #[cfg(test)]
-    pub(crate) fn with_limits(
-        connector: Connector,
-        smtp: SmtpConnector,
-        limits: EngineLimits,
-    ) -> Self {
-        Self::build(
-            Db::new(StoreLocation::InMemory),
-            Arc::new(MemorySecretStore::new()),
-            connector,
-            smtp,
-            limits,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn db_for_tests(&self) -> &Db {
-        &self.inner.db
-    }
-
-    #[cfg(test)]
-    pub(crate) fn secrets_for_tests(&self) -> &Arc<dyn SecretStore> {
-        &self.inner.secrets
-    }
-
-    /// Number of accounts with a gate (tests check that gates are cleaned up).
-    #[cfg(test)]
-    pub(crate) fn gate_count_for_tests(&self) -> usize {
-        self.inner.gates.lock().map_or(usize::MAX, |g| g.len())
+    pub(crate) fn scope(&self, owner: OwnerId) -> Scope {
+        Scope {
+            engine: self.clone(),
+            owner,
+        }
     }
 
     /// The engine version (the `wemailit-core` crate version).
@@ -597,11 +1006,14 @@ impl Engine {
         &self.inner.limits
     }
 
+    /// The engine's connect policy.
+    pub fn policy(&self) -> &ConnectPolicy {
+        self.inner.connector.policy()
+    }
+
     fn db(&self) -> &Db {
         &self.inner.db
     }
-
-    // ------------------------------------------------------------ account gates
 
     fn gate(&self, id: AccountId) -> Result<GateRef> {
         let mut gates = self
@@ -632,23 +1044,170 @@ impl Engine {
         })
     }
 
+    /// Bounds a sync (or Sent-folder save) by [`EngineLimits::sync_timeout`], so the
+    /// account's sync lock cannot be held indefinitely.
+    async fn time_limited<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::time::timeout(self.inner.limits.sync_timeout, work)
+            .await
+            .map_err(|_| Error::Timeout("synchronising the account (time limit reached)"))?
+    }
+}
+
+/// Test-only constructors and accessors.
+#[cfg(test)]
+impl Engine {
+    /// An ephemeral engine with a custom IMAP connector, for the local owner.
+    pub(crate) fn with_connector(connector: Connector) -> Scope {
+        Self::with_connectors(
+            connector,
+            SmtpConnector::for_tests(crate::tls::TlsSource::Platform, false),
+        )
+    }
+
+    /// An ephemeral engine with custom IMAP and SMTP connectors, for the local
+    /// owner.
+    pub(crate) fn with_connectors(connector: Connector, smtp: SmtpConnector) -> Scope {
+        Self::with_limits(connector, smtp, EngineLimits::default())
+    }
+
+    /// An ephemeral engine with custom connectors and limits, for the local owner.
+    pub(crate) fn with_limits(
+        connector: Connector,
+        smtp: SmtpConnector,
+        limits: EngineLimits,
+    ) -> Scope {
+        assert!(limits.validate().is_ok(), "invalid test limits");
+        Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            smtp,
+            limits,
+        )
+        .scope(OwnerId::local())
+    }
+
+    pub(crate) fn db_for_tests(&self) -> &Db {
+        &self.inner.db
+    }
+
+    pub(crate) fn secrets_for_tests(&self) -> &Arc<dyn SecretStore> {
+        &self.inner.secrets
+    }
+
+    /// Number of accounts with a gate (tests check that gates are cleaned up).
+    pub(crate) fn gate_count_for_tests(&self) -> usize {
+        self.inner.gates.lock().map_or(usize::MAX, |g| g.len())
+    }
+
+    /// Owners tracked by the connection limiter and the rate limiter.
+    pub(crate) fn tracked_owners_for_tests(&self) -> (usize, usize) {
+        (
+            self.inner.connections.tracked_owners(),
+            self.inner.checks.lock().map_or(usize::MAX, |c| c.tracked()),
+        )
+    }
+}
+
+// ------------------------------------------------------------------- the scope
+
+/// An engine restricted to one owner: the implementation behind
+/// [`OwnerHandle`], returning the detailed internal [`Error`].
+#[derive(Debug, Clone)]
+pub(crate) struct Scope {
+    engine: Engine,
+    owner: OwnerId,
+}
+
+/// Tests reach the engine's test accessors through a scope.
+#[cfg(test)]
+impl std::ops::Deref for Scope {
+    type Target = Engine;
+
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl Scope {
+    fn inner(&self) -> &Inner {
+        &self.engine.inner
+    }
+
+    fn db(&self) -> &Db {
+        self.engine.db()
+    }
+
+    pub(crate) fn owner(&self) -> &OwnerId {
+        &self.owner
+    }
+
+    /// The client-safe form of `err` under this engine's policy.
+    pub(crate) fn client_error(&self, err: &Error) -> MailError {
+        MailError::from_internal(err, self.inner().detailed_connect_errors)
+    }
+
+    fn key(&self, account: AccountId, kind: SecretKind) -> SecretKey {
+        SecretKey::new(self.owner.clone(), account, kind)
+    }
+
+    async fn secret_get(&self, account: AccountId, kind: SecretKind) -> Result<Option<Secret>> {
+        let store = self.inner().secrets.clone();
+        let key = self.key(account, kind);
+        blocking(move || store.get(&key)).await
+    }
+
+    async fn secret_set(&self, account: AccountId, kind: SecretKind, secret: Secret) -> Result<()> {
+        let store = self.inner().secrets.clone();
+        let key = self.key(account, kind);
+        blocking(move || store.set(&key, secret)).await
+    }
+
+    async fn secret_delete(&self, account: AccountId, kind: SecretKind) -> Result<()> {
+        let store = self.inner().secrets.clone();
+        let key = self.key(account, kind);
+        blocking(move || store.delete(&key)).await
+    }
+
+    async fn secrets_delete_account(&self, account: AccountId) -> Result<()> {
+        let store = self.inner().secrets.clone();
+        let owner = self.owner.clone();
+        blocking(move || store.delete_account(&owner, account)).await
+    }
+
+    /// The account `id` of this owner. The single lookup that decides "not found"
+    /// for another owner's account and a missing one alike.
+    async fn account(&self, id: AccountId) -> Result<Account> {
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.account(&owner, id))
+            .await?
+            .ok_or_else(|| account_not_found(id))
+    }
+
     /// Enters the account's gate and reads the account under it.
     async fn access(&self, id: AccountId, kind: Access) -> Result<AccountAccess> {
-        let gate = self.gate(id)?;
+        // Another owner's account is refused here, before its gate or locks are
+        // touched: it behaves exactly like an id that does not exist.
+        self.account(id).await?;
+        let gate = self.engine.gate(id)?;
         let removing = gate.gate.removing.subscribe();
         let life = gate.gate.life.clone();
         let sync = gate.gate.sync.clone();
         let acquire = async move {
             let life = life.read_owned().await;
             let sync = match kind {
-                Access::Sync => Some(sync.lock_owned().await),
+                Access::Sync => Some(sync.try_lock_owned().map_err(|_| {
+                    Error::Busy("a sync of this account is already running".into())
+                })?),
+                Access::SyncWait => Some(sync.lock_owned().await),
                 Access::Shared | Access::Uninterruptible => None,
             };
             Ok((life, sync))
         };
         let (life, sync) = match kind {
             Access::Uninterruptible => acquire.await?,
-            Access::Shared | Access::Sync => {
+            Access::Shared | Access::Sync | Access::SyncWait => {
                 cancel_on_removal(removing.clone(), id, acquire).await?
             }
         };
@@ -663,107 +1222,158 @@ impl Engine {
         })
     }
 
-    /// Bounds a sync (or Sent-folder save) by [`EngineLimits::sync_timeout`], so the
-    /// account's sync lock cannot be held indefinitely.
-    async fn time_limited<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
-        tokio::time::timeout(self.inner.limits.sync_timeout, work)
+    /// Connects to the account's IMAP server under the connection limits and logs
+    /// in with its stored password. Only called with an account read under its
+    /// gate.
+    async fn login(&self, account: &Account) -> Result<Session> {
+        let password = self
+            .secret_get(account.id, SecretKind::ImapPassword)
+            .await?
+            .ok_or(Error::MissingSecret(account.id.0))?;
+        let mut session = self.connect_imap(account).await?;
+        session
+            .login(account.config.login_name(), &password)
+            .await?;
+        Ok(session)
+    }
+
+    async fn connect_imap(&self, account: &Account) -> Result<Session> {
+        let permit = self.inner().connections.acquire(&self.owner).await?;
+        let mut session = self
+            .inner()
+            .connector
+            .connect(&account.config.imap)
             .await
-            .map_err(|_| Error::Timeout("synchronising the account (time limit reached)"))?
+            .map_err(Error::connect("IMAP"))?;
+        session.hold(permit);
+        Ok(session)
+    }
+
+    /// Takes one credential check of this owner, or fails as busy.
+    fn take_check(&self) -> Result<()> {
+        let allowed = self
+            .inner()
+            .checks
+            .lock()
+            .map_err(|_| Error::Internal("rate limiter poisoned".into()))?
+            .try_take(&self.owner, Instant::now());
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::Busy(
+                "too many account checks; wait a minute and try again".into(),
+            ))
+        }
     }
 
     // ---------------------------------------------------------------- accounts
 
-    /// Adds an account: validates the settings, logs in to the IMAP server to check
-    /// them, stores the account and its folder list, and keeps the password in the
-    /// secret store. No mail is downloaded; call [`Engine::sync_account`] next.
-    ///
-    /// The IMAP login is [`AccountConfig::login_name`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error::InvalidConfig`] for invalid settings, [`Error::Insecure`] for an
-    /// unencrypted transport, connection, TLS and authentication errors, and
-    /// [`Error::Protocol`] for a folder list without INBOX.
-    pub async fn add_account(&self, config: AccountConfig, password: Secret) -> Result<Account> {
-        config.validate()?;
-        self.inner.connector.check_transport(&config.imap)?;
-        self.inner.smtp.check_transport(&config.smtp)?;
-        if password.is_empty() {
-            return Err(Error::invalid_config("password", "must not be empty"));
-        }
-        let mut session = self.inner.connector.connect(&config.imap).await?;
-        session.login(config.login_name(), &password).await?;
+    /// Logs in to the IMAP server of a new account and returns its folder list.
+    async fn check_login(
+        &self,
+        config: &AccountConfig,
+        password: &Secret,
+    ) -> Result<Vec<RemoteFolder>> {
+        let probe = Account {
+            id: AccountId(0),
+            config: config.clone(),
+        };
+        let mut session = self.connect_imap(&probe).await?;
+        session.login(config.login_name(), password).await?;
         let folders = session.list().await?;
         session.logout().await;
         check_folder_list(&folders)?;
+        Ok(folders)
+    }
+
+    pub(crate) async fn add_account(
+        &self,
+        config: AccountConfig,
+        password: Secret,
+    ) -> Result<Account> {
+        config.validate()?;
+        self.inner().connector.check_transport(&config.imap)?;
+        self.inner().smtp.check_transport(&config.smtp)?;
+        if password.is_empty() {
+            return Err(Error::invalid_config("password", "must not be empty"));
+        }
+        let max = self.inner().limits.max_accounts_per_owner;
+        let too_many = || {
+            Error::Busy(format!(
+                "the most accounts allowed per user ({max}) are already set up"
+            ))
+        };
+        let owner = self.owner.clone();
+        if self.db().read(move |s| s.accounts(&owner)).await?.len()
+            >= usize::try_from(max).unwrap_or(usize::MAX)
+        {
+            return Err(too_many());
+        }
+        self.take_check()?;
+        // The SMTP server is not contacted, but must pass the connect policy.
+        self.inner()
+            .smtp
+            .vet(&config.smtp)
+            .await
+            .map_err(Error::connect("SMTP"))?;
+        let folders = Box::pin(self.check_login(&config, &password)).await?;
 
         let stored = config.clone();
+        let owner = self.owner.clone();
         let id = self
             .db()
             .call(move |s| {
-                let id = s.insert_account(&stored)?;
+                let Some(id) = s.insert_account(&owner, &stored, max)? else {
+                    return Ok(None);
+                };
                 s.replace_folders(id, &folders)?;
-                Ok(id)
+                Ok(Some(id))
             })
-            .await?;
+            .await?
+            .ok_or_else(too_many)?;
         // Under the gate, so a concurrent removal of the new id cannot leave the
         // password behind.
         let saved = match self.access(id, Access::Uninterruptible).await {
             Ok(_access) => {
                 // Never inherit secrets stored under this id before (a secret store
                 // can outlive the database).
-                self.inner.secrets.delete_account(id).and_then(|()| {
-                    self.inner
-                        .secrets
-                        .set(&SecretKey::imap_password(id), password)
-                })
+                match self.secrets_delete_account(id).await {
+                    Ok(()) => {
+                        self.secret_set(id, SecretKind::ImapPassword, password)
+                            .await
+                    }
+                    Err(err) => Err(err),
+                }
             }
             Err(err) => Err(err),
         };
         if let Err(err) = saved {
             // Do not leave an account without credentials behind.
-            let _ = self.inner.secrets.delete_account(id);
-            let _ = self.db().call(move |s| s.delete_account(id)).await;
+            let _ = self.secrets_delete_account(id).await;
+            let owner = self.owner.clone();
+            let _ = self.db().call(move |s| s.delete_account(&owner, id)).await;
             return Err(err);
         }
-        tracing::info!(account = %id, "account added");
+        tracing::info!(owner = %self.owner, account = %id, "account added");
         Ok(Account { id, config })
     }
 
-    /// All accounts.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Store`] if the store fails.
-    pub async fn accounts(&self) -> Result<Vec<Account>> {
-        self.db().call(|s| s.accounts()).await
+    pub(crate) async fn accounts(&self) -> Result<Vec<Account>> {
+        let owner = self.owner.clone();
+        self.db().read(move |s| s.accounts(&owner)).await
     }
 
-    /// Replaces the stored password of an account. Does not contact the server.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown account, secret store errors.
-    pub async fn set_password(&self, account: AccountId, password: Secret) -> Result<()> {
+    pub(crate) async fn set_password(&self, account: AccountId, password: Secret) -> Result<()> {
+        if password.is_empty() {
+            return Err(Error::invalid_config("password", "must not be empty"));
+        }
         let access = self.access(account, Access::Shared).await?;
         access
-            .interruptible(async {
-                self.inner
-                    .secrets
-                    .set(&SecretKey::imap_password(account), password)
-            })
+            .interruptible(self.secret_set(account, SecretKind::ImapPassword, password))
             .await
     }
 
-    /// Sets a separate SMTP password, or with `None` removes it so the IMAP password
-    /// is used for sending too (the usual case, e.g. on Mailcow). Does not contact the
-    /// server.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown account, [`Error::InvalidConfig`] for an
-    /// empty password, secret store errors.
-    pub async fn set_smtp_password(
+    pub(crate) async fn set_smtp_password(
         &self,
         account: AccountId,
         password: Option<Secret>,
@@ -772,36 +1382,27 @@ impl Engine {
             return Err(Error::invalid_config("smtp_password", "must not be empty"));
         }
         let access = self.access(account, Access::Shared).await?;
-        let key = SecretKey::smtp_password(account);
         access
             .interruptible(async {
                 match password {
-                    Some(p) => self.inner.secrets.set(&key, p),
-                    None => self.inner.secrets.delete(&key),
+                    Some(p) => self.secret_set(account, SecretKind::SmtpPassword, p).await,
+                    None => self.secret_delete(account, SecretKind::SmtpPassword).await,
                 }
             })
             .await
     }
 
-    /// Removes an account, its passwords and its locally stored mail. Nothing is
-    /// deleted on the server.
-    ///
-    /// Operations of the account that are in progress or queued end with
-    /// [`Error::NotFound`] (a send that is already talking to the SMTP server is
-    /// waited for). The secrets are deleted before the data.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown account, store and secret store errors.
-    pub async fn remove_account(&self, account: AccountId) -> Result<()> {
-        let gate = self.gate(account)?;
+    pub(crate) async fn remove_account(&self, account: AccountId) -> Result<()> {
+        // Ownership first: another owner's account is never signalled or locked.
+        self.account(account).await?;
+        let gate = self.engine.gate(account)?;
         gate.gate.removing.send_replace(true);
         let result = {
             let _exclusive = gate.gate.life.write().await;
             self.remove_account_locked(account).await
         };
         if result.is_ok() {
-            if let Ok(mut gates) = self.inner.gates.lock() {
+            if let Ok(mut gates) = self.inner().gates.lock() {
                 if gates
                     .get(&account)
                     .is_some_and(|g| Arc::ptr_eq(g, &gate.gate))
@@ -819,72 +1420,57 @@ impl Engine {
         self.account(id).await?;
         // Secrets first: once they are gone nothing can log in as this account,
         // even if deleting the data fails.
-        self.inner.secrets.delete_account(id)?;
-        if !self.db().call(move |s| s.delete_account(id)).await? {
+        self.secrets_delete_account(id).await?;
+        let owner = self.owner.clone();
+        if !self
+            .db()
+            .call(move |s| s.delete_account(&owner, id))
+            .await?
+        {
             return Err(account_not_found(id));
         }
-        tracing::info!(account = %id, "account removed");
+        tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
-    }
-
-    async fn account(&self, id: AccountId) -> Result<Account> {
-        self.db()
-            .call(move |s| s.account(id))
-            .await?
-            .ok_or_else(|| account_not_found(id))
-    }
-
-    /// Logs in with the account's stored password. Only called with an account read
-    /// under its gate.
-    async fn login(&self, account: &Account) -> Result<Session> {
-        let password = self
-            .inner
-            .secrets
-            .get(&SecretKey::imap_password(account.id))?
-            .ok_or(Error::MissingSecret(account.id.0))?;
-        let mut session = self.inner.connector.connect(&account.config.imap).await?;
-        session
-            .login(account.config.login_name(), &password)
-            .await?;
-        Ok(session)
     }
 
     // ----------------------------------------------------------------- folders
 
-    /// Folders of an account as stored locally (refreshed by [`Engine::sync_account`]).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown account, store errors.
-    pub async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
-        self.account(account).await?;
-        self.db().call(move |s| s.folders(account)).await
+    pub(crate) async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| {
+                if s.account(&owner, account)?.is_none() {
+                    return Err(account_not_found(account));
+                }
+                s.folders(&owner, account)
+            })
+            .await
     }
 
     // -------------------------------------------------------------------- sync
 
-    /// Refreshes the folder list and synchronises every selectable folder over one
-    /// connection. A failing folder does not stop the others; it is reported in
-    /// [`AccountSyncReport::failed`]. When the time budget
-    /// ([`EngineLimits::sync_budget`]) runs out, the remaining folders are listed in
-    /// [`AccountSyncReport::deferred`] and the next sync continues.
-    ///
-    /// # Errors
-    ///
-    /// Connection, authentication and `LIST` errors (also a folder list without
-    /// INBOX, which leaves the local folders untouched), [`Error::Timeout`] after
-    /// [`EngineLimits::sync_timeout`], [`Error::NotFound`] if the account is
-    /// removed meanwhile, and store errors.
-    pub async fn sync_account(&self, account_id: AccountId) -> Result<AccountSyncReport> {
+    pub(crate) async fn sync_account(&self, account_id: AccountId) -> Result<AccountSyncReport> {
         let access = self.access(account_id, Access::Sync).await?;
         access
-            .interruptible(self.time_limited(self.sync_account_locked(&access.account)))
+            .interruptible(
+                self.engine
+                    .time_limited(Box::pin(self.sync_account_locked(&access.account))),
+            )
             .await
+    }
+
+    async fn folder_path(&self, folder: FolderId) -> Result<String> {
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.folder_path(&owner, folder))
+            .await?
+            .ok_or_else(|| folder_not_found(folder))
     }
 
     async fn sync_account_locked(&self, account: &Account) -> Result<AccountSyncReport> {
         let account_id = account.id;
-        let budget = SyncBudget::new(self.inner.limits.sync_budget);
+        let limits = &self.inner().limits;
+        let budget = SyncBudget::new(limits.sync_budget);
         let mut session = self.login(account).await?;
         session.enable_qresync().await?;
         let remote = session.list().await?;
@@ -893,7 +1479,11 @@ impl Engine {
             .db()
             .call(move |s| s.replace_folders(account_id, &remote))
             .await?;
-        let folders = self.db().call(move |s| s.folders(account_id)).await?;
+        let owner = self.owner.clone();
+        let folders = self
+            .db()
+            .read(move |s| s.folders(&owner, account_id))
+            .await?;
 
         let mut report = AccountSyncReport {
             account_id,
@@ -907,28 +1497,37 @@ impl Engine {
                 report.deferred.push(folder.id);
                 continue;
             }
-            let path = self
-                .db()
-                .call(move |s| s.folder_path(folder.id))
-                .await?
-                .ok_or(Error::NotFound {
-                    what: "folder",
-                    id: folder.id.0,
-                })?;
-            match sync_folder(&mut session, self.db(), folder.id, &path, budget).await {
+            let path = self.folder_path(folder.id).await?;
+            match sync_folder(
+                &mut session,
+                self.db(),
+                folder.id,
+                &path,
+                budget,
+                limits.max_messages_per_account,
+            )
+            .await
+            {
                 Ok(r) => report.folders.push(r),
                 // A broken connection fails all remaining folders; stop early.
-                Err(err @ (Error::Io { .. } | Error::Timeout(_) | Error::Tls(_))) => {
-                    return Err(err);
-                }
+                Err(err) if err.breaks_connection() => return Err(err),
                 Err(err) => {
-                    tracing::warn!(folder = %folder.id, error = %err, "folder sync failed");
-                    report.failed.push((folder.id, err.to_string()));
+                    tracing::warn!(
+                        owner = %self.owner,
+                        folder = %folder.id,
+                        error = %err,
+                        "folder sync failed"
+                    );
+                    report.failed.push(FolderFailure {
+                        folder_id: folder.id,
+                        error: self.client_error(&err),
+                    });
                 }
             }
         }
         if !report.deferred.is_empty() {
             tracing::info!(
+                owner = %self.owner,
                 account = %account_id,
                 deferred = report.deferred.len(),
                 "sync time budget used up; remaining folders deferred"
@@ -938,81 +1537,62 @@ impl Engine {
         Ok(report)
     }
 
-    /// Synchronises one folder.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown folder (or an account removed meanwhile),
-    /// connection, authentication, protocol and store errors, [`Error::Timeout`]
-    /// after [`EngineLimits::sync_timeout`].
-    pub async fn sync_folder(&self, folder: FolderId) -> Result<FolderSyncReport> {
-        let info = self
+    pub(crate) async fn sync_folder(&self, folder: FolderId) -> Result<FolderSyncReport> {
+        let owner = self.owner.clone();
+        let (info, path) = self
             .db()
-            .call(move |s| s.folder(folder))
-            .await?
-            .ok_or(Error::NotFound {
-                what: "folder",
-                id: folder.0,
-            })?;
+            .read(move |s| Ok((s.folder(&owner, folder)?, s.folder_path(&owner, folder)?)))
+            .await?;
+        let (Some(info), Some(path)) = (info, path) else {
+            return Err(folder_not_found(folder));
+        };
         if !info.selectable {
             return Err(Error::CommandFailed {
                 command: "SELECT",
                 reason: "the folder cannot hold messages".into(),
             });
         }
-        let path = self
-            .db()
-            .call(move |s| s.folder_path(folder))
-            .await?
-            .ok_or(Error::NotFound {
-                what: "folder",
-                id: folder.0,
-            })?;
         let access = self.access(info.account_id, Access::Sync).await?;
         let work = async {
             let mut session = self.login(&access.account).await?;
             session.enable_qresync().await?;
-            let budget = SyncBudget::new(self.inner.limits.sync_budget);
-            let report = sync_folder(&mut session, self.db(), folder, &path, budget).await?;
+            let limits = &self.inner().limits;
+            let budget = SyncBudget::new(limits.sync_budget);
+            let report = sync_folder(
+                &mut session,
+                self.db(),
+                folder,
+                &path,
+                budget,
+                limits.max_messages_per_account,
+            )
+            .await?;
             session.logout().await;
             Ok(report)
         };
-        access.interruptible(self.time_limited(work)).await
+        access
+            .interruptible(self.engine.time_limited(Box::pin(work)))
+            .await
     }
 
     // ----------------------------------------------------------- conversations
 
-    /// One page of conversations with at least one message in `folder`, newest first.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown folder, store errors.
-    pub async fn list_conversations(
+    pub(crate) async fn list_conversations(
         &self,
         folder: FolderId,
         paging: Paging,
     ) -> Result<ConversationPage> {
+        let owner = self.owner.clone();
         self.db()
-            .call(move |s| {
-                if s.folder(folder)?.is_none() {
-                    return Err(Error::NotFound {
-                        what: "folder",
-                        id: folder.0,
-                    });
-                }
-                s.conversations_in_folder(folder, paging)
-            })
-            .await
+            .read(move |s| s.conversations_in_folder(&owner, folder, paging))
+            .await?
+            .ok_or_else(|| folder_not_found(folder))
     }
 
-    /// A conversation with all its messages (across folders), oldest first.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown conversation, store errors.
-    pub async fn conversation(&self, id: ConversationId) -> Result<Conversation> {
+    pub(crate) async fn conversation(&self, id: ConversationId) -> Result<Conversation> {
+        let owner = self.owner.clone();
         self.db()
-            .call(move |s| s.conversation(id))
+            .read(move |s| s.conversation(&owner, id))
             .await?
             .ok_or(Error::NotFound {
                 what: "conversation",
@@ -1020,48 +1600,26 @@ impl Engine {
             })
     }
 
-    /// Metadata of one message.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] for an unknown message, store errors.
-    pub async fn message(&self, id: MessageId) -> Result<MessageSummary> {
+    pub(crate) async fn message(&self, id: MessageId) -> Result<MessageSummary> {
+        let owner = self.owner.clone();
         self.db()
-            .call(move |s| s.message(id))
+            .read(move |s| s.message(&owner, id))
             .await?
-            .ok_or(Error::NotFound {
-                what: "message",
-                id: id.0,
-            })
+            .ok_or_else(|| message_not_found(id))
     }
 
-    /// The decoded body and attachment list of a message. Downloaded from the server
-    /// on first use (without setting `\Seen`) and cached in the store, within the
-    /// account's cache quota ([`EngineLimits::body_cache_per_account`]).
-    ///
-    /// Downloads are limited per account and engine-wide
-    /// ([`EngineLimits::max_body_fetches_per_account`],
-    /// [`EngineLimits::max_body_fetches`]); further calls wait.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NotFound`] if the message is unknown, no longer on the server, or was
-    /// removed or replaced locally while it downloaded (also when its account is
-    /// removed), [`Error::BodyTooLarge`] above [`EngineLimits::max_body_size`],
-    /// connection, protocol, store and MIME errors.
-    pub async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
-        if let Some(raw) = self.db().call(move |s| s.raw_body(id)).await? {
+    pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
+        let owner = self.owner.clone();
+        if let Some(raw) = self.db().call(move |s| s.raw_body(&owner, id)).await? {
             return Ok(blocking(move || parse_message(id, &raw)).await?.body);
         }
+        let owner = self.owner.clone();
         let location = self
             .db()
-            .call(move |s| s.message_location(id))
+            .read(move |s| s.message_location(&owner, id))
             .await?
-            .ok_or(Error::NotFound {
-                what: "message",
-                id: id.0,
-            })?;
-        let limit = self.inner.limits.max_body_size;
+            .ok_or_else(|| message_not_found(id))?;
+        let limit = self.inner().limits.max_body_size;
         if usize::try_from(location.size).unwrap_or(usize::MAX) > limit {
             return Err(Error::BodyTooLarge {
                 size: u64::from(location.size),
@@ -1070,13 +1628,13 @@ impl Engine {
         }
         let access = self.access(location.account_id, Access::Shared).await?;
         let account_slots = access.gate.gate.bodies.clone();
-        let engine_slots = self.inner.body_fetches.clone();
+        let engine_slots = self.inner().body_fetches.clone();
         access
             .interruptible(async {
                 let closed = |_| Error::Internal("download limiter closed".into());
                 let _account_slot = account_slots.acquire_owned().await.map_err(closed)?;
                 let _engine_slot = engine_slots.acquire_owned().await.map_err(closed)?;
-                self.download_body(&access.account, id, location).await
+                Box::pin(self.download_body(&access.account, id, location)).await
             })
             .await
     }
@@ -1087,10 +1645,6 @@ impl Engine {
         id: MessageId,
         location: MessageLocation,
     ) -> Result<MessageBody> {
-        let not_found = || Error::NotFound {
-            what: "message",
-            id: id.0,
-        };
         let mut session = self.login(account).await?;
         let selected = session.examine(&location.folder_path).await?;
         if selected.uidvalidity != location.uidvalidity {
@@ -1101,10 +1655,10 @@ impl Engine {
             });
         }
         let raw = session
-            .fetch_full_body(location.uid, self.inner.limits.max_body_size)
+            .fetch_full_body(location.uid, self.inner().limits.max_body_size)
             .await?;
         session.logout().await;
-        let raw = raw.ok_or_else(not_found)?;
+        let raw = raw.ok_or_else(|| message_not_found(id))?;
         let (parsed, raw) = blocking(move || {
             let parsed = parse_message(id, &raw)?;
             Ok((parsed, raw))
@@ -1112,7 +1666,7 @@ impl Engine {
         .await?;
         let has_attachments = parsed.has_attachments;
         let snippet = parsed.snippet.clone();
-        let quota = self.inner.limits.body_cache_per_account;
+        let quota = self.inner().limits.body_cache_per_account;
         let stored = self
             .db()
             .call(move |s| {
@@ -1127,43 +1681,218 @@ impl Engine {
             })
             .await?;
         if !stored {
-            return Err(not_found());
+            return Err(message_not_found(id));
         }
         Ok(parsed.body)
     }
 
     // ----------------------------------------------------------------- sending
 
-    /// Composes `draft` and sends it over the account's SMTP submission server.
-    ///
-    /// Returns as soon as the SMTP server has accepted the message: the
-    /// [`SendOutcome::report`] lists accepted and refused recipients. The copy for
-    /// the Sent folder (IMAP `APPEND` with `\Seen`, then a sync of that folder) is
-    /// saved **afterwards in the background**, because it waits for the account's
-    /// sync lock; [`SendOutcome::sent_copy`] resolves to its outcome. A failed Sent
-    /// copy is never an error: the message went out and must not be resent.
-    ///
-    /// The draft is checked against [`EngineLimits`] (size, recipients,
-    /// attachments) before anything is contacted. The sender defaults to the
-    /// account's display name and address. The SMTP login is
-    /// [`AccountConfig::login_name`]; the password is the account's SMTP password if
-    /// one was set with [`Engine::set_smtp_password`], else its IMAP password.
-    ///
-    /// # Errors
-    ///
-    /// Nothing was sent for: [`Error::NotFound`] (unknown account or linked
-    /// message), [`Error::InvalidDraft`], [`Error::Insecure`], connection and TLS
-    /// errors, [`Error::AuthenticationFailed`], [`Error::MissingSecret`],
-    /// [`Error::MessageTooLarge`], [`Error::Unsupported`],
-    /// [`Error::RecipientsRejected`] and [`Error::SmtpRejected`].
-    ///
-    /// [`Error::SendOutcomeUnknown`]: the connection failed after the whole message
-    /// was transmitted; it may have been sent. Do not resend automatically.
-    pub async fn send_message(&self, account_id: AccountId, draft: Draft) -> Result<SendOutcome> {
-        check_draft(&draft, &self.inner.limits)?;
-        let access = self.access(account_id, Access::Uninterruptible).await?;
+    pub(crate) async fn send_message(
+        &self,
+        account: AccountId,
+        draft: Draft,
+        key: Option<IdempotencyKey>,
+    ) -> Result<SendOutcome> {
+        check_draft(&draft, &self.inner().limits)?;
+        let access = self.access(account, Access::Uninterruptible).await?;
+        self.inner()
+            .smtp
+            .check_transport(&access.account.config.smtp)?;
+        // Everything from here runs in its own task: if the caller goes away, a
+        // message handed to the SMTP server is neither cut off nor its outcome
+        // (recorded under the idempotency key) lost.
+        let (tx, rx) = oneshot::channel();
+        let scope = self.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(scope.send_detached(access, draft, key).await);
+        });
+        rx.await
+            .map_err(|_| Error::Internal("the send task stopped".into()))?
+    }
+
+    async fn send_detached(
+        self,
+        access: AccountAccess,
+        draft: Draft,
+        key: Option<IdempotencyKey>,
+    ) -> Result<SendOutcome> {
+        let account_id = access.account.id;
+        let claim = match &key {
+            Some(key) => match self.claim_key(account_id, key).await? {
+                KeyClaim::Replay(outcome) => return Ok(outcome),
+                KeyClaim::New(claim) => Some(claim),
+            },
+            None => None,
+        };
+        let result = Box::pin(self.submit(access, draft)).await;
+        if let Some(key) = &key {
+            self.record_send(account_id, key, &result).await;
+        }
+        // A retry with the key now finds the recorded outcome.
+        drop(claim);
+        let (report, composed) = result?;
+
+        // The Sent copy waits for the sync lock: do it in the background, so the
+        // caller learns at once that the message went out.
+        let (tx, rx) = oneshot::channel();
+        let scope = self.clone();
+        tokio::spawn(async move {
+            let copy = match Box::pin(scope.save_to_sent(account_id, &composed)).await {
+                Ok(copy) => copy,
+                Err(err) => {
+                    tracing::warn!(
+                        owner = %scope.owner,
+                        account = %account_id,
+                        error = %err,
+                        "saving to Sent failed"
+                    );
+                    SentCopy::Failed {
+                        error: scope.client_error(&err),
+                    }
+                }
+            };
+            if let (Some(key), Some(stored)) = (key, StoredSentCopy::from_copy(&copy)) {
+                scope.record_sent_copy(account_id, key, &stored).await;
+            }
+            let _ = tx.send(copy);
+        });
+        Ok(SendOutcome {
+            report,
+            sent_copy: SentCopyHandle { rx },
+            replayed: false,
+        })
+    }
+
+    /// Claims `key` for a send, or returns what is known about an earlier send
+    /// with it.
+    async fn claim_key(&self, account: AccountId, key: &IdempotencyKey) -> Result<KeyClaim> {
+        let entry = (account, key.as_str().to_owned());
+        {
+            let mut set = self
+                .inner()
+                .sends_in_flight
+                .lock()
+                .map_err(|_| Error::Internal("send key set poisoned".into()))?;
+            if !set.insert(entry.clone()) {
+                return Err(Error::Busy(
+                    "a send with this idempotency key is in progress".into(),
+                ));
+            }
+        }
+        let claim = InFlight {
+            inner: self.engine.inner.clone(),
+            entry,
+        };
+        let limits = &self.inner().limits;
+        let retention = i64::try_from(limits.send_key_retention.as_secs()).unwrap_or(i64::MAX);
+        let max_keys = limits.max_send_keys_per_account;
+        let k = key.as_str().to_owned();
+        let state = self
+            .db()
+            .call(move |s| s.send_key_begin(account, &k, retention, max_keys))
+            .await?;
+        match state {
+            SendKeyState::New => Ok(KeyClaim::New(claim)),
+            SendKeyState::Sent {
+                report_json,
+                sent_copy_json,
+            } => {
+                let report: SendReport = serde_json::from_str(&report_json)
+                    .map_err(|e| Error::Internal(format!("stored send report: {e}")))?;
+                let copy = sent_copy_json
+                    .and_then(|j| serde_json::from_str::<StoredSentCopy>(&j).ok())
+                    .map_or(SentCopy::Unknown, StoredSentCopy::into_copy);
+                Ok(KeyClaim::Replay(SendOutcome {
+                    report,
+                    sent_copy: SentCopyHandle::ready(copy),
+                    replayed: true,
+                }))
+            }
+            // Pending in the store but not running here: an earlier process was
+            // stopped in the middle of the send.
+            SendKeyState::Pending => Err(Error::SendOutcomeUnknown(
+                "an earlier send with this idempotency key was interrupted".into(),
+            )),
+            SendKeyState::Unknown => Err(Error::SendOutcomeUnknown(
+                "an earlier send with this idempotency key may or may not have gone out".into(),
+            )),
+        }
+    }
+
+    /// Records a send's outcome under its key: sent (with the report), unknown, or
+    /// forgotten when nothing was sent (so a retry may send).
+    async fn record_send(
+        &self,
+        account: AccountId,
+        key: &IdempotencyKey,
+        result: &Result<(SendReport, Composed)>,
+    ) {
+        let k = key.as_str().to_owned();
+        let outcome = match result {
+            Ok((report, _)) => match serde_json::to_string(report) {
+                Ok(json) => {
+                    self.db()
+                        .call(move |s| s.send_key_finish(account, &k, Some(&json)))
+                        .await
+                }
+                Err(e) => Err(Error::Internal(format!("encoding the send report: {e}"))),
+            },
+            Err(Error::SendOutcomeUnknown(_)) => {
+                self.db()
+                    .call(move |s| s.send_key_finish(account, &k, None))
+                    .await
+            }
+            Err(_) => {
+                self.db()
+                    .call(move |s| s.send_key_forget(account, &k))
+                    .await
+            }
+        };
+        if let Err(err) = outcome {
+            // The key stays pending: a retry reports the outcome as unknown, never
+            // sends twice.
+            tracing::error!(
+                owner = %self.owner,
+                account = %account,
+                error = %err,
+                "recording a send outcome failed"
+            );
+        }
+    }
+
+    async fn record_sent_copy(
+        &self,
+        account: AccountId,
+        key: IdempotencyKey,
+        copy: &StoredSentCopy,
+    ) {
+        let json = match serde_json::to_string(copy) {
+            Ok(json) => json,
+            Err(e) => {
+                tracing::error!(error = %e, "encoding the Sent copy outcome failed");
+                return;
+            }
+        };
+        if let Err(err) = self
+            .db()
+            .call(move |s| s.send_key_sent_copy(account, key.as_str(), &json))
+            .await
+        {
+            tracing::warn!(
+                owner = %self.owner,
+                account = %account,
+                error = %err,
+                "recording the Sent copy outcome failed"
+            );
+        }
+    }
+
+    /// Composes and submits the message. Consumes the account access, which keeps
+    /// the account from being removed until the SMTP session ends.
+    async fn submit(&self, access: AccountAccess, draft: Draft) -> Result<(SendReport, Composed)> {
         let account = &access.account;
-        self.inner.smtp.check_transport(&account.config.smtp)?;
+        let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
         let identity = EmailAddress {
             name: Some(account.config.display_name.clone()),
@@ -1172,19 +1901,24 @@ impl Engine {
         let env = ComposeEnv::now()?;
         let composed = blocking(move || compose(&draft, &identity, &threading, &env)).await?;
         let password = match self
-            .inner
-            .secrets
-            .get(&SecretKey::smtp_password(account_id))?
+            .secret_get(account_id, SecretKind::SmtpPassword)
+            .await?
         {
             Some(p) => p,
             None => self
-                .inner
-                .secrets
-                .get(&SecretKey::imap_password(account_id))?
+                .secret_get(account_id, SecretKind::ImapPassword)
+                .await?
                 .ok_or(Error::MissingSecret(account_id.0))?,
         };
 
-        let mut session = self.inner.smtp.connect(&account.config.smtp).await?;
+        let permit = self.inner().connections.acquire(&self.owner).await?;
+        let mut session = self
+            .inner()
+            .smtp
+            .connect(&account.config.smtp)
+            .await
+            .map_err(Error::connect("SMTP"))?;
+        session.hold(permit);
         session
             .authenticate(account.config.login_name(), &password)
             .await?;
@@ -1199,6 +1933,7 @@ impl Engine {
         session.quit().await;
         drop(access);
         tracing::info!(
+            owner = %self.owner,
             account = %account_id,
             accepted = delivery.accepted.len(),
             rejected = delivery.rejected.len(),
@@ -1209,30 +1944,11 @@ impl Engine {
             accepted: delivery.accepted,
             rejected: delivery.rejected,
         };
-
-        // The Sent copy waits for the sync lock: do it in the background, so the
-        // caller learns at once that the message went out.
-        let (tx, rx) = oneshot::channel();
-        let engine = self.clone();
-        tokio::spawn(async move {
-            let copy = match engine.save_to_sent(account_id, &composed).await {
-                Ok(copy) => copy,
-                Err(err) => {
-                    tracing::warn!(account = %account_id, error = %err, "saving to Sent failed");
-                    SentCopy::Failed {
-                        reason: err.to_string(),
-                    }
-                }
-            };
-            let _ = tx.send(copy);
-        });
-        Ok(SendOutcome {
-            report,
-            sent_copy: SentCopyHandle { rx },
-        })
+        Ok((report, composed))
     }
 
-    /// Threading headers for a draft's reply/forward link.
+    /// Threading headers for a draft's reply/forward link. The linked message must
+    /// be one of this owner's, in the sending account.
     async fn threading_for(
         &self,
         account: AccountId,
@@ -1246,10 +1962,7 @@ impl Engine {
         };
         let parent = self.message(id).await?;
         if parent.account_id != account {
-            return Err(Error::NotFound {
-                what: "message",
-                id: id.0,
-            });
+            return Err(message_not_found(id));
         }
         let own = parent.message_id_header.as_deref();
         Ok(match link {
@@ -1261,10 +1974,22 @@ impl Engine {
     /// Appends the sent message to the Sent folder and refreshes that folder, under
     /// the account's sync lock.
     async fn save_to_sent(&self, account_id: AccountId, composed: &Composed) -> Result<SentCopy> {
-        let access = self.access(account_id, Access::Sync).await?;
+        let access = self.access(account_id, Access::SyncWait).await?;
         access
-            .interruptible(self.time_limited(self.save_to_sent_locked(&access.account, composed)))
+            .interruptible(self.engine.time_limited(Box::pin(
+                self.save_to_sent_locked(&access.account, composed),
+            )))
             .await
+    }
+
+    async fn sent_folder(&self, account: AccountId) -> Result<Option<Folder>> {
+        let owner = self.owner.clone();
+        Ok(self
+            .db()
+            .read(move |s| s.folders(&owner, account))
+            .await?
+            .into_iter()
+            .find(|f| f.role == Some(FolderRole::Sent) && f.selectable))
     }
 
     async fn save_to_sent_locked(
@@ -1275,12 +2000,7 @@ impl Engine {
         let account_id = account.id;
         let mut session = self.login(account).await?;
 
-        let find_sent = move |s: &mut Store| -> Result<Option<Folder>> {
-            Ok(s.folders(account_id)?
-                .into_iter()
-                .find(|f| f.role == Some(FolderRole::Sent) && f.selectable))
-        };
-        let mut sent = self.db().call(find_sent).await?;
+        let mut sent = self.sent_folder(account_id).await?;
         if sent.is_none() {
             // The folder list may be stale: refresh it once.
             let remote = session.list().await?;
@@ -1288,21 +2008,14 @@ impl Engine {
             self.db()
                 .call(move |s| s.replace_folders(account_id, &remote))
                 .await?;
-            sent = self.db().call(find_sent).await?;
+            sent = self.sent_folder(account_id).await?;
         }
         let Some(folder) = sent else {
             session.logout().await;
             return Ok(SentCopy::NoSentFolder);
         };
         let folder_id = folder.id;
-        let path = self
-            .db()
-            .call(move |s| s.folder_path(folder_id))
-            .await?
-            .ok_or(Error::NotFound {
-                what: "folder",
-                id: folder_id.0,
-            })?;
+        let path = self.folder_path(folder_id).await?;
         session.append(&path, "\\Seen", &composed.sent_copy).await?;
 
         // The copy is on the server now. Problems updating the local store are
@@ -1313,7 +2026,12 @@ impl Engine {
         {
             Ok(id) => id,
             Err(err) => {
-                tracing::warn!(folder = %folder_id, error = %err, "syncing Sent after append failed");
+                tracing::warn!(
+                    owner = %self.owner,
+                    folder = %folder_id,
+                    error = %err,
+                    "syncing Sent after append failed"
+                );
                 None
             }
         };
@@ -1333,17 +2051,31 @@ impl Engine {
         composed: &Composed,
     ) -> Result<Option<MessageId>> {
         session.enable_qresync().await?;
-        let budget = SyncBudget::new(self.inner.limits.sync_budget);
-        sync_folder(session, self.db(), folder, path, budget).await?;
+        let limits = &self.inner().limits;
+        let budget = SyncBudget::new(limits.sync_budget);
+        sync_folder(
+            session,
+            self.db(),
+            folder,
+            path,
+            budget,
+            limits.max_messages_per_account,
+        )
+        .await?;
         let header = composed.message_id.clone();
         let Some(id) = self
             .db()
-            .call(move |s| s.message_by_header(folder, &header))
+            .read(move |s| s.message_by_header(folder, &header))
             .await?
         else {
             return Ok(None);
         };
-        let Some(location) = self.db().call(move |s| s.message_location(id)).await? else {
+        let owner = self.owner.clone();
+        let Some(location) = self
+            .db()
+            .read(move |s| s.message_location(&owner, id))
+            .await?
+        else {
             return Ok(None);
         };
         let raw = composed.sent_copy.clone();
@@ -1354,7 +2086,7 @@ impl Engine {
         .await?;
         let has_attachments = parsed.has_attachments;
         let snippet = parsed.snippet;
-        let quota = self.inner.limits.body_cache_per_account;
+        let quota = limits.body_cache_per_account;
         let stored = self
             .db()
             .call(move |s| {
@@ -1372,6 +2104,267 @@ impl Engine {
     }
 }
 
+// --------------------------------------------------------------- owner handle
+
+/// The mail operations of one owner. Get one with [`Engine::for_owner`]; it is
+/// cheap to make and to clone.
+///
+/// Every id passed in (account, folder, conversation, message, the message a
+/// draft replies to) is looked up **within this owner only**: an id of another
+/// owner fails with [`ErrorCode::NotFound`] exactly like one that does not exist,
+/// before anything else is done.
+///
+/// Errors are [`MailError`]s, safe to show to the end user; the detailed error is
+/// logged.
+#[derive(Debug, Clone)]
+pub struct OwnerHandle {
+    scope: Scope,
+}
+
+impl OwnerHandle {
+    /// The owner this handle acts for.
+    pub fn owner(&self) -> &OwnerId {
+        self.scope.owner()
+    }
+
+    /// Maps an internal error to the client-safe one and logs the detail.
+    fn finish<T>(&self, op: Operation, result: Result<T>) -> Result<T, MailError> {
+        result.map_err(|err| {
+            let mail = self.scope.client_error(&err);
+            let owner = self.scope.owner();
+            match mail.code {
+                ErrorCode::NotFound | ErrorCode::InvalidInput | ErrorCode::Busy => {
+                    tracing::debug!(
+                        owner = %owner,
+                        operation = op.name(),
+                        code = mail.code.as_str(),
+                        error = %err,
+                        "operation refused"
+                    );
+                }
+                _ => tracing::warn!(
+                    owner = %owner,
+                    operation = op.name(),
+                    code = mail.code.as_str(),
+                    error = %err,
+                    "operation failed"
+                ),
+            }
+            mail
+        })
+    }
+}
+
+/// Declares the public operations of [`OwnerHandle`] once, generating both the
+/// methods (which delegate to [`Scope`] and map errors) and the [`Operation`]
+/// list the cross-owner test matches on exhaustively: a new operation cannot be
+/// added without the test failing to compile until it covers it.
+macro_rules! owner_operations {
+    ($(
+        $(#[$doc:meta])*
+        $variant:ident => fn $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;
+    )*) => {
+        /// Every public operation of an [`OwnerHandle`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Operation {
+            $($variant,)*
+        }
+
+        impl Operation {
+            /// All operations, in declaration order.
+            #[cfg(test)]
+            pub(crate) const ALL: &'static [Operation] = &[$(Operation::$variant,)*];
+
+            /// The method name.
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Operation::$variant => stringify!($name),)*
+                }
+            }
+        }
+
+        impl OwnerHandle {
+            $(
+                $(#[$doc])*
+                pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, MailError> {
+                    let result = self.scope.$name($($arg),*).await;
+                    self.finish(Operation::$variant, result)
+                }
+            )*
+        }
+    };
+}
+
+owner_operations! {
+    /// The owner's accounts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    Accounts => fn accounts() -> Vec<Account>;
+
+    /// Adds an account: validates the settings, checks both servers against the
+    /// [`ConnectPolicy`], logs in to the IMAP server to check the credentials,
+    /// stores the account and its folder list, and keeps the password in the
+    /// secret store. No mail is downloaded; call [`OwnerHandle::sync_account`]
+    /// next. The IMAP login is [`AccountConfig::login_name`].
+    ///
+    /// Limited per owner by [`EngineLimits::max_accounts_per_owner`] and the
+    /// credential-check rate ([`EngineLimits::account_checks_per_owner`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for invalid settings or an unencrypted
+    /// transport, [`ErrorCode::Busy`] at a limit, [`ErrorCode::ConnectionFailed`],
+    /// [`ErrorCode::AuthenticationFailed`], [`ErrorCode::ServerRejected`] (also
+    /// for a folder list without INBOX), [`ErrorCode::Timeout`].
+    AddAccount => fn add_account(config: AccountConfig, password: Secret) -> Account;
+
+    /// Removes an account, its passwords and its locally stored mail. Nothing is
+    /// deleted on the server. Operations of the account that are in progress or
+    /// queued end with [`ErrorCode::NotFound`] (a send that is already talking to
+    /// the SMTP server is waited for). The secrets are deleted before the data.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the store or secret store fails.
+    RemoveAccount => fn remove_account(account: AccountId) -> ();
+
+    /// Replaces the stored IMAP password of an account. Does not contact the
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::InvalidInput`] for an empty password, [`ErrorCode::Internal`]
+    /// if the secret store fails.
+    SetPassword => fn set_password(account: AccountId, password: Secret) -> ();
+
+    /// Sets a separate SMTP password, or with `None` removes it so the IMAP
+    /// password is used for sending too (the usual case, e.g. on Mailcow). Does not
+    /// contact the server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::InvalidInput`] for an empty password, [`ErrorCode::Internal`]
+    /// if the secret store fails.
+    SetSmtpPassword => fn set_smtp_password(account: AccountId, password: Option<Secret>) -> ();
+
+    /// Folders of an account as stored locally (refreshed by
+    /// [`OwnerHandle::sync_account`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the store fails.
+    ListFolders => fn list_folders(account: AccountId) -> Vec<Folder>;
+
+    /// Refreshes the folder list and synchronises every selectable folder over one
+    /// connection. A failing folder does not stop the others; it is reported in
+    /// [`AccountSyncReport::failed`]. When the time budget
+    /// ([`EngineLimits::sync_budget`]) runs out, the remaining folders are listed in
+    /// [`AccountSyncReport::deferred`] and the next sync continues. Stops storing
+    /// new messages at [`EngineLimits::max_messages_per_account`].
+    ///
+    /// Only one sync per account runs at a time.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] if a sync of the account (or a Sent-folder save) is
+    /// already running or the connection limits are reached, connection,
+    /// authentication and server errors (also a folder list without INBOX, which
+    /// leaves the local folders untouched), [`ErrorCode::Timeout`] after
+    /// [`EngineLimits::sync_timeout`], [`ErrorCode::NotFound`] for an unknown
+    /// account or one removed meanwhile.
+    SyncAccount => fn sync_account(account: AccountId) -> AccountSyncReport;
+
+    /// Synchronises one folder.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::sync_account`]; [`ErrorCode::NotFound`] for an unknown
+    /// folder.
+    SyncFolder => fn sync_folder(folder: FolderId) -> FolderSyncReport;
+
+    /// One page of conversations with at least one message in `folder`, newest
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown folder, [`ErrorCode::Internal`] if
+    /// the store fails.
+    ListConversations => fn list_conversations(folder: FolderId, paging: Paging) -> ConversationPage;
+
+    /// A conversation with all its messages (across folders), oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown conversation,
+    /// [`ErrorCode::Internal`] if the store fails.
+    Conversation => fn conversation(id: ConversationId) -> Conversation;
+
+    /// Metadata of one message.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown message, [`ErrorCode::Internal`] if
+    /// the store fails.
+    Message => fn message(id: MessageId) -> MessageSummary;
+
+    /// The decoded body and attachment list of a message. Downloaded from the server
+    /// on first use (without setting `\Seen`) and cached in the store, within the
+    /// account's cache quota ([`EngineLimits::body_cache_per_account`]).
+    ///
+    /// Downloads are limited per account and engine-wide
+    /// ([`EngineLimits::max_body_fetches_per_account`],
+    /// [`EngineLimits::max_body_fetches`]); further calls wait.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] if the message is unknown, no longer on the server,
+    /// or was removed or replaced locally while it downloaded (also when its
+    /// account is removed), [`ErrorCode::TooLarge`] above
+    /// [`EngineLimits::max_body_size`], connection and server errors.
+    FetchBody => fn fetch_body(id: MessageId) -> MessageBody;
+
+    /// Composes `draft` and sends it over the account's SMTP submission server.
+    ///
+    /// Returns as soon as the SMTP server has accepted the message: the
+    /// [`SendOutcome::report`] lists accepted and refused recipients. The copy for
+    /// the Sent folder (IMAP `APPEND` with `\Seen`, then a sync of that folder) is
+    /// saved **afterwards in the background**; [`SendOutcome::sent_copy`] resolves
+    /// to its outcome. A failed Sent copy is never an error: the message went out
+    /// and must not be resent.
+    ///
+    /// With an idempotency `key`, a repeated call within
+    /// [`EngineLimits::send_key_retention`] does not send again: it returns the
+    /// first call's report with [`SendOutcome::replayed`] set (or
+    /// [`ErrorCode::Busy`] while the first call is still sending). The send runs
+    /// in its own task: dropping the returned future does not cancel a submission
+    /// in progress, and its outcome is still recorded under the key.
+    ///
+    /// The draft is checked against [`EngineLimits`] (size, recipients,
+    /// attachments) before anything is contacted. The sender is the account's
+    /// display name and address. The SMTP login is [`AccountConfig::login_name`];
+    /// the password is the account's SMTP password if one was set with
+    /// [`OwnerHandle::set_smtp_password`], else its IMAP password.
+    ///
+    /// # Errors
+    ///
+    /// Nothing was sent for: [`ErrorCode::NotFound`] (unknown account or linked
+    /// message), [`ErrorCode::InvalidInput`], [`ErrorCode::TooLarge`],
+    /// [`ErrorCode::ConnectionFailed`], [`ErrorCode::AuthenticationFailed`],
+    /// [`ErrorCode::ServerRejected`] (also when all recipients were refused; see
+    /// [`MailError::rejected`]), [`ErrorCode::Busy`].
+    ///
+    /// [`ErrorCode::OutcomeUnknown`]: the connection failed after the whole message
+    /// was transmitted (or an earlier send with the key was interrupted); it may
+    /// have been sent. Do not resend automatically.
+    SendMessage => fn send_message(account: AccountId, draft: Draft, key: Option<IdempotencyKey>) -> SendOutcome;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1381,22 +2374,16 @@ mod tests {
         let engine = Engine::new();
         assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(engine.info().name, "WeMailIt");
+        assert!(engine.policy().is_server(), "secure by default");
     }
 
     #[tokio::test]
     async fn ephemeral_engine_starts_empty() {
-        let engine = Engine::new();
-        assert_eq!(
-            engine.accounts().await.unwrap(),
-            Vec::<crate::model::Account>::new()
-        );
-        assert!(matches!(
-            engine.list_folders(AccountId(1)).await,
-            Err(Error::NotFound {
-                what: "account",
-                ..
-            })
-        ));
+        let handle = Engine::new().for_owner(OwnerId::local());
+        assert_eq!(handle.accounts().await.unwrap(), Vec::<Account>::new());
+        let err = handle.list_folders(AccountId(1)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(err.message, "The account was not found.");
     }
 
     #[tokio::test]
@@ -1404,15 +2391,22 @@ mod tests {
         let engine = Engine::new();
         let mut config = AccountConfig::mailcow("Ada", "ada@example.org", "127.0.0.1");
         config.imap.security = crate::TransportSecurity::None;
-        let err = engine
-            .add_account(config, Secret::from("pw"))
+        let scope = engine.scope(OwnerId::local());
+        let err = scope
+            .add_account(config.clone(), Secret::from("pw"))
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Insecure(_)), "{err:?}");
+        let err = engine
+            .for_owner(OwnerId::local())
+            .add_account(config, Secret::from("pw"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
     }
 
     #[tokio::test]
-    async fn persistent_store_survives_reopen() {
+    async fn persistent_store_survives_reopen_and_reads_use_read_only_connections() {
         let dir = std::env::temp_dir().join(format!("wemailit-engine-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("store.sqlite3");
@@ -1422,18 +2416,29 @@ mod tests {
             Arc::new(MemorySecretStore::new()),
         );
         let engine = Engine::open(options.clone()).unwrap();
+        assert!(engine.db().has_readers());
         let config = AccountConfig::mailcow("Ada", "ada@example.org", "mail.example.org");
         let stored = config.clone();
+        let local = OwnerId::local();
         engine
             .db()
-            .call(move |s| s.insert_account(&stored))
+            .call(move |s| s.insert_account(&local, &stored, 10))
             .await
             .unwrap();
+        // Reads go to read-only connections; the writer can write.
+        assert!(engine.db().read(Store::try_write).await.is_err());
+        engine.db().call(|s| s.try_write()).await.unwrap();
         drop(engine);
         let engine = Engine::open(options).unwrap();
-        let accounts = engine.accounts().await.unwrap();
+        let accounts = engine.for_owner(OwnerId::local()).accounts().await.unwrap();
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].config, config);
+        let other = engine
+            .for_owner(OwnerId::new("user:other").unwrap())
+            .accounts()
+            .await
+            .unwrap();
+        assert_eq!(other, []);
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1455,15 +2460,82 @@ mod tests {
                 ..
             })
         ));
-        let limits = EngineLimits {
-            max_body_fetches_per_account: 0,
-            ..EngineLimits::default()
-        };
-        assert!(Engine::open(options(limits)).is_err());
-        let mut limits = EngineLimits::default();
-        limits.sync_timeout = limits.sync_budget / 2;
-        assert!(Engine::open(options(limits)).is_err());
+        let bad: [fn(&mut EngineLimits); 11] = [
+            |l| l.max_body_fetches_per_account = 0,
+            |l| l.sync_timeout = l.sync_budget / 2,
+            |l| l.max_accounts_per_owner = 0,
+            |l| l.max_messages_per_account = 0,
+            |l| l.max_connections = 0,
+            |l| l.max_connections_per_owner = 0,
+            |l| l.max_connections_per_owner = l.max_connections + 1,
+            |l| l.connection_wait = Duration::ZERO,
+            |l| l.account_checks_per_owner = 0,
+            |l| l.account_check_interval = Duration::ZERO,
+            |l| l.send_key_retention = Duration::ZERO,
+        ];
+        for change in bad {
+            let mut limits = EngineLimits::default();
+            change(&mut limits);
+            assert!(Engine::open(options(limits.clone())).is_err(), "{limits:?}");
+        }
         assert!(Engine::open(options(EngineLimits::default())).is_ok());
+    }
+
+    #[test]
+    fn idempotency_keys_are_validated() {
+        assert_eq!(
+            IdempotencyKey::new("0b6f2c1e-7d3a-4c2e-9a51-3f0e8d1c2b4a")
+                .unwrap()
+                .as_str(),
+            "0b6f2c1e-7d3a-4c2e-9a51-3f0e8d1c2b4a"
+        );
+        for bad in ["", "a b", "a/b", "ü", &"k".repeat(129)] {
+            assert!(IdempotencyKey::new(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(IdempotencyKey::new("k".repeat(128)).is_ok());
+    }
+
+    #[test]
+    fn stored_sent_copies_round_trip() {
+        for copy in [
+            SentCopy::Saved {
+                folder_id: FolderId(3),
+                message_id: Some(MessageId(9)),
+            },
+            SentCopy::NoSentFolder,
+            SentCopy::Failed {
+                error: MailError::new(ErrorCode::ServerRejected, "x"),
+            },
+        ] {
+            let stored = StoredSentCopy::from_copy(&copy).unwrap();
+            let json = serde_json::to_string(&stored).unwrap();
+            let back: StoredSentCopy = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.into_copy(), copy);
+        }
+        assert!(StoredSentCopy::from_copy(&SentCopy::Unknown).is_none());
+    }
+
+    #[test]
+    fn rate_limiter_refills_and_forgets_full_buckets() {
+        let start = Instant::now();
+        let mut limiter = RateLimiter::new(2, Duration::from_mins(1));
+        let alice = OwnerId::new("user:alice").unwrap();
+        let bob = OwnerId::new("user:bob").unwrap();
+        assert!(limiter.try_take(&alice, start));
+        assert!(limiter.try_take(&alice, start));
+        assert!(!limiter.try_take(&alice, start), "burst used up");
+        // Others are not affected.
+        assert!(limiter.try_take(&bob, start));
+        let later = start + Duration::from_secs(59);
+        assert!(!limiter.try_take(&alice, later));
+        let later = start + Duration::from_mins(1);
+        assert!(limiter.try_take(&alice, later), "one refilled");
+        assert!(!limiter.try_take(&alice, later));
+        // Long idle: both buckets are full again and forgotten (only the caller's
+        // fresh bucket remains).
+        let much_later = start + Duration::from_hours(1);
+        assert!(limiter.try_take(&alice, much_later));
+        assert_eq!(limiter.tracked(), 1);
     }
 
     /// The engine's futures must be `Send`: the server runs them on a
@@ -1471,12 +2543,16 @@ mod tests {
     #[test]
     fn engine_futures_are_send() {
         fn assert_send<T: Send>(_: &T) {}
-        let engine = Engine::new();
-        assert_send(&engine.sync_account(AccountId(1)));
-        assert_send(&engine.sync_folder(FolderId(1)));
-        assert_send(&engine.fetch_body(MessageId(1)));
-        assert_send(&engine.remove_account(AccountId(1)));
-        assert_send(&engine.send_message(AccountId(1), Draft::default()));
-        assert_send(&engine.set_password(AccountId(1), Secret::from("x")));
+        let handle = Engine::new().for_owner(OwnerId::local());
+        assert_send(&handle.sync_account(AccountId(1)));
+        assert_send(&handle.sync_folder(FolderId(1)));
+        assert_send(&handle.fetch_body(MessageId(1)));
+        assert_send(&handle.remove_account(AccountId(1)));
+        assert_send(&handle.send_message(AccountId(1), Draft::default(), None));
+        assert_send(&handle.set_password(AccountId(1), Secret::from("x")));
+        assert_send(&handle.add_account(
+            AccountConfig::mailcow("A", "a@example.org", "mail.example.org"),
+            Secret::from("x"),
+        ));
     }
 }

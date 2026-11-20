@@ -52,6 +52,12 @@ impl ServerEndpoint {
                 "must not contain whitespace",
             ));
         }
+        if rustls::pki_types::ServerName::try_from(host.to_owned()).is_err() {
+            return Err(Error::invalid_config(
+                host_field,
+                "must be a valid host name or IP address",
+            ));
+        }
         if self.port == 0 {
             return Err(Error::invalid_config(port_field, "must not be 0"));
         }

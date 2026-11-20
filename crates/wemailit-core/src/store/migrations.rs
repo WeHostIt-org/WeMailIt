@@ -209,6 +209,25 @@ CREATE INDEX message_refs_ref ON message_refs (account_id, ref);
 CREATE INDEX message_refs_message ON message_refs (message_id);
 CREATE INDEX message_bodies_lru ON message_bodies (account_id, used_at);
 ",
+    // 3: owners. Every account belongs to exactly one owner (tenant); accounts from
+    //    before owners existed belong to the desktop app's local owner. Lookups by
+    //    owner use `accounts_owner`. `send_keys` remembers idempotency keys of
+    //    `send_message` per account for a bounded time.
+    r"
+ALTER TABLE accounts ADD COLUMN owner TEXT NOT NULL DEFAULT 'local';
+CREATE INDEX accounts_owner ON accounts (owner, id);
+
+CREATE TABLE send_keys (
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    key            TEXT    NOT NULL,
+    state          TEXT    NOT NULL CHECK (state IN ('pending', 'sent', 'unknown')),
+    report_json    TEXT,
+    sent_copy_json TEXT,
+    created_at     INTEGER NOT NULL,
+    PRIMARY KEY (account_id, key)
+);
+CREATE INDEX send_keys_created ON send_keys (created_at);
+",
 ];
 
 /// Brings the schema up to date.

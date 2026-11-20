@@ -34,7 +34,7 @@ use rustls::pki_types::CertificateDer;
 
 use crate::compose::{Draft, OutgoingAttachment};
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
-use crate::engine::Engine;
+use crate::engine::{Engine, Scope};
 use crate::imap::session::Connector;
 use crate::model::{EmailAddress, FolderRole, Paging, SentCopy};
 use crate::secret::Secret;
@@ -42,7 +42,7 @@ use crate::smtp::client::SmtpConnector;
 use crate::tls::{config_with_roots, TlsSource};
 
 struct Live {
-    engine: Engine,
+    engine: Scope,
     config: AccountConfig,
     password: Secret,
     /// Set when the `WEMAILIT_TEST_SMTP_*` variables are.
@@ -160,6 +160,7 @@ async fn live_send_and_save_to_sent() {
                 }],
                 ..Draft::default()
             },
+            None,
         )
         .await
         .expect("send");

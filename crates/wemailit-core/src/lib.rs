@@ -16,10 +16,14 @@
 //! - composes messages and sends them over SMTP submission, then stores a copy in
 //!   the Sent folder.
 //!
-//! Front-ends talk to the [`Engine`] handle. See [`protocols`] for what is planned.
+//! Front-ends hold an [`Engine`] and run mail operations through the owner-scoped
+//! [`OwnerHandle`] from [`Engine::for_owner`]; operations return the client-safe
+//! [`MailError`]. See [`protocols`] for what is planned.
 //!
 //! ## Modules
 //!
+//! - [`owner`]: [`OwnerId`], who an account belongs to.
+//! - [`net`]: the [`ConnectPolicy`] for outbound mail-server connections.
 //! - [`config`]: account connection settings (no credentials).
 //! - [`model`]: the data types the engine returns.
 //! - [`compose`]: [`Draft`], the message to send, and how it becomes MIME.
@@ -39,6 +43,8 @@ pub mod error;
 mod imap;
 mod mime;
 pub mod model;
+pub mod net;
+pub mod owner;
 pub mod protocols;
 pub mod secret;
 mod smtp;
@@ -50,21 +56,26 @@ mod tls;
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{
-    Engine, EngineInfo, EngineLimits, EngineOptions, SendOutcome, SentCopyHandle, StoreLocation,
+    Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, OwnerHandle, SendOutcome,
+    SentCopyHandle, StoreLocation,
 };
-pub use error::{Error, Result};
+pub use error::{Error, ErrorCode, MailError, Result};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, Conversation, ConversationId,
-    ConversationPage, ConversationSummary, EmailAddress, Folder, FolderId, FolderRole,
-    FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary, Paging,
+    ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure, FolderId,
+    FolderRole, FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary, Paging,
     RejectedRecipient, SendReport, SentCopy, SyncStrategy,
 };
-pub use secret::{MemorySecretStore, Secret, SecretKey, SecretStore};
+pub use net::{ConnectPolicy, STANDARD_MAIL_PORTS};
+pub use owner::OwnerId;
+pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 
 pub(crate) use engine::Db;
 
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod owner_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]

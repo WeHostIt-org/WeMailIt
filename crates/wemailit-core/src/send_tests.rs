@@ -7,7 +7,7 @@ use crate::compose::{Draft, DraftLink, OutgoingAttachment};
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use std::time::Duration;
 
-use crate::engine::{Engine, EngineLimits};
+use crate::engine::{Engine, EngineLimits, IdempotencyKey, Scope};
 use crate::error::Error;
 use crate::imap::fake::{FakeConfig, FakeServer, FakeTls, Hold, Spec, TestCert};
 use crate::imap::session::Connector;
@@ -20,7 +20,7 @@ use crate::tls::{config_with_roots, TlsSource};
 struct Fixture {
     imap: FakeServer,
     smtp: FakeSmtpServer,
-    engine: Engine,
+    engine: Scope,
     account: Account,
 }
 
@@ -88,7 +88,10 @@ fn draft() -> Draft {
 impl Fixture {
     /// Sends and waits for the Sent copy.
     async fn send(&self, draft: Draft) -> crate::Result<(SendReport, SentCopy)> {
-        let outcome = self.engine.send_message(self.account.id, draft).await?;
+        let outcome = self
+            .engine
+            .send_message(self.account.id, draft, None)
+            .await?;
         Ok((outcome.report, outcome.sent_copy.outcome().await))
     }
 
@@ -213,10 +216,12 @@ async fn failed_append_is_reported_and_nothing_is_resent() {
     let f = setup().await;
     f.imap.with(|s| s.fail_append = true);
     let (report, sent_copy) = f.send(draft()).await.unwrap();
-    let SentCopy::Failed { reason } = &sent_copy else {
+    let SentCopy::Failed { error } = &sent_copy else {
         panic!("{sent_copy:?}")
     };
-    assert!(reason.contains("APPEND"), "{reason}");
+    // Client-safe: the command, not the server's text.
+    assert_eq!(error.code, crate::error::ErrorCode::ServerRejected);
+    assert!(error.message.contains("APPEND"), "{error:?}");
     assert_eq!(report.accepted, ["bob@example.org"]);
     assert_eq!(f.smtp.messages().len(), 1, "sent exactly once");
     assert_eq!(f.sent_messages().len(), 0, "no Sent copy");
@@ -226,10 +231,12 @@ async fn failed_append_is_reported_and_nothing_is_resent() {
 async fn missing_sent_folder_is_reported() {
     let f = setup().await;
     f.imap.remove_mailbox("Sent");
-    // The local folder list still has Sent: the APPEND fails and says so.
+    // The local folder list still has Sent: the APPEND fails and says so (without
+    // repeating the server's text).
     let (_, sent_copy) = f.send(draft()).await.unwrap();
     assert!(
-        matches!(&sent_copy, SentCopy::Failed { reason } if reason.contains("doesn't exist")),
+        matches!(&sent_copy, SentCopy::Failed { error }
+            if error.message.contains("APPEND") && !error.message.contains("exist")),
         "{sent_copy:?}"
     );
     // Once the folder list is current, there is no Sent folder.
@@ -249,7 +256,7 @@ async fn smtp_password_override_and_auth_failure() {
         .unwrap();
     let err = f
         .engine
-        .send_message(f.account.id, draft())
+        .send_message(f.account.id, draft(), None)
         .await
         .unwrap_err();
     assert!(matches!(err, Error::AuthenticationFailed(_)), "{err:?}");
@@ -262,7 +269,10 @@ async fn smtp_password_override_and_auth_failure() {
         .set_smtp_password(f.account.id, None)
         .await
         .unwrap();
-    f.engine.send_message(f.account.id, draft()).await.unwrap();
+    f.engine
+        .send_message(f.account.id, draft(), None)
+        .await
+        .unwrap();
     assert_eq!(f.smtp.messages().len(), 1);
 
     let dump = f
@@ -287,7 +297,7 @@ async fn refused_recipients_and_invalid_drafts_send_nothing() {
     .await;
     let err = f
         .engine
-        .send_message(f.account.id, draft())
+        .send_message(f.account.id, draft(), None)
         .await
         .unwrap_err();
     assert!(
@@ -317,6 +327,7 @@ async fn refused_recipients_and_invalid_drafts_send_nothing() {
                 subject: "x\r\nBcc: evil@example.org".into(),
                 ..draft()
             },
+            None,
         )
         .await
         .unwrap_err();
@@ -338,6 +349,7 @@ async fn refused_recipients_and_invalid_drafts_send_nothing() {
                 link: Some(DraftLink::Reply(crate::model::MessageId(999))),
                 ..draft()
             },
+            None,
         )
         .await
         .unwrap_err();
@@ -387,7 +399,7 @@ async fn send_does_not_wait_for_a_stalled_sync() {
 
     let outcome = tokio::time::timeout(
         Duration::from_secs(30),
-        f.engine.send_message(f.account.id, draft()),
+        f.engine.send_message(f.account.id, draft(), None),
     )
     .await
     .expect("the SMTP outcome is available while the sync is stalled")
@@ -459,7 +471,11 @@ async fn draft_limits_are_checked_before_sending() {
         ),
     ];
     for (field, d) in cases {
-        let err = f.engine.send_message(f.account.id, d).await.unwrap_err();
+        let err = f
+            .engine
+            .send_message(f.account.id, d, None)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, Error::InvalidDraft { field: f, .. } if *f == field),
             "{field}: {err:?}"
@@ -478,6 +494,159 @@ async fn draft_limits_are_checked_before_sending() {
     assert_eq!(report.accepted, ["bob@example.org"]);
 }
 
+#[allow(clippy::unnecessary_wraps)] // matches the `key` parameter
+fn key(k: &str) -> Option<IdempotencyKey> {
+    Some(IdempotencyKey::new(k).unwrap())
+}
+
+#[tokio::test]
+async fn an_idempotency_key_sends_once_and_replays_the_outcome() {
+    let f = setup().await;
+    let first = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap();
+    assert!(!first.replayed);
+    let first_copy = first.sent_copy.outcome().await;
+    assert!(
+        matches!(first_copy, SentCopy::Saved { .. }),
+        "{first_copy:?}"
+    );
+
+    let again = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.report, first.report);
+    assert_eq!(again.sent_copy.outcome().await, first_copy);
+    assert_eq!(f.smtp.messages().len(), 1, "sent once");
+    assert_eq!(f.sent_messages().len(), 1, "one Sent copy");
+
+    // Another key sends again; so does no key.
+    f.engine
+        .send_message(f.account.id, draft(), key("k-2"))
+        .await
+        .unwrap();
+    f.engine
+        .send_message(f.account.id, draft(), None)
+        .await
+        .unwrap();
+    assert_eq!(f.smtp.messages().len(), 3);
+}
+
+/// A send that failed before anything went out forgets its key, so a retry with
+/// it sends; one whose outcome is unknown never sends again.
+#[tokio::test]
+async fn failed_and_unknown_sends_and_their_keys() {
+    let f = setup().await;
+    f.engine
+        .set_smtp_password(f.account.id, Some(Secret::from("wrong-Pa55")))
+        .await
+        .unwrap();
+    let err = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::AuthenticationFailed(_)), "{err:?}");
+    f.engine
+        .set_smtp_password(f.account.id, None)
+        .await
+        .unwrap();
+    let sent = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap();
+    assert!(!sent.replayed);
+    assert_eq!(f.smtp.messages().len(), 1);
+
+    let f = setup_with(
+        FakeSmtpConfig {
+            drop_after_data: true,
+            ..FakeSmtpConfig::default()
+        },
+        TransportSecurity::None,
+    )
+    .await;
+    let err = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::SendOutcomeUnknown(_)), "{err:?}");
+    let err = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::SendOutcomeUnknown(_)), "{err:?}");
+    let data = f.smtp.commands().iter().filter(|c| *c == "DATA").count();
+    assert_eq!(data, 1, "not resent");
+}
+
+/// The caller goes away while the server holds the reply to the message data: the
+/// submission is not cut off, and its outcome is recorded under the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dropped_caller_neither_cancels_nor_loses_the_send() {
+    let hold = Hold::new("DATA");
+    let f = setup_with(
+        FakeSmtpConfig {
+            hold_after_data: Some(hold.clone()),
+            ..FakeSmtpConfig::default()
+        },
+        TransportSecurity::None,
+    )
+    .await;
+    let caller = tokio::spawn({
+        let engine = f.engine.clone();
+        let account = f.account.id;
+        async move { engine.send_message(account, draft(), key("k-1")).await }
+    });
+    hold.reached.notified().await;
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+
+    // While it is still being sent, a retry is refused, not sent again.
+    let err = f
+        .engine
+        .send_message(f.account.id, draft(), key("k-1"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Busy(_)), "{err:?}");
+
+    hold.release.notify_one();
+    let replay = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match f
+                .engine
+                .send_message(f.account.id, draft(), key("k-1"))
+                .await
+            {
+                Err(Error::Busy(_)) => tokio::time::sleep(Duration::from_millis(20)).await,
+                other => break other,
+            }
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.report.accepted, ["bob@example.org"]);
+    assert_eq!(f.smtp.messages().len(), 1, "sent exactly once");
+    // The Sent copy of the original send is saved too.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while f.sent_messages().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn plaintext_smtp_is_refused_when_adding_an_account() {
     let imap = FakeServer::start(FakeConfig::default()).await;
@@ -492,5 +661,5 @@ async fn plaintext_smtp_is_refused_when_adding_an_account() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Insecure(_)), "{err:?}");
+    assert!(matches!(err.cause(), Error::Insecure(_)), "{err:?}");
 }
