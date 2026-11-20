@@ -1,0 +1,1871 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt — Two-Step Verification Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS — declared once. Dark theme overrides below.
+   Same names and values as design/mockups/first-time-setup.html,
+   main-window.html, composer.html and web/src/styles/tokens.css
+   (WeManageIt "Graphite"). Tokens added for these screens are grouped
+   under "Two-step verification" at the end of each block.
+   ===================================================================== */
+:root {
+  /* Surfaces — light (Graphite light) */
+  --color-bg-app: #f3f5f7;              /* canvas */
+  --color-bg-chrome: #f3f5f7;           /* canvas */
+  --color-surface: #ffffff;             /* panel */
+  --color-surface-raised: #ffffff;      /* panel: cards, inputs */
+  --color-surface-sunken: #edf1f4;      /* panel-raised */
+  --color-surface-hover: #edf1f4;       /* panel-raised */
+  --color-surface-selected: #e0f4f7;    /* selected */
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;              /* edge */
+  --color-divider: #dde3e8;             /* divider */
+  --color-border-strong: #7d8995;       /* control-edge */
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  /* Avatars (tag pairs) */
+  --avatar-1-bg: #e0f4f7; --avatar-1-fg: #005f6f;
+  --avatar-2-bg: #fbf0d9; --avatar-2-fg: #795000;
+  --avatar-3-bg: #e4ecf7; --avatar-3-fg: #305d92;
+  --avatar-4-bg: #e3f3e8; --avatar-4-fg: #196534;
+  --avatar-5-bg: #f8e6f3; --avatar-5-fg: #b00089;
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --rail-btn: 40px;
+  --topbar-h: 48px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --control-h: 30px;
+  --dot-size: 8px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --preview-lg-w: 380px;
+  --dialog-w: 420px;
+  --toast-w: 460px;
+  --strip-h: 40px;                       /* mockup-only control strip */
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --z-menu: 10;
+  --z-toast: 20;
+  --z-dialog: 30;
+
+  /* Two-step verification (new) */
+  --notes-w: 340px;                      /* mockup-only review notes column */
+  --auth-w: 400px;                       /* code prompt, recovery code card */
+  --auth-wide-w: 540px;                  /* enrolment card (QR + key side by side) */
+  --dialog-wide-w: 560px;                /* enrolment steps inside Account Security */
+  --qr-size: 148px;
+  --code-field-h: 44px;                  /* one-time-code input: touch-friendly */
+  --letter-spacing-code: 0.3em;          /* 6-digit code input */
+  --letter-spacing-key: 0.08em;          /* setup key, recovery codes */
+  --phone-w: 400px;
+  --phone-h: 800px;
+  --kv-key-w: 72px;                      /* setup key details */
+  --col-action-w: 120px;                 /* people table action column */
+  --color-qr-bg: #ffffff;                /* QR tile stays light in both themes, for scanners */
+  --color-qr-ink: #172027;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --avatar-1-bg: #12303a; --avatar-1-fg: #6fe3f5;
+  --avatar-2-bg: #352a12; --avatar-2-fg: #ffd17d;
+  --avatar-3-bg: #1b2a3d; --avatar-3-fg: #b1d3fc;
+  --avatar-4-bg: #16301f; --avatar-4-fg: #79dfa0;
+  --avatar-5-bg: #3a1733; --avatar-5-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; }
+input, textarea, select { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, fieldset { margin: var(--space-0); }
+fieldset { border: var(--space-0); padding: var(--space-0); min-width: var(--space-0); }
+legend { padding: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-secondary:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); background: var(--color-surface-raised); color: var(--color-danger); }
+.btn-danger:hover { background: var(--color-danger-soft); }
+.btn-danger:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.btn-block { width: 100%; }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.link-btn:disabled { color: var(--color-text-faint); text-decoration: none; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+
+/* ---------- Form fields (as first-time-setup.html) ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label, .label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.field > label .opt { font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.input {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input[readonly] { background: var(--color-surface-sunken); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.input.code-input {
+  height: var(--code-field-h);
+  font-family: var(--font-mono); font-size: var(--font-size-xl);
+  letter-spacing: var(--letter-spacing-code); text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.input.code-input.rc { font-size: var(--font-size-lg); letter-spacing: var(--letter-spacing-key); text-transform: uppercase; }
+.input.code-input.rc::placeholder { text-transform: none; }
+.input.code-input::placeholder { letter-spacing: var(--letter-spacing-key); font-size: var(--font-size-sm); font-family: var(--font-sans); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
+.check .help { grid-column: 2; margin-top: var(--space-1); }
+.check + .check { margin-top: var(--space-6); }
+.radios { display: flex; flex-direction: column; gap: var(--space-5); }
+.radios .check + .check { margin-top: var(--space-0); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts and results (as first-time-setup.html) */
+.callout {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p, .callout p + code, .callout code + p { margin-top: var(--space-3); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon, .callout.ok strong { color: var(--color-success); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.cmd {
+  display: block; padding: var(--space-4) var(--space-5);
+  background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-xs); color: var(--color-text); overflow-wrap: anywhere;
+}
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; }
+.mock-note:empty { display: none; }
+/* Marks an option the owner must accept or drop. Mockup only, not product UI. */
+.mock-flag {
+  display: inline-flex; align-items: center; height: var(--avatar-sm);
+  padding: var(--space-0) var(--space-4);
+  border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-xs);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted);
+  text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); white-space: nowrap;
+}
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+
+/* =====================================================================
+   STAGE AND VIEWS
+   ===================================================================== */
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view.full { grid-template-columns: minmax(0, 1fr); }
+.view-main { min-width: 0; }
+.auth-page {
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: var(--space-9);
+  padding: var(--space-10) var(--space-9);
+}
+
+/* Review notes column (mockup only) */
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-group { margin-top: var(--space-8); }
+.notes-group .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .alt { display: block; margin-top: var(--space-1); color: var(--color-text-muted); }
+.notes code { font-size: var(--font-size-xs); }
+
+/* =====================================================================
+   AUTH CARD (sign-in page family: same card as the sign-in preview)
+   ===================================================================== */
+.auth-wrap { container-type: inline-size; width: 100%; max-width: var(--auth-w); }
+.auth-wrap.wide { max-width: var(--auth-wide-w); }
+.flow-cap { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.flow-cap b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.auth {
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-9) var(--space-8) var(--space-8);
+}
+.signin-brand { display: flex; align-items: center; gap: var(--space-3); color: var(--color-brand); }
+.signin-brand > span:first-of-type { color: var(--color-text); font-weight: var(--font-weight-bold); font-size: var(--font-size-md); }
+.signin-brand .tag { margin-left: auto; }
+.auth-eyebrow { margin-top: var(--space-7); font-size: var(--font-size-sm); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.auth-eyebrow + .auth-title { margin-top: var(--space-1); }
+.auth-title { margin-top: var(--space-7); font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.auth-title:focus { outline: none; }
+.host { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.who {
+  display: flex; align-items: center; gap: var(--space-4);
+  margin-top: var(--space-7);
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+.who-text { display: flex; flex-direction: column; min-width: 0; }
+.who-mail { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-sub { font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.auth-body { margin-top: var(--space-7); display: grid; gap: var(--space-7); }
+.auth-form { display: grid; gap: var(--space-6); }
+.row-links { display: flex; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); }
+.auth-foot {
+  margin-top: var(--space-8); padding-top: var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  display: grid; gap: var(--space-3);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.auth-foot .row { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.lede-sm { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.btn-row { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.btn-row .btn { flex: 1; }
+.trust { display: grid; gap: var(--space-3); }
+.trust-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
+
+/* Enrolment steps */
+.enrol-steps { display: grid; gap: var(--space-8); }
+.enrol-steps > li { display: grid; grid-template-columns: var(--avatar-sm) minmax(0, 1fr); column-gap: var(--space-5); }
+.step-dot {
+  width: var(--avatar-sm); height: var(--avatar-sm);
+  display: grid; place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft); color: var(--color-accent-text);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+}
+.mini-title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); line-height: var(--avatar-sm); }
+.enrol-step-body { display: grid; gap: var(--space-5); min-width: 0; }
+.qr-row { display: grid; grid-template-columns: var(--qr-size) minmax(0, 1fr); gap: var(--space-7); align-items: start; }
+.qr {
+  width: var(--qr-size);
+  padding: var(--space-4);
+  background: var(--color-qr-bg);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  display: grid; gap: var(--space-2); justify-items: center;
+}
+.qr svg { display: block; width: 100%; height: auto; }
+.qr svg rect { fill: var(--color-qr-ink); }
+.qr svg .qr-bg, .qr svg .qr-gap { fill: var(--color-qr-bg); }
+.qr-cap { font-size: var(--font-size-2xs); color: var(--color-qr-ink); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-weight: var(--font-weight-semibold); }
+.key-block { display: grid; gap: var(--space-3); min-width: 0; }
+.key {
+  display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono); font-size: var(--font-size-md);
+  letter-spacing: var(--letter-spacing-key); color: var(--color-text);
+}
+.key-meta { display: grid; grid-template-columns: var(--kv-key-w) minmax(0, 1fr); gap: var(--space-1) var(--space-4); font-size: var(--font-size-xs); }
+.key-meta dt { color: var(--color-text-muted); }
+.key-meta dd { overflow-wrap: anywhere; }
+
+/* Recovery codes */
+.codes {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-6);
+  padding: var(--space-6) var(--space-7);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  counter-reset: rc;
+}
+.codes li { display: flex; align-items: baseline; gap: var(--space-4); padding: var(--space-1) var(--space-0); }
+.codes .ci { min-width: var(--space-8); text-align: right; font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.codes code { font-size: var(--font-size-md); letter-spacing: var(--letter-spacing-key); color: var(--color-text); }
+.code-acts { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.saved-form { display: grid; gap: var(--space-6); padding-top: var(--space-2); }
+.done-mark { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: grid; place-items: center; background: var(--color-success-soft); color: var(--color-success); }
+.lost { display: grid; gap: var(--space-4); }
+.lost .link-btn .icon { transition: transform var(--transition-fast); }
+.lost .link-btn[aria-expanded="false"] .icon { transform: rotate(-90deg); }
+
+@container (max-width: 470px) {
+  .auth { padding: var(--space-8) var(--space-7) var(--space-7); }
+  .qr-row { grid-template-columns: minmax(0, 1fr); }
+  .codes { padding: var(--space-5) var(--space-5); column-gap: var(--space-4); }
+  .codes .ci { min-width: var(--space-6); }
+}
+
+/* =====================================================================
+   APP SHELL (as main-window.html) — Account Security and Administration
+   ===================================================================== */
+.view-main.shell-host { overflow: auto; }
+.shell {
+  display: grid; height: 100%; min-width: var(--app-min-w);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  grid-template-areas: "rail top" "rail page";
+}
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.acct-wrap { position: relative; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.menu {
+  position: absolute; z-index: var(--z-menu); top: calc(100% + var(--space-3)); right: var(--space-0);
+  min-width: calc(var(--menu-min-w) + var(--space-10) + var(--space-4));
+  padding: var(--space-4);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.menu-head { display: flex; gap: var(--space-4); align-items: center; padding: var(--space-3) var(--space-4) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); margin-bottom: var(--space-3); }
+.menu-head b { display: block; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.menu-head span { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.menu-item:hover { background: var(--color-surface-hover); }
+.menu-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-3) var(--space-0); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; }
+.page-inner { max-width: var(--content-max); }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.page-title:focus { outline: none; }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); align-items: center; padding: var(--space-7); }
+.set-head.no-icon { grid-template-columns: minmax(0, 1fr) auto; }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.set-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-8); align-items: center;
+  padding: var(--space-6) var(--space-7) var(--space-6) calc(var(--space-7) + var(--avatar-md) + var(--space-6));
+  border-top: var(--border-width) solid var(--color-divider);
+}
+.set-card .set-row.flush { padding-left: var(--space-7); }
+.row-t { display: flex; align-items: center; gap: var(--space-4); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.row-d { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.row-acts { display: flex; gap: var(--space-4); align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); display: grid; gap: var(--space-8); }
+.set-foot { display: flex; align-items: center; gap: var(--space-6); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface-sunken); border-radius: var(--space-0) var(--space-0) var(--radius-lg) var(--radius-lg); }
+.set-foot .help { flex: 1; }
+
+/* People table */
+table.people { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.people th, .people td { text-align: left; padding: var(--space-5) var(--space-6); border-top: var(--border-width) solid var(--color-divider); vertical-align: middle; }
+.people th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); }
+.people th:first-child, .people td:first-child { padding-left: var(--space-7); }
+.people .act { width: var(--col-action-w); text-align: right; padding-right: var(--space-7); }
+.people .person { display: flex; gap: var(--space-4); align-items: center; }
+.people .person b { display: block; font-weight: var(--font-weight-semibold); }
+.people .act { white-space: nowrap; }
+.people .person .pm { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.people .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+
+/* Dialog and toast (as composer.html) */
+.scrim { position: fixed; inset: var(--space-0); z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-title:focus { outline: none; }
+.dlg-eyebrow { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-1); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.acts { display: flex; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-8); }
+.toast {
+  position: fixed; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8);
+  margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7));
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start;
+  padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6);
+  background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+
+/* Recovery sign-in flow */
+.flow-arrow { align-self: center; color: var(--color-text-muted); }
+
+/* Phone width */
+.phones { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-9); padding: var(--space-9) var(--space-7) var(--space-10); }
+.phone-col { width: var(--phone-w); max-width: 100%; }
+.phone-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.phone-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.phone-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.phone {
+  height: var(--phone-h); overflow-y: auto;
+  background: var(--color-bg-app);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  padding: var(--space-7);
+}
+.phone .auth-wrap { max-width: none; }
+.phones-intro { width: 100%; max-width: calc(3 * var(--phone-w) + 2 * var(--space-9)); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (max-width: 600px) {
+  .auth-page { padding: var(--space-7); }
+  .strip .note { display: none; }
+  .notes { padding: var(--space-7); }
+  .phones { padding: var(--space-7) var(--space-0); }
+  .phone { height: auto; border: var(--space-0); border-radius: var(--space-0); padding: var(--space-0) var(--space-7); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.9-3 2.9-4.5 5.5-4.5s4.6 1.5 5.5 4.5"/><path d="M15.5 5.9a3.2 3.2 0 0 1 0 6.2M17 14.7c1.8.5 3 1.9 3.6 4.3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16.5V20"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/></symbol>
+    <symbol id="i-print" viewBox="0 0 24 24"><path d="M7 8.5V4h10v4.5"/><rect x="3.5" y="8.5" width="17" height="8" rx="1.5"/><path d="M7 14h10v6H7z"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-signout" viewBox="0 0 24 24"><path d="M14 4.5H6A1.5 1.5 0 0 0 4.5 6v12A1.5 1.5 0 0 0 6 19.5h8M10 12h10M16.5 8.5 20 12l-3.5 3.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 0 1-13.3 4.8M4.5 12a7.5 7.5 0 0 1 13.3-4.8"/><path d="M18 3.5v4h-4M6 20.5v-4h4"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="enrol" aria-pressed="true">1 Set Up At Sign-In</button>
+    <button type="button" data-view="prompt" aria-pressed="false">2 Code Prompt</button>
+    <button type="button" data-view="rcode" aria-pressed="false">3 Recovery Code</button>
+    <button type="button" data-view="security" aria-pressed="false">4 Account Security</button>
+    <button type="button" data-view="admin" aria-pressed="false">5 Administrator</button>
+    <button type="button" data-view="recovery" aria-pressed="false">6 Recovery Sign-In</button>
+    <button type="button" data-view="phone" aria-pressed="false">7 Phone Width</button>
+  </div>
+  <span class="note">Static mockup: nothing is submitted, copied or downloaded; all values are fictional.</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Set Up At Sign-In ===================== -->
+  <section class="view" data-view="enrol" aria-labelledby="v-enrol-h">
+    <h1 class="visually-hidden" id="v-enrol-h">Set Up Two-Step Verification At Sign-In</h1>
+    <div class="view-main auth-page"><div class="auth-wrap wide" id="enrolHost"></div></div>
+    <aside class="notes" aria-labelledby="n-enrol-h">
+      <h2 class="notes-h" id="n-enrol-h">About This View</h2>
+      <p class="notes-p">Shown after a correct password when the policy requires two-step verification and the person has not set it up. Until both steps are done the session can do nothing else: no mail, no settings. Sign Out is always there.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-enrol-step">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-enrol-step" data-ctl="enrol-step">
+            <button type="button" data-v="scan" aria-pressed="true">Scan And Verify</button>
+            <button type="button" data-v="codes" aria-pressed="false">Recovery Codes</button>
+            <button type="button" data-v="done" aria-pressed="false">Done</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">Type any 6 digits to continue; <code>000000</code> shows the wrong-code error.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">For Your Decision</h3>
+        <ol class="decisions">
+          <li><b>No grace period.</b><span class="rec">Recommended: a person who must use two-step verification sets it up at the next sign-in, before mail opens.</span><span class="alt">Alternative: allow skipping a few times (weaker, more code).</span></li>
+          <li><b>Ten recovery codes, shown once.</b><span class="rec">Stored only as hashes, so they cannot be shown again, only replaced (Account Security says "Make New Codes", not "View").</span><span class="alt">Alternative: keep them readable to allow "View Codes" (a database leak would expose them).</span></li>
+          <li><b>"I Have Saved These Codes" is required</b> before Continue.</li>
+          <li><b>Copy, Download, Print.</b> Download saves a plain text file named <code>wemailit-recovery-codes.txt</code>.</li>
+          <li><b>Passkeys and security keys</b> are not offered yet; Account Security lists them as Not Available Yet.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Code Prompt ===================== -->
+  <section class="view" data-view="prompt" aria-labelledby="v-prompt-h" hidden>
+    <h1 class="visually-hidden" id="v-prompt-h">Code Prompt At Sign-In</h1>
+    <div class="view-main auth-page"><div class="auth-wrap" id="promptHost"></div></div>
+    <aside class="notes" aria-labelledby="n-prompt-h">
+      <h2 class="notes-h" id="n-prompt-h">About This View</h2>
+      <p class="notes-p">The second step after a correct password, and after single sign-on or Mailbox Login when the policy says so. One input, so password managers can fill it and a pasted "123 456" works (spaces are dropped). The account line shows which account is being verified.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-from">Arrived After</span>
+          <div class="segmented" role="group" aria-labelledby="c-from" data-ctl="prompt-from">
+            <button type="button" data-v="password" aria-pressed="true">WeMailIt Password</button>
+            <button type="button" data-v="mailbox" aria-pressed="false">Mailbox Login</button>
+            <button type="button" data-v="sso" aria-pressed="false">Single Sign-On</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-perr">State</span>
+          <div class="segmented" role="group" aria-labelledby="c-perr" data-ctl="prompt-err">
+            <button type="button" data-v="" aria-pressed="true">Ready</button>
+            <button type="button" data-v="wrong" aria-pressed="false">Wrong Code</button>
+            <button type="button" data-v="used" aria-pressed="false">Already Used</button>
+            <button type="button" data-v="locked" aria-pressed="false">Too Many</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-trust">"Trust This Browser"</span>
+          <div class="segmented" role="group" aria-labelledby="c-trust" data-ctl="prompt-trust">
+            <button type="button" data-v="on" aria-pressed="true">Offered</button>
+            <button type="button" data-v="off" aria-pressed="false">Dropped</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">Typing works too: <code>111111</code> is wrong, <code>222222</code> was already used, any other 6 digits signs in. Five wrong codes in a row lock the step.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">For Your Decision</h3>
+        <ol class="decisions">
+          <li><b>Mailbox Login asks for the code.</b><span class="rec">Recommended: yes, when the policy covers that person. A mailbox password is often stored in phones and other mail apps, so it leaks more easily.</span><span class="alt">Alternative: never ask after Mailbox Login.</span></li>
+          <li><b>Single sign-on does not ask by default.</b><span class="rec">Recommended: the identity provider usually has its own second step, so asking again is friction. The administrator can turn it on (view 5).</span><span class="alt">Alternative: always ask after single sign-on too.</span></li>
+          <li><b>"Trust This Browser For 30 Days".</b><span class="rec">Recommended: offer it, administrator can turn it off. It skips only the code, never the password; trusted browsers are listed and can be forgotten in Account Security, and are forgotten on a password change, a reset or turning two-step off. Not offered on the recovery sign-in.</span><span class="alt">Alternative: drop it (use the switch above to see the page without it).</span></li>
+          <li><b>Wrong codes lock the step per account,</b> since the password is already proven: after 5 in a row, 30 seconds, doubling up to 15 minutes. Recovery codes count toward the same lock.</li>
+          <li><b>Each code works once</b>, and the code before or after the current one is accepted (30 seconds of clock difference).</li>
+          <li><b>The password step is remembered for 5 minutes;</b> after that the person signs in again from the start.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Recovery Code ===================== -->
+  <section class="view" data-view="rcode" aria-labelledby="v-rcode-h" hidden>
+    <h1 class="visually-hidden" id="v-rcode-h">Recovery Code Entry</h1>
+    <div class="view-main auth-page"><div class="auth-wrap" id="rcodeHost"></div></div>
+    <aside class="notes" aria-labelledby="n-rcode-h">
+      <h2 class="notes-h" id="n-rcode-h">About This View</h2>
+      <p class="notes-p">Reached from "Use A Recovery Code Instead". A recovery code replaces the code from the app once. Afterwards the person sees how many are left and, when few are left, is asked to make new ones.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-rstage">Stage</span>
+          <div class="segmented" role="group" aria-labelledby="c-rstage" data-ctl="rcode-stage">
+            <button type="button" data-v="entry" aria-pressed="true">Entry</button>
+            <button type="button" data-v="wrong" aria-pressed="false">Wrong Code</button>
+            <button type="button" data-v="after" aria-pressed="false">After Use</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-rleft">Codes Left After Use</span>
+          <div class="segmented" role="group" aria-labelledby="c-rleft" data-ctl="rcode-left">
+            <button type="button" data-v="7" aria-pressed="true">7 Left</button>
+            <button type="button" data-v="2" aria-pressed="false">2 Left</button>
+            <button type="button" data-v="0" aria-pressed="false">None Left</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">Typing works too: any 10 letters or digits are accepted; anything else is wrong.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">For Your Decision</h3>
+        <ol class="decisions">
+          <li><b>"Few left" means 3 or fewer.</b> The page asks to make new codes now, with Remind Me Later.</li>
+          <li><b>None left: new codes are required.</b><span class="rec">Recommended: the person makes new codes before mail opens (no confirm step, they have just proven it is them).</span><span class="alt">Alternative: only warn.</span></li>
+          <li><b>No "Trust This Browser" on this path,</b> so a lost-phone sign-in is not remembered for 30 days.</li>
+          <li><b>Recorded.</b> A recovery-code sign-in is written to the audit log and shown as the sign-in method in the session list.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Account Security ===================== -->
+  <section class="view fill" data-view="security" aria-labelledby="v-sec-h" hidden>
+    <div class="view-main shell-host" id="securityHost"></div>
+    <aside class="notes" aria-labelledby="n-sec-h">
+      <h2 class="notes-h" id="n-sec-h">About This View</h2>
+      <p class="notes-p">The first settings-style page: opened from Account Security in the account menu (initials, top right). Every change asks to confirm it is you first. Try Replace Authenticator App, Make New Codes, Turn Off and Change Password.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-acct">Signed In As</span>
+          <div class="segmented" role="group" aria-labelledby="c-acct" data-ctl="sec-acct">
+            <button type="button" data-v="admin" aria-pressed="true">Administrator</button>
+            <button type="button" data-v="local" aria-pressed="false">WeMailIt Account</button>
+            <button type="button" data-v="mailbox" aria-pressed="false">Mail Account</button>
+            <button type="button" data-v="sso" aria-pressed="false">Single Sign-On</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-pol">Server Policy</span>
+          <div class="segmented" role="group" aria-labelledby="c-pol" data-ctl="sec-policy">
+            <button type="button" data-v="admins" aria-pressed="true">Administrators Only</button>
+            <button type="button" data-v="everyone" aria-pressed="false">Everyone</button>
+            <button type="button" data-v="optional" aria-pressed="false">Optional</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-on">Two-Step Verification</span>
+          <div class="segmented" role="group" aria-labelledby="c-on" data-ctl="sec-on">
+            <button type="button" data-v="on" aria-pressed="true">On</button>
+            <button type="button" data-v="off" aria-pressed="false">Off</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">The policy here is the same setting as in view 5. "Off" is not possible while the policy requires it (the person would be sent to set-up at sign-in).</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">For Your Decision</h3>
+        <ol class="decisions">
+          <li><b>How "Confirm It Is You" works.</b><span class="rec">WeMailIt Account: its password. Mail Account or single sign-on with two-step on: a current code. Mail Account with two-step off: the mailbox password (checked with the mail server). Single sign-on with two-step off: sign in with the provider again.</span></li>
+          <li><b>Ask every time, or once per 5 minutes?</b><span class="rec">Recommended: once per 5 minutes per session, so several changes in a row ask once.</span><span class="alt">This mockup asks every time so each step can be seen.</span></li>
+          <li><b>Turning it off</b> is allowed only when the policy does not require it: under Optional for everyone, under Administrators Only for non-administrators, under Everyone for nobody (single sign-on accounts are not asked unless the administrator turned that on).</li>
+          <li><b>Sign Out, Sign Out Everywhere Else and Forget Trusted Browsers do not ask to confirm:</b> they only take access away, and a person whose account is being misused should not be slowed down.</li>
+          <li><b>Changing the password</b> signs out other sessions (as today) and also forgets trusted browsers.</li>
+          <li><b>Recovery codes can only be replaced,</b> not viewed (see view 1).</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Administrator ===================== -->
+  <section class="view fill" data-view="admin" aria-labelledby="v-admin-h" hidden>
+    <div class="view-main shell-host" id="adminHost"></div>
+    <aside class="notes" aria-labelledby="n-admin-h">
+      <h2 class="notes-h" id="n-admin-h">About This View</h2>
+      <p class="notes-p">A small section of the administration pages, not a full people manager. The table updates as you change the policy, so the effect is visible before saving. Try Reset on Sam Ortiz.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">For Your Decision</h3>
+        <ol class="decisions">
+          <li><b>Who can reset whom.</b><span class="rec">Recommended: any administrator can reset anyone else, other administrators included, but not themselves (they use Account Security or the server command).</span><span class="alt">Alternative: administrators cannot reset other administrators; only the server command can.</span></li>
+          <li><b>A reset</b> removes the app and recovery codes, signs the person out everywhere and forgets their trusted browsers. Under a policy that requires it, they set it up again at the next sign-in. Recorded in the audit log with the optional reason.</li>
+          <li><b>Policy labels.</b> This mockup uses "Everyone"; setup currently says "Everyone With A Local Account". Recommend renaming setup's choice to "Everyone" now that Mailbox Login can be included.</li>
+          <li><b>Raising the policy</b> takes effect at each person's next sign-in; current sessions are not ended.<span class="alt">Alternative: sign everyone affected out at once.</span></li>
+          <li><b>Saving asks the administrator to confirm it is them,</b> like every other sensitive change.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Recovery Sign-In ===================== -->
+  <section class="view" data-view="recovery" aria-labelledby="v-rec-h" hidden>
+    <h1 class="visually-hidden" id="v-rec-h">Recovery Sign-In With Two-Step Verification</h1>
+    <div class="view-main auth-page" id="recoveryHost"></div>
+    <aside class="notes" aria-labelledby="n-rec-h">
+      <h2 class="notes-h" id="n-rec-h">About This View</h2>
+      <p class="notes-p"><code>/recovery</code> exists so an administrator can get in when single sign-on or the mail server fails. It always uses the administrator's WeMailIt password. The question is whether it also asks for the second step.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-recmode">Recovery Sign-In Asks For</span>
+          <div class="segmented" role="group" aria-labelledby="c-recmode" data-ctl="rec-mode">
+            <button type="button" data-v="code" aria-pressed="true">Password And Code (Recommended)</button>
+            <button type="button" data-v="pw" aria-pressed="false">Password Only</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">For Your Decision: The Trade-Off</h3>
+        <ol class="decisions">
+          <li><b>Password and code (recommended).</b><span class="rec">The recovery page is as strong as normal sign-in: a stolen administrator password is not enough. It still works when single sign-on or the mail server is down, because the code is checked by WeMailIt itself.</span><span class="alt">Cost: an administrator who has lost both the app and the recovery codes cannot use it. They need whoever controls the server to run the reset command, then sign in and set it up again.</span></li>
+          <li><b>Password only.</b><span class="rec">Always works for an administrator who knows the password.</span><span class="alt">Cost: anyone with an administrator password can skip two-step verification by opening <code>/recovery</code>, so two-step verification no longer protects administrators. Only short recovery sessions limit the damage.</span></li>
+          <li><b>The server command</b> (proposed name <code>wemailit-server reset-two-step</code>) turns two-step verification off for one person, signs them out and writes the audit log. Running it needs access to the server or its Docker container, which is the intended proof of control.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Phone Width ===================== -->
+  <section class="view full" data-view="phone" aria-labelledby="v-phone-h" hidden>
+    <div class="phones">
+      <div class="phones-intro">
+        <h1 class="notes-h" id="v-phone-h">Phone Width (400 px)</h1>
+        <p>Views 1 to 3 at phone width, each in its own scrolling frame. The card keeps a 16 px side gutter, the QR code stacks above the setup key (on a phone the key is what people copy), the code field is 44 px tall and opens the number keyboard. Each frame works on its own.</p>
+      </div>
+      <div class="phone-col"><div class="phone-cap"><b>1 · Set Up</b><span>Scan step</span></div><div class="phone"><div class="auth-wrap" id="phEnrol"></div></div></div>
+      <div class="phone-col"><div class="phone-cap"><b>2 · Code Prompt</b><span>Wrong code shown</span></div><div class="phone"><div class="auth-wrap" id="phPrompt"></div></div></div>
+      <div class="phone-col"><div class="phone-cap"><b>3 · Recovery Code</b><span>Entry</span></div><div class="phone"><div class="auth-wrap" id="phRcode"></div></div></div>
+    </div>
+  </section>
+
+</main>
+
+<!-- Dialog (Confirm It Is You, set-up steps, reset) -->
+<div class="scrim" id="scrim" hidden>
+  <div class="dialog" id="dialog" role="dialog" aria-modal="true"><div id="dlgBody"></div></div>
+</div>
+<!-- Toast -->
+<div class="toast" id="toast" role="status" hidden>
+  <svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg>
+  <div id="toastText"></div>
+  <button type="button" class="icon-btn" id="toastClose" aria-label="Dismiss"><svg class="icon sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+
+  /* Obviously fake placeholders: never plausible secrets */
+  var KEY = ['AAAA', 'BBBB', 'CCCC', 'DDDD', 'EEEE', 'FFFF', 'GGGG', 'HHHH'];
+  function codesFrom(letters) { return letters.split('').map(function (c) { return c + c + c + c + c + '-' + c + c + c + c + c; }); }
+  var CODES = codesFrom('ABCDEFGHJK');
+  var NEW_CODES = codesFrom('LMNPQRSTUV');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+    hideToast();
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+
+  /* Mockup segmented controls in the notes column */
+  var ctlHandlers = {};
+  function pressSeg(name, v) {
+    var g = $('[data-ctl="' + name + '"]'); if (!g) return;
+    $$('button', g).forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-ctl] button'); if (!b) return;
+    var name = b.parentElement.getAttribute('data-ctl'), v = b.getAttribute('data-v');
+    pressSeg(name, v);
+    if (ctlHandlers[name]) ctlHandlers[name](v);
+  });
+
+  /* ---------- Toast ---------- */
+  var toastTimer;
+  function toast(msg) { $('#toastText').textContent = msg; $('#toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, 8000); }
+  function hideToast() { $('#toast').hidden = true; }
+  $('#toastClose').addEventListener('click', hideToast);
+
+  /* ---------- Dialog ---------- */
+  var scrim = $('#scrim'), dialog = $('#dialog'), lastFocus = null;
+  function openDlg(mount, wide) {
+    if (scrim.hidden) lastFocus = document.activeElement;
+    var body = $('#dlgBody'); body.innerHTML = '';
+    var host = document.createElement('div'); body.appendChild(host);
+    dialog.classList.toggle('wide', !!wide);
+    scrim.hidden = false;
+    var labelId = mount(host);
+    dialog.setAttribute('aria-labelledby', labelId);
+    var f = host.querySelector('input:not([disabled]):not([type="checkbox"]), [data-autofocus]') || document.getElementById(labelId);
+    if (f) f.focus();
+  }
+  function closeDlg() {
+    scrim.hidden = true; $('#dlgBody').innerHTML = '';
+    if (lastFocus && document.body.contains(lastFocus)) lastFocus.focus();
+  }
+  scrim.addEventListener('click', function (e) { if (e.target.closest('[data-dlg-close]')) closeDlg(); });
+  scrim.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDlg(); return; }
+    if (e.key !== 'Tab') return;
+    var f = $$('button:not([disabled]), input:not([disabled]), [tabindex="0"]', dialog);
+    if (!f.length) return;
+    var first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+
+  /* ---------- Shared pieces ---------- */
+  function qrSvg() {
+    var r = '';
+    function inFinder(x, y) { return (x < 8 && y < 8) || (x > 16 && y < 8) || (x < 8 && y > 16); }
+    for (var y = 0; y < 25; y++) for (var x = 0; x < 25; x++) {
+      if (inFinder(x, y)) continue;
+      if ((x + y) % 4 === 0 || (x % 6 === 3 && y % 2 === 0)) r += '<rect x="' + x + '" y="' + y + '" width="1" height="1"/>';
+    }
+    [[0, 0], [18, 0], [0, 18]].forEach(function (p) {
+      r += '<rect x="' + p[0] + '" y="' + p[1] + '" width="7" height="7"/><rect class="qr-gap" x="' + (p[0] + 1) + '" y="' + (p[1] + 1) + '" width="5" height="5"/><rect x="' + (p[0] + 2) + '" y="' + (p[1] + 2) + '" width="3" height="3"/>';
+    });
+    return '<div class="qr"><svg viewBox="-1 -1 27 27" role="img" aria-label="QR code for the setup key (placeholder pattern, not a real code)"><rect class="qr-bg" x="-1" y="-1" width="27" height="27"/>' + r + '</svg><span class="qr-cap" aria-hidden="true">Placeholder</span></div>';
+  }
+  var PEOPLE_WHO = {
+    admin: { mail: 'dana@example.com', ini: 'DR', av: 'av-1', kind: 'WeMailIt Account' },
+    local: { mail: 'riley@example.com', ini: 'RP', av: 'av-3', kind: 'WeMailIt Account' },
+    mailbox: { mail: 'sam.ortiz@example.org', ini: 'SO', av: 'av-2', kind: 'Mail Account' },
+    sso: { mail: 'lee.chen@example.com', ini: 'LC', av: 'av-4', kind: 'Example SSO' }
+  };
+  function whoLine(w, sub) {
+    return '<div class="who"><span class="avatar sm ' + w.av + '" aria-hidden="true">' + w.ini + '</span><span class="who-text"><span class="who-mail">' + w.mail + '</span><span class="who-sub">' + sub + '</span></span></div>';
+  }
+  function authCard(p, i, w) {
+    return '<div class="auth">' +
+      '<div class="signin-brand">' + icon('i-logo', 'lg') + '<span>WeMailIt</span>' + (i.badge || '') + '</div>' +
+      (i.eyebrow ? '<p class="auth-eyebrow">' + i.eyebrow + '</p>' : '') +
+      '<h2 class="auth-title" id="' + p + '-title" tabindex="-1">' + i.title + '</h2>' +
+      '<p class="host">webmail.example.com</p>' +
+      (i.noWho ? '' : whoLine(w, i.whoSub)) +
+      '<div class="auth-body">' + i.body + '</div>' +
+      (i.foot ? '<div class="auth-foot">' + i.foot + '</div>' : '') +
+      '</div>';
+  }
+  function dlgWrap(p, i) {
+    return (i.eyebrow ? '<p class="dlg-eyebrow">' + i.eyebrow + '</p>' : '') +
+      '<h2 class="dlg-title" id="' + p + '-title" tabindex="-1">' + i.title + '</h2>' +
+      '<div class="dlg-body">' + i.body + '</div>';
+  }
+  function signOutFoot(p, lead) {
+    return '<div class="row">' + lead + ' <button type="button" class="link-btn" data-act="signout">' + icon('i-signout', 'sm') + 'Sign Out</button></div><p class="mock-note" id="' + p + '-fnote" role="status"></p>';
+  }
+  function errLine(id, msg) { return '<p class="error" id="' + id + '" role="alert">' + icon('i-alert', 'sm') + '<span>' + msg + '</span></p>'; }
+  function digits(v) { return v.replace(/\D/g, '').slice(0, 6); }
+  function codeField(p, o) {
+    var errId = p + '-otp-err', helpId = p + '-otp-help';
+    return '<div class="field"><label for="' + p + '-otp">' + (o.label || '6-Digit Code') + '</label>' +
+      '<input class="input code-input" id="' + p + '-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" spellcheck="false" placeholder="' + (o.placeholder || '') + '" value="' + (o.value || '') + '" aria-invalid="' + (!!o.err) + '" aria-describedby="' + helpId + (o.err ? ' ' + errId : '') + '"' + (o.disabled ? ' disabled' : '') + ' data-code>' +
+      '<p class="help" id="' + helpId + '">' + o.help + '</p>' +
+      (o.err ? errLine(errId, o.err) : '') + '</div>';
+  }
+
+  function codesBlock(p, codes, st, submitLabel) {
+    return '<ol class="codes" aria-label="Recovery Codes">' + codes.map(function (c, i) {
+        return '<li><span class="ci" aria-hidden="true">' + (i + 1) + '</span><code>' + c + '</code></li>';
+      }).join('') + '</ol>' +
+      '<div class="code-acts">' +
+        '<button type="button" class="btn btn-secondary" data-act="codes-copy">' + icon('i-copy', 'sm') + 'Copy</button>' +
+        '<button type="button" class="btn btn-secondary" data-act="codes-download">' + icon('i-download', 'sm') + 'Download</button>' +
+        '<button type="button" class="btn btn-secondary" data-act="codes-print">' + icon('i-print', 'sm') + 'Print</button>' +
+      '</div>' +
+      '<p class="help" id="' + p + '-cstat" role="status">' + (st.codesStatus || '') + '</p>' +
+      '<form class="saved-form" data-form="saved" novalidate>' +
+        '<div class="check"><input type="checkbox" id="' + p + '-saved" data-saved' + (st.saved ? ' checked' : '') + ' aria-invalid="' + !!st.savedErr + '"' + (st.savedErr ? ' aria-describedby="' + p + '-saved-err"' : '') + '><label for="' + p + '-saved">I Have Saved These Codes</label></div>' +
+        (st.savedErr ? errLine(p + '-saved-err', 'Confirm that you have saved the codes before you continue.') : '') +
+        '<button type="submit" class="btn btn-primary btn-block">' + submitLabel + '</button>' +
+      '</form>';
+  }
+  function codesAction(act, st) {
+    st.codesStatus = act === 'codes-copy' ? 'Copied 10 codes to the clipboard.'
+      : act === 'codes-download' ? 'Downloaded wemailit-recovery-codes.txt.'
+      : 'Opened the print dialog.';
+  }
+
+  /* =====================================================================
+     ENROL: set up at sign-in, turn on, replace app, make new codes
+     ===================================================================== */
+  function Enrol(host, p, opts) {
+    var mode = opts.mode || 'signin';
+    var st = { step: mode === 'renew' ? 'codes' : 'scan', code: '', err: '', keyStatus: '', codesStatus: '', saved: false, savedErr: false, note: '' };
+    var codes = mode === 'renew' ? NEW_CODES : CODES;
+    var w = PEOPLE_WHO[opts.who || 'admin'];
+    function inner() {
+      var steps = mode === 'replace' ? '' : (st.step === 'scan' ? 'Step 1 Of 2' : st.step === 'codes' && mode !== 'renew' ? 'Step 2 Of 2' : '');
+      if (st.step === 'scan') {
+        var errMsg = st.err;
+        return {
+          eyebrow: steps,
+          title: mode === 'replace' ? 'Replace Authenticator App' : 'Set Up Two-Step Verification',
+          whoSub: w.kind + ' · Password Accepted',
+          body: (mode === 'signin'
+              ? '<div class="callout">' + icon('i-shield') + '<div><p><strong>Required on this server.</strong> This server requires two-step verification for administrators. Set it up now; your mail opens when you are done.</p></div></div>'
+              : mode === 'replace'
+              ? '<p class="lede-sm">Add WeMailIt to the app on your new phone. Your current app keeps working until you enter a code from the new one. Your recovery codes do not change.</p>'
+              : '<p class="lede-sm">After your password, WeMailIt will ask for a code from an authenticator app on your phone.</p>') +
+            '<ol class="enrol-steps">' +
+              '<li><span class="step-dot" aria-hidden="true">1</span><div class="enrol-step-body">' +
+                '<h3 class="mini-title">Add WeMailIt To Your Authenticator App</h3>' +
+                '<p class="help">Use any authenticator app; many password managers include one. Scan the code, or copy the setup key if the app is on this device.</p>' +
+                '<div class="qr-row">' + qrSvg() +
+                  '<div class="key-block">' +
+                    '<span class="label" id="' + p + '-key-l">Setup Key</span>' +
+                    '<code class="key" aria-labelledby="' + p + '-key-l">' + KEY.map(function (g) { return '<span>' + g + '</span>'; }).join('') + '</code>' +
+                    '<div><button type="button" class="btn btn-secondary" data-act="copy-key" aria-describedby="' + p + '-kstat">' + icon('i-copy', 'sm') + 'Copy Key</button></div>' +
+                    '<p class="help" id="' + p + '-kstat" role="status">' + st.keyStatus + '</p>' +
+                    '<dl class="key-meta"><dt>Account</dt><dd>' + w.mail + '</dd><dt>Issuer</dt><dd>WeMailIt (webmail.example.com)</dd><dt>Type</dt><dd>Time-based, 6 digits, 30 seconds</dd></dl>' +
+                  '</div></div>' +
+              '</div></li>' +
+              '<li><span class="step-dot" aria-hidden="true">2</span><div class="enrol-step-body">' +
+                '<h3 class="mini-title">Enter The Code From The App</h3>' +
+                '<form class="auth-form" data-form="verify" novalidate>' +
+                  codeField(p, { value: st.code, err: errMsg, help: 'The code changes every 30 seconds; enter the one shown now.' }) +
+                  '<button type="submit" class="btn btn-primary btn-block">Verify Code</button>' +
+                '</form>' +
+              '</div></li>' +
+            '</ol>',
+          foot: mode === 'signin' ? signOutFoot(p, 'You cannot open mail until this is set up.') : ''
+        };
+      }
+      if (st.step === 'codes') {
+        return {
+          eyebrow: steps,
+          title: mode === 'renew' ? 'Your New Recovery Codes' : 'Save Your Recovery Codes',
+          whoSub: w.kind + ' · Password Accepted',
+          body: (mode === 'renew'
+              ? '<div class="callout warn">' + icon('i-alert') + '<div><p><strong>Your old recovery codes no longer work.</strong> Replace the saved copy with these.</p></div></div>'
+              : '<div class="callout ok">' + icon('i-check-circle') + '<div><p><strong>Authenticator app added.</strong> One more step.</p></div></div>') +
+            '<p class="lede-sm">If you lose your phone, each code signs you in once instead of a code from the app. Keep them somewhere safe, such as your password manager or on paper. They are not shown again.</p>' +
+            codesBlock(p, codes, st, mode === 'signin' ? 'Continue' : 'Done'),
+          foot: mode === 'signin' ? signOutFoot(p, 'You cannot open mail until this is set up.') : ''
+        };
+      }
+      var replace = mode === 'replace';
+      return {
+        title: replace ? 'Authenticator App Replaced' : 'Two-Step Verification Is On',
+        whoSub: w.kind + ' · Two-Step Verification On',
+        body: '<span class="done-mark">' + icon('i-check') + '</span>' +
+          '<p class="lede-sm">' + (replace ? 'Codes from your old app no longer work. Your recovery codes are unchanged.' : 'From now on WeMailIt asks for a code from your app after your password. Keep your recovery codes safe.') + '</p>' +
+          (mode === 'signin'
+            ? '<button type="button" class="btn btn-primary btn-block" data-act="mail">Continue To Mail</button><p class="mock-note" role="status">' + st.note + '</p>'
+            : '<div class="acts" style="margin-top: var(--space-0)"><button type="button" class="btn btn-primary" data-act="finish">Done</button></div>')
+      };
+    }
+    function render(focus) {
+      var i = inner();
+      host.innerHTML = opts.chrome === false
+        ? dlgWrap(p, i) + (st.step === 'scan' ? '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button></div>' : '')
+        : authCard(p, i, w);
+      if (opts.onRender) opts.onRender(st);
+      if (focus === 'title') $('#' + p + '-title', host).focus();
+      else if (focus) { var el = document.getElementById(focus); if (el) el.focus(); }
+    }
+    host.addEventListener('input', function (e) {
+      if (e.target.hasAttribute('data-code')) { e.target.value = digits(e.target.value); st.code = e.target.value; }
+    });
+    host.addEventListener('change', function (e) {
+      if (!e.target.hasAttribute('data-saved')) return;
+      st.saved = e.target.checked;
+      if (st.saved && st.savedErr) { st.savedErr = false; render(p + '-saved'); }
+    });
+    host.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-act]'); if (!b) return;
+      var a = b.getAttribute('data-act');
+      if (a === 'copy-key') { st.keyStatus = 'Setup key copied.'; render(); $('[data-act="copy-key"]', host).focus(); }
+      else if (a.indexOf('codes-') === 0) { codesAction(a, st); render(); $('[data-act="' + a + '"]', host).focus(); }
+      else if (a === 'signout') { $('#' + p + '-fnote', host).textContent = 'In the product, this ends the half-finished sign-in and returns to the sign-in page.'; }
+      else if (a === 'mail') { st.note = 'In the product, the mail window opens now.'; render(); $('[data-act="mail"]', host).focus(); }
+      else if (a === 'finish') { if (opts.onDone) opts.onDone(); }
+    });
+    host.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = e.target.getAttribute('data-form');
+      if (f === 'verify') {
+        if (!st.code) st.err = 'Enter the 6-digit code from your app.';
+        else if (st.code.length < 6) st.err = 'The code has 6 digits.';
+        else if (st.code === '000000') st.err = 'That code is not right. Enter the code your app shows now. If it keeps failing, check that the time on your phone is set automatically.';
+        else { st.err = ''; st.step = mode === 'replace' ? 'done' : 'codes'; render('title'); return; }
+        render(p + '-otp');
+      } else if (f === 'saved') {
+        if (!st.saved) { st.savedErr = true; render(p + '-saved'); return; }
+        st.savedErr = false;
+        if (mode === 'renew') { if (opts.onDone) opts.onDone(); return; }
+        st.step = 'done'; render('title');
+      }
+    });
+    render();
+    return {
+      go: function (step) { st.step = step; st.err = ''; st.savedErr = false; st.note = ''; render(); }
+    };
+  }
+
+  /* =====================================================================
+     PROMPT: code at sign-in (and on the recovery sign-in)
+     ===================================================================== */
+  var PROMPT_ERR = {
+    empty: 'Enter the 6-digit code from your authenticator app.',
+    short: 'The code has 6 digits.',
+    wrong: 'That code is not right. Enter the code your app shows now. If it keeps failing, check that the time on your phone is set automatically.',
+    used: 'That code was already used. Wait for the next code in your app, then enter it.',
+    locked: 'Too many wrong codes. Wait 2 minutes, then try again.'
+  };
+  var FROM = {
+    password: { who: 'admin', sub: 'WeMailIt Account · Password Accepted' },
+    mailbox: { who: 'mailbox', sub: 'Mail Account · Mailbox Password Accepted' },
+    sso: { who: 'sso', sub: 'Signed In With Example SSO' },
+    recovery: { who: 'admin', sub: 'Recovery Sign-In · Password Accepted' }
+  };
+  function Prompt(host, p, opts) {
+    var st = { from: opts.recovery ? 'recovery' : (opts.from || 'password'), err: opts.err || '', code: opts.err === 'wrong' ? '111111' : '', wrong: opts.err === 'wrong' ? 1 : 0, trust: false, showTrust: true, done: false, lost: false, note: '' };
+    function inner() {
+      var f = FROM[st.from], locked = st.err === 'locked';
+      var badge = opts.recovery ? '<span class="tag tag-warn">Recovery Sign-In</span>' : '';
+      if (st.done) {
+        return {
+          badge: badge, title: 'Verified', whoSub: f.sub,
+          body: '<div class="callout ok">' + icon('i-check-circle') + '<div><p><strong>Code accepted.</strong> ' +
+            (opts.recovery ? 'The recovery session starts now: 15 minutes without activity, 1 hour at most. It can change the sign-in settings but cannot open mail.' : 'In the product, the mail window opens now.' + (st.trust ? ' This browser is trusted for 30 days.' : '')) +
+            '</p></div></div><button type="button" class="btn btn-secondary btn-block" data-act="again">' + icon('i-refresh', 'sm') + 'Show The Code Prompt Again</button>'
+        };
+      }
+      var trust = (st.showTrust && !opts.recovery)
+        ? '<div class="trust"><div class="trust-top"><div class="check"><input type="checkbox" id="' + p + '-trust" data-trust' + (st.trust ? ' checked' : '') + ' aria-describedby="' + p + '-trust-help"' + (locked ? ' disabled' : '') + '><label for="' + p + '-trust">Trust This Browser For 30 Days</label>' +
+          '<p class="help" id="' + p + '-trust-help">Skips the code on this browser, not the password. Do not choose this on a shared computer.</p></div><span class="mock-flag" title="Mockup marker: the owner decides whether to keep this option">For Approval</span></div></div>'
+        : '';
+      var lost = opts.recovery
+        ? '<div class="lost"><button type="button" class="link-btn" data-act="lost" aria-expanded="' + st.lost + '" aria-controls="' + p + '-lost">' + icon('i-chevron-down', 'sm') + 'Lost Your App And Your Recovery Codes?</button>' +
+          '<div class="callout" id="' + p + '-lost"' + (st.lost ? '' : ' hidden') + '>' + icon('i-terminal') + '<div>' +
+            '<p>The recovery sign-in cannot skip two-step verification. Whoever controls the server can turn it off for your account with this command, then you sign in here and set it up again:</p>' +
+            '<code class="cmd">docker exec -it wemailit wemailit-server reset-two-step dana@example.com</code>' +
+            '<p class="help">Proposed command. It signs out your sessions and is recorded in the audit log.</p>' +
+          '</div></div></div>'
+        : '';
+      return {
+        badge: badge,
+        title: 'Enter Your Code',
+        whoSub: f.sub,
+        body: '<form class="auth-form" data-form="code" novalidate>' +
+            codeField(p, { value: st.code, err: st.err ? PROMPT_ERR[st.err] : '', disabled: locked, help: 'Open your authenticator app and enter the code shown for WeMailIt.' }) +
+            (locked ? '<p class="help">The wait starts at 30 seconds and doubles after each further wrong code, up to 15 minutes. Recovery codes wait too.</p>' : '') +
+            trust +
+            '<button type="submit" class="btn btn-primary btn-block"' + (locked ? ' disabled' : '') + '>Verify</button>' +
+            '<div class="row-links"><button type="button" class="link-btn" data-act="use-recovery"' + (locked ? ' disabled' : '') + '>Use A Recovery Code Instead</button></div>' +
+          '</form>' + lost,
+        foot: signOutFoot(p, opts.recovery ? 'Not now?' : 'Wrong account or not now?')
+      };
+    }
+    function render(focus) {
+      host.innerHTML = authCard(p, inner(), PEOPLE_WHO[FROM[st.from].who]);
+      if (opts.onRender) opts.onRender(st);
+      if (focus === 'title') $('#' + p + '-title', host).focus();
+      else if (focus) { var el = document.getElementById(focus); if (el) el.focus(); }
+    }
+    host.addEventListener('input', function (e) { if (e.target.hasAttribute('data-code')) { e.target.value = digits(e.target.value); st.code = e.target.value; } });
+    host.addEventListener('change', function (e) { if (e.target.hasAttribute('data-trust')) st.trust = e.target.checked; });
+    host.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-act]'); if (!b) return;
+      var a = b.getAttribute('data-act');
+      if (a === 'use-recovery') { if (opts.onRecovery) opts.onRecovery(); }
+      else if (a === 'again') { st.done = false; st.err = ''; st.code = ''; st.wrong = 0; render(p + '-otp'); }
+      else if (a === 'lost') { st.lost = !st.lost; render(); $('[data-act="lost"]', host).focus(); }
+      else if (a === 'signout') { $('#' + p + '-fnote', host).textContent = 'In the product, this ends the half-finished sign-in and returns to the sign-in page.'; }
+    });
+    host.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var c = st.code;
+      if (!c) st.err = 'empty';
+      else if (c.length < 6) st.err = 'short';
+      else if (c === '111111') { st.wrong++; st.err = st.wrong >= 5 ? 'locked' : 'wrong'; }
+      else if (c === '222222') st.err = 'used';
+      else { st.err = ''; st.done = true; render('title'); return; }
+      render(st.err === 'locked' ? p + '-title' : p + '-otp');
+    });
+    render();
+    return {
+      setFrom: function (f) { st.from = f; st.done = false; render(); },
+      setErr: function (e) { st.done = false; st.err = e; st.wrong = e === 'locked' ? 5 : (e === 'wrong' ? 1 : 0); st.code = e === 'wrong' ? '111111' : e === 'used' ? '222222' : ''; render(); },
+      setTrust: function (on) { st.showTrust = on; render(); }
+    };
+  }
+
+  /* =====================================================================
+     RCODE: recovery code entry, what is left, make new codes
+     ===================================================================== */
+  function RCode(host, p, opts) {
+    var st = { stage: 'entry', err: '', code: '', left: 7, codesStatus: '', saved: false, savedErr: false, note: '' };
+    var w = PEOPLE_WHO.admin;
+    function inner() {
+      var sub = 'WeMailIt Account · Password Accepted';
+      if (st.stage === 'entry') {
+        var errId = p + '-rc-err', helpId = p + '-rc-help';
+        var msg = st.err === 'empty' ? 'Enter one of your recovery codes.' : st.err ? 'That recovery code is not right, or it was already used. Check it and try again.' : '';
+        return {
+          title: 'Use A Recovery Code', whoSub: sub,
+          body: '<form class="auth-form" data-form="rcode" novalidate>' +
+              '<div class="field"><label for="' + p + '-rc">Recovery Code</label>' +
+              '<input class="input code-input rc" id="' + p + '-rc" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="For example XXXXX-XXXXX" value="' + st.code + '" aria-invalid="' + !!msg + '" aria-describedby="' + helpId + (msg ? ' ' + errId : '') + '" data-rc>' +
+              '<p class="help" id="' + helpId + '">One of the ten codes you saved when you set up two-step verification. Each works once. Capitals, dashes and spaces do not matter.</p>' +
+              (msg ? errLine(errId, msg) : '') + '</div>' +
+              '<button type="submit" class="btn btn-primary btn-block">Verify</button>' +
+              '<div class="row-links"><button type="button" class="link-btn" data-act="use-app">Use Authenticator App Instead</button></div>' +
+            '</form>' +
+            '<p class="help">Lost your app and your codes? Ask your administrator to reset two-step verification for your account.</p>',
+          foot: signOutFoot(p, 'Wrong account or not now?')
+        };
+      }
+      if (st.stage === 'after') {
+        var l = st.left, body;
+        if (l > 3) {
+          body = '<div class="callout ok">' + icon('i-check-circle') + '<div><p><strong>Signed in. That code is now used up.</strong></p><p>You have ' + l + ' recovery codes left.</p></div></div>' +
+            '<p class="help">Lost your phone? After signing in, replace your authenticator app in Account Security.</p>' +
+            '<div class="btn-row"><button type="button" class="btn btn-primary" data-act="mail">Continue To Mail</button><button type="button" class="btn btn-secondary" data-act="renew">Make New Codes</button></div>';
+        } else if (l > 0) {
+          body = '<div class="callout warn">' + icon('i-alert') + '<div><p><strong>Only ' + l + ' recovery code' + (l === 1 ? '' : 's') + ' left.</strong></p><p>Make new codes now, so you are not locked out if you use them up.</p></div></div>' +
+            '<div class="btn-row"><button type="button" class="btn btn-primary" data-act="renew">Make New Codes</button><button type="button" class="btn btn-ghost" data-act="mail">Remind Me Later</button></div>';
+        } else {
+          body = '<div class="callout bad">' + icon('i-alert') + '<div><p><strong>That was your last recovery code.</strong></p><p>Make new codes before you continue. Your authenticator app, if you still have it, keeps working.</p></div></div>' +
+            '<button type="button" class="btn btn-primary btn-block" data-act="renew">Make New Codes</button>';
+        }
+        return { title: 'Signed In With A Recovery Code', whoSub: 'WeMailIt Account · Recovery Code Accepted', body: body + '<p class="mock-note" role="status">' + st.note + '</p>', foot: l === 0 ? signOutFoot(p, 'Not now?') : '' };
+      }
+      if (st.stage === 'renew') {
+        return {
+          title: 'Your New Recovery Codes', whoSub: 'WeMailIt Account · Recovery Code Accepted',
+          body: '<div class="callout warn">' + icon('i-alert') + '<div><p><strong>Your old recovery codes no longer work.</strong> Replace the saved copy with these.</p></div></div>' +
+            codesBlock(p, NEW_CODES, st, 'Continue To Mail')
+        };
+      }
+      return {
+        title: 'Recovery Codes Replaced', whoSub: 'WeMailIt Account · Recovery Code Accepted',
+        body: '<span class="done-mark">' + icon('i-check') + '</span><p class="lede-sm">You have 10 new recovery codes. In the product, the mail window opens now.</p>' +
+          '<button type="button" class="btn btn-secondary btn-block" data-act="restart">' + icon('i-refresh', 'sm') + 'Start Again</button>'
+      };
+    }
+    function render(focus) {
+      host.innerHTML = authCard(p, inner(), w);
+      if (opts.onRender) opts.onRender(st);
+      if (focus === 'title') $('#' + p + '-title', host).focus();
+      else if (focus) { var el = document.getElementById(focus); if (el) el.focus(); }
+    }
+    host.addEventListener('input', function (e) { if (e.target.hasAttribute('data-rc')) st.code = e.target.value; });
+    host.addEventListener('change', function (e) {
+      if (!e.target.hasAttribute('data-saved')) return;
+      st.saved = e.target.checked;
+      if (st.saved && st.savedErr) { st.savedErr = false; render(p + '-saved'); }
+    });
+    host.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-act]'); if (!b) return;
+      var a = b.getAttribute('data-act');
+      if (a === 'use-app') { if (opts.onUseApp) opts.onUseApp(); }
+      else if (a === 'renew') { st.stage = 'renew'; st.saved = false; st.savedErr = false; st.codesStatus = ''; render('title'); }
+      else if (a === 'mail') { st.note = 'In the product, the mail window opens now.'; render(); var m = $('[data-act="mail"]', host); if (m) m.focus(); }
+      else if (a === 'restart') { st.stage = 'entry'; st.code = ''; st.err = ''; render(p + '-rc'); }
+      else if (a.indexOf('codes-') === 0) { codesAction(a, st); render(); $('[data-act="' + a + '"]', host).focus(); }
+      else if (a === 'signout') { $('#' + p + '-fnote', host).textContent = 'In the product, this ends the half-finished sign-in and returns to the sign-in page.'; }
+    });
+    host.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = e.target.getAttribute('data-form');
+      if (f === 'rcode') {
+        var v = st.code.replace(/[\s-]/g, '');
+        if (!v) st.err = 'empty';
+        else if (!/^[A-Za-z0-9]{10}$/.test(v)) st.err = 'wrong';
+        else { st.err = ''; st.stage = 'after'; st.note = ''; render('title'); return; }
+        render(p + '-rc');
+      } else if (f === 'saved') {
+        if (!st.saved) { st.savedErr = true; render(p + '-saved'); return; }
+        st.stage = 'replaced'; render('title');
+      }
+    });
+    render();
+    return {
+      setStage: function (s) { st.note = ''; if (s === 'wrong') { st.stage = 'entry'; st.code = 'AAAAA-1234'; st.err = 'wrong'; } else { st.stage = s; st.err = ''; st.code = ''; } render(); },
+      setLeft: function (n) { st.left = n; if (st.stage === 'after') render(); }
+    };
+  }
+
+  /* ---------- Mount views 1–3 ---------- */
+  var enrolMain = Enrol($('#enrolHost'), 'en', { mode: 'signin', onRender: function (st) { pressSeg('enrol-step', st.step); } });
+  ctlHandlers['enrol-step'] = function (v) { enrolMain.go(v); };
+  var promptMain = Prompt($('#promptHost'), 'pr', {
+    onRecovery: function () { setView('rcode'); },
+    onRender: function (st) { pressSeg('prompt-err', !st.done && /^(wrong|used|locked)$/.test(st.err) ? st.err : ''); }
+  });
+  ctlHandlers['prompt-from'] = function (v) { promptMain.setFrom(v); };
+  ctlHandlers['prompt-err'] = function (v) { promptMain.setErr(v); };
+  ctlHandlers['prompt-trust'] = function (v) { promptMain.setTrust(v === 'on'); };
+  var rcodeMain = RCode($('#rcodeHost'), 'rc', {
+    onUseApp: function () { setView('prompt'); },
+    onRender: function (st) { pressSeg('rcode-stage', st.stage === 'entry' ? (st.err && st.err !== 'empty' ? 'wrong' : 'entry') : st.stage === 'after' ? 'after' : '-'); }
+  });
+  ctlHandlers['rcode-stage'] = function (v) { rcodeMain.setStage(v); };
+  ctlHandlers['rcode-left'] = function (v) { rcodeMain.setLeft(+v); };
+
+  /* Phone frames */
+  Enrol($('#phEnrol'), 'ph1', { mode: 'signin' });
+  function phonePrompt() {
+    Prompt($('#phPrompt'), 'ph2', { err: 'wrong', onRecovery: function () {
+      var host = $('#phPrompt'), fresh = host.cloneNode(false); host.parentNode.replaceChild(fresh, host);
+      RCode(fresh, 'ph2r', { onUseApp: function () { var h = $('#phPrompt'), f2 = h.cloneNode(false); h.parentNode.replaceChild(f2, h); phonePrompt(); } });
+      $('#ph2r-title').focus();
+    } });
+  }
+  phonePrompt();
+  RCode($('#phRcode'), 'ph3', {});
+
+  /* =====================================================================
+     SHARED POLICY STATE (views 4 and 5)
+     ===================================================================== */
+  var policy = { level: 'admins', mailbox: true, sso: false, trust: true };
+  function requiredFor(role, method) {
+    if (policy.level === 'optional') return false;
+    if (role === 'admin') return true;
+    if (policy.level !== 'everyone') return false;
+    if (method === 'local') return true;
+    if (method === 'mailbox') return policy.mailbox;
+    return policy.sso;
+  }
+  function shellHtml(id, title, current, page) {
+    var w = PEOPLE_WHO[current === 'admin' ? 'admin' : sec.acct];
+    var names = { admin: 'Dana Reyes', local: 'Riley Park', mailbox: 'Sam Ortiz', sso: 'Lee Chen' };
+    var who = current === 'admin' ? 'admin' : sec.acct;
+    var isAdmin = who === 'admin';
+    return '<div class="shell">' +
+      '<aside class="rail" aria-label="Modules">' +
+        '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div>' +
+        '<nav aria-label="Modules"><ul>' +
+          ['Mail:i-mail', 'Calendar:i-calendar', 'Contacts:i-contacts', 'Tasks:i-tasks', 'Notes:i-notes'].map(function (m) {
+            var x = m.split(':'); return '<li><button type="button" class="rail-btn" aria-label="' + x[0] + '" title="' + x[0] + '">' + icon(x[1], 'lg') + '</button></li>';
+          }).join('') +
+        '</ul></nav><div class="rail-spacer"></div>' +
+        '<button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button>' +
+      '</aside>' +
+      '<header class="topbar">' +
+        '<button type="button" class="btn btn-ghost" data-shell="mail">' + icon('i-chevron-left', 'sm') + 'Back To Mail</button>' +
+        '<span class="sep" aria-hidden="true"></span><span class="title">' + title + '</span><span class="spacer"></span>' +
+        '<div class="acct-wrap"><button type="button" class="account-btn" aria-haspopup="true" aria-expanded="false" aria-controls="' + id + '-menu" aria-label="Account: ' + names[who] + '" data-shell="menu"><span class="avatar ' + w.av + '">' + w.ini + '</span></button>' +
+          '<div class="menu" id="' + id + '-menu" hidden>' +
+            '<div class="menu-head"><span class="avatar ' + w.av + '" aria-hidden="true">' + w.ini + '</span><div><b>' + names[who] + '</b><span>' + w.mail + '</span></div></div>' +
+            '<button type="button" class="menu-item" data-shell="security"' + (current === 'security' ? ' aria-current="page"' : '') + '>' + icon('i-shield', 'sm') + 'Account Security</button>' +
+            (isAdmin ? '<button type="button" class="menu-item" data-shell="admin"' + (current === 'admin' ? ' aria-current="page"' : '') + '>' + icon('i-users', 'sm') + 'Administration</button>' : '') +
+            '<div class="menu-sep" role="separator"></div>' +
+            '<button type="button" class="menu-item" data-shell="signout">' + icon('i-signout', 'sm') + 'Sign Out</button>' +
+          '</div></div>' +
+      '</header>' +
+      '<div class="page" id="' + id + '-page">' + page + '</div>' +
+    '</div>';
+  }
+  function bindShell(host) {
+    host.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-shell]'); if (!b) return;
+      var a = b.getAttribute('data-shell'), menu = $('.menu', host), btn = $('.account-btn', host);
+      if (a === 'menu') { var open = menu.hidden; menu.hidden = !open; btn.setAttribute('aria-expanded', String(open)); if (open) $('.menu-item', menu).focus(); return; }
+      menu.hidden = true; btn.setAttribute('aria-expanded', 'false');
+      if (a === 'security' || a === 'admin') { if (a === 'admin') sec.acct = 'admin'; setView(a); pressSeg('sec-acct', sec.acct); renderSecurity(); renderAdmin(); }
+      else if (a === 'mail') toast('In the product, this returns to the mail window.');
+      else if (a === 'signout') toast('In the product, this signs out and returns to the sign-in page.');
+    });
+    host.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { var menu = $('.menu', host); if (menu && !menu.hidden) { menu.hidden = true; var btn = $('.account-btn', host); btn.setAttribute('aria-expanded', 'false'); btn.focus(); } }
+    });
+  }
+
+  /* ---------- Confirm It Is You ---------- */
+  function confirmKind() {
+    if (sec.acct === 'admin' || sec.acct === 'local') return 'password';
+    if (secOn()) return 'code';
+    return sec.acct === 'mailbox' ? 'mailbox' : 'sso';
+  }
+  function confirmIt(kind, action, onOk) {
+    openDlg(function (host) {
+      var st = { err: '', val: '' };
+      function render(focus) {
+        var field = '', lead = '', btn = 'Continue', errMsg = st.err;
+        if (kind === 'password') {
+          lead = 'To ' + action + ', enter your WeMailIt password.';
+          field = '<div class="field"><label for="cf-pw">Password</label><input class="input" id="cf-pw" type="password" autocomplete="current-password" value="' + st.val + '" aria-invalid="' + !!errMsg + '"' + (errMsg ? ' aria-describedby="cf-err"' : '') + ' data-cf>' + (errMsg ? errLine('cf-err', errMsg) : '') + '</div>';
+        } else if (kind === 'mailbox') {
+          lead = 'To ' + action + ', enter the password of your mailbox. WeMailIt checks it with your mail server.';
+          field = '<div class="field"><label for="cf-pw">Mailbox Password</label><input class="input" id="cf-pw" type="password" autocomplete="current-password" value="' + st.val + '" aria-invalid="' + !!errMsg + '"' + (errMsg ? ' aria-describedby="cf-err"' : '') + ' data-cf>' + (errMsg ? errLine('cf-err', errMsg) : '') + '</div>';
+        } else if (kind === 'code') {
+          lead = 'To ' + action + ', enter a code from your authenticator app.';
+          field = codeField('cf', { value: st.val, err: errMsg, help: 'The code shown now for WeMailIt.' });
+        } else {
+          lead = 'To ' + action + ', sign in with Example SSO again. It opens in this window and comes back here.';
+          btn = 'Continue With Example SSO';
+        }
+        host.innerHTML = '<h2 class="dlg-title" id="cf-title" tabindex="-1">Confirm It Is You</h2>' +
+          '<p class="dlg-text">' + lead + '</p>' +
+          '<form data-form="cf" novalidate><div class="dlg-body">' + field + '</div>' +
+          '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button><button type="submit" class="btn btn-primary"' + (kind === 'sso' ? ' data-autofocus' : '') + '>' + (kind === 'sso' ? icon('i-key', 'sm') : '') + btn + '</button></div></form>';
+        if (focus) { var el = document.getElementById(focus); if (el) el.focus(); }
+      }
+      host.addEventListener('input', function (e) {
+        if (e.target.hasAttribute('data-code')) { e.target.value = digits(e.target.value); st.val = e.target.value; }
+        else if (e.target.hasAttribute('data-cf')) st.val = e.target.value;
+      });
+      host.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (kind !== 'sso') {
+          if (!st.val) { st.err = kind === 'code' ? 'Enter the 6-digit code from your app.' : 'Enter your password.'; render(kind === 'code' ? 'cf-otp' : 'cf-pw'); return; }
+          if (kind === 'code' && st.val.length < 6) { st.err = 'The code has 6 digits.'; render('cf-otp'); return; }
+        }
+        onOk();
+      });
+      render();
+      return 'cf-title';
+    });
+  }
+
+  /* =====================================================================
+     4. ACCOUNT SECURITY
+     ===================================================================== */
+  var sec = { acct: 'admin', on: true, codesLeft: 8, trusted: 1, sessions: null };
+  function resetSessions() {
+    sec.sessions = [
+      { id: 's1', name: 'Edge On Windows', icon: 'i-monitor', current: true, when: 'Signed in today, 08:12 · Active now', ip: '203.0.113.24', how: 'main' },
+      { id: 's2', name: 'Firefox On Android', icon: 'i-phone', when: 'Last active 2 hours ago · Trusted until 12 December 2026', ip: '198.51.100.7', how: 'main' },
+      { id: 's3', name: 'Safari On iPhone', icon: 'i-phone', when: 'Last active 3 days ago', ip: '192.0.2.15', how: 'recovery' }
+    ];
+  }
+  resetSessions();
+  function secRequired() { return requiredFor(sec.acct === 'admin' ? 'admin' : 'member', sec.acct === 'admin' ? 'local' : sec.acct); }
+  function ssoNotAsked() { return sec.acct === 'sso' && !policy.sso; }
+  function secOn() { return sec.on || secRequired(); }
+  function methodLabel(how) {
+    var on = secOn();
+    if (how === 'recovery' && on) return (sec.acct === 'mailbox' ? 'Mailbox password' : sec.acct === 'sso' ? 'Example SSO' : 'WeMailIt password') + ' + recovery code';
+    if (sec.acct === 'sso') return 'Example SSO' + (on && !ssoNotAsked() ? ' + code' : '');
+    if (sec.acct === 'mailbox') return 'Mailbox password' + (on ? ' + code' : '');
+    return 'WeMailIt password' + (on ? ' + code' : '');
+  }
+  function renderSecurity(focusId) {
+    var host = $('#securityHost');
+    var w = PEOPLE_WHO[sec.acct], on = secOn(), req = secRequired();
+    var kindText = { admin: 'WeMailIt Account · Administrator', local: 'WeMailIt Account', mailbox: 'Mail Account (Mailbox Login)', sso: 'Single Sign-On (Example SSO)' }[sec.acct];
+    var reqWhy = policy.level === 'everyone' ? 'everyone' : 'administrators';
+
+    var twoStep;
+    if (ssoNotAsked()) {
+      twoStep = '<section class="set-card" aria-labelledby="sc-2s-h"><header class="set-head"><span class="set-icon">' + icon('i-shield') + '</span><div><h2 class="set-title" id="sc-2s-h" tabindex="-1">Two-Step Verification</h2><p class="set-desc">You sign in with Example SSO, which handles its own second step. WeMailIt does not ask for a code after single sign-on on this server.</p></div><span class="tag">Handled By Example SSO</span></header></section>';
+    } else if (on) {
+      twoStep = '<section class="set-card" aria-labelledby="sc-2s-h">' +
+        '<header class="set-head"><span class="set-icon on">' + icon('i-shield') + '</span><div><h2 class="set-title" id="sc-2s-h" tabindex="-1">Two-Step Verification</h2><p class="set-desc">After your ' + (sec.acct === 'sso' ? 'single sign-on' : 'password') + ', WeMailIt asks for a code from your authenticator app.</p></div><span class="tag tag-on">' + icon('i-check', 'sm') + 'On</span></header>' +
+        '<div class="set-row"><div><p class="row-t">Authenticator App</p><p class="row-d">Set up 3 March 2026 · Last used today, 08:12</p></div><div class="row-acts"><button type="button" class="btn btn-secondary" data-sec="replace" id="sc-replace">' + icon('i-phone', 'sm') + 'Replace Authenticator App</button></div></div>' +
+        '<div class="set-row"><div><p class="row-t">Recovery Codes ' + (sec.codesLeft <= 3 ? '<span class="tag tag-warn">Few Left</span>' : '') + '</p><p class="row-d">' + sec.codesLeft + ' of 10 left · Each signs you in once if you lose your phone. They cannot be shown again; make new ones to replace them.</p></div><div class="row-acts"><button type="button" class="btn btn-secondary" data-sec="codes" id="sc-codes">' + icon('i-refresh', 'sm') + 'Make New Codes</button></div></div>' +
+        (policy.trust ? '<div class="set-row"><div><p class="row-t">Trusted Browsers</p><p class="row-d">' + (sec.trusted ? '1 browser skips the code until 12 December 2026.' : 'No browser skips the code.') + '</p></div><div class="row-acts"><button type="button" class="btn btn-secondary" data-sec="forget" id="sc-forget"' + (sec.trusted ? '' : ' disabled') + '>Forget Trusted Browsers</button></div></div>' : '') +
+        '<div class="set-row"><div><p class="row-t">Passkeys And Security Keys</p><p class="row-d">Not Available Yet.</p></div><div class="row-acts"><button type="button" class="btn btn-secondary" disabled>Add Security Key</button></div></div>' +
+        '<div class="set-row"><div><p class="row-t">Turn Off Two-Step Verification</p><p class="row-d" id="sc-off-why">' + (req
+            ? 'This server requires two-step verification for ' + reqWhy + ', so it cannot be turned off. Got a new phone? Choose Replace Authenticator App.'
+            : 'Your password alone would protect this account. Not recommended.') + '</p></div>' +
+          '<div class="row-acts"><button type="button" class="btn btn-danger" data-sec="off" id="sc-off" aria-describedby="sc-off-why"' + (req ? ' disabled' : '') + '>Turn Off</button></div></div>' +
+      '</section>';
+    } else {
+      twoStep = '<section class="set-card" aria-labelledby="sc-2s-h">' +
+        '<header class="set-head"><span class="set-icon">' + icon('i-shield') + '</span><div><h2 class="set-title" id="sc-2s-h" tabindex="-1">Two-Step Verification</h2><p class="set-desc">Off. With it on, a stolen password alone cannot open your mail: WeMailIt also asks for a code from an app on your phone.</p></div><span class="tag">Off</span></header>' +
+        '<div class="set-row"><div><p class="row-t">Optional On This Server</p><p class="row-d">Takes about two minutes. You need an authenticator app on your phone.</p></div><div class="row-acts"><button type="button" class="btn btn-primary" data-sec="on" id="sc-on">Turn On</button></div></div>' +
+        '<div class="set-row"><div><p class="row-t">Passkeys And Security Keys</p><p class="row-d">Not Available Yet.</p></div><div class="row-acts"><button type="button" class="btn btn-secondary" disabled>Add Security Key</button></div></div>' +
+      '</section>';
+    }
+
+    var pw;
+    if (sec.acct === 'admin' || sec.acct === 'local') {
+      pw = '<div class="set-row"><div><p class="row-t">WeMailIt Password</p><p class="row-d">Last changed 3 March 2026. Changing it signs you out everywhere else and forgets trusted browsers.</p></div><div class="row-acts"><button type="button" class="btn btn-secondary" data-sec="password" id="sc-pw">Change Password</button></div></div>';
+    } else if (sec.acct === 'mailbox') {
+      pw = '<div class="set-row"><div><p class="row-t">Mailbox Password</p><p class="row-d">You sign in with the password of your mailbox, so it is changed in your mail system (for example your mail provider\'s webmail), not here. After you change it, WeMailIt signs you out and you sign in with the new one.</p></div><div class="row-acts"></div></div>';
+    } else {
+      pw = '<div class="set-row"><div><p class="row-t">Password</p><p class="row-d">Managed by Example SSO. Change it there.</p></div><div class="row-acts"></div></div>';
+    }
+
+    var others = sec.sessions.filter(function (s) { return !s.current; });
+    var sessions = sec.sessions.map(function (s) {
+      return '<div class="set-row flush"><div><p class="row-t">' + icon(s.icon, 'sm') + s.name + (s.current ? ' <span class="tag tag-accent">This Browser</span>' : '') + (s.how === 'recovery' && secOn() ? ' <span class="tag tag-warn">Recovery Code</span>' : '') + '</p>' +
+        '<p class="row-d">' + methodLabel(s.how) + ' · ' + (secOn() && policy.trust && sec.trusted ? s.when : s.when.replace(/ · Trusted until.*$/, '')) + ' ·<span class="mono">' + s.ip + '</span></p></div>' +
+        '<div class="row-acts">' + (s.current ? '' : '<button type="button" class="btn btn-secondary" data-sec="signout-one" data-id="' + s.id + '" aria-label="Sign Out ' + s.name + '">Sign Out</button>') + '</div></div>';
+    }).join('');
+
+    var page = '<div class="page-inner">' +
+      '<h1 class="page-title" id="sc-h" tabindex="-1">Account Security</h1>' +
+      '<p class="lede">' + w.mail + ' · ' + kindText + '</p>' +
+      '<div class="page-sections">' + twoStep +
+        '<section class="set-card" aria-labelledby="sc-pw-h"><header class="set-head"><span class="set-icon">' + icon('i-lock') + '</span><div><h2 class="set-title" id="sc-pw-h">Password</h2><p class="set-desc">How you sign in to WeMailIt.</p></div><span></span></header>' + pw + '</section>' +
+        '<section class="set-card" aria-labelledby="sc-ss-h"><header class="set-head no-icon"><div><h2 class="set-title" id="sc-ss-h">Where You Are Signed In</h2><p class="set-desc">' + sec.sessions.length + ' session' + (sec.sessions.length === 1 ? '' : 's') + '. Sign out any you do not recognise, then change your password.</p></div>' +
+          '<button type="button" class="btn btn-secondary" data-sec="signout-all" id="sc-soall"' + (others.length ? '' : ' disabled') + '>' + icon('i-signout', 'sm') + 'Sign Out Everywhere Else</button></header>' + sessions + '</section>' +
+      '</div></div>';
+    var keepScroll = $('#security-page') ? $('#security-page').scrollTop : 0;
+    host.innerHTML = shellHtml('security', 'Account Security', 'security', page);
+    $('#security-page').scrollTop = keepScroll;
+    if (focusId) { var el = document.getElementById(focusId); if (el) el.focus(); }
+  }
+  bindShell($('#securityHost'));
+  $('#securityHost').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-sec]'); if (!b) return;
+    var a = b.getAttribute('data-sec'), kind = confirmKind();
+    if (a === 'replace') confirmIt(kind, 'replace your authenticator app', function () {
+      openDlg(function (host) { Enrol(host, 'dr', { mode: 'replace', chrome: false, who: sec.acct, onDone: function () { closeDlg(); toast('Authenticator app replaced. Codes from the old app no longer work.'); } }); return 'dr-title'; }, true);
+    });
+    else if (a === 'codes') confirmIt(kind, 'make new recovery codes', function () {
+      openDlg(function (host) { Enrol(host, 'dn', { mode: 'renew', chrome: false, who: sec.acct, onDone: function () { sec.codesLeft = 10; closeDlg(); renderSecurity('sc-codes'); toast('New recovery codes made. The old ones no longer work.'); } }); return 'dn-title'; }, true);
+    });
+    else if (a === 'on') confirmIt(kind, 'turn on two-step verification', function () {
+      openDlg(function (host) { Enrol(host, 'do', { mode: 'turnon', chrome: false, who: sec.acct, onDone: function () { sec.on = true; sec.codesLeft = 10; pressSeg('sec-on', 'on'); closeDlg(); renderSecurity('sc-2s-h'); toast('Two-step verification is on.'); } }); return 'do-title'; }, true);
+    });
+    else if (a === 'off') confirmIt(kind, 'turn off two-step verification', function () {
+      openDlg(function (host) {
+        host.innerHTML = '<h2 class="dlg-title" id="off-title" tabindex="-1">Turn Off Two-Step Verification?</h2>' +
+          '<p class="dlg-text">Your password alone will protect this account. Your authenticator app and recovery codes stop working, and trusted browsers are forgotten. This is recorded in the audit log.</p>' +
+          '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close data-autofocus>Keep It On</button><button type="button" class="btn btn-danger" id="off-do">Turn Off</button></div>';
+        $('#off-do', host).addEventListener('click', function () { sec.on = false; pressSeg('sec-on', 'off'); closeDlg(); renderSecurity('sc-2s-h'); toast('Two-step verification is off.'); });
+        return 'off-title';
+      });
+    });
+    else if (a === 'forget') { sec.trusted = 0; renderSecurity('sc-2s-h'); toast('Trusted browsers forgotten. They ask for a code at the next sign-in.'); }
+    else if (a === 'password') openDlg(function (host) {
+      var st = { err: {} };
+      function render(focus) {
+        function f(id, label, ac, help) {
+          var e = st.err[id];
+          return '<div class="field"><label for="' + id + '">' + label + '</label><input class="input" id="' + id + '" type="password" autocomplete="' + ac + '" aria-invalid="' + !!e + '" aria-describedby="' + (help ? id + '-h' : '') + (e ? ' ' + id + '-e' : '') + '">' + (help ? '<p class="help" id="' + id + '-h">' + help + '</p>' : '') + (e ? errLine(id + '-e', e) : '') + '</div>';
+        }
+        host.innerHTML = '<h2 class="dlg-title" id="pw-title" tabindex="-1">Change Password</h2>' +
+          '<p class="dlg-text">Your current password confirms it is you. Afterwards you are signed out everywhere else, and trusted browsers are forgotten.</p>' +
+          '<form data-form="pw" novalidate><div class="dlg-body">' + f('pw-cur', 'Current Password', 'current-password') + f('pw-new', 'New Password', 'new-password', 'At least 12 characters, and not your email address.') + f('pw-new2', 'Confirm New Password', 'new-password') + '</div>' +
+          '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button><button type="submit" class="btn btn-primary">Change Password</button></div></form>';
+        if (focus) document.getElementById(focus).focus();
+      }
+      host.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var c = $('#pw-cur', host).value, n = $('#pw-new', host).value, n2 = $('#pw-new2', host).value;
+        st.err = {};
+        if (!c) st.err['pw-cur'] = 'Enter your current password.';
+        if (n.length < 12) st.err['pw-new'] = 'Use at least 12 characters.';
+        else if (n !== n2) st.err['pw-new2'] = 'The passwords do not match.';
+        var first = ['pw-cur', 'pw-new', 'pw-new2'].filter(function (k) { return st.err[k]; })[0];
+        if (first) { render(first); return; }
+        sec.sessions = sec.sessions.filter(function (s) { return s.current; }); sec.trusted = 0;
+        closeDlg(); renderSecurity('sc-pw'); toast('Password changed. Other sessions were signed out.');
+      });
+      render();
+      return 'pw-title';
+    });
+    else if (a === 'signout-one') { var id = b.getAttribute('data-id'); sec.sessions = sec.sessions.filter(function (s) { return s.id !== id; }); renderSecurity('sc-ss-h'); toast('Signed out that session.'); }
+    else if (a === 'signout-all') { var n = sec.sessions.length - 1; sec.sessions = sec.sessions.filter(function (s) { return s.current; }); renderSecurity('sc-soall'); toast('Signed out ' + n + ' other session' + (n === 1 ? '' : 's') + '.'); }
+  });
+  ctlHandlers['sec-acct'] = function (v) { sec.acct = v; resetSessions(); renderSecurity(); };
+  ctlHandlers['sec-policy'] = function (v) { policy.level = v; renderSecurity(); renderAdmin(); };
+  ctlHandlers['sec-on'] = function (v) { sec.on = v === 'on'; renderSecurity(); };
+  renderSecurity();
+
+  /* =====================================================================
+     5. ADMINISTRATOR VIEW
+     ===================================================================== */
+  var people = [
+    { id: 'p1', name: 'Dana Reyes', mail: 'dana@example.com', av: 'av-1', ini: 'DR', method: 'local', role: 'admin', on: true, since: '3 March 2026', me: true },
+    { id: 'p2', name: 'Avery Brooks', mail: 'avery@example.com', av: 'av-5', ini: 'AB', method: 'local', role: 'admin', on: true, since: '4 March 2026' },
+    { id: 'p3', name: 'Sam Ortiz', mail: 'sam.ortiz@example.org', av: 'av-2', ini: 'SO', method: 'mailbox', role: 'member', on: true, since: '12 April 2026' },
+    { id: 'p4', name: 'Riley Park', mail: 'riley@example.com', av: 'av-3', ini: 'RP', method: 'local', role: 'member', on: true, since: '2 June 2026' },
+    { id: 'p5', name: 'Jordan Blake', mail: 'jordan@example.org', av: 'av-6', ini: 'JB', method: 'mailbox', role: 'member', on: false },
+    { id: 'p6', name: 'Lee Chen', mail: 'lee.chen@example.com', av: 'av-4', ini: 'LC', method: 'sso', role: 'member', on: false }
+  ];
+  var METHOD = { local: 'WeMailIt Account', mailbox: 'Mail Account', sso: 'Example SSO' };
+  var adminDirty = false;
+  function statusCell(pp) {
+    var req = requiredFor(pp.role, pp.method);
+    if (pp.on) return '<span class="tag tag-on">' + icon('i-check', 'sm') + 'On</span><span class="sub">Since ' + pp.since + '</span>';
+    if (req) return '<span class="tag tag-warn">Set Up At Next Sign-In</span><span class="sub">' + (pp.reset ? 'Reset today by Dana Reyes' : 'Required, not set up yet') + '</span>';
+    if (pp.method === 'sso' && !policy.sso) return '<span class="tag">Not Asked</span><span class="sub">Example SSO handles it</span>';
+    return '<span class="tag">Off</span><span class="sub">' + (pp.reset ? 'Reset today by Dana Reyes' : 'Optional for this person') + '</span>';
+  }
+  function renderAdmin(focusId) {
+    var onCount = people.filter(function (x) { return x.on; }).length;
+    var pending = people.filter(function (x) { return !x.on && requiredFor(x.role, x.method); }).length;
+    function radio(v, label, help) {
+      return '<div class="check"><input type="radio" name="ad-level" id="ad-' + v + '" value="' + v + '"' + (policy.level === v ? ' checked' : '') + ' aria-describedby="ad-' + v + '-h"><label for="ad-' + v + '">' + label + '</label><p class="help" id="ad-' + v + '-h">' + help + '</p></div>';
+    }
+    var rows = people.map(function (pp) {
+      return '<tr><td><div class="person"><span class="avatar sm ' + pp.av + '" aria-hidden="true">' + pp.ini + '</span><span><b>' + pp.name + (pp.me ? ' <span class="tag tag-accent">You</span>' : '') + '</b><span class="pm">' + pp.mail + '</span></span></div></td>' +
+        '<td>' + METHOD[pp.method] + '</td><td>' + (pp.role === 'admin' ? 'Administrator' : 'Member') + '</td><td>' + statusCell(pp) + '</td>' +
+        '<td class="act">' + (pp.me ? '<button type="button" class="link-btn" data-ad="mine">Account Security</button>'
+          : pp.on ? '<button type="button" class="btn btn-secondary" data-ad="reset" data-id="' + pp.id + '" id="ad-reset-' + pp.id + '" aria-label="Reset Two-Step Verification For ' + pp.name + '">Reset</button>' : '') + '</td></tr>';
+    }).join('');
+    var page = '<div class="page-inner">' +
+      '<p class="crumbs">Administration · Sign-In</p>' +
+      '<h1 class="page-title" id="ad-h" tabindex="-1">Two-Step Verification</h1>' +
+      '<p class="lede">Who must enter a code from an authenticator app after signing in, and who has set it up.</p>' +
+      '<div class="page-sections">' +
+        '<section class="set-card" aria-labelledby="ad-req-h">' +
+          '<header class="set-head"><span class="set-icon on">' + icon('i-shield') + '</span><div><h2 class="set-title" id="ad-req-h">Requirement</h2><p class="set-desc">The same choice as in First Time Setup. Changes apply at each person\'s next sign-in.</p></div><span></span></header>' +
+          '<div class="set-body">' +
+            '<fieldset><legend class="sub-head">Require Two-Step Verification</legend><div class="radios">' +
+              radio('admins', 'Administrators Only', 'Default. Administrators must use it; everyone else may turn it on.') +
+              radio('everyone', 'Everyone', 'Everyone sets it up at their next sign-in, for the sign-in types below.') +
+              radio('optional', 'Optional', 'Nobody is required, administrators included. People choose in Account Security.') +
+            '</div></fieldset>' +
+            '<fieldset><legend class="sub-head">Ask For A Code After</legend>' +
+              '<div class="check"><input type="checkbox" id="ad-a-local" checked disabled aria-describedby="ad-a-local-h"><label for="ad-a-local">WeMailIt Password</label><p class="help" id="ad-a-local-h">Always, for everyone who has two-step verification on.</p></div>' +
+              '<div class="check"><input type="checkbox" id="ad-a-mbox" data-ad-opt="mailbox"' + (policy.mailbox ? ' checked' : '') + ' aria-describedby="ad-a-mbox-h"><label for="ad-a-mbox">Mailbox Password (Mailbox Login)</label><p class="help" id="ad-a-mbox-h">Recommended. Mailbox passwords are often saved in phones and other mail apps.</p></div>' +
+              '<div class="check"><input type="checkbox" id="ad-a-sso" data-ad-opt="sso"' + (policy.sso ? ' checked' : '') + ' aria-describedby="ad-a-sso-h"><label for="ad-a-sso">Single Sign-On</label><p class="help" id="ad-a-sso-h">Leave off if your identity provider already asks for a second step.</p></div>' +
+            '</fieldset>' +
+            '<fieldset><legend class="sub-head">Browsers</legend>' +
+              '<div class="check"><input type="checkbox" id="ad-trust" data-ad-opt="trust"' + (policy.trust ? ' checked' : '') + ' aria-describedby="ad-trust-h"><label for="ad-trust">Allow "Trust This Browser For 30 Days"</label><p class="help" id="ad-trust-h">People can skip the code on a browser they trust. Never offered on the recovery sign-in.</p></div>' +
+            '</fieldset>' +
+          '</div>' +
+          '<div class="set-foot"><p class="help" id="ad-dirty" role="status">' + (adminDirty ? 'Unsaved changes. The table below already shows their effect.' : 'No unsaved changes.') + '</p><button type="button" class="btn btn-primary" data-ad="save" id="ad-save"' + (adminDirty ? '' : ' disabled') + '>Save Changes</button></div>' +
+        '</section>' +
+        '<section class="set-card" aria-labelledby="ad-ppl-h">' +
+          '<header class="set-head no-icon"><div><h2 class="set-title" id="ad-ppl-h">People</h2><p class="set-desc">' + onCount + ' of ' + people.length + ' people use two-step verification' + (pending ? ' · ' + pending + ' will set it up at their next sign-in' : '') + '.</p></div><span></span></header>' +
+          '<table class="people"><thead><tr><th scope="col">Person</th><th scope="col">Signs In With</th><th scope="col">Role</th><th scope="col">Two-Step Verification</th><th scope="col" class="act"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        '</section>' +
+      '</div></div>';
+    var keepScroll = $('#admin-page') ? $('#admin-page').scrollTop : 0;
+    $('#adminHost').innerHTML = shellHtml('admin', 'Administration', 'admin', page);
+    $('#admin-page').scrollTop = keepScroll;
+    if (focusId) { var el = document.getElementById(focusId); if (el) el.focus(); }
+  }
+  bindShell($('#adminHost'));
+  $('#adminHost').addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.name === 'ad-level') { policy.level = t.value; pressSeg('sec-policy', t.value); adminDirty = true; renderAdmin(t.id); renderSecurity(); }
+    else if (t.hasAttribute('data-ad-opt')) { policy[t.getAttribute('data-ad-opt')] = t.checked; adminDirty = true; renderAdmin(t.id); renderSecurity(); }
+  });
+  $('#adminHost').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-ad]'); if (!b) return;
+    var a = b.getAttribute('data-ad');
+    if (a === 'mine') { sec.acct = 'admin'; pressSeg('sec-acct', 'admin'); renderSecurity(); setView('security'); $('#sc-h').focus(); }
+    else if (a === 'save') confirmIt('password', 'change the two-step verification requirement', function () {
+      closeDlg(); adminDirty = false; renderAdmin('ad-h'); toast('Saved. People who now need two-step verification set it up at their next sign-in. Recorded in the audit log.');
+    });
+    else if (a === 'reset') {
+      var pp = people.filter(function (x) { return x.id === b.getAttribute('data-id'); })[0];
+      var first = pp.name.split(' ')[0];
+      confirmIt('password', 'reset two-step verification for ' + pp.name, function () {
+        openDlg(function (host) {
+          var req = requiredFor(pp.role, pp.method);
+          var li = function (t) { return '<li>' + icon('i-chevron-right', 'sm') + '<span>' + t + '</span></li>'; };
+          host.innerHTML = '<h2 class="dlg-title" id="rs-title" tabindex="-1">Reset Two-Step Verification For ' + pp.name + '?</h2>' +
+            '<p class="dlg-text">Use this when ' + first + ' has lost both their authenticator app and their recovery codes. Check first that the request really comes from ' + first + ', for example by calling them.</p>' +
+            '<ul class="dlg-list">' +
+              li('Their authenticator app and recovery codes stop working now.') +
+              li('They are signed out everywhere, and their trusted browsers are forgotten.') +
+              li(req ? 'At their next sign-in they set up two-step verification again, before they can open mail.' : 'Two-step verification stays off until they turn it on again in Account Security.') +
+              li('This is recorded in the audit log, with your name and the reason below.') +
+            '</ul>' +
+            '<div class="dlg-body"><div class="field"><label for="rs-reason">Reason <span class="opt">(Optional)</span></label><input class="input" id="rs-reason" type="text" placeholder="For example: lost phone, confirmed by phone call" aria-describedby="rs-reason-h"><p class="help" id="rs-reason-h">Kept in the audit log.</p></div></div>' +
+            '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button><button type="button" class="btn btn-danger" id="rs-do">Reset Two-Step Verification</button></div>';
+          $('#rs-do', host).addEventListener('click', function () {
+            pp.on = false; pp.reset = true; closeDlg(); renderAdmin('ad-ppl-h');
+            toast('Two-step verification reset for ' + pp.name + '. Recorded in the audit log.');
+          });
+          return 'rs-title';
+        });
+      });
+    }
+  });
+  renderAdmin();
+
+  /* =====================================================================
+     6. RECOVERY SIGN-IN
+     ===================================================================== */
+  var recMode = 'code';
+  function renderRecovery() {
+    var host = $('#recoveryHost');
+    var step1 = '<div class="auth-wrap"><p class="flow-cap"><b>1 · Password</b> at <span class="mono">/recovery</span> (as today)</p>' +
+      '<div class="auth">' +
+        '<div class="signin-brand">' + icon('i-logo', 'lg') + '<span>WeMailIt</span><span class="tag tag-warn">Recovery Sign-In</span></div>' +
+        '<h2 class="auth-title">Administrator Recovery</h2><p class="host">webmail.example.com</p>' +
+        '<div class="auth-body"><div class="callout">' + icon('i-info') + '<div><p>For administrators only. Gives a short session to fix the sign-in settings; it cannot open mail.</p></div></div>' +
+        '<form class="auth-form" data-form="rec1" novalidate>' +
+          '<div class="field"><label for="rec-email">Email Address</label><input class="input" id="rec-email" type="email" autocomplete="username" value="dana@example.com"></div>' +
+          '<div class="field"><label for="rec-pw">Password</label><input class="input" id="rec-pw" type="password" autocomplete="current-password" value="placeholder-not-real"></div>' +
+          '<button type="submit" class="btn btn-primary btn-block">Sign In</button>' +
+        '</form></div>' +
+      '</div></div>';
+    var arrow = '<span class="flow-arrow" aria-hidden="true">' + icon('i-chevron-right', 'lg') + '</span>';
+    var step2;
+    if (recMode === 'code') {
+      step2 = '<div class="auth-wrap"><p class="flow-cap"><b>2 · Code Or Recovery Code</b> (recommended)</p><div id="recPrompt"></div></div>';
+    } else {
+      step2 = '<div class="auth-wrap"><p class="flow-cap"><b>2 · No Second Step</b> (alternative)</p>' +
+        '<div class="auth"><div class="signin-brand">' + icon('i-logo', 'lg') + '<span>WeMailIt</span><span class="tag tag-warn">Recovery Sign-In</span></div>' +
+        '<h2 class="auth-title" id="recpw-title" tabindex="-1">Recovery Session Started</h2><p class="host">webmail.example.com</p>' +
+        whoLine(PEOPLE_WHO.admin, 'Recovery Sign-In · Password Only') +
+        '<div class="auth-body"><div class="callout warn">' + icon('i-alert') + '<div><p><strong>Two-step verification was skipped.</strong></p><p>With this choice, anyone who knows an administrator\'s password can sign in here without a code. The session lasts 15 minutes without activity, 1 hour at most, and is recorded in the audit log.</p></div></div>' +
+        '<button type="button" class="btn btn-primary btn-block" data-act="rec-settings">Open Sign-In Settings</button><p class="mock-note" id="recpw-note" role="status"></p></div></div></div>';
+    }
+    host.innerHTML = step1 + arrow + step2;
+    if (recMode === 'code') Prompt($('#recPrompt'), 'rp', { recovery: true, onRecovery: function () { toast('In the product, this opens the recovery code entry (view 3), with the Recovery Sign-In label.'); } });
+  }
+  $('#recoveryHost').addEventListener('submit', function (e) {
+    if (e.target.getAttribute('data-form') !== 'rec1') return;
+    e.preventDefault();
+    var t = $('#rp-title') || $('#recpw-title'); if (t) t.focus();
+  });
+  $('#recoveryHost').addEventListener('click', function (e) {
+    if (e.target.closest('[data-act="rec-settings"]')) $('#recpw-note').textContent = 'In the product, this opens the sign-in settings.';
+  });
+  ctlHandlers['rec-mode'] = function (v) { recMode = v; renderRecovery(); };
+  renderRecovery();
+
+  /* ---------- Start on the view in the address, if any ---------- */
+  var start = (location.hash || '').replace('#', '');
+  if ($('.view[data-view="' + start + '"]')) setView(start);
+})();
+</script>
+</body>
+</html>
