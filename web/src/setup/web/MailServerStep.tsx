@@ -320,6 +320,26 @@ export function MailServerStep({ state, update, errors }: StepProps) {
           </div>
         </div>
       )}
+
+      <div className="section setup-card">
+        <div className="check">
+          <input
+            type="checkbox"
+            id={FIELD.mailPrivateNetwork}
+            checked={mail.privateNetwork}
+            aria-describedby="mail-private-network-help"
+            onChange={(e) => {
+              set({ privateNetwork: e.target.checked });
+            }}
+          />
+          <label htmlFor={FIELD.mailPrivateNetwork}>This Mail Server Is On A Private Network</label>
+          <p className="help" id="mail-private-network-help">
+            Tick this when the mail server is on the same private network as WeMailIt, such as a
+            Mailcow on a 10.x or 192.168.x address. It lets WeMailIt connect to private addresses
+            for this server only.
+          </p>
+        </div>
+      </div>
     </section>
   );
 }

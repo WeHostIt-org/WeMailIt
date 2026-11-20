@@ -99,6 +99,11 @@ export function ReviewStep({
   const passwordOk = admin.password.length >= 12 && admin.password === admin.confirm;
   const imap = mailServerImap(state);
 
+  const privateNetworkRow: [string, ReactNode] = [
+    "Private Network",
+    mail.privateNetwork ? "Yes, private addresses allowed for this server" : "No",
+  ];
+
   const mailRows: [string, ReactNode][] = mail.skipped
     ? [["Mail Server", "Skipped, add it later"]]
     : mail.kind === "mailcow"
@@ -112,6 +117,7 @@ export function ReviewStep({
             ),
           ],
           ["Mailcow API Key", mail.apiKey.trim() ? "Added" : "Not added, Quarantine is hidden"],
+          privateNetworkRow,
         ]
       : [
           [
@@ -144,6 +150,7 @@ export function ReviewStep({
             "CalDAV And CardDAV",
             mail.davUrl.trim() ? <code>{mail.davUrl.trim()}</code> : "Not set",
           ],
+          privateNetworkRow,
         ];
 
   const mailboxHost =

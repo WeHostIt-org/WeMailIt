@@ -746,6 +746,7 @@ describe("contract with api/openapi.json", () => {
         sso: { ...s.sso, on: false },
       },
       { ...s, mail: { ...s.mail, apiKey: "" }, local: { ...s.local, on: false } },
+      { ...s, mail: { ...s.mail, privateNetwork: true } },
     ];
     const schema = spec.paths["/setup/complete"]?.post?.requestBody?.content["application/json"]
       ?.schema as Schema;
@@ -753,7 +754,7 @@ describe("contract with api/openapi.json", () => {
       expect(check(buildCompleteRequest(shape, "system"), schema, "request", true)).toEqual([]);
   });
 
-  it("the optional private-network statement is in the mail server input, unsent", () => {
+  it("the private-network statement is in the mail server input, and the wizard sends it", () => {
     const schema = spec.components.schemas.MailServerInput as Schema;
     const endpoint = { host: "10.0.0.5", port: 993, security: "tls" } as const;
     const inputs: MailServerInput[] = [
@@ -761,10 +762,13 @@ describe("contract with api/openapi.json", () => {
       { kind: "other", imap: endpoint, smtp: endpoint, privateNetwork: false },
     ];
     for (const input of inputs) expect(check(input, schema, "input", true)).toEqual([]);
-    // The wizard has no control for it: the server's default (off) applies.
-    expect(JSON.stringify(buildCompleteRequest(fullState(), "system"))).not.toContain(
-      "privateNetwork",
-    );
+    // Off unless the administrator ticks it on the Mail Server step.
+    const s = fullState();
+    expect(buildCompleteRequest(s, "system").mailServer).toMatchObject({ privateNetwork: false });
+    const ticked = { ...s, mail: { ...s.mail, privateNetwork: true } };
+    const request = buildCompleteRequest(ticked, "system");
+    expect(request.mailServer).toMatchObject({ privateNetwork: true });
+    expect(check(request.mailServer, schema, "input", true)).toEqual([]);
   });
 
   it("sign-in, throttling, recovery and sign-out: every request and answer matches", async () => {

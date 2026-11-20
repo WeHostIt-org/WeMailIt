@@ -275,6 +275,54 @@ describe("web setup: mail server detection", () => {
   });
 });
 
+describe("web setup: private network", () => {
+  const PRIVATE = "This Mail Server Is On A Private Network";
+
+  it("is off by default and explains when to tick it", async () => {
+    renderSetup();
+    await toMail();
+    const box = screen.getByRole("checkbox", { name: PRIVATE });
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(/same private network as WeMailIt/);
+    fireEvent.click(screen.getByLabelText(/Use A Different Mail Server/));
+    expect(screen.getByRole("checkbox", { name: PRIVATE })).not.toBeChecked();
+  });
+
+  it("sends false when left unticked and shows No on the Review step", async () => {
+    const fake = renderSetup();
+    await toReview();
+    const mail = screen.getByRole("region", { name: "3 Mail Server" });
+    expect(within(mail).getByText("Private Network")).toBeInTheDocument();
+    expect(within(mail).getByText("No")).toBeInTheDocument();
+    click("Finish Setup");
+    await heading("Setup Is Complete");
+    expect(fake.sent("/setup/complete")[0]).toMatchObject({
+      mailServer: { kind: "mailcow", privateNetwork: false },
+    });
+  });
+
+  it("carries a ticked box to the Review step and the setup request", async () => {
+    const fake = renderSetup();
+    await toMail();
+    fireEvent.click(screen.getByRole("checkbox", { name: PRIVATE }));
+    type("Mailcow Host Name", "mail.example.test");
+    click("Continue");
+    await heading("Choose How People Sign In");
+    fillProvider();
+    click("Continue");
+    await heading("Review And Finish");
+    const mail = screen.getByRole("region", { name: "3 Mail Server" });
+    expect(
+      within(mail).getByText("Yes, private addresses allowed for this server"),
+    ).toBeInTheDocument();
+    click("Finish Setup");
+    await heading("Setup Is Complete");
+    expect(fake.sent("/setup/complete")[0]).toMatchObject({
+      mailServer: { kind: "mailcow", host: "mail.example.test", privateNetwork: true },
+    });
+  });
+});
+
 describe("web setup: review and finish", () => {
   it("summarises the choices and previews the sign-in page", async () => {
     renderSetup();

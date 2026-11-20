@@ -162,9 +162,11 @@ configured (host, port) pairs. A Mail Server given as a private IP address (for
 example `10.0.0.5`) is allowed as it is. A Mail Server given as a **host name** that
 resolves to a private address (for example Mailcow on the same LAN, reached as
 `mail.example.com` through local DNS) is refused, unless the administrator states that
-the mail server is on a private network: send `"privateNetwork": true` with the Mail
-Server through `PUT /api/v1/admin/settings/mail-server` (there is no settings page for
-it yet; default `false`). The statement applies to all configured mail endpoints
+the mail server is on a private network: tick **This Mail Server Is On A Private
+Network** on the Mail Server step of [First Time Setup](first-time-setup.md), or later
+send `"privateNetwork": true` with the Mail Server through
+`PUT /api/v1/admin/settings/mail-server` (there is no Administration page for it yet;
+default `false`). The statement applies to all configured mail endpoints
 (including Mailbox Login's custom IMAP server), and only to those (host, port) pairs;
 cloud metadata addresses (such as `169.254.169.254`) stay refused even then.
 

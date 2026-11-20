@@ -184,7 +184,12 @@ describe("Finish payload", () => {
         password: "correct horse battery",
         twoStepAtFirstSignIn: true,
       },
-      mailServer: { kind: "mailcow", host: "mail.example.test", apiKey: "key-1" },
+      mailServer: {
+        kind: "mailcow",
+        host: "mail.example.test",
+        apiKey: "key-1",
+        privateNetwork: false,
+      },
       signInMethods: {
         localAccounts: {
           enabled: true,
@@ -284,6 +289,7 @@ describe("Finish payload", () => {
           imapSecurity: "143-starttls",
           smtpHost: "smtp.example.test",
           smtpSecurity: "587-starttls",
+          privateNetwork: true,
         },
       },
       "system",
@@ -294,6 +300,7 @@ describe("Finish payload", () => {
       smtp: { host: "smtp.example.test", port: 587, security: "starttls" },
       sieveHost: null,
       davUrl: null,
+      privateNetwork: true,
     });
   });
 });

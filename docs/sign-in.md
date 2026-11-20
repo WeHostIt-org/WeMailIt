@@ -193,7 +193,8 @@ Login's custom IMAP server. On top of that, it refuses loopback, private and oth
 internal addresses, with two exceptions: a configured host given as an IP address may
 be exactly that address, and a configured host **name** may resolve to a private
 address only when the administrator stated that the mail server is on a private network
-(`"privateNetwork": true` on the Mail Server, default off; see
+(**This Mail Server Is On A Private Network** in First Time Setup, or
+`"privateNetwork": true` on the Mail Server through the API; default off; see
 [Install](install.md#mail-limits)). Cloud metadata addresses are always refused. The
 list is rebuilt at start and whenever the Mail Server or the sign-in settings change,
 so mail accounts stop reaching a server the administrator removed.

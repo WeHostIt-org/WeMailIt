@@ -107,6 +107,11 @@ export interface WebSetupState {
     smtpSecurity: SmtpSecurity;
     sieveHost: string;
     davUrl: string;
+    /**
+     * The administrator states that the mail server is on a private network, so its host
+     * names may resolve to private addresses (the server's `privateNetwork`, default off).
+     */
+    privateNetwork: boolean;
   };
   local: {
     on: boolean;
@@ -169,6 +174,7 @@ export function initialWebState(): WebSetupState {
       smtpSecurity: "465-tls",
       sieveHost: "",
       davUrl: "",
+      privateNetwork: false,
     },
     local: {
       on: true,
@@ -205,6 +211,7 @@ export const FIELD = {
   otherSmtp: "other-smtp",
   otherSieve: "other-sieve",
   otherDav: "other-dav",
+  mailPrivateNetwork: "mail-private-network",
   selfRegDomains: "self-reg-domains",
   mailboxSame: "mailbox-host-same",
   mailboxHost: "mailbox-host",
@@ -565,13 +572,19 @@ export function buildCompleteRequest(state: WebSetupState, theme: Theme): SetupC
     mailServer: mail.skipped
       ? null
       : mail.kind === "mailcow"
-        ? { kind: "mailcow", host: normaliseHost(mail.mailcowHost), apiKey: orNull(mail.apiKey) }
+        ? {
+            kind: "mailcow",
+            host: normaliseHost(mail.mailcowHost),
+            apiKey: orNull(mail.apiKey),
+            privateNetwork: mail.privateNetwork,
+          }
         : {
             kind: "other",
             imap: target(mail.imapHost, mail.imapSecurity, SECURITY_OPTIONS.imap),
             smtp: target(mail.smtpHost, mail.smtpSecurity, SECURITY_OPTIONS.smtp),
             sieveHost: orNull(normaliseHost(mail.sieveHost)),
             davUrl: orNull(mail.davUrl),
+            privateNetwork: mail.privateNetwork,
           },
     signInMethods: {
       localAccounts: {

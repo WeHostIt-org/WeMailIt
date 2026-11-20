@@ -96,11 +96,16 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
 - **Use A Different Mail Server**: the IMAP host (993 with TLS or 143 with STARTTLS) and
   the SMTP host (465 with TLS or 587 with STARTTLS). A Sieve host and a calendar and
   contacts (CalDAV/CardDAV) address are optional.
+- **This Mail Server Is On A Private Network** (off by default): tick it when the mail
+  server is on the same private network as WeMailIt, for example a Mailcow on a `10.x`
+  or `192.168.x` address reached by its host name. WeMailIt refuses private addresses
+  unless this is ticked, and then allows them for this mail server only (see
+  [Install](install.md#mail-limits)). The Review step shows it as **Private Network**.
 - **Skip This Step**: add the mail server later. Mailbox Login (next step) then needs a
   server of its own, or has to be turned off.
 
-The mail server settings are saved, but WeMailIt does not connect to the mail server
-yet.
+The wizard saves the mail server settings without connecting to the mail server.
+WeMailIt first connects when someone signs in with Mailbox Login.
 
 #### 4. Sign-In Methods
 
