@@ -1,0 +1,1805 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Single Sign-On Provider Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as design/mockups/two-step-verification.html
+   and web/src/styles/tokens.css (WeManageIt "Graphite"). Tokens added
+   for these screens are grouped under "Single sign-on" at the end.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  /* Avatars (tag pairs) */
+  --avatar-1-bg: #e0f4f7; --avatar-1-fg: #005f6f;
+  --avatar-2-bg: #fbf0d9; --avatar-2-fg: #795000;
+  --avatar-3-bg: #e4ecf7; --avatar-3-fg: #305d92;
+  --avatar-4-bg: #e3f3e8; --avatar-4-fg: #196534;
+  --avatar-5-bg: #f8e6f3; --avatar-5-fg: #b00089;
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --rail-btn: 40px;
+  --topbar-h: 48px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --control-h: 30px;
+  --dot-size: 8px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --dialog-w: 420px;
+  --toast-w: 460px;
+  --strip-h: 40px;                       /* mockup-only control strip */
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --z-menu: 10;
+  --z-toast: 20;
+  --z-dialog: 30;
+
+  /* Two-step verification (shared with that mockup) */
+  --notes-w: 340px;                      /* mockup-only review notes column */
+  --dialog-wide-w: 560px;
+  --phone-w: 400px;
+  --phone-h: 800px;
+  --kv-key-w: 72px;
+
+  /* Single sign-on (new) */
+  --admin-nav-w: 200px;                  /* Administration side navigation */
+  --kv-label-w: 168px;                   /* provider details label column */
+  --col-relink-w: 160px;                /* people table action column (Cancel Re-Link) */
+  --card-narrow: 560px;                  /* below this card width, rows stack (reference value; container queries cannot read variables) */
+
+  /* Single sign-on provider (new for this mockup) */
+  --field-sm: 120px;                     /* as first-time-setup.html: reveal button room */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --avatar-1-bg: #12303a; --avatar-1-fg: #6fe3f5;
+  --avatar-2-bg: #352a12; --avatar-2-fg: #ffd17d;
+  --avatar-3-bg: #1b2a3d; --avatar-3-fg: #b1d3fc;
+  --avatar-4-bg: #16301f; --avatar-4-fg: #79dfa0;
+  --avatar-5-bg: #3a1733; --avatar-5-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; }
+input { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-secondary:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); background: var(--color-surface-raised); color: var(--color-danger); }
+.btn-danger:hover { background: var(--color-danger-soft); }
+.btn-danger:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+
+/* ---------- Form fields (as first-time-setup.html) ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.help:empty { display: none; }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts (as first-time-setup.html) */
+.callout {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn .link-btn { color: var(--color-warning-text); text-decoration: underline; }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+
+/* =====================================================================
+   STAGE AND VIEWS
+   ===================================================================== */
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view.full { grid-template-columns: minmax(0, 1fr); }
+.view-main { min-width: 0; }
+
+/* Review notes column (mockup only) */
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes-group .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .alt { display: block; margin-top: var(--space-1); color: var(--color-text-muted); }
+.notes code { font-size: var(--font-size-xs); }
+
+/* =====================================================================
+   APP SHELL (as two-step-verification.html), plus Administration side navigation
+   ===================================================================== */
+.view-main.shell-host { overflow: auto; position: relative; }
+.shell {
+  display: grid; height: 100%; min-width: var(--app-min-w);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  grid-template-areas: "rail top" "rail page";
+}
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.acct-wrap { position: relative; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.menu {
+  position: absolute; z-index: var(--z-menu); top: calc(100% + var(--space-3)); right: var(--space-0);
+  min-width: calc(var(--menu-min-w) + var(--space-10) + var(--space-4));
+  padding: var(--space-4);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.menu-head { display: flex; gap: var(--space-4); align-items: center; padding: var(--space-3) var(--space-4) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); margin-bottom: var(--space-3); }
+.menu-head b { display: block; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.menu-head span { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.menu-item:hover { background: var(--color-surface-hover); }
+.menu-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-3) var(--space-0); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.page-title:focus { outline: none; }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+/* Administration side navigation (new: same item style as the account menu) */
+.admin-layout { display: grid; grid-template-columns: var(--admin-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.admin-nav { position: sticky; top: var(--space-0); }
+.admin-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.admin-nav ul { display: grid; gap: var(--space-1); }
+.admin-nav ul + .sub-head { margin-top: var(--space-8); }
+.admin-nav .menu-item[aria-current="page"] { box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.admin-nav .menu-item:disabled { color: var(--color-text-faint); background: none; }
+
+.set-card { container: card / inline-size; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-5); align-items: center; padding: var(--space-7); }
+.set-head.no-icon { grid-template-columns: minmax(0, 1fr) auto; }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-title:focus { outline: none; }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+
+/* Provider details: read-only rows */
+.kv-row {
+  display: grid; grid-template-columns: var(--kv-label-w) minmax(0, 1fr); column-gap: var(--space-6); row-gap: var(--space-1);
+  align-items: center;
+  padding: var(--space-5) var(--space-7) var(--space-5) calc(var(--space-7) + var(--avatar-md) + var(--space-6));
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.kv-row dt { color: var(--color-text-muted); }
+.kv-row dd { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.kv-row dd .mono { overflow-wrap: anywhere; min-width: 0; }
+.kv-row dd .grow { flex: 1; min-width: 0; }
+.kv-row dd .help { flex-basis: 100%; }
+.kv-row .faint { color: var(--color-text-muted); }
+
+/* People: bulk action row */
+.bulk {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+.bulk .help { flex: 1; min-width: 0; }
+.bulk.strong { background: var(--color-warning-soft); }
+.bulk.strong .help { color: var(--color-warning-text); }
+
+/* People table (as two-step-verification.html) */
+table.people { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.people th, .people td { text-align: left; padding: var(--space-5) var(--space-6); border-top: var(--border-width) solid var(--color-divider); vertical-align: middle; }
+.people th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); }
+.people th:first-child, .people td:first-child { padding-left: var(--space-7); }
+.people .act { width: var(--col-relink-w); text-align: right; padding-right: var(--space-7); white-space: nowrap; }
+.people .person { display: flex; gap: var(--space-4); align-items: center; min-width: 0; }
+.people .person > span:last-child { min-width: 0; }
+.people .person b { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); font-weight: var(--font-weight-semibold); }
+.people .person .pm { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); overflow-wrap: anywhere; }
+.people .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.people .act-why { display: block; white-space: normal; color: var(--color-text-muted); font-size: var(--font-size-xs); line-height: var(--line-height-tight); margin-top: var(--space-2); }
+.people tr:last-child td { border-bottom: var(--space-0); }
+
+/* Narrow cards (phone width): rows stack */
+@container card (max-width: 560px) {
+  .set-head { grid-template-columns: var(--avatar-md) minmax(0, 1fr); }
+  .set-head > .head-act { grid-column: 2; justify-self: start; }
+  .set-head.no-icon { grid-template-columns: minmax(0, 1fr); }
+  .set-head.no-icon > .head-act { grid-column: 1; }
+  .set-head > .head-act:empty { display: none; }
+  .kv-row { grid-template-columns: minmax(0, 1fr); padding-left: var(--space-7); }
+  .bulk .btn { width: 100%; white-space: normal; height: auto; min-height: var(--control-h); padding-top: var(--space-3); padding-bottom: var(--space-3); }
+  .people thead { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); }
+  table.people, .people tbody, .people td { display: block; }
+  .people tr { display: grid; gap: var(--space-4); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+  .people td, .people td:first-child { padding: var(--space-0); border: var(--space-0); }
+  .people .act { width: auto; text-align: left; padding: var(--space-0); }
+  .people .act:empty { display: none; }
+  .people .act-why { margin-top: var(--space-3); }
+  .people td[data-label]::before { content: attr(data-label); display: block; font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-1); }
+}
+
+/* Dialog and toast (as two-step-verification.html) */
+.scrim { position: fixed; inset: var(--space-0); z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.scrim.inline { position: absolute; }
+.dialog { width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-title:focus { outline: none; }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.dlg-people {
+  margin-top: var(--space-5);
+  display: grid; gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+}
+.dlg-people li { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
+.dlg-people b { font-weight: var(--font-weight-semibold); }
+.dlg-people .pm { color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.dlg-people.two { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-6); }
+.change-kv { margin-top: var(--space-5); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.change-kv dt { color: var(--color-text-muted); }
+.change-kv dd { overflow-wrap: anywhere; min-width: 0; }
+.acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.dialog .mock-note { margin-top: var(--space-5); }
+.toast {
+  position: fixed; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8);
+  margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7));
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start;
+  padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6);
+  background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+
+/* Phone width */
+.phones { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-9); padding: var(--space-9) var(--space-7) var(--space-10); }
+.phone-col { width: var(--phone-w); max-width: 100%; }
+.phone-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.phone-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.phone-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.phone {
+  height: var(--phone-h); overflow-y: auto;
+  background: var(--color-bg-app);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+}
+.phones-intro { flex-basis: 100%; display: flex; justify-content: center; }
+.phones-intro > div { width: 100%; max-width: calc(2 * var(--phone-w) + var(--space-9)); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ph-bar {
+  position: sticky; top: var(--space-0); z-index: var(--z-menu);
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--topbar-h); padding: var(--space-0) var(--space-4);
+  background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border);
+}
+.ph-bar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); flex: 1; }
+.ph-page { padding: var(--space-7); }
+.compact .admin-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+.compact .admin-nav { position: static; }
+.compact .admin-nav .sub-head { display: none; }
+.compact .admin-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.compact .admin-nav ul + .sub-head + ul { display: none; }
+.compact .admin-nav .menu-item { width: auto; border: var(--border-width) solid var(--color-border); }
+.compact .admin-nav .menu-item[aria-current="page"] { box-shadow: none; border-color: var(--color-accent); }
+.compact .page-sections { margin-top: var(--space-7); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (max-width: 600px) {
+  .strip .note { display: none; }
+  .notes { padding: var(--space-7); }
+  .phones { padding: var(--space-7) var(--space-0); }
+  .phone { height: auto; border: var(--space-0); border-radius: var(--space-0); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* =====================================================================
+   PROVIDER FORM (new): field styles as first-time-setup.html
+   ===================================================================== */
+fieldset { border: var(--space-0); margin: var(--space-0); padding: var(--space-0); min-width: 0; }
+legend { padding: var(--space-0); }
+textarea, select { font: inherit; color: inherit; }
+.label, .field > .label, .field > legend { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.field > legend { margin-bottom: var(--space-3); }
+.label .opt, .field > label .opt { font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.input::placeholder { color: var(--color-text-faint); }
+.input[readonly] { background: var(--color-surface-sunken); }
+.input.mono { font-family: var(--font-mono); }
+.fields { display: grid; gap: var(--space-7); }
+.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.stack { display: grid; gap: var(--space-6); }
+.with-btn { position: relative; display: flex; }
+.with-btn .input { padding-right: calc(var(--field-sm) / 2 + var(--space-4)); }
+.with-btn .reveal {
+  position: absolute; right: var(--space-1); top: var(--space-1); bottom: var(--space-1);
+  padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.with-btn .reveal:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.copy-row { display: flex; gap: var(--space-4); }
+.copy-row .input { flex: 1; min-width: 0; }
+.check .help { grid-column: 2; margin-top: var(--space-1); }
+.check .field-note { grid-column: 2; }
+.radios { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-2); }
+.pills { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.pill { position: relative; }
+.pill input { position: absolute; opacity: 0; pointer-events: none; }
+.pill label {
+  display: inline-flex; align-items: center;
+  height: calc(var(--control-h) - var(--space-1));
+  padding: var(--space-0) var(--space-6);
+  border-radius: var(--radius-pill);
+  border: var(--border-width) solid var(--color-border-strong);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted);
+  cursor: pointer;
+}
+.pill label:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.pill input:checked + label { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.pill input:focus-visible + label { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+.form-body { display: grid; gap: var(--space-7); padding: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.form-body > .split { display: grid; gap: var(--space-6); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.secret-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-4); min-height: var(--control-h); }
+.secret-row .help { flex: 1; min-width: 0; }
+.field-note { display: grid; gap: var(--space-3); }
+.field-note:empty { display: none; }
+.field-note .callout { padding: var(--space-4) var(--space-5); }
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); }
+.form-foot .help { flex: 1 1 calc(var(--field-sm) * 2); min-width: 0; }
+.back-link { margin-bottom: var(--space-3); }
+.danger-card .set-head { grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; }
+.set-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+
+/* People rows changed by the step shown (mockup only highlight) */
+.people tr.row-new > td { background: var(--color-surface-selected); }
+.people th.act, .people td.act { width: 1%; }   /* shrink to the widest button, so email addresses keep one line */
+.people .person .pm { overflow-wrap: normal; white-space: nowrap; }
+.people td .tag { white-space: normal; }
+.people .tags { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+.btn-row-quiet { border: var(--border-width) solid var(--color-border); background: var(--color-surface-raised); color: var(--color-text); }
+.btn-row-quiet:hover { background: var(--color-surface-hover); }
+
+@container card (max-width: 560px) {
+  .fields.two { grid-template-columns: minmax(0, 1fr); }
+  .form-body { padding: var(--space-6); }
+  .people tr.row-new { background: var(--color-surface-selected); }
+  .people tr.row-new > td { background: none; }
+  .people .person .pm { white-space: normal; overflow-wrap: anywhere; }
+  .danger-card .set-head { grid-template-columns: var(--avatar-md) minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.9-3 2.9-4.5 5.5-4.5s4.6 1.5 5.5 4.5"/><path d="M15.5 5.9a3.2 3.2 0 0 1 0 6.2M17 14.7c1.8.5 3 1.9 3.6 4.3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.1"/></symbol>
+    <symbol id="i-signout" viewBox="0 0 24 24"><path d="M14 4.5H6A1.5 1.5 0 0 0 4.5 6v12A1.5 1.5 0 0 0 6 19.5h8M10 12h10M16.5 8.5 20 12l-3.5 3.5"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4.5 19.5 5.5 15 15.5 5a2 2 0 0 1 3 3l-10 10z"/><path d="m14 6.5 3.5 3.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="main" aria-pressed="true">1 Single Sign-On</button>
+    <button type="button" data-view="edit" aria-pressed="false">2 Change Provider</button>
+    <button type="button" data-view="warn" aria-pressed="false">3 Removes Links</button>
+    <button type="button" data-view="remove" aria-pressed="false">4 Remove Provider</button>
+    <button type="button" data-view="unlink" aria-pressed="false">5 Remove Link</button>
+    <button type="button" data-view="add" aria-pressed="false">6 Add Person</button>
+    <button type="button" data-view="phone" aria-pressed="false">7 Phone Width</button>
+  </div>
+  <span class="note">Static mockup: nothing is saved; all names and addresses are fictional.</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Single Sign-On Page ===================== -->
+  <section class="view fill" data-view="main" aria-label="Single Sign-On Page">
+    <div class="view-main shell-host" id="mainHost"></div>
+    <aside class="notes" aria-labelledby="n-main-h">
+      <h2 class="notes-h" id="n-main-h">About This View</h2>
+      <p class="notes-p">The approved Single Sign-On page, with Example SSO set to "Only People An Administrator Has Added". New: Change Provider now opens the provider form (view 2), each linked row has Remove Link, and the People card has Add Person.</p>
+      <p class="notes-p">Morgan Hale is tagged Re-Linked: linked through a re-link in the last 7 days, so an administrator can check it is the right person. Sam Patel was added and has not signed in yet. Try Remove Link on Morgan, Add Person, Cancel on Sam, and Cancel Re-Link on Riley.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-who">Who Gets In</span>
+          <div class="segmented" role="group" aria-labelledby="c-who" data-ctl="who">
+            <button type="button" data-v="admin" aria-pressed="true">Administrator Added Only</button>
+            <button type="button" data-v="auto" aria-pressed="false">Create Automatically</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">With Create Automatically there is no Add Person button and no added people: anyone Example SSO lets in gets an account. Shared with view 7.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Recommended Choices</h3>
+        <ol class="decisions">
+          <li><b>Remove Link and Add Person ask Confirm It Is You first</b> (views 5 and 6) and are written to the audit log, as is cancelling an added person.</li>
+          <li><b>An added person's invitation works once and lasts 7 days.</b><span class="rec">Same rules as re-link: the token must say <code>email_verified</code> is true, the address is read from the standard <code>email</code> claim, and it must be ASCII only.</span></li>
+          <li><b>Added people are never administrators.</b><span class="rec">Single sign-on never makes anyone an administrator; that stays true here.</span></li>
+          <li><b>Removing a provider or a link never deletes a person.</b><span class="rec">Remove Link ends that person's single sign-on sessions and keeps their account, mail, contacts and settings.</span></li>
+          <li><b>The client secret can be replaced but never read back.</b><span class="rec">The form shows only "Set" and a Replace Secret button with an empty field.</span></li>
+          <li><b>Nobody is created until the added person signs in.</b><span class="rec">Until then it is an invitation: Cancel removes it without asking to confirm (it only takes access away, like Cancel Re-Link). If it lapses, the row goes away.</span></li>
+          <li><b>Add Person refuses an address someone already has.</b><span class="alt">The error points to Allow Re-Link when that person's link was removed.</span></li>
+          <li><b>Changing the issuer, client id or email claim, or removing the provider, cancels invitations too,</b> as it already cancels re-link allowances.</li>
+          <li><b>The Re-Linked tag shows for 7 days after a re-link,</b> then the row is a plain Linked row.</li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Not Drawn</h3>
+        <p class="notes-p">Other Administration pages, and the empty page after the only provider is removed ("Single sign-on is not set up" with a Set Up Single Sign-On button, as before).</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Change Provider (edit form) ===================== -->
+  <section class="view fill" data-view="edit" aria-label="Change Provider Form" hidden>
+    <div class="view-main shell-host" id="editHost"></div>
+    <aside class="notes" aria-labelledby="n-edit-h">
+      <h2 class="notes-h" id="n-edit-h">About This View</h2>
+      <p class="notes-p">Opened from Change Provider on the Provider card. The fields and their labels are the ones First Time Setup uses, so setup and administration agree. Edit any field to see the help change under it and next to Save.</p>
+      <p class="notes-p">Save checks the fields first. A new issuer or client id opens the warning (view 3) and then Confirm It Is You. A changed email claim, Who Gets In, verified email rule or Allow Administrators asks Confirm It Is You. Anything else saves straight away.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-edit">Start With</span>
+          <div class="segmented" role="group" aria-labelledby="c-edit" data-ctl="edit-start">
+            <button type="button" data-v="saved" aria-pressed="true">As Saved</button>
+            <button type="button" data-v="issuer" aria-pressed="false">New Issuer</button>
+            <button type="button" data-v="claim" aria-pressed="false">New Email Claim</button>
+            <button type="button" data-v="errors" aria-pressed="false">Field Errors</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>Provider Type only changes the help text.</b> Unlike setup, picking a type here does not refill the issuer, so it cannot remove links by accident.</li>
+          <li><b>Only a "/" at the end of the issuer is not a change:</b> the form says links stay.</li>
+          <li><b>The redirect URI never changes,</b> even when the button is renamed: it is made when the provider is first saved.</li>
+          <li><b>Left out on purpose:</b> Administrators Group (stored but not used) and Test Connection (the server cannot test a provider yet). Add Another Provider is a setup feature; this page edits one provider.</li>
+          <li><b>Remove Provider sits at the bottom, away from Save,</b> in its own card (view 4).</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Saving A Change That Removes Links ===================== -->
+  <section class="view fill" data-view="warn" aria-label="Saving A Change That Removes Links" hidden>
+    <div class="view-main shell-host" id="warnHost"></div>
+    <aside class="notes" aria-labelledby="n-warn-h">
+      <h2 class="notes-h" id="n-warn-h">About This View</h2>
+      <p class="notes-p">The approved warning, now reached from Save on the provider form after the issuer was changed. Its wording is unchanged. Cancel is focused first; Change Provider stays disabled until the box is ticked.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-wstep">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-wstep" data-ctl="warn-step">
+            <button type="button" data-v="warn" aria-pressed="true">1 Warning</button>
+            <button type="button" data-v="confirm" aria-pressed="false">2 Confirm It Is You</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">Tick the box and choose Change Provider to reach step 2.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>Cancel goes back to the form with the changes still in it,</b> unsaved.</li>
+          <li><b>After Confirm It Is You,</b> the page returns to Single Sign-On with the approved "After The Change" notice and bulk action.</li>
+          <li><b>The form already said this would happen</b> under the issuer field, so the dialog is a last check, not a surprise.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Remove Provider ===================== -->
+  <section class="view fill" data-view="remove" aria-label="Remove Provider Dialog" hidden>
+    <div class="view-main shell-host" id="removeHost"></div>
+    <aside class="notes" aria-labelledby="n-remove-h">
+      <h2 class="notes-h" id="n-remove-h">About This View</h2>
+      <p class="notes-p">Remove Provider, at the bottom of the provider form. It says how many links go, that single sign-on sessions end, and that nobody is deleted. The same tick box as the warning enables the button.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-rmstep">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-rmstep" data-ctl="remove-step">
+            <button type="button" data-v="warn" aria-pressed="true">1 Remove Provider</button>
+            <button type="button" data-v="confirm" aria-pressed="false">2 Confirm It Is You</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>It says plainly that people created by single sign-on have no other way to sign in yet.</b> That is the surprising part, so it is in the dialog, not only in the help.</li>
+          <li><b>Their accounts cannot be re-linked to another provider later:</b> re-link only works with the same provider.</li>
+          <li><b>Recommended: asks Confirm It Is You after the dialog,</b> like a change that removes links.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Remove Link ===================== -->
+  <section class="view fill" data-view="unlink" aria-label="Remove Link Dialog" hidden>
+    <div class="view-main shell-host" id="unlinkHost"></div>
+    <aside class="notes" aria-labelledby="n-unlink-h">
+      <h2 class="notes-h" id="n-unlink-h">About This View</h2>
+      <p class="notes-p">Remove Link on Morgan Hale, who was re-linked yesterday. Same order as Allow Re-Link: Confirm It Is You, then a dialog that says exactly what happens.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ustep">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-ustep" data-ctl="unlink-step">
+            <button type="button" data-v="confirm" aria-pressed="true">1 Confirm It Is You</button>
+            <button type="button" data-v="dialog" aria-pressed="false">2 Remove Link</button>
+            <button type="button" data-v="after" aria-pressed="false">3 Afterwards</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">Step 3 highlights the changed row (mockup only): Not Linked, with Allow Re-Link.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>The dialog shows when and how the link was made</b> and the last sign-in, so the administrator can check before removing it.</li>
+          <li><b>Cancel is focused first</b> and the button is the red outline used for other actions that take access away.</li>
+          <li><b>Afterwards the person can be allowed to re-link,</b> like anyone whose link was removed.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Add Person ===================== -->
+  <section class="view fill" data-view="add" aria-label="Add Person Dialog" hidden>
+    <div class="view-main shell-host" id="addHost"></div>
+    <aside class="notes" aria-labelledby="n-add-h">
+      <h2 class="notes-h" id="n-add-h">About This View</h2>
+      <p class="notes-p">Add Person, on the People card while Who Gets In is "Only People An Administrator Has Added". Confirm It Is You, then a small form with the risk in one line, as in the Allow Re-Link dialog.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-astep">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-astep" data-ctl="add-step">
+            <button type="button" data-v="confirm" aria-pressed="true">1 Confirm It Is You</button>
+            <button type="button" data-v="form" aria-pressed="false">2 Add Person</button>
+            <button type="button" data-v="errors" aria-pressed="false">2 Field Errors</button>
+            <button type="button" data-v="after" aria-pressed="false">3 Afterwards</button>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-4)">In step 2, Add Person checks the fields: try an empty name, an accented address, or jamie.ross@example.com (already taken).</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>Only a name and an email address.</b> The person is never an administrator, so there is nothing else to choose.</li>
+          <li><b>The row says "Added · Not Signed In Yet"</b> with the days left and a Cancel button, like Re-Link Allowed.</li>
+          <li><b>Once they sign in,</b> the row becomes Linked and the invitation is used up.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Phone Width ===================== -->
+  <section class="view full" data-view="phone" aria-labelledby="v-phone-h" hidden>
+    <div class="phones">
+      <div class="phones-intro"><div>
+        <h1 class="notes-h" id="v-phone-h">Phone Width (400 px)</h1>
+        <p>The provider form and the People card at phone width, each in its own scrolling frame. Two-column fields become one column; each person becomes a stacked row with the action last. Everything works as in the wide views.</p>
+      </div></div>
+      <div class="phone-col"><div class="phone-cap"><b>2 · Change Provider</b><span>Provider form</span></div><div class="phone compact" id="phEdit"></div></div>
+      <div class="phone-col"><div class="phone-cap"><b>1 · Single Sign-On</b><span>People and row actions</span></div><div class="phone compact" id="phMain"></div></div>
+    </div>
+  </section>
+
+</main>
+
+<!-- Dialog (live flows) -->
+<div class="scrim" id="scrim" hidden>
+  <div class="dialog" id="dialog" role="dialog" aria-modal="true"><div id="dlgBody"></div></div>
+</div>
+<!-- Toast -->
+<div class="toast" id="toast" role="status" hidden>
+  <svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg>
+  <div id="toastText"></div>
+  <button type="button" class="icon-btn" id="toastClose" aria-label="Dismiss"><svg class="icon sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function errLine(id, msg) { return '<p class="error" id="' + id + '" role="alert">' + icon('i-alert', 'sm') + '<span>' + msg + '</span></p>'; }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+
+  /* ---------- View switch ---------- */
+  var onView = {};
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+    hideToast();
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    if (onView[v]) onView[v]();
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+
+  /* Mockup segmented controls in the notes column */
+  var ctlHandlers = {};
+  function pressSeg(name, v) {
+    $$('[data-ctl="' + name + '"]').forEach(function (g) {
+      $$('button', g).forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-ctl] button'); if (!b) return;
+    var name = b.parentElement.getAttribute('data-ctl'), v = b.getAttribute('data-v');
+    pressSeg(name, v);
+    if (ctlHandlers[name]) ctlHandlers[name](v);
+  });
+
+  /* ---------- Toast ---------- */
+  var toastTimer;
+  function toast(msg) { $('#toastText').textContent = msg; $('#toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, 8000); }
+  function hideToast() { $('#toast').hidden = true; }
+  $('#toastClose').addEventListener('click', hideToast);
+
+  /* ---------- Dialog (as two-step-verification.html) ---------- */
+  var scrim = $('#scrim'), dialog = $('#dialog'), lastFocus = null;
+  function openDlg(mount, wide) {
+    if (scrim.hidden) lastFocus = document.activeElement;
+    var body = $('#dlgBody'); body.innerHTML = '';
+    var host = document.createElement('div'); body.appendChild(host);
+    dialog.classList.toggle('wide', !!wide);
+    scrim.hidden = false;
+    var labelId = mount(host);
+    dialog.setAttribute('aria-labelledby', labelId);
+    var f = host.querySelector('[data-autofocus]') || host.querySelector('input:not([disabled]):not([type="checkbox"])') || document.getElementById(labelId);
+    if (f) f.focus();
+  }
+  function closeDlg(focusId) {
+    scrim.hidden = true; $('#dlgBody').innerHTML = '';
+    var t = focusId && document.getElementById(focusId);
+    if (t) t.focus();
+    else if (lastFocus && document.body.contains(lastFocus)) lastFocus.focus();
+  }
+  scrim.addEventListener('click', function (e) { if (e.target.closest('[data-dlg-close]')) closeDlg(); });
+  function trapTab(e, box) {
+    if (e.key !== 'Tab' || !box) return;
+    var f = $$('button:not([disabled]), input:not([disabled])', box);
+    if (!f.length) return;
+    var first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+  scrim.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDlg(); return; }
+    trapTab(e, dialog);
+  });
+
+  /* =====================================================================
+     DATA (invented names, example.com addresses)
+     ===================================================================== */
+  var PROVIDER = {
+    name: 'Example SSO',
+    issuerOld: 'https://sso.example.com/application/o/wemailit/',
+    issuerNew: 'https://login.example.com/realms/example',
+    clientId: 'wemailit',
+    redirect: 'https://webmail.example.com/auth/oidc/example-sso/callback'
+  };
+  /* Presets and help: same as first-time-setup.html */
+  var PRESETS = {
+    authentik: { label: 'Authentik', help: 'In Authentik, open the provider and copy “OpenID Configuration Issuer”.' },
+    keycloak: { label: 'Keycloak', help: 'Your realm address: https://host/realms/realm-name.' },
+    entra: { label: 'Microsoft Entra ID', help: 'In Entra ID, open App Registrations → Endpoints and copy the OpenID Connect metadata address without the /.well-known part.' },
+    google: { label: 'Google', help: 'Google uses a fixed issuer, so there is nothing to enter.' },
+    generic: { label: 'Generic OIDC', help: 'The issuer address. WeMailIt reads /.well-known/openid-configuration from it.' }
+  };
+  var ORIG = { preset: 'authentik', name: 'Example SSO', issuer: PROVIDER.issuerOld, cid: PROVIDER.clientId, secret: '', scopes: 'openid email profile', claim: 'email', who: 'admin', verified: true, priv: false, admins: false };
+
+  var PEOPLE = [
+    { id: 'lc', name: 'Lee Chen', mail: 'lee.chen@example.com', av: 'av-4', ini: 'LC', st: 'linked', since: 'Since 3 March 2026', when: '3 March 2026', last: 'Today, 09:40' },
+    { id: 'mh', name: 'Morgan Hale', mail: 'morgan.hale@example.com', av: 'av-1', ini: 'MH', st: 'linked', relinked: true, since: 'Re-linked 19 November 2026', when: '19 November 2026, through a re-link', last: 'Today, 08:12' },
+    { id: 'pn', name: 'Priya Nair', mail: 'priya.nair@example.com', av: 'av-5', ini: 'PN', st: 'linked', since: 'Since 14 April 2026', when: '14 April 2026', last: '17 November 2026' },
+    { id: 'jr', name: 'Jamie Ross', mail: 'jamie.ross@example.com', av: 'av-3', ini: 'JR', st: 'linked', since: 'Since 2 June 2026', when: '2 June 2026', last: '17 November 2026' },
+    { id: 'am', name: 'Alex Moreno', mail: 'alex.moreno@example.com', av: 'av-2', ini: 'AM', st: 'linked', since: 'Since 2 June 2026', when: '2 June 2026', last: '12 November 2026' },
+    { id: 'tk', name: 'Taylor Kim', mail: 'taylor.kim@example.com', av: 'av-6', ini: 'TK', st: 'linked', since: 'Since 3 March 2026', when: '3 March 2026', last: '2 October 2026' },
+    { id: 'rb', name: 'Riley Brooks', mail: 'riley.brooks@example.com', av: 'av-4', ini: 'RB', st: 'allowed', days: 5, by: 'Allowed by you, 18 November 2026', last: '16 November 2026' },
+    { id: 'sp', name: 'Sam Patel', mail: 'sam.patel@example.com', av: 'av-3', ini: 'SP', st: 'added', days: 6, by: 'Added by you, 19 November 2026', last: 'Never' }
+  ];
+  function makePeople() { return PEOPLE.map(function (p) { return Object.assign({}, p); }); }
+  function linked(people) { return people.filter(function (p) { return p.st === 'linked'; }); }
+  var LINKS = linked(PEOPLE).length;   /* 6 */
+
+  var who = 'admin';   /* mock: Who Gets In on the main page */
+  function names(list) {
+    var n = list.map(function (p) { return p.name; });
+    return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1];
+  }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+
+  /* =====================================================================
+     SHELL (as single-sign-on-people.html)
+     ===================================================================== */
+  function navHtml() {
+    function item(label, ic, current) { return '<li><button type="button" class="menu-item" data-sso="nav"' + (current ? ' aria-current="page"' : '') + '>' + icon(ic, 'sm') + label + '</button></li>'; }
+    return '<nav class="admin-nav" aria-label="Administration">' +
+      '<p class="sub-head">Sign-In</p><ul>' + item('Two-Step Verification', 'i-shield') + item('Single Sign-On', 'i-key', true) + '</ul>' +
+      '<p class="sub-head">Server</p><ul><li><button type="button" class="menu-item" disabled>' + icon('i-settings', 'sm') + 'Other Pages Not Drawn</button></li></ul>' +
+    '</nav>';
+  }
+  function shellHtml(m, inner) {
+    if (m.compact) {
+      return '<div class="ph-bar"><button type="button" class="icon-btn" data-sso="mail" aria-label="Back To Mail">' + icon('i-chevron-left') + '</button><span class="title">Administration</span><span class="avatar sm av-1" aria-hidden="true">DR</span></div>' +
+        '<div class="ph-page">' + inner + '</div>';
+    }
+    return '<div class="shell"' + (m.inert ? ' inert' : '') + '>' +
+      '<aside class="rail" aria-label="Modules">' +
+        '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div>' +
+        '<nav aria-label="Modules"><ul>' +
+          ['Mail:i-mail', 'Calendar:i-calendar', 'Contacts:i-contacts', 'Tasks:i-tasks', 'Notes:i-notes'].map(function (x) {
+            x = x.split(':'); return '<li><button type="button" class="rail-btn" aria-label="' + x[0] + '" title="' + x[0] + '">' + icon(x[1], 'lg') + '</button></li>';
+          }).join('') +
+        '</ul></nav><div class="rail-spacer"></div>' +
+        '<button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button>' +
+      '</aside>' +
+      '<header class="topbar">' +
+        '<button type="button" class="btn btn-ghost" data-sso="mail">' + icon('i-chevron-left', 'sm') + 'Back To Mail</button>' +
+        '<span class="sep" aria-hidden="true"></span><span class="title">Administration</span><span class="spacer"></span>' +
+        '<div class="acct-wrap"><button type="button" class="account-btn" aria-haspopup="true" aria-expanded="false" aria-controls="' + m.pre + '-menu" aria-label="Account: Dana Reyes" data-sso="menu"><span class="avatar av-1">DR</span></button>' +
+          '<div class="menu" id="' + m.pre + '-menu" hidden>' +
+            '<div class="menu-head"><span class="avatar av-1" aria-hidden="true">DR</span><div><b>Dana Reyes</b><span>dana@example.com</span></div></div>' +
+            '<button type="button" class="menu-item" data-sso="mi-security">' + icon('i-shield', 'sm') + 'Account Security</button>' +
+            '<button type="button" class="menu-item" data-sso="mi-admin" aria-current="page">' + icon('i-users', 'sm') + 'Administration</button>' +
+            '<div class="menu-sep" role="separator"></div>' +
+            '<button type="button" class="menu-item" data-sso="mi-signout">' + icon('i-signout', 'sm') + 'Sign Out</button>' +
+          '</div></div>' +
+      '</header>' +
+      '<div class="page" id="' + m.pre + '-page">' + inner + '</div>' +
+    '</div>' + (m.overlay || '');
+  }
+  /* Shell buttons shared by every live page. Returns true when handled. */
+  function shellClick(host, b, a) {
+    var menu = $('.menu', host), mb = $('.account-btn', host);
+    if (a === 'menu') { var open = menu.hidden; menu.hidden = !open; mb.setAttribute('aria-expanded', String(open)); if (open) $('.menu-item', menu).focus(); return true; }
+    if (menu && !menu.hidden) { menu.hidden = true; mb.setAttribute('aria-expanded', 'false'); }
+    if (a === 'nav') { toast(b.getAttribute('aria-current') ? 'You are on this page.' : 'In the product, this opens the Two-Step Verification page.'); return true; }
+    if (a === 'mail') { toast('In the product, this returns to the mail window.'); return true; }
+    if (a === 'mi-security') { toast('In the product, this opens Account Security.'); return true; }
+    if (a === 'mi-admin') { toast('You are in Administration.'); return true; }
+    if (a === 'mi-signout') { toast('In the product, this signs out and returns to the sign-in page.'); return true; }
+    return false;
+  }
+  function shellKeys(host) {
+    host.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      var menu = $('.menu', host); if (menu && !menu.hidden) { menu.hidden = true; var mb = $('.account-btn', host); mb.setAttribute('aria-expanded', 'false'); mb.focus(); }
+    });
+  }
+
+  /* =====================================================================
+     SINGLE SIGN-ON PAGE (view 1, phone frame, and behind views 5 and 6)
+     ===================================================================== */
+  function statusCell(p) {
+    if (p.st === 'linked') return '<span class="tags"><span class="tag tag-on">' + icon('i-check', 'sm') + 'Linked</span>' + (p.relinked ? '<span class="tag tag-accent">' + icon('i-link', 'sm') + 'Re-Linked</span>' : '') + '</span><span class="sub">' + p.since + '</span>';
+    if (p.st === 'allowed') return '<span class="tag tag-accent">' + icon('i-link', 'sm') + 'Re-Link Allowed · expires in ' + plural(p.days, 'day', 'days') + '</span><span class="sub">' + p.by + '</span>';
+    if (p.st === 'added') return '<span class="tag">' + icon('i-plus', 'sm') + 'Added · Not Signed In Yet</span><span class="sub">Expires in ' + plural(p.days, 'day', 'days') + ' · ' + p.by + '</span>';
+    return '<span class="tag tag-warn">' + icon('i-alert', 'sm') + 'Not Linked</span><span class="sub">' + p.removed + '</span>';
+  }
+  function actCell(p, pre) {
+    var id = pre + '-act-' + p.id;
+    if (p.st === 'linked') return '<button type="button" class="btn btn-row-quiet" data-sso="unlink" data-id="' + p.id + '" id="' + id + '" aria-label="Remove Link For ' + esc(p.name) + '">Remove Link</button>';
+    if (p.st === 'allowed') return '<button type="button" class="btn btn-secondary" data-sso="cancel" data-id="' + p.id + '" id="' + id + '" aria-label="Cancel Re-Link For ' + esc(p.name) + '">Cancel Re-Link</button>';
+    if (p.st === 'added') return '<button type="button" class="btn btn-secondary" data-sso="cancel-add" data-id="' + p.id + '" id="' + id + '" aria-label="Cancel Adding ' + esc(p.name) + '">Cancel</button>';
+    return '<button type="button" class="btn btn-secondary" data-sso="allow" data-id="' + p.id + '" id="' + id + '" aria-label="Allow Re-Link For ' + esc(p.name) + '">Allow Re-Link</button>';
+  }
+  function visiblePeople(m) { return m.people.filter(function (p) { return who === 'admin' || p.st !== 'added'; }); }
+  function peopleCard(m) {
+    var people = visiblePeople(m), pre = m.pre;
+    function count(st) { return people.filter(function (p) { return p.st === st; }).length; }
+    var parts = [count('linked') + ' linked'];
+    if (count('not')) parts.push(count('not') + ' not linked');
+    if (count('allowed')) parts.push(count('allowed') + ' may re-link');
+    if (count('added')) parts.push(count('added') + ' added, not signed in yet');
+    var rows = people.map(function (p) {
+      return '<tr role="row"' + (m.hl === p.id ? ' class="row-new"' : '') + '><td role="cell"><div class="person"><span class="avatar sm ' + p.av + '" aria-hidden="true">' + esc(p.ini) + '</span><span><b>' + esc(p.name) + '</b><span class="pm">' + esc(p.mail) + '</span></span></div></td>' +
+        '<td role="cell">' + statusCell(p) + '</td>' +
+        '<td role="cell" data-label="Last Sign-In">' + p.last + '</td>' +
+        '<td role="cell" class="act">' + actCell(p, pre) + '</td></tr>';
+    }).join('');
+    var addBtn = who === 'admin' ? '<button type="button" class="btn btn-secondary" data-sso="add" id="' + pre + '-add">' + icon('i-plus', 'sm') + 'Add Person</button>' : '';
+    return '<section class="set-card" aria-labelledby="' + pre + '-ppl-h">' +
+      '<header class="set-head no-icon"><div><h2 class="set-title" id="' + pre + '-ppl-h" tabindex="-1">People</h2><p class="set-desc">' + parts.join(' · ') + '</p></div><span class="head-act">' + addBtn + '</span></header>' +
+      '<table class="people" role="table" aria-labelledby="' + pre + '-ppl-h"><thead><tr role="row"><th scope="col" role="columnheader">Person</th><th scope="col" role="columnheader">Status</th><th scope="col" role="columnheader">Last Sign-In</th><th scope="col" role="columnheader" class="act"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '</section>';
+  }
+  function providerCard(m) {
+    var pre = m.pre;
+    function row(k, v) { return '<div class="kv-row"><dt>' + k + '</dt><dd>' + v + '</dd></div>'; }
+    return '<section class="set-card" aria-labelledby="' + pre + '-pv-h">' +
+      '<header class="set-head"><span class="set-icon on">' + icon('i-key') + '</span><div><h2 class="set-title" id="' + pre + '-pv-h">Provider</h2><p class="set-desc">Example SSO, shown on the sign-in page as "Sign In With Example SSO".</p></div>' +
+        '<span class="head-act"><button type="button" class="btn btn-secondary" data-sso="change" id="' + pre + '-change">' + icon('i-pencil', 'sm') + 'Change Provider</button></span></header>' +
+      '<dl>' +
+        row('Issuer', '<span class="mono">' + PROVIDER.issuerOld + '</span>') +
+        row('Client ID', '<span class="mono">' + PROVIDER.clientId + '</span>') +
+        row('Client Secret', '<span class="tag tag-on">' + icon('i-check', 'sm') + 'Set</span><span class="faint">Never shown.</span>') +
+        row('Redirect URI', '<span class="mono grow">' + PROVIDER.redirect + '</span><button type="button" class="btn btn-secondary" data-sso="copy" id="' + pre + '-copy" aria-label="Copy Redirect URI" aria-describedby="' + pre + '-copy-st">' + icon('i-copy', 'sm') + 'Copy</button><span class="help" id="' + pre + '-copy-st" role="status">' + (m.copied ? 'Copied.' : '') + '</span>') +
+        row('Who Gets In', who === 'admin'
+          ? 'Administrator Added Only<span class="faint">Only people you add, or who are already linked, can sign in.</span>'
+          : 'Create Automatically<span class="faint">Anyone Example SSO lets in gets an account.</span>') +
+        row('Require Verified Email', 'On') +
+        row('Private Network', 'Off') +
+        row('Allow Administrators', 'Off<span class="faint">A server setting, the same for every provider.</span>') +
+      '</dl>' +
+    '</section>';
+  }
+  function pageHtml(m) {
+    return '<div class="admin-layout">' + navHtml() +
+      '<div class="page-inner">' +
+        '<p class="crumbs">Administration · Sign-In</p>' +
+        '<h1 class="page-title" id="' + m.pre + '-h" tabindex="-1">Single Sign-On</h1>' +
+        '<p class="lede">The provider people sign in with, and who is linked to it.</p>' +
+        '<div class="page-sections">' + providerCard(m) + peopleCard(m) + '</div>' +
+      '</div></div>';
+  }
+
+  /* =====================================================================
+     DIALOG CONTENT
+     ===================================================================== */
+  function confirmHtml(pre, action, err) {
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Confirm It Is You</h2>' +
+      '<p class="dlg-text">To ' + action + ', enter your WeMailIt password.</p>' +
+      '<form data-form="cf" novalidate><div class="dlg-body"><div class="field"><label for="' + pre + '-pw">Password</label><input class="input" id="' + pre + '-pw" type="password" autocomplete="current-password" aria-invalid="' + !!err + '"' + (err ? ' aria-describedby="' + pre + '-err"' : '') + '>' + (err ? errLine(pre + '-err', err) : '') + '</div></div>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button><button type="submit" class="btn btn-primary">Continue</button></div></form>';
+  }
+  var li = function (t) { return '<li>' + icon('i-chevron-right', 'sm') + '<span>' + t + '</span></li>'; };
+  function personLi(p) { return '<li><span class="avatar sm ' + p.av + '" aria-hidden="true">' + esc(p.ini) + '</span><span><b>' + esc(p.name) + '</b><br><span class="pm">' + esc(p.mail) + '</span></span></li>'; }
+
+  /* Approved Allow Re-Link dialog (single person), unchanged */
+  function allowHtml(pre, p) {
+    var first = p.name.split(' ')[0];
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Allow ' + esc(p.name) + ' To Re-Link?</h2>' +
+      '<p class="dlg-text">The next time ' + esc(first) + ' signs in through Example SSO with a verified email address matching <b>' + esc(p.mail) + '</b>, WeMailIt links them to that sign-in.</p>' +
+      '<ul class="dlg-list">' +
+        li('It works once. After that, ' + esc(first) + ' signs in as usual.') +
+        li('It expires after 7 days, on 27 November 2026. You can cancel it on this page until then.') +
+        li('This is recorded in the audit log.') +
+      '</ul>' +
+      '<div class="dlg-body"><div class="callout warn">' + icon('i-alert') + '<div><p><strong>Only do this if you trust Example SSO to confirm this email address.</strong> Whoever signs in there with it gets this account.</p></div></div></div>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button><button type="button" class="btn btn-primary" data-dlg-ok>' + icon('i-link', 'sm') + 'Allow Re-Link</button></div>';
+  }
+
+  /* Approved warning: "Changing The Issuer Removes 6 Links" (wording kept; the field names follow what changed) */
+  function warnHtml(pre, list, kind, newIssuer, newCid) {
+    var n = list.length;
+    var field = kind === 'both' ? 'The Issuer And Client ID' : kind === 'cid' ? 'The Client ID' : 'The Issuer';
+    var lead = kind === 'cid' ? 'A new client id removes every link to Example SSO.' : kind === 'both' ? 'A new issuer and client id remove every link to Example SSO.' : 'A new issuer removes every link to Example SSO.';
+    var kv = '';
+    if (kind !== 'cid') kv += '<dt>Issuer Now</dt><dd class="mono">' + esc(PROVIDER.issuerOld) + '</dd><dt>New Issuer</dt><dd class="mono">' + esc(newIssuer || PROVIDER.issuerNew) + '</dd>';
+    if (kind !== 'issuer') kv += '<dt>Client ID Now</dt><dd class="mono">' + esc(PROVIDER.clientId) + '</dd><dt>New Client ID</dt><dd class="mono">' + esc(newCid) + '</dd>';
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Changing ' + field + ' Removes ' + n + ' Links</h2>' +
+      '<p class="dlg-text">WeMailIt matches people by the issuer, client id and subject, never by email. ' + lead + '</p>' +
+      '<dl class="change-kv">' + kv + '</dl>' +
+      '<p class="dlg-text">These ' + n + ' people cannot sign in until you allow them to re-link:</p>' +
+      '<ul class="dlg-people two" aria-label="People Who Lose Their Link">' + list.map(personLi).join('') + '</ul>' +
+      '<ul class="dlg-list">' +
+        li('Everyone signed in with single sign-on is signed out.') +
+        li('Nobody is deleted. Their mail, contacts and settings stay.') +
+        li('This is recorded in the audit log.') +
+      '</ul>' +
+      '<div class="dlg-body"><div class="check"><input type="checkbox" id="' + pre + '-ok" data-warn-ok><label for="' + pre + '-ok">I Understand ' + n + ' People Will Need To Be Linked Again</label></div></div>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close data-autofocus>Cancel</button><button type="button" class="btn btn-danger" data-warn-do disabled>Change Provider</button></div>';
+  }
+
+  /* New: Remove Provider */
+  function removeProvHtml(pre, list) {
+    var n = list.length;
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Remove Example SSO And Its ' + n + ' Links?</h2>' +
+      '<p class="dlg-text">The Sign In With Example SSO button leaves the sign-in page. These ' + n + ' people lose their link:</p>' +
+      '<ul class="dlg-people two" aria-label="People Who Lose Their Link">' + list.map(personLi).join('') + '</ul>' +
+      '<ul class="dlg-list">' +
+        li('Everyone signed in with Example SSO is signed out.') +
+        li('Nobody is deleted. Their mail, contacts and settings stay.') +
+        li('People created through Example SSO have no other way to sign in yet, and cannot be re-linked to another provider.') +
+        li('The re-link for Riley Brooks and the invitation for Sam Patel are cancelled.') +
+        li('This is recorded in the audit log.') +
+      '</ul>' +
+      '<div class="dlg-body"><div class="check"><input type="checkbox" id="' + pre + '-ok" data-warn-ok><label for="' + pre + '-ok">I Understand ' + n + ' People Will Lose Their Link</label></div></div>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close data-autofocus>Cancel</button><button type="button" class="btn btn-danger" data-warn-do disabled>' + icon('i-trash', 'sm') + 'Remove Provider</button></div>';
+  }
+
+  /* New: Remove Link (one person) */
+  function unlinkHtml(pre, p) {
+    var first = p.name.split(' ')[0];
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Remove The Link For ' + esc(p.name) + '?</h2>' +
+      '<p class="dlg-text">' + esc(first) + ' can no longer sign in with Example SSO until you allow them to re-link.</p>' +
+      '<dl class="change-kv"><dt>Email Address</dt><dd>' + esc(p.mail) + '</dd><dt>Linked</dt><dd>' + p.when + '</dd><dt>Last Sign-In</dt><dd>' + p.last + '</dd></dl>' +
+      '<ul class="dlg-list">' +
+        li('Their single sign-on sessions end now.') +
+        li('Their account is kept. Their mail, contacts and settings stay.') +
+        li('You can allow them to re-link on this page later.') +
+        li('This is recorded in the audit log.') +
+      '</ul>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close data-autofocus>Cancel</button><button type="button" class="btn btn-danger" data-dlg-ok>Remove Link</button></div>';
+  }
+
+  /* New: Add Person */
+  function addHtml(pre, st) {
+    var er = st.err || {};
+    function fld(key, label, type, help, attrs) {
+      var id = pre + '-' + key, hid = id + '-h', eid = id + '-err', desc = (help ? hid : '') + (er[key] ? (help ? ' ' : '') + eid : '');
+      return '<div class="field"><label for="' + id + '">' + label + '</label><input class="input" id="' + id + '" data-add="' + key + '" type="' + type + '" value="' + esc(st[key] || '') + '" aria-invalid="' + !!er[key] + '"' + (desc ? ' aria-describedby="' + desc + '"' : '') + ' ' + (attrs || '') + '>' +
+        (er[key] ? errLine(eid, er[key]) : '') + (help ? '<p class="help" id="' + hid + '">' + help + '</p>' : '') + '</div>';
+    }
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Add A Person For Example SSO</h2>' +
+      '<p class="dlg-text">They can sign in once through Example SSO with this email address, if Example SSO says it is verified. That sign-in creates their account and links it.</p>' +
+      '<form data-form="add" novalidate>' +
+      '<div class="dlg-body">' +
+        fld('name', 'Name', 'text', '', 'autocomplete="off"') +
+        fld('mail', 'Email Address', 'email', 'The address Example SSO sends for them. No accented letters.', 'autocomplete="off" spellcheck="false"') +
+      '</div>' +
+      '<ul class="dlg-list">' +
+        li('It works once and expires after 7 days, on 27 November 2026. You can cancel it on this page until then.') +
+        li('Added people are never administrators.') +
+        li('This is recorded in the audit log.') +
+      '</ul>' +
+      '<div class="dlg-body"><div class="callout warn">' + icon('i-alert') + '<div><p><strong>Only do this if you trust Example SSO to confirm this email address.</strong> Whoever signs in there with it gets this account.</p></div></div></div>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button><button type="submit" class="btn btn-primary">' + icon('i-plus', 'sm') + 'Add Person</button></div>' +
+      '</form>';
+  }
+  function validateAdd(st, people) {
+    var er = {}, name = (st.name || '').trim(), mail = (st.mail || '').trim();
+    if (!name) er.name = 'Enter a name.';
+    if (!mail) er.mail = 'Enter an email address.';
+    else if (/[^\x00-\x7F]/.test(mail)) er.mail = 'Use an address without accented letters. Single sign-on accepts plain addresses only.';
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(mail)) er.mail = 'Enter an email address like name@example.com.';
+    else if (people.some(function (p) { return p.mail.toLowerCase() === mail.toLowerCase(); })) er.mail = 'Someone already has this address. If their link was removed, use Allow Re-Link instead.';
+    return er;
+  }
+  function newPerson(st) {
+    var name = st.name.trim(), parts = name.split(/\s+/);
+    var ini = (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+    return { id: 'n' + Date.now(), name: name, mail: st.mail.trim(), av: 'av-2', ini: ini, st: 'added', days: 7, by: 'Added by you today', last: 'Never' };
+  }
+
+  /* Confirm It Is You (live) */
+  function confirmIt(action, onOk) {
+    openDlg(function (dh) {
+      var err = '';
+      function render(focus) { dh.innerHTML = confirmHtml('cf', action, err); if (focus) $('#cf-pw', dh).focus(); }
+      dh.addEventListener('submit', function (e) {
+        if (e.target.getAttribute('data-form') !== 'cf') return;
+        e.preventDefault();
+        if (!$('#cf-pw', dh).value) { err = 'Enter your password.'; render(true); return; }
+        onOk();
+      });
+      render();
+      return 'cf-title';
+    });
+  }
+
+  /* =====================================================================
+     LIVE SINGLE SIGN-ON PAGES
+     ===================================================================== */
+  var mounts = [];
+  function mountPage(host, m) {
+    m.render = function (focusId) {
+      var pg = $('.page', host) || host, keep = pg.scrollTop;
+      host.innerHTML = shellHtml(m, pageHtml(m));
+      pg = $('.page', host) || host; pg.scrollTop = keep;
+      if (focusId) { var el = document.getElementById(focusId); if (el) el.focus(); }
+    };
+    function find(id) { return m.people.filter(function (p) { return p.id === id; })[0]; }
+    host.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-sso]'); if (!b || b.disabled) return;
+      var a = b.getAttribute('data-sso');
+      if (shellClick(host, b, a)) return;
+      var p = b.getAttribute('data-id') ? find(b.getAttribute('data-id')) : null;
+      if (a === 'unlink') {
+        confirmIt('remove the link for ' + p.name, function () {
+          openDlg(function (dh) {
+            dh.innerHTML = unlinkHtml('ul', p);
+            $('[data-dlg-ok]', dh).addEventListener('click', function () {
+              p.st = 'not'; p.relinked = false; p.removed = 'Link removed by you today';
+              m.hl = p.id;
+              closeDlg(); m.render(m.pre + '-act-' + p.id);
+              toast('Link removed for ' + p.name + '. Their single sign-on sessions ended. Recorded in the audit log.');
+            });
+            return 'ul-title';
+          });
+        });
+      }
+      else if (a === 'allow') {
+        confirmIt('allow ' + p.name + ' to re-link', function () {
+          openDlg(function (dh) {
+            dh.innerHTML = allowHtml('al', p);
+            $('[data-dlg-ok]', dh).addEventListener('click', function () {
+              p.st = 'allowed'; p.days = 7; p.by = 'Allowed by you today';
+              closeDlg(); m.render(m.pre + '-act-' + p.id);
+              toast(p.name + ' can re-link through Example SSO until 27 November 2026. Recorded in the audit log.');
+            });
+            return 'al-title';
+          });
+        });
+      }
+      else if (a === 'cancel') {
+        p.st = 'not'; p.removed = 'Re-link cancelled by you today';
+        m.render(m.pre + '-act-' + p.id);
+        toast('Re-link cancelled for ' + p.name + '. They cannot sign in with Example SSO until you allow it again. Recorded in the audit log.');
+      }
+      else if (a === 'cancel-add') {
+        m.people = m.people.filter(function (x) { return x !== p; });
+        m.render(m.pre + '-ppl-h');
+        toast('Invitation cancelled for ' + p.name + '. Nobody was created. Recorded in the audit log.');
+      }
+      else if (a === 'add') {
+        confirmIt('add a person', function () {
+          var st = { name: '', mail: '', err: {} };
+          openDlg(function (dh) {
+            function render(focusKey) { dh.innerHTML = addHtml('ad', st); if (focusKey) $('#ad-' + focusKey, dh).focus(); }
+            dh.addEventListener('input', function (ev) { var k = ev.target.getAttribute('data-add'); if (k) st[k] = ev.target.value; });
+            dh.addEventListener('submit', function (ev) {
+              if (ev.target.getAttribute('data-form') !== 'add') return;
+              ev.preventDefault();
+              st.err = validateAdd(st, m.people);
+              if (st.err.name || st.err.mail) { render(st.err.name ? 'name' : 'mail'); return; }
+              var np = newPerson(st); m.people.push(np); m.hl = np.id;
+              closeDlg(); m.render(m.pre + '-act-' + np.id);
+              toast(np.name + ' can sign in once through Example SSO until 27 November 2026. Recorded in the audit log.');
+            });
+            render();
+            return 'ad-title';
+          });
+        });
+      }
+      else if (a === 'copy') { m.copied = true; m.render(m.pre + '-copy'); }
+      else if (a === 'change') {
+        if (m.compact) { var pe = $('#phEdit'); pe.scrollIntoView({ block: 'nearest' }); var h = $('#p2-h'); if (h) h.focus(); }
+        else { setView('edit'); var t = $('#v2-h'); if (t) t.focus(); }
+      }
+    });
+    shellKeys(host);
+    mounts.push(m);
+    m.render();
+    return m;
+  }
+  mountPage($('#mainHost'), { pre: 'v1', people: makePeople() });
+  mountPage($('#phMain'), { pre: 'p1', people: makePeople(), compact: true });
+
+  /* =====================================================================
+     PROVIDER FORM (view 2, phone frame, behind views 3 and 4)
+     ===================================================================== */
+  function norm(u) { return (u || '').trim().replace(/\/+$/, ''); }
+  function diff(v) {
+    return {
+      issuer: norm(v.issuer) !== norm(ORIG.issuer),
+      slashOnly: v.issuer.trim() !== ORIG.issuer && norm(v.issuer) === norm(ORIG.issuer),
+      cid: v.cid.trim() !== ORIG.cid,
+      claim: v.claim.trim() !== ORIG.claim,
+      who: v.who !== ORIG.who,
+      verified: v.verified !== ORIG.verified,
+      admins: v.admins !== ORIG.admins
+    };
+  }
+  function box(kind, strong, rest) { return '<div class="callout' + (kind === 'warn' ? ' warn' : '') + '">' + icon(kind === 'warn' ? 'i-alert' : 'i-info', 'sm') + '<div><p><strong>' + strong + '</strong>' + (rest ? ' ' + rest : '') + '</p></div></div>'; }
+  var NOTES = {
+    issuer: function (v, d) {
+      if (d.issuer && v.issuer.trim()) return box('warn', 'Changing the issuer removes all ' + LINKS + ' links.', 'Those people cannot sign in until you allow them to re-link. A new issuer also needs the client secret again.');
+      if (d.slashOnly) return '<p class="help">Only the "/" at the end changed. Links stay.</p>';
+      return '';
+    },
+    cid: function (v, d) { return d.cid && v.cid.trim() ? box('warn', 'Changing the client id removes all ' + LINKS + ' links.', 'Those people cannot sign in until you allow them to re-link.') : ''; },
+    claim: function (v, d) {
+      var h = '', c = v.claim.trim();
+      if (c && c !== 'email') h += box('info', 'The email claim must match too.', 'With a claim other than email, the provider must also send the same address in a verified email claim, or the sign-in is refused. Microsoft Entra ID often does not.');
+      if (d.claim) h += box('warn', 'Changing the email claim cancels 1 re-link and 1 invitation.', 'Riley Brooks and Sam Patel would need to be allowed or added again.');
+      return h;
+    },
+    verified: function (v) { return v.verified ? '' : box('warn', 'New people could then sign in with an address nobody checked.', 'Re-link and added people still need a verified email.'); },
+    foot: function (v, d) {
+      if (d.issuer || d.cid) return 'Saving removes ' + LINKS + ' links. You will see who before anything changes.';
+      if (d.claim || d.who || d.verified || d.admins) return 'Saving asks Confirm It Is You, because you changed who can get in.';
+      return '';
+    }
+  };
+  function editPageHtml(e) {
+    var P = e.pre, v = e.v, er = e.err || {}, d = diff(v);
+    function desc(ids) { ids = ids.filter(Boolean); return ids.length ? ' aria-describedby="' + ids.join(' ') + '"' : ''; }
+    function text(key, label, opts) {
+      opts = opts || {};
+      var id = P + '-' + key, hid = opts.help ? id + '-h' : '', nid = opts.note ? id + '-note' : '', eid = er[key] ? id + '-err' : '';
+      return '<div class="field"><label for="' + id + '">' + label + '</label>' +
+        '<input class="input' + (opts.mono ? ' mono' : '') + '" id="' + id + '" data-k="' + key + '" type="' + (opts.type || 'text') + '" value="' + esc(v[key]) + '" spellcheck="false" autocomplete="off" aria-invalid="' + !!er[key] + '"' + desc([hid, eid, nid]) + '>' +
+        (eid ? errLine(eid, er[key]) : '') +
+        (opts.help ? '<p class="help" id="' + hid + '">' + opts.help + '</p>' : '') +
+        (opts.note ? '<div class="field-note" id="' + nid + '" aria-live="polite">' + NOTES[key](v, d) + '</div>' : '') +
+      '</div>';
+    }
+    function check(key, label, help, note) {
+      var id = P + '-' + key;
+      return '<div class="check"><input type="checkbox" id="' + id + '" data-k="' + key + '"' + (v[key] ? ' checked' : '') + desc([id + '-h', note ? id + '-note' : '']) + '><label for="' + id + '">' + label + '</label><p class="help" id="' + id + '-h">' + help + '</p>' +
+        (note ? '<div class="field-note" id="' + id + '-note" aria-live="polite">' + NOTES[key](v, d) + '</div>' : '') + '</div>';
+    }
+    var pills = Object.keys(PRESETS).map(function (k) {
+      return '<span class="pill"><input type="radio" name="' + P + '-preset" id="' + P + '-pre-' + k + '" data-k="preset" value="' + k + '"' + (k === v.preset ? ' checked' : '') + '><label for="' + P + '-pre-' + k + '">' + PRESETS[k].label + '</label></span>';
+    }).join('');
+    var secret;
+    if (!e.secretOpen) {
+      secret = '<div class="field"><p class="label" id="' + P + '-secret-l">Client Secret</p>' +
+        '<div class="secret-row"><span class="tag tag-on">' + icon('i-check', 'sm') + 'Set</span><span class="help">Stored encrypted. Never shown.</span>' +
+        '<button type="button" class="btn btn-secondary" data-edit="secret-open" id="' + P + '-secret-btn" aria-describedby="' + P + '-secret-l' + (er.secret ? ' ' + P + '-secret-err' : '') + '">Replace Secret</button></div>' +
+        (er.secret ? errLine(P + '-secret-err', er.secret) : '') + '</div>';
+    } else {
+      var sid = P + '-secret';
+      secret = '<div class="field"><label for="' + sid + '">New Client Secret</label>' +
+        '<div class="with-btn"><input class="input mono" id="' + sid + '" data-k="secret" type="password" value="" autocomplete="off" spellcheck="false" placeholder="Paste From Your Provider" aria-invalid="' + !!er.secret + '"' + desc([sid + '-h', er.secret ? sid + '-err' : '']) + '><button type="button" class="reveal" data-edit="reveal" aria-pressed="false" aria-controls="' + sid + '">Show</button></div>' +
+        (er.secret ? errLine(sid + '-err', er.secret) : '') +
+        '<p class="help" id="' + sid + '-h">Replaces the stored secret when you save. Stored encrypted and never shown again. <button type="button" class="link-btn" data-edit="secret-keep">Keep Current Secret</button></p></div>';
+    }
+    var whoRadios = '<fieldset class="field"><legend>Who Gets In</legend><div class="radios">' +
+      '<div class="check"><input type="radio" name="' + P + '-who" id="' + P + '-who-auto" data-k="who" value="auto"' + (v.who === 'auto' ? ' checked' : '') + ' aria-describedby="' + P + '-who-auto-h"><label for="' + P + '-who-auto">Create An Account Automatically</label><p class="help" id="' + P + '-who-auto-h">Anyone your provider lets in gets a WeMailIt account on first sign-in.</p></div>' +
+      '<div class="check"><input type="radio" name="' + P + '-who" id="' + P + '-who-admin" data-k="who" value="admin"' + (v.who === 'admin' ? ' checked' : '') + ' aria-describedby="' + P + '-who-admin-h"><label for="' + P + '-who-admin">Only People An Administrator Has Added</label><p class="help" id="' + P + '-who-admin-h">Others see “Ask your administrator for access”. Add people on the Single Sign-On page.</p></div>' +
+    '</div></fieldset>';
+
+    var errCount = Object.keys(er).length;
+    return '<div class="admin-layout">' + navHtml() +
+      '<div class="page-inner">' +
+        '<p class="crumbs">Administration · Sign-In · Single Sign-On</p>' +
+        '<h1 class="page-title" id="' + P + '-h" tabindex="-1">Change Provider</h1>' +
+        '<p class="lede">Example SSO. Nothing changes until you save.</p>' +
+        '<form class="page-sections" data-form="edit" novalidate aria-labelledby="' + P + '-h">' +
+          (errCount ? '<div class="callout warn" role="alert" id="' + P + '-errsum">' + icon('i-alert') + '<div><p><strong>' + (errCount === 1 ? '1 field needs' : errCount + ' fields need') + ' attention.</strong> Nothing was saved.</p></div></div>' : '') +
+          '<section class="set-card" aria-labelledby="' + P + '-c1">' +
+            '<header class="set-head"><span class="set-icon on">' + icon('i-key') + '</span><div><h2 class="set-title" id="' + P + '-c1">Connection</h2><p class="set-desc">Where WeMailIt finds Example SSO, and how it identifies itself there.</p></div><span class="head-act"></span></header>' +
+            '<div class="form-body">' +
+              '<fieldset class="field"><legend>Provider Type</legend><div class="pills">' + pills + '</div><p class="help">Only changes the help on this page. Your settings stay as they are.</p></fieldset>' +
+              '<div class="fields two">' +
+                text('name', 'Button Name', { help: 'Shown as “Sign In With …” on the sign-in page. The redirect URI stays the same.' }) +
+                text('cid', 'Client ID', { mono: true, note: true }) +
+              '</div>' +
+              text('issuer', 'Issuer Or Discovery URL', { mono: true, type: 'url', help: '<span data-issuer-help>' + PRESETS[v.preset].help + '</span>', note: true }) +
+              secret +
+              '<div class="field"><label for="' + P + '-redirect">Redirect URI</label><div class="copy-row"><input class="input mono" id="' + P + '-redirect" type="text" readonly value="' + PROVIDER.redirect + '" aria-describedby="' + P + '-redirect-h"><button type="button" class="btn btn-secondary" data-edit="copy" aria-label="Copy Redirect URI">' + icon('i-copy', 'sm') + '<span>Copy</span></button></div><p class="help" id="' + P + '-redirect-h" role="status">' + (e.copied ? 'Copied.' : 'Registered at your provider. It never changes.') + '</p></div>' +
+              text('scopes', 'Scopes', { mono: true }) +
+              '<div class="check"><input type="checkbox" id="' + P + '-priv" data-k="priv"' + (v.priv ? ' checked' : '') + ' aria-describedby="' + P + '-priv-h"><label for="' + P + '-priv">This Provider Is On A Private Network</label><p class="help" id="' + P + '-priv-h">Tick this when the provider is on the same private network as WeMailIt, such as an Authentik on a 10.x or 192.168.x address. It lets WeMailIt connect to a private address for this provider’s own host only.</p></div>' +
+            '</div>' +
+          '</section>' +
+          '<section class="set-card" aria-labelledby="' + P + '-c2">' +
+            '<header class="set-head"><span class="set-icon on">' + icon('i-users') + '</span><div><h2 class="set-title" id="' + P + '-c2">Who Gets In</h2><p class="set-desc">Who may sign in with Example SSO, and which address is trusted.</p></div><span class="head-act"></span></header>' +
+            '<div class="form-body">' +
+              text('claim', 'Email Claim', { mono: true, help: 'The claim that holds the person’s email address.', note: true }) +
+              whoRadios +
+              check('verified', 'Require A Verified Email Address', 'Refuses sign-in when the provider does not mark the address as verified, so nobody can take over an account by changing their email at the provider.', true) +
+              check('admins', 'Allow Administrators To Sign In With Single Sign-On', 'A server setting, the same for every provider. Turning it off signs administrators out of single sign-on.') +
+            '</div>' +
+          '</section>' +
+          '<div class="form-foot"><button type="submit" class="btn btn-primary" id="' + P + '-save">' + icon('i-check', 'sm') + 'Save</button><button type="button" class="btn btn-secondary" data-edit="cancel">Cancel</button><p class="help" id="' + P + '-foot" role="status">' + NOTES.foot(v, d) + '</p></div>' +
+        '</form>' +
+        '<section class="set-card danger-card" aria-labelledby="' + P + '-c3" style="margin-top: var(--space-9)">' +
+          '<header class="set-head"><span class="set-icon bad">' + icon('i-trash') + '</span><div><h2 class="set-title" id="' + P + '-c3">Remove Provider</h2><p class="set-desc">Removes Example SSO and its ' + LINKS + ' links, and signs out everyone using it. Nobody is deleted.</p></div>' +
+          '<span class="head-act"><button type="button" class="btn btn-danger" data-edit="remove" id="' + P + '-remove">' + icon('i-trash', 'sm') + 'Remove Provider</button></span></header>' +
+        '</section>' +
+      '</div></div>';
+  }
+  function validateEdit(e) {
+    var v = e.v, er = {}, d = diff(v);
+    if (!v.name.trim()) er.name = 'Enter a button name.';
+    if (!v.cid.trim()) er.cid = 'Enter the client id.';
+    if (!v.issuer.trim()) er.issuer = 'Enter the issuer address.';
+    else if (!/^https:\/\/[^\s/]+/.test(v.issuer.trim())) er.issuer = 'The issuer must start with https://.';
+    if (d.issuer && !v.secret) er.secret = e.secretOpen ? 'Paste the new client secret. A new issuer needs it again.' : 'A new issuer needs the client secret again. Choose Replace Secret and paste it.';
+    else if (e.secretOpen && !v.secret) er.secret = 'Paste the new client secret, or choose Keep Current Secret.';
+    if (!/(^|\s)openid(\s|$)/.test(v.scopes)) er.scopes = 'Scopes must include openid.';
+    if (!v.claim.trim()) er.claim = 'Enter the claim that holds the email address, such as email.';
+    return er;
+  }
+  var ERR_ORDER = ['name', 'cid', 'issuer', 'secret', 'scopes', 'claim'];
+
+  function mountEdit(host, e) {
+    e.v = Object.assign({}, ORIG); e.err = {}; e.secretOpen = false;
+    e.render = function (focusId) {
+      var pg = $('.page', host) || host, keep = pg.scrollTop;
+      host.innerHTML = shellHtml(e, editPageHtml(e));
+      pg = $('.page', host) || host; pg.scrollTop = keep;
+      /* keep a typed secret in the field across re-renders without writing it into the markup */
+      var sf = document.getElementById(e.pre + '-secret'); if (sf && e.v.secret) sf.value = e.v.secret;
+      if (focusId) { var el = document.getElementById(focusId); if (el) el.focus(); }
+    };
+    function refreshNotes() {
+      var d = diff(e.v);
+      ['issuer', 'cid', 'claim', 'verified'].forEach(function (k) { var n = document.getElementById(e.pre + '-' + k + '-note'); if (n) n.innerHTML = NOTES[k](e.v, d); });
+      var f = document.getElementById(e.pre + '-foot'); if (f) f.textContent = NOTES.foot(e.v, d);
+    }
+    function onField(t) {
+      var k = t.getAttribute('data-k'); if (!k) return;
+      if (t.type === 'checkbox') e.v[k] = t.checked;
+      else if (t.type === 'radio') { if (t.checked) e.v[k] = t.value; }
+      else e.v[k] = t.value;
+      if (k === 'preset') { var h = $('[data-issuer-help]', host); if (h) h.textContent = PRESETS[e.v.preset].help; }
+      refreshNotes();
+    }
+    host.addEventListener('input', function (ev) { onField(ev.target); });
+    host.addEventListener('change', function (ev) { onField(ev.target); });
+    function saved(msg) {
+      e.v = Object.assign({}, ORIG); e.err = {}; e.secretOpen = false;
+      e.render(e.pre + '-h');
+      toast(msg);
+    }
+    host.addEventListener('submit', function (ev) {
+      if (ev.target.getAttribute('data-form') !== 'edit') return;
+      ev.preventDefault();
+      e.err = validateEdit(e);
+      var first = ERR_ORDER.filter(function (k) { return e.err[k]; })[0];
+      if (first) { e.render(first === 'secret' && !e.secretOpen ? e.pre + '-secret-btn' : e.pre + '-' + first); return; }
+      e.render();
+      var d = diff(e.v);
+      if (d.issuer || d.cid) {
+        var kind = d.issuer && d.cid ? 'both' : d.cid ? 'cid' : 'issuer';
+        openDlg(function (dh) {
+          dh.innerHTML = warnHtml('wn', linked(PEOPLE), kind, e.v.issuer.trim(), e.v.cid.trim());
+          dh.addEventListener('change', function (x) { if (x.target.hasAttribute('data-warn-ok')) $('[data-warn-do]', dh).disabled = !x.target.checked; });
+          $('[data-warn-do]', dh).addEventListener('click', function () {
+            confirmIt('change the provider', function () {
+              closeDlg();
+              saved('Example SSO saved and ' + LINKS + ' links removed. In the product, the page returns to Single Sign-On with the notice and Allow Re-Link For All Not Linked.');
+            });
+          });
+          return 'wn-title';
+        }, true);
+      } else if (d.claim || d.who || d.verified || d.admins) {
+        confirmIt('change who can sign in with Example SSO', function () {
+          closeDlg();
+          saved('Example SSO saved. Recorded in the audit log.' + (d.claim ? ' The re-link for Riley Brooks and the invitation for Sam Patel were cancelled.' : ''));
+        });
+      } else {
+        saved('Example SSO saved. Recorded in the audit log.');
+      }
+    });
+    host.addEventListener('click', function (ev) {
+      var sb = ev.target.closest('[data-sso]');
+      if (sb && !sb.disabled) { shellClick(host, sb, sb.getAttribute('data-sso')); return; }
+      var b = ev.target.closest('[data-edit]'); if (!b) return;
+      var a = b.getAttribute('data-edit');
+      if (a === 'secret-open') { e.secretOpen = true; e.v.secret = ''; e.render(e.pre + '-secret'); }
+      else if (a === 'secret-keep') { e.secretOpen = false; e.v.secret = ''; delete e.err.secret; e.render(e.pre + '-secret-btn'); }
+      else if (a === 'reveal') {
+        var inp = document.getElementById(b.getAttribute('aria-controls')), show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password'; b.textContent = show ? 'Hide' : 'Show'; b.setAttribute('aria-pressed', String(show));
+      }
+      else if (a === 'copy') { e.copied = true; e.render(); }
+      else if (a === 'cancel') {
+        e.v = Object.assign({}, ORIG); e.err = {}; e.secretOpen = false; e.render(e.pre + '-h');
+        toast('Changes discarded. In the product, this returns to Single Sign-On.');
+      }
+      else if (a === 'remove') {
+        openDlg(function (dh) {
+          dh.innerHTML = removeProvHtml('rm', linked(PEOPLE));
+          dh.addEventListener('change', function (x) { if (x.target.hasAttribute('data-warn-ok')) $('[data-warn-do]', dh).disabled = !x.target.checked; });
+          $('[data-warn-do]', dh).addEventListener('click', function () {
+            confirmIt('remove Example SSO', function () {
+              closeDlg();
+              toast('Example SSO removed. ' + LINKS + ' links removed and their sessions ended. Nobody was deleted. In the product, the page then says single sign-on is not set up.');
+            });
+          });
+          return 'rm-title';
+        }, true);
+      }
+    });
+    shellKeys(host);
+    e.render();
+    return e;
+  }
+  var editMain = mountEdit($('#editHost'), { pre: 'v2' });
+  var editPhone = mountEdit($('#phEdit'), { pre: 'p2', compact: true });
+
+  ctlHandlers['edit-start'] = function (s) {
+    var e = editMain;
+    e.v = Object.assign({}, ORIG); e.err = {}; e.secretOpen = false;
+    if (s === 'issuer') { e.v.issuer = PROVIDER.issuerNew; e.v.preset = 'keycloak'; e.secretOpen = true; }
+    else if (s === 'claim') { e.v.claim = 'preferred_username'; }
+    else if (s === 'errors') { e.v.issuer = 'http://login.example.com/realms/example'; e.v.cid = ''; e.v.scopes = 'email profile'; e.err = validateEdit(e); }
+    e.render();
+  };
+
+  /* =====================================================================
+     STATIC DIALOG VIEWS: page behind is inert, dialog drawn in place
+     ===================================================================== */
+  function overlay(pre, inner, wide) {
+    return '<div class="scrim inline"><div class="dialog' + (wide ? ' wide' : '') + '" role="dialog" aria-modal="false" aria-labelledby="' + pre + '-title" id="' + pre + '-dlg">' + inner + '</div></div>';
+  }
+  var NOTE = '<p class="mock-note" role="status" data-note></p>';
+  function note(host, msg) { var n = $('[data-note]', host); if (n) n.textContent = msg; }
+  function staticEdit(pre, mut) {
+    var e = { pre: pre, inert: true, v: Object.assign({}, ORIG), err: {}, secretOpen: false };
+    if (mut) mut(e);
+    return e;
+  }
+  function wireStatic(host, dlgSel) {
+    host.addEventListener('keydown', function (ev) { trapTab(ev, $(dlgSel, host)); });
+  }
+
+  /* View 3: the approved warning, reached from Save */
+  var w3 = { step: 'warn', err: '' }, w3Host = $('#warnHost');
+  function renderW3(focus) {
+    var e = staticEdit('v3', function (x) { x.v.issuer = PROVIDER.issuerNew; x.v.preset = 'keycloak'; x.secretOpen = true; });
+    var inner = w3.step === 'warn' ? warnHtml('v3d', linked(PEOPLE), 'issuer') : confirmHtml('v3d', 'change the provider', w3.err);
+    e.overlay = overlay('v3d', inner + NOTE, w3.step === 'warn');
+    w3Host.innerHTML = shellHtml(e, editPageHtml(e));
+    if (focus === 'pw') $('#v3d-pw').focus();
+    else if (focus) { var f = $('#v3d-dlg [data-autofocus]') || $('#v3d-pw'); if (f) f.focus(); }
+  }
+  w3Host.addEventListener('change', function (ev) { if (ev.target.hasAttribute('data-warn-ok')) $('[data-warn-do]', w3Host).disabled = !ev.target.checked; });
+  w3Host.addEventListener('click', function (ev) {
+    if (ev.target.closest('[data-dlg-close]')) note(w3Host, w3.step === 'warn' ? 'In the product, the dialog closes and the provider form stays open, unsaved.' : 'In the product, the dialog closes and nothing is saved.');
+    else if (ev.target.closest('[data-warn-do]')) { w3.step = 'confirm'; pressSeg('warn-step', 'confirm'); renderW3(true); }
+  });
+  w3Host.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!$('#v3d-pw').value) { w3.err = 'Enter your password.'; renderW3('pw'); return; }
+    w3.err = ''; renderW3(); note(w3Host, 'In the product, the provider is saved, 6 links are removed, and the page returns to Single Sign-On with the approved "After The Change" notice.');
+  });
+  wireStatic(w3Host, '#v3d-dlg');
+  ctlHandlers['warn-step'] = function (s) { w3.step = s; w3.err = ''; renderW3(true); };
+  renderW3();
+
+  /* View 4: Remove Provider */
+  var w4 = { step: 'warn', err: '' }, w4Host = $('#removeHost');
+  function renderW4(focus) {
+    var e = staticEdit('v4');
+    var inner = w4.step === 'warn' ? removeProvHtml('v4d', linked(PEOPLE)) : confirmHtml('v4d', 'remove Example SSO', w4.err);
+    e.overlay = overlay('v4d', inner + NOTE, w4.step === 'warn');
+    w4Host.innerHTML = shellHtml(e, editPageHtml(e));
+    var pg = $('.page', w4Host); if (pg) pg.scrollTop = pg.scrollHeight;
+    if (focus === 'pw') $('#v4d-pw').focus();
+    else if (focus) { var f = $('#v4d-dlg [data-autofocus]') || $('#v4d-pw'); if (f) f.focus(); }
+  }
+  w4Host.addEventListener('change', function (ev) { if (ev.target.hasAttribute('data-warn-ok')) $('[data-warn-do]', w4Host).disabled = !ev.target.checked; });
+  w4Host.addEventListener('click', function (ev) {
+    if (ev.target.closest('[data-dlg-close]')) note(w4Host, 'In the product, the dialog closes and the provider stays.');
+    else if (ev.target.closest('[data-warn-do]')) { w4.step = 'confirm'; pressSeg('remove-step', 'confirm'); renderW4(true); }
+  });
+  w4Host.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!$('#v4d-pw').value) { w4.err = 'Enter your password.'; renderW4('pw'); return; }
+    w4.err = ''; renderW4(); note(w4Host, 'In the product, Example SSO is removed, its sessions end, and the page says single sign-on is not set up. Nobody is deleted.');
+  });
+  wireStatic(w4Host, '#v4d-dlg');
+  ctlHandlers['remove-step'] = function (s) { w4.step = s; w4.err = ''; renderW4(true); };
+  renderW4();
+
+  /* View 5: Remove Link on Morgan Hale */
+  var w5 = { step: 'confirm', err: '' }, w5Host = $('#unlinkHost');
+  function renderW5(focus) {
+    var m = { pre: 'v5', people: makePeople(), inert: w5.step !== 'after' };
+    var morgan = m.people.filter(function (p) { return p.id === 'mh'; })[0];
+    if (w5.step === 'after') { morgan.st = 'not'; morgan.relinked = false; morgan.removed = 'Link removed by you today'; m.hl = 'mh'; }
+    else m.overlay = overlay('v5d', (w5.step === 'confirm' ? confirmHtml('v5d', 'remove the link for Morgan Hale', w5.err) : unlinkHtml('v5d', morgan)) + NOTE);
+    w5Host.innerHTML = shellHtml(m, pageHtml(m));
+    if (w5.step === 'after') { var r = $('#v5-act-mh'); if (r) { r.scrollIntoView({ block: 'center' }); if (focus) r.focus(); } return; }
+    if (focus === 'pw') $('#v5d-pw').focus();
+    else if (focus) { var f = $('#v5d-dlg [data-autofocus]') || $('#v5d-pw'); if (f) f.focus(); }
+  }
+  w5Host.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (!$('#v5d-pw').value) { w5.err = 'Enter your password.'; renderW5('pw'); return; }
+    w5.err = ''; w5.step = 'dialog'; pressSeg('unlink-step', 'dialog'); renderW5(true);
+  });
+  w5Host.addEventListener('click', function (ev) {
+    if (ev.target.closest('[data-dlg-close]')) note(w5Host, 'In the product, the dialog closes and nothing changes.');
+    else if (ev.target.closest('[data-dlg-ok]')) { w5.step = 'after'; pressSeg('unlink-step', 'after'); renderW5(true); }
+    else if (w5.step === 'after' && ev.target.closest('[data-sso]')) toast('Try the row actions in view 1, where they work.');
+  });
+  wireStatic(w5Host, '#v5d-dlg');
+  ctlHandlers['unlink-step'] = function (s) { w5.step = s; w5.err = ''; renderW5(true); };
+  renderW5();
+
+  /* View 6: Add Person */
+  var w6 = { step: 'confirm', err: '', st: { name: '', mail: '', err: {} } }, w6Host = $('#addHost');
+  function renderW6(focus) {
+    var m = { pre: 'v6', people: makePeople(), inert: w6.step !== 'after' };
+    if (w6.step === 'after') {
+      var np = { id: 'rn', name: 'Robin Novak', mail: 'robin.novak@example.com', av: 'av-2', ini: 'RN', st: 'added', days: 7, by: 'Added by you today', last: 'Never' };
+      m.people.push(np); m.hl = 'rn';
+    } else if (w6.step === 'confirm') m.overlay = overlay('v6d', confirmHtml('v6d', 'add a person', w6.err) + NOTE);
+    else m.overlay = overlay('v6d', addHtml('v6d', w6.st) + NOTE);
+    w6Host.innerHTML = shellHtml(m, pageHtml(m));
+    if (w6.step === 'after') { var r = $('#v6-act-rn'); if (r) { r.scrollIntoView({ block: 'center' }); if (focus) r.focus(); } return; }
+    if (focus === 'pw') $('#v6d-pw').focus();
+    else if (typeof focus === 'string') { var x = $('#v6d-' + focus); if (x) x.focus(); }
+    else if (focus) { var f = $('#v6d-pw') || $('#v6d-name'); if (f) f.focus(); }
+  }
+  w6Host.addEventListener('input', function (ev) { var k = ev.target.getAttribute('data-add'); if (k) w6.st[k] = ev.target.value; });
+  w6Host.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (w6.step === 'confirm') {
+      if (!$('#v6d-pw').value) { w6.err = 'Enter your password.'; renderW6('pw'); return; }
+      w6.err = ''; w6.step = 'form'; pressSeg('add-step', 'form'); renderW6(true); return;
+    }
+    w6.st.err = validateAdd(w6.st, PEOPLE);
+    if (w6.st.err.name || w6.st.err.mail) { renderW6(w6.st.err.name ? 'name' : 'mail'); return; }
+    w6.step = 'after'; pressSeg('add-step', 'after'); renderW6(true);
+  });
+  w6Host.addEventListener('click', function (ev) {
+    if (ev.target.closest('[data-dlg-close]')) note(w6Host, 'In the product, the dialog closes and nobody is added.');
+    else if (w6.step === 'after' && ev.target.closest('[data-sso]')) toast('Try the row actions in view 1, where they work.');
+  });
+  wireStatic(w6Host, '#v6d-dlg');
+  ctlHandlers['add-step'] = function (s) {
+    w6.err = '';
+    if (s === 'errors') { w6.step = 'form'; w6.st = { name: 'Jamie Ross', mail: 'jamie.ross@example.com', err: {} }; w6.st.err = validateAdd(w6.st, PEOPLE); }
+    else { w6.step = s; w6.st = { name: '', mail: '', err: {} }; }
+    renderW6(true);
+  };
+  renderW6();
+
+  /* Shared mock state: Who Gets In on the main page */
+  ctlHandlers.who = function (v) { who = v; mounts.forEach(function (m) { m.render(); }); renderW5(); renderW6(); };
+
+  /* Focus the dialog on entering a static view, as a real dialog would */
+  onView.warn = function () { var f = $('#v3d-dlg [data-autofocus]') || $('#v3d-pw'); if (f) f.focus(); };
+  onView.remove = function () { var pg = $('.page', w4Host); if (pg) pg.scrollTop = pg.scrollHeight; var f = $('#v4d-dlg [data-autofocus]') || $('#v4d-pw'); if (f) f.focus(); };
+  onView.unlink = function () { var f = $('#v5d-dlg [data-autofocus]') || $('#v5d-pw'); if (f) f.focus(); };
+  onView.add = function () { var f = $('#v6d-pw') || $('#v6d-name'); if (f) f.focus(); };
+
+  /* ---------- Start on the view in the address, if any ---------- */
+  var start = (location.hash || '').replace('#', '');
+  if ($('.view[data-view="' + start + '"]')) setView(start);
+})();
+</script>
+</body>
+</html>
