@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::AccountConfig;
+use crate::error::MailError;
 
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
@@ -342,9 +343,23 @@ pub struct FolderSyncReport {
     pub uidvalidity_reset: bool,
     /// Strategy used for flag and expunge detection.
     pub strategy: SyncStrategy,
-    /// Not all new messages were fetched: the sync's time budget ran out, or the
-    /// server did not return the requested messages. The next sync continues.
+    /// Not all new messages were fetched: the sync's time budget ran out, the
+    /// account's message limit was reached, or the server did not return the
+    /// requested messages. The next sync continues.
     pub partial: bool,
+    /// The account holds as many messages as allowed
+    /// ([`EngineLimits::max_messages_per_account`](crate::EngineLimits::max_messages_per_account));
+    /// newer messages are not stored until messages are removed on the server.
+    pub quota_reached: bool,
+}
+
+/// A folder whose sync failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderFailure {
+    /// The folder.
+    pub folder_id: FolderId,
+    /// Why (client-safe).
+    pub error: MailError,
 }
 
 /// Result of synchronising an account.
@@ -354,8 +369,8 @@ pub struct AccountSyncReport {
     pub account_id: AccountId,
     /// Per-folder results, for folders that synced.
     pub folders: Vec<FolderSyncReport>,
-    /// Folders that failed, with the error message. Other folders still synced.
-    pub failed: Vec<(FolderId, String)>,
+    /// Folders that failed. Other folders still synced.
+    pub failed: Vec<FolderFailure>,
     /// Folders not synced because the sync's time budget ran out. The next sync
     /// handles them.
     pub deferred: Vec<FolderId>,
@@ -364,7 +379,7 @@ pub struct AccountSyncReport {
 }
 
 /// A recipient the SMTP server refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RejectedRecipient {
     /// The address as given in the draft.
     pub address: String,
@@ -390,17 +405,21 @@ pub enum SentCopy {
     NoSentFolder,
     /// The message **was sent**, but storing the copy failed. Do not resend.
     Failed {
-        /// Why (no secrets).
-        reason: String,
+        /// Why (client-safe).
+        error: MailError,
     },
+    /// Only for a send answered from its idempotency key: the message **was
+    /// sent** earlier, and the outcome of that send's Sent copy is not recorded
+    /// (still being saved, or the engine restarted meanwhile).
+    Unknown,
 }
 
-/// The SMTP outcome of [`Engine::send_message`](crate::Engine::send_message).
+/// The SMTP outcome of [`OwnerHandle::send_message`](crate::OwnerHandle::send_message).
 ///
 /// It is only returned when the server accepted the message for at least one
 /// recipient: **the message went out**. The Sent copy is saved afterwards; its
 /// outcome comes from [`SendOutcome::sent_copy`](crate::SendOutcome::sent_copy).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendReport {
     /// The `Message-ID` header of the sent message, without angle brackets.
     pub message_id: String,

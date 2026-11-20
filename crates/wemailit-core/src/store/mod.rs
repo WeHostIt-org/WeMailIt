@@ -5,6 +5,15 @@
 //!
 //! Methods are synchronous. The [`Engine`](crate::Engine) runs them on Tokio's
 //! blocking thread pool.
+//!
+//! ## Owners
+//!
+//! Every lookup that resolves an id a caller supplied (account, folder,
+//! conversation, message, cached body) takes the caller's [`OwnerId`] and joins
+//! `accounts` on it in the query itself, so an id of another owner finds nothing,
+//! exactly like an id that does not exist. The sync writes (`insert_messages`,
+//! `update_flags`, `set_sync_state` …) take ids the engine obtained from such a
+//! lookup under the account's lock; they are never reached with a caller's id.
 
 mod migrations;
 
@@ -12,7 +21,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -22,6 +31,7 @@ use crate::model::{
     Account, AccountId, Conversation, ConversationId, ConversationPage, ConversationSummary,
     EmailAddress, Folder, FolderId, FolderRole, MessageFlags, MessageId, MessageSummary, Paging,
 };
+use crate::owner::OwnerId;
 use crate::thread::{normalize_subject, ThreadScope};
 
 /// SQL for the [`ThreadScope`] of the folder aliased `f` (see
@@ -92,12 +102,28 @@ pub(crate) struct MessageLocation {
     pub size: u32,
 }
 
+/// What a `send_message` idempotency key is known as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SendKeyState {
+    /// Not seen before (or expired); now recorded as pending.
+    New,
+    /// A send with this key is in progress, or was interrupted (by a crash) at an
+    /// unknown point.
+    Pending,
+    /// Sent: the report and, once saved, the Sent copy outcome (JSON).
+    Sent {
+        report_json: String,
+        sent_copy_json: Option<String>,
+    },
+    /// The message may or may not have been sent.
+    Unknown,
+}
+
 /// The SQLite-backed store.
 #[derive(Debug)]
 pub(crate) struct Store {
     conn: Connection,
 }
-
 const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_id, m.uid, \
      m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
      COALESCE(m.date, m.internal_date), m.subject, m.from_json, m.to_json, m.cc_json, \
@@ -193,12 +219,13 @@ fn folder_from_row(row: &Row<'_>) -> rusqlite::Result<Folder> {
     })
 }
 
+/// Folder columns; the query must constrain `a.owner` (accounts `a` are joined).
 const FOLDER_SELECT: &str =
     "SELECT f.id, f.account_id, f.name, f.delimiter, f.role, f.selectable, \
        (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id), \
        (SELECT COUNT(*) FROM messages m WHERE m.folder_id = f.id AND m.seen = 0), \
        f.last_synced_at \
-     FROM folders f";
+     FROM folders f JOIN accounts a ON a.id = f.account_id";
 
 impl Store {
     /// Opens (creating if needed) the database file at `path` and migrates it.
@@ -206,6 +233,32 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::init(conn)
+    }
+
+    /// Opens an additional **read-only** connection to an already migrated
+    /// database file (WAL mode: readers do not block the writer or each other).
+    pub fn open_reader(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "query_only", "ON")?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if usize::try_from(version).ok() != Some(migrations::MIGRATIONS.len()) {
+            return Err(Error::Store(
+                "reader opened on an unmigrated database".into(),
+            ));
+        }
+        Ok(Self { conn })
+    }
+
+    /// Runs `f` in one read transaction, so multi-query reads see one snapshot.
+    pub fn read<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let result = f(self);
+        drop(tx); // read-only: roll back
+        result
     }
 
     /// Opens a private in-memory database.
@@ -254,6 +307,14 @@ impl Store {
         Ok(out)
     }
 
+    /// Tries a write through a shared reference (tests check that reader
+    /// connections refuse it).
+    #[cfg(test)]
+    pub fn try_write(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM send_keys", [])?;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub fn schema_version(&self) -> Result<i64> {
         Ok(self
@@ -263,23 +324,38 @@ impl Store {
 
     // ---------------------------------------------------------------- accounts
 
-    /// Stores a new account. The configuration must already be validated.
-    pub fn insert_account(&mut self, config: &AccountConfig) -> Result<AccountId> {
-        self.conn.execute(
-            "INSERT INTO accounts (config_json, created_at) VALUES (?1, ?2)",
-            params![to_json(config)?, now()],
+    /// Stores a new account of `owner`, unless the owner already has `max`
+    /// accounts (then `None`). The configuration must already be validated.
+    pub fn insert_account(
+        &mut self,
+        owner: &OwnerId,
+        config: &AccountConfig,
+        max: u32,
+    ) -> Result<Option<AccountId>> {
+        let tx = self.conn.transaction()?;
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM accounts WHERE owner = ?1",
+            [owner.as_str()],
+            |r| r.get(0),
         )?;
-        Ok(AccountId(self.conn.last_insert_rowid()))
+        if count >= i64::from(max) {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO accounts (owner, config_json, created_at) VALUES (?1, ?2, ?3)",
+            params![owner.as_str(), to_json(config)?, now()],
+        )?;
+        let id = AccountId(tx.last_insert_rowid());
+        tx.commit()?;
+        Ok(Some(id))
     }
 
-    pub fn account(&self, id: AccountId) -> Result<Option<Account>> {
+    /// The account `id` if it belongs to `owner`.
+    pub fn account(&self, owner: &OwnerId, id: AccountId) -> Result<Option<Account>> {
         let json: Option<String> = self
             .conn
-            .query_row(
-                "SELECT config_json FROM accounts WHERE id = ?1",
-                [id.0],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2")?
+            .query_row(params![id.0, owner.as_str()], |r| r.get(0))
             .optional()?;
         json.map(|j| {
             Ok(Account {
@@ -290,11 +366,12 @@ impl Store {
         .transpose()
     }
 
-    pub fn accounts(&self) -> Result<Vec<Account>> {
+    /// The accounts of `owner`.
+    pub fn accounts(&self, owner: &OwnerId) -> Result<Vec<Account>> {
         let mut stmt = self
             .conn
-            .prepare_cached("SELECT id, config_json FROM accounts ORDER BY id")?;
-        let rows = stmt.query_map([], |r| {
+            .prepare_cached("SELECT id, config_json FROM accounts WHERE owner = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([owner.as_str()], |r| {
             Ok(Account {
                 id: AccountId(r.get(0)?),
                 config: from_json(&r.get::<_, String>(1)?)?,
@@ -303,15 +380,152 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Deletes an account and everything stored for it.
-    pub fn delete_account(&mut self, id: AccountId) -> Result<bool> {
+    /// The owner of every account (tests check the migration).
+    #[cfg(test)]
+    pub fn owners(&self) -> Result<Vec<(AccountId, OwnerId)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, owner FROM accounts ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((AccountId(r.get(0)?), r.get::<_, String>(1)?)))?;
+        rows.map(|r| {
+            let (id, owner) = r?;
+            Ok((id, OwnerId::from_stored(owner)?))
+        })
+        .collect()
+    }
+
+    /// Deletes an account of `owner` and everything stored for it. Returns whether
+    /// it existed (and belonged to `owner`).
+    pub fn delete_account(&mut self, owner: &OwnerId, id: AccountId) -> Result<bool> {
         let tx = self.conn.transaction()?;
+        let exists = tx
+            .query_row(
+                "SELECT 1 FROM accounts WHERE id = ?1 AND owner = ?2",
+                params![id.0, owner.as_str()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !exists {
+            return Ok(false);
+        }
         tx.execute("DELETE FROM message_bodies WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
-        let n = tx.execute("DELETE FROM accounts WHERE id = ?1", [id.0])?;
+        tx.execute("DELETE FROM send_keys WHERE account_id = ?1", [id.0])?;
+        let n = tx.execute(
+            "DELETE FROM accounts WHERE id = ?1 AND owner = ?2",
+            params![id.0, owner.as_str()],
+        )?;
         tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// How many more messages the account of `folder` may store under `cap`.
+    pub fn message_room(&self, folder: FolderId, cap: u64) -> Result<u64> {
+        let n: i64 = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM messages \
+                 WHERE account_id = (SELECT account_id FROM folders WHERE id = ?1)",
+            )?
+            .query_row([folder.0], |r| r.get(0))?;
+        Ok(cap.saturating_sub(u64::try_from(n).unwrap_or(0)))
+    }
+
+    // ------------------------------------------------------- send idempotency
+
+    /// Looks up `key` of `account`, and records it as pending if it is new.
+    /// Entries older than `retention_secs` are forgotten first, and at most
+    /// `max_keys` are kept per account (the oldest completed ones go).
+    pub fn send_key_begin(
+        &mut self,
+        account: AccountId,
+        key: &str,
+        retention_secs: i64,
+        max_keys: u32,
+    ) -> Result<SendKeyState> {
+        let tx = self.conn.transaction()?;
+        let at = now();
+        tx.execute(
+            "DELETE FROM send_keys WHERE created_at < ?1",
+            [at.saturating_sub(retention_secs)],
+        )?;
+        let existing: Option<(String, Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT state, report_json, sent_copy_json FROM send_keys \
+                 WHERE account_id = ?1 AND key = ?2",
+                params![account.0, key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let state = if let Some((state, report, copy)) = existing {
+            match (state.as_str(), report) {
+                ("sent", Some(report_json)) => SendKeyState::Sent {
+                    report_json,
+                    sent_copy_json: copy,
+                },
+                ("pending", _) => SendKeyState::Pending,
+                _ => SendKeyState::Unknown,
+            }
+        } else {
+            tx.execute(
+                "DELETE FROM send_keys WHERE account_id = ?1 AND state != 'pending' AND \
+                 rowid NOT IN (SELECT rowid FROM send_keys WHERE account_id = ?1 \
+                   ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+                params![account.0, max_keys.saturating_sub(1)],
+            )?;
+            tx.execute(
+                "INSERT INTO send_keys (account_id, key, state, created_at) \
+                 VALUES (?1, ?2, 'pending', ?3)",
+                params![account.0, key, at],
+            )?;
+            SendKeyState::New
+        };
+        tx.commit()?;
+        Ok(state)
+    }
+
+    /// Records the outcome of a send with `key`: `Some(report)` sent, `None` the
+    /// outcome is unknown.
+    pub fn send_key_finish(
+        &mut self,
+        account: AccountId,
+        key: &str,
+        report_json: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE send_keys SET state = ?3, report_json = ?4 WHERE account_id = ?1 AND key = ?2",
+            params![
+                account.0,
+                key,
+                if report_json.is_some() {
+                    "sent"
+                } else {
+                    "unknown"
+                },
+                report_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records the Sent copy outcome of a send with `key`.
+    pub fn send_key_sent_copy(&mut self, account: AccountId, key: &str, json: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE send_keys SET sent_copy_json = ?3 WHERE account_id = ?1 AND key = ?2",
+            params![account.0, key, json],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets `key` (nothing was sent: a retry may send).
+    pub fn send_key_forget(&mut self, account: AccountId, key: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM send_keys WHERE account_id = ?1 AND key = ?2",
+            params![account.0, key],
+        )?;
+        Ok(())
     }
 
     // ----------------------------------------------------------------- folders
@@ -363,35 +577,39 @@ impl Store {
         Ok(removed)
     }
 
-    /// Folders of an account: `INBOX` first, then the other special folders, then by
-    /// name.
-    pub fn folders(&self, account: AccountId) -> Result<Vec<Folder>> {
+    /// Folders of an account of `owner`: `INBOX` first, then the other special
+    /// folders, then by name. Empty for an account of another owner.
+    pub fn folders(&self, owner: &OwnerId, account: AccountId) -> Result<Vec<Folder>> {
         let sql = format!(
-            "{FOLDER_SELECT} WHERE f.account_id = ?1 ORDER BY \
+            "{FOLDER_SELECT} WHERE f.account_id = ?1 AND a.owner = ?2 ORDER BY \
              CASE f.role WHEN 'inbox' THEN 0 WHEN 'drafts' THEN 1 WHEN 'sent' THEN 2 \
                WHEN 'archive' THEN 3 WHEN 'junk' THEN 4 WHEN 'trash' THEN 5 ELSE 6 END, \
              f.name COLLATE NOCASE"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map([account.0], folder_from_row)?;
+        let rows = stmt.query_map(params![account.0, owner.as_str()], folder_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn folder(&self, id: FolderId) -> Result<Option<Folder>> {
-        let sql = format!("{FOLDER_SELECT} WHERE f.id = ?1");
+    /// The folder `id` if its account belongs to `owner`.
+    pub fn folder(&self, owner: &OwnerId, id: FolderId) -> Result<Option<Folder>> {
+        let sql = format!("{FOLDER_SELECT} WHERE f.id = ?1 AND a.owner = ?2");
         Ok(self
             .conn
-            .query_row(&sql, [id.0], folder_from_row)
+            .prepare_cached(&sql)?
+            .query_row(params![id.0, owner.as_str()], folder_from_row)
             .optional()?)
     }
 
-    /// The raw IMAP path of a folder.
-    pub fn folder_path(&self, id: FolderId) -> Result<Option<String>> {
+    /// The raw IMAP path of a folder of `owner`.
+    pub fn folder_path(&self, owner: &OwnerId, id: FolderId) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT path FROM folders WHERE id = ?1", [id.0], |r| {
-                r.get(0)
-            })
+            .prepare_cached(
+                "SELECT f.path FROM folders f JOIN accounts a ON a.id = f.account_id \
+                 WHERE f.id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![id.0, owner.as_str()], |r| r.get(0))
             .optional()?)
     }
 
@@ -463,9 +681,22 @@ impl Store {
 
     // ---------------------------------------------------------------- messages
 
-    /// Stores new messages of a folder and threads them. Messages whose UID is
-    /// already stored only get their flags updated. Returns how many were new.
+    /// Stores new messages of a folder without a cap (tests).
+    #[cfg(test)]
     pub fn insert_messages(&mut self, folder: FolderId, messages: &[NewMessage]) -> Result<u32> {
+        Ok(self.insert_messages_capped(folder, messages, u64::MAX)?.0)
+    }
+
+    /// Stores new messages of a folder and threads them, in UID order, while the
+    /// account holds fewer than `cap` messages. Messages whose UID is already stored
+    /// only get their flags updated. Returns how many were new, and the lowest UID
+    /// not stored because of the cap.
+    pub fn insert_messages_capped(
+        &mut self,
+        folder: FolderId,
+        messages: &[NewMessage],
+        cap: u64,
+    ) -> Result<(u32, Option<u32>)> {
         let tx = self.conn.transaction()?;
         let (account, role): (i64, Option<String>) = tx.query_row(
             "SELECT account_id, role FROM folders WHERE id = ?1",
@@ -475,11 +706,25 @@ impl Store {
         let account = AccountId(account);
         let scope = ThreadScope::of(role.as_deref().and_then(FolderRole::parse));
         let own = own_address(&tx, account)?;
+        let stored: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM messages WHERE account_id = ?1",
+            [account.0],
+            |r| r.get(0),
+        )?;
+        let mut room = cap.saturating_sub(u64::try_from(stored).unwrap_or(0));
+        let mut ordered: Vec<&NewMessage> = messages.iter().collect();
+        ordered.sort_by_key(|m| m.uid);
         let mut inserted = 0u32;
-        for m in messages {
+        let mut first_unstored = None;
+        for m in ordered {
             if update_flags_tx(&tx, folder, m.uid, &m.flags, m.modseq)? {
                 continue;
             }
+            if room == 0 {
+                first_unstored.get_or_insert(m.uid);
+                continue;
+            }
+            room -= 1;
             let conversation = assign_conversation(&tx, account, scope, &own, m)?;
             tx.execute(
                 "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
@@ -530,7 +775,7 @@ impl Store {
             inserted += 1;
         }
         tx.commit()?;
-        Ok(inserted)
+        Ok((inserted, first_unstored))
     }
 
     /// Updates the flags of stored messages. Unknown UIDs are ignored. Returns how
@@ -604,32 +849,43 @@ impl Store {
         Ok(removed)
     }
 
-    pub fn message(&self, id: MessageId) -> Result<Option<MessageSummary>> {
-        let sql = format!("SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.id = ?1");
+    /// The message `id` if its account belongs to `owner`.
+    pub fn message(&self, owner: &OwnerId, id: MessageId) -> Result<Option<MessageSummary>> {
+        let sql = format!(
+            "SELECT {MESSAGE_COLUMNS} FROM messages m JOIN accounts a ON a.id = m.account_id \
+             WHERE m.id = ?1 AND a.owner = ?2"
+        );
         Ok(self
             .conn
-            .query_row(&sql, [id.0], message_from_row)
+            .prepare_cached(&sql)?
+            .query_row(params![id.0, owner.as_str()], message_from_row)
             .optional()?)
     }
 
-    pub fn message_location(&self, id: MessageId) -> Result<Option<MessageLocation>> {
+    /// Where the message `id` of `owner` lives on the server.
+    pub fn message_location(
+        &self,
+        owner: &OwnerId,
+        id: MessageId,
+    ) -> Result<Option<MessageLocation>> {
         Ok(self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT m.account_id, m.folder_id, f.path, f.uidvalidity, m.uid, m.size \
-                 FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?1",
-                [id.0],
-                |r| {
-                    Ok(MessageLocation {
-                        account_id: AccountId(r.get(0)?),
-                        folder_id: FolderId(r.get(1)?),
-                        folder_path: r.get(2)?,
-                        uidvalidity: opt_u32_col(r, 3)?,
-                        uid: u32_col(r, 4)?,
-                        size: u32_col(r, 5)?,
-                    })
-                },
-            )
+                 FROM messages m JOIN folders f ON f.id = m.folder_id \
+                   JOIN accounts a ON a.id = m.account_id \
+                 WHERE m.id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![id.0, owner.as_str()], |r| {
+                Ok(MessageLocation {
+                    account_id: AccountId(r.get(0)?),
+                    folder_id: FolderId(r.get(1)?),
+                    folder_path: r.get(2)?,
+                    uidvalidity: opt_u32_col(r, 3)?,
+                    uid: u32_col(r, 4)?,
+                    size: u32_col(r, 5)?,
+                })
+            })
             .optional()?)
     }
 
@@ -650,16 +906,16 @@ impl Store {
             .optional()?)
     }
 
-    /// The cached raw message, if it was fetched before. Marks it as used (the
-    /// cache evicts the least recently used bodies first).
-    pub fn raw_body(&mut self, id: MessageId) -> Result<Option<Vec<u8>>> {
+    /// The cached raw message of `owner`, if it was fetched before. Marks it as
+    /// used (the cache evicts the least recently used bodies first).
+    pub fn raw_body(&mut self, owner: &OwnerId, id: MessageId) -> Result<Option<Vec<u8>>> {
         let raw: Option<Vec<u8>> = self
             .conn
-            .query_row(
-                "SELECT raw FROM message_bodies WHERE message_id = ?1",
-                [id.0],
-                |r| r.get(0),
-            )
+            .prepare_cached(
+                "SELECT b.raw FROM message_bodies b JOIN accounts a ON a.id = b.account_id \
+                 WHERE b.message_id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![id.0, owner.as_str()], |r| r.get(0))
             .optional()?;
         if raw.is_some() {
             self.conn.execute(
@@ -752,22 +1008,29 @@ impl Store {
     /// Counts, dates, snippet and participants cover the whole conversation across
     /// folders, but only folders of the same [`ThreadScope`] as `folder`: Junk and
     /// Trash never contribute to the listing of another folder, and vice versa.
+    ///
+    /// `None` if the folder does not exist or belongs to another owner.
     pub fn conversations_in_folder(
         &self,
+        owner: &OwnerId,
         folder: FolderId,
         paging: Paging,
-    ) -> Result<ConversationPage> {
+    ) -> Result<Option<ConversationPage>> {
         let paging = Paging {
             offset: paging.offset,
             limit: paging.limit.min(Paging::MAX_LIMIT),
         };
-        let role: Option<String> = self
+        let Some(role): Option<Option<String>> = self
             .conn
-            .query_row("SELECT role FROM folders WHERE id = ?1", [folder.0], |r| {
-                r.get(0)
-            })
+            .prepare_cached(
+                "SELECT f.role FROM folders f JOIN accounts a ON a.id = f.account_id \
+                 WHERE f.id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![folder.0, owner.as_str()], |r| r.get(0))
             .optional()?
-            .flatten();
+        else {
+            return Ok(None);
+        };
         let scope = ThreadScope::of(role.as_deref().and_then(FolderRole::parse)).sql_value();
         let total: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE folder_id = ?1",
@@ -811,11 +1074,11 @@ impl Store {
                 snippet,
             });
         }
-        Ok(ConversationPage {
+        Ok(Some(ConversationPage {
             items,
             total: u32::try_from(total).unwrap_or(u32::MAX),
             paging,
-        })
+        }))
     }
 
     /// Subject (oldest message with one), snippet (newest message with one) and up to
@@ -871,25 +1134,35 @@ impl Store {
         Ok((subject, snippet, participants))
     }
 
-    fn conversation_messages(&self, id: ConversationId) -> Result<Vec<MessageSummary>> {
+    fn conversation_messages(
+        &self,
+        id: ConversationId,
+        account: i64,
+    ) -> Result<Vec<MessageSummary>> {
         let sql = format!(
-            "SELECT {MESSAGE_COLUMNS} FROM messages m WHERE m.conversation_id = ?1 \
+            "SELECT {MESSAGE_COLUMNS} FROM messages m \
+             WHERE m.conversation_id = ?1 AND m.account_id = ?2 \
              ORDER BY COALESCE(m.date, m.internal_date) IS NULL, \
                COALESCE(m.date, m.internal_date), m.id"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map([id.0], message_from_row)?;
+        let rows = stmt.query_map(params![id.0, account], message_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn conversation(&self, id: ConversationId) -> Result<Option<Conversation>> {
+    /// The conversation `id` if its account belongs to `owner`.
+    pub fn conversation(
+        &self,
+        owner: &OwnerId,
+        id: ConversationId,
+    ) -> Result<Option<Conversation>> {
         let account: Option<i64> = self
             .conn
-            .query_row(
-                "SELECT account_id FROM conversations WHERE id = ?1",
-                [id.0],
-                |r| r.get(0),
-            )
+            .prepare_cached(
+                "SELECT c.account_id FROM conversations c JOIN accounts a ON a.id = c.account_id \
+                 WHERE c.id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![id.0, owner.as_str()], |r| r.get(0))
             .optional()?;
         let Some(account) = account else {
             return Ok(None);
@@ -897,7 +1170,7 @@ impl Store {
         Ok(Some(Conversation {
             id,
             account_id: AccountId(account),
-            messages: self.conversation_messages(id)?,
+            messages: self.conversation_messages(id, account)?,
         }))
     }
 }

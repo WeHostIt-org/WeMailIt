@@ -42,6 +42,9 @@ pub(crate) struct FakeSmtpConfig {
     pub data_reply: Option<String>,
     /// Close the connection after the message data instead of replying.
     pub drop_after_data: bool,
+    /// Stall the reply to the message data (after recording the message) until
+    /// released.
+    pub hold_after_data: Option<crate::imap::fake::Hold>,
 }
 
 impl Default for FakeSmtpConfig {
@@ -59,6 +62,7 @@ impl Default for FakeSmtpConfig {
             reject: Vec::new(),
             data_reply: None,
             drop_after_data: false,
+            hold_after_data: None,
         }
     }
 }
@@ -392,6 +396,10 @@ async fn session<S: Io>(
                     data,
                     over_tls: conn.tls_active,
                 });
+                if let Some(hold) = &config.hold_after_data {
+                    hold.reached.notify_one();
+                    hold.release.notified().await;
+                }
                 match &config.data_reply {
                     Some(reply) => format!("{reply}\r\n"),
                     None => "250 2.0.0 Ok: queued as FAKE1\r\n".into(),

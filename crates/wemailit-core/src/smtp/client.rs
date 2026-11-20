@@ -4,19 +4,18 @@
 //! Commands are traced by verb only; credential buffers are zeroized.
 
 use std::fmt::Write as _;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use base64::Engine as _;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 use tokio::time::{timeout, timeout_at, Instant};
 use zeroize::Zeroizing;
 
 use crate::compose::Composed;
 use crate::config::{ServerEndpoint, TransportSecurity};
-use crate::error::{server_text, Error, Result};
+use crate::error::{server_text, short_reason, Error, Result};
 use crate::model::RejectedRecipient;
+use crate::net::{ConnectionPermit, Dialer};
 use crate::secret::Secret;
 use crate::tls::{Io, TlsConfigCache};
 
@@ -217,10 +216,12 @@ pub(crate) struct Delivery {
     pub rejected: Vec<RejectedRecipient>,
 }
 
-/// Opens SMTP sessions. Holds the TLS configuration.
+/// Opens SMTP sessions. Holds the TLS configuration and the dialer that applies
+/// the [`ConnectPolicy`](crate::ConnectPolicy).
 #[derive(Debug)]
 pub(crate) struct SmtpConnector {
     tls: TlsConfigCache,
+    dialer: Dialer,
     timeout: Duration,
     /// How long to wait for the reply after the message data (RFC 5321 4.5.3.2.6
     /// suggests 10 minutes).
@@ -234,6 +235,7 @@ impl Default for SmtpConnector {
     fn default() -> Self {
         Self {
             tls: TlsConfigCache::default(),
+            dialer: Dialer::default(),
             timeout: Duration::from_secs(60),
             data_timeout: Duration::from_secs(600),
             #[cfg(test)]
@@ -242,27 +244,38 @@ impl Default for SmtpConnector {
     }
 }
 
-/// `EHLO` argument: the local address as an address literal (RFC 5321 4.1.3).
-fn ehlo_name(ip: Option<IpAddr>) -> String {
-    match ip {
-        Some(IpAddr::V4(v4)) => format!("[{v4}]"),
-        Some(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
-            Some(v4) => format!("[{v4}]"),
-            None => format!("[IPv6:{v6}]"),
-        },
-        None => "[127.0.0.1]".to_owned(),
-    }
-}
+/// `EHLO` argument: a fixed address literal (RFC 5321 4.1.3) that identifies
+/// neither the machine nor its network. Revealing the local address (often a
+/// private one inside a server's network) would tell every mail server about the
+/// deployment.
+pub(crate) const EHLO_NAME: &str = "[127.0.0.1]";
 
 impl SmtpConnector {
+    /// Tests: the desktop policy (the fake servers listen on 127.0.0.1).
     #[cfg(test)]
     pub fn for_tests(tls: crate::tls::TlsSource, allow_plaintext: bool) -> Self {
         Self {
             tls: TlsConfigCache::new(tls),
+            dialer: Dialer::new(crate::net::ConnectPolicy::desktop()),
             timeout: Duration::from_secs(10),
             data_timeout: Duration::from_secs(10),
             allow_plaintext,
         }
+    }
+
+    /// Replaces the dialer (the engine sets its policy).
+    pub fn with_dialer(mut self, dialer: Dialer) -> Self {
+        self.dialer = dialer;
+        self
+    }
+
+    /// Checks the endpoint against the connect policy (port, and every address the
+    /// host resolves to) without connecting.
+    pub async fn vet(&self, endpoint: &ServerEndpoint) -> Result<()> {
+        self.dialer
+            .vet(endpoint.host.trim(), endpoint.port, self.timeout)
+            .await
+            .map(drop)
     }
 
     /// Whether this connector accepts the endpoint's transport security.
@@ -282,17 +295,16 @@ impl SmtpConnector {
         }
     }
 
-    /// Connects, secures the connection and reads the extensions. Does not log in.
+    /// Connects (under the connect policy), secures the connection and reads the
+    /// extensions. Does not log in.
     pub async fn connect(&self, endpoint: &ServerEndpoint) -> Result<SmtpSession> {
         self.check_transport(endpoint)?;
         let host = endpoint.host.trim();
-        let tcp = timeout(self.timeout, TcpStream::connect((host, endpoint.port)))
-            .await
-            .map_err(|_| Error::Timeout("connecting to the SMTP server"))?
-            .map_err(|e| Error::io("connecting to the SMTP server", &e))?;
-        tcp.set_nodelay(true)
-            .map_err(|e| Error::io("configuring the connection", &e))?;
-        let name = ehlo_name(tcp.local_addr().ok().map(|a| a.ip()));
+        let tcp = self
+            .dialer
+            .connect(host, endpoint.port, self.timeout)
+            .await?;
+        let name = EHLO_NAME;
 
         let (mut wire, secure): (Wire<Box<dyn Io>>, bool) = match endpoint.security {
             TransportSecurity::Tls => {
@@ -307,7 +319,7 @@ impl SmtpConnector {
             TransportSecurity::StartTls => {
                 let mut plain = Wire::new(tcp, self.timeout);
                 read_greeting(&mut plain).await?;
-                let ext = ehlo(&mut plain, &name).await?;
+                let ext = ehlo(&mut plain, name).await?;
                 if !ext.starttls {
                     return Err(Error::Insecure(
                         "the SMTP server does not offer STARTTLS".into(),
@@ -335,11 +347,12 @@ impl SmtpConnector {
                 (wire, false)
             }
         };
-        let ext = ehlo(&mut wire, &name).await?;
+        let ext = ehlo(&mut wire, name).await?;
         Ok(SmtpSession {
             wire,
             ext,
             secure,
+            permit: None,
             data_timeout: self.data_timeout,
             #[cfg(test)]
             allow_plaintext: self.allow_plaintext,
@@ -374,6 +387,9 @@ pub(crate) struct SmtpSession {
     wire: Wire<Box<dyn Io>>,
     ext: Extensions,
     secure: bool,
+    /// The connection's share of the engine's connection limits.
+    #[allow(dead_code)] // held for its Drop
+    permit: Option<ConnectionPermit>,
     data_timeout: Duration,
     #[cfg(test)]
     allow_plaintext: bool,
@@ -429,6 +445,11 @@ pub(crate) fn dot_stuff(raw: &[u8]) -> Vec<u8> {
 }
 
 impl SmtpSession {
+    /// Keeps `permit` (a share of the connection limits) until the session ends.
+    pub fn hold(&mut self, permit: ConnectionPermit) {
+        self.permit = Some(permit);
+    }
+
     #[cfg(test)]
     pub fn extensions(&self) -> &Extensions {
         &self.ext
@@ -556,7 +577,7 @@ impl SmtpSession {
                 delivery.rejected.push(RejectedRecipient {
                     address: rcpt.clone(),
                     code: reply.code,
-                    reason: reply.text(),
+                    reason: short_reason(&reply.lines.join(" ")),
                 });
             }
         }
@@ -655,15 +676,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn ehlo_names() {
-        assert_eq!(ehlo_name(Some("192.0.2.1".parse().unwrap())), "[192.0.2.1]");
-        assert_eq!(
-            ehlo_name(Some("2001:db8::1".parse().unwrap())),
-            "[IPv6:2001:db8::1]"
-        );
-        assert_eq!(
-            ehlo_name(Some("::ffff:192.0.2.1".parse().unwrap())),
-            "[192.0.2.1]"
-        );
+    fn ehlo_name_is_a_fixed_address_literal() {
+        assert_eq!(EHLO_NAME, "[127.0.0.1]");
     }
 }

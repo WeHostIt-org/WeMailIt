@@ -13,7 +13,6 @@ use imap_proto::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use super::conn::{
@@ -25,15 +24,18 @@ use crate::config::{ServerEndpoint, TransportSecurity};
 use crate::error::{server_text, Error, Result};
 use crate::mime::decode_header_text;
 use crate::model::{EmailAddress, FolderRole};
+use crate::net::{ConnectionPermit, Dialer};
 use crate::secret::Secret;
 use crate::store::RemoteFolder;
 pub(crate) use crate::tls::Io;
 use crate::tls::TlsConfigCache;
 
-/// Opens IMAP sessions. Holds the TLS configuration.
+/// Opens IMAP sessions. Holds the TLS configuration and the dialer that applies
+/// the [`ConnectPolicy`](crate::ConnectPolicy).
 #[derive(Debug)]
 pub(crate) struct Connector {
     tls: TlsConfigCache,
+    dialer: Dialer,
     timeout: Duration,
     /// Allows `TransportSecurity::None`. Exists only in test builds, so production
     /// code cannot open an unencrypted connection whatever the account config says.
@@ -45,6 +47,7 @@ impl Default for Connector {
     fn default() -> Self {
         Self {
             tls: TlsConfigCache::default(),
+            dialer: Dialer::default(),
             timeout: Duration::from_secs(60),
             #[cfg(test)]
             allow_plaintext: false,
@@ -53,13 +56,26 @@ impl Default for Connector {
 }
 
 impl Connector {
+    /// Tests: the desktop policy (the fake servers listen on 127.0.0.1).
     #[cfg(test)]
     pub fn for_tests(tls: crate::tls::TlsSource, allow_plaintext: bool) -> Self {
         Self {
             tls: TlsConfigCache::new(tls),
+            dialer: Dialer::new(crate::net::ConnectPolicy::desktop()),
             timeout: Duration::from_secs(10),
             allow_plaintext,
         }
+    }
+
+    /// Replaces the dialer (the engine sets its policy).
+    pub fn with_dialer(mut self, dialer: Dialer) -> Self {
+        self.dialer = dialer;
+        self
+    }
+
+    /// The connect policy this connector applies.
+    pub fn policy(&self) -> &crate::net::ConnectPolicy {
+        self.dialer.policy()
     }
 
     /// Whether this connector accepts the endpoint's transport security.
@@ -79,16 +95,15 @@ impl Connector {
         }
     }
 
-    /// Connects, secures the connection and reads the capabilities. Does not log in.
+    /// Connects (under the connect policy), secures the connection and reads the
+    /// capabilities. Does not log in.
     pub async fn connect(&self, endpoint: &ServerEndpoint) -> Result<Session> {
         self.check_transport(endpoint)?;
         let host = endpoint.host.trim();
-        let tcp = timeout(self.timeout, TcpStream::connect((host, endpoint.port)))
-            .await
-            .map_err(|_| Error::Timeout("connecting to the IMAP server"))?
-            .map_err(|e| Error::io("connecting to the IMAP server", &e))?;
-        tcp.set_nodelay(true)
-            .map_err(|e| Error::io("configuring the connection", &e))?;
+        let tcp = self
+            .dialer
+            .connect(host, endpoint.port, self.timeout)
+            .await?;
 
         let (conn, caps): (Connection<Box<dyn Io>>, Option<Vec<String>>) = match endpoint.security {
             TransportSecurity::Tls => {
@@ -130,6 +145,7 @@ impl Connector {
             qresync_enabled: false,
             selected: false,
             unsolicited: Unsolicited::default(),
+            permit: None,
         };
         match caps {
             Some(caps) => session.set_caps(caps),
@@ -263,6 +279,9 @@ pub(crate) struct Session {
     /// `FETCH`, `EXISTS`) arriving while none is selected is ignored.
     selected: bool,
     unsolicited: Unsolicited,
+    /// The connection's share of the engine's connection limits.
+    #[allow(dead_code)] // held for its Drop
+    permit: Option<ConnectionPermit>,
 }
 
 impl std::fmt::Debug for Session {
@@ -391,6 +410,11 @@ fn parse_search(raw: &[u8], out: &mut Vec<u32>) -> Result<bool> {
 }
 
 impl Session {
+    /// Keeps `permit` (a share of the connection limits) until the session ends.
+    pub fn hold(&mut self, permit: ConnectionPermit) {
+        self.permit = Some(permit);
+    }
+
     fn set_caps(&mut self, caps: Vec<String>) {
         self.caps = caps.into_iter().collect();
     }
@@ -1080,7 +1104,7 @@ fn capped_flags(flags: &[std::borrow::Cow<'_, str>]) -> Vec<String> {
 
 /// The error for a `LIST` with more than [`MAX_FOLDERS`] folders.
 pub(crate) fn too_many_folders() -> Error {
-    Error::protocol(format!(
+    Error::TooMany(format!(
         "the server lists more than {MAX_FOLDERS} folders; the folder list was not updated"
     ))
 }

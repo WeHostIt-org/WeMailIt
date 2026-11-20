@@ -79,6 +79,26 @@ server cannot crash it, fill its memory or make it lose mail:
 - **Very long reply chains are shortened.** For threading, WeMailIt remembers the
   first message and the latest 50 messages a message refers to.
 
+## On a Shared WeMailIt Server
+
+When several people use one WeMailIt server:
+
+- **Your mail stays yours.** Every account belongs to the person who added it. Nobody
+  else can see, sync, open, reply to or remove it, and asking for someone else's
+  folder or message looks exactly like asking for one that does not exist.
+- **Only public mail servers by default.** The server connects only to mail servers
+  on the public internet, on the usual mail ports (993, 143, 465, 587). It refuses
+  addresses inside its own network and cloud metadata services. If your Mailcow runs
+  next to WeMailIt on a private network, the administrator can allow it by name,
+  address or network, and can allow other ports.
+- **Fair use.** By default each person can add up to 20 accounts and try adding an
+  account (checking a password) 5 times in a row, then once a minute. Each account
+  syncs one at a time: asking for a second sync while one runs says it is busy. Each
+  person has up to 4 connections to mail servers at once.
+- **Error messages are short.** They say what kind of problem happened (for example
+  "Could not connect to the mail server.") but not technical details; the
+  administrator finds those in the server log.
+
 ## Your Password
 
 Passwords are never written to the local mail store, to logs or to error messages. For
@@ -94,9 +114,11 @@ keychain (desktop) or encrypted on the server (web) comes later.
 - Changing anything on the server: marking as read, flagging, moving or deleting.
 - Downloading attachment contents (the list of attachments is available).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
-- Very large mailboxes are synced completely on the first run, with no limit on how
-  far back WeMailIt goes. This works but can take a while for tens of thousands of
-  messages.
+- Very large mailboxes are synced from the oldest message on, with no way yet to start
+  from recent mail only. This works but can take a while for tens of thousands of
+  messages. WeMailIt keeps at most 250 000 messages per account by default (the
+  oldest first); beyond that, new messages are not downloaded until messages are
+  deleted on the server, and the sync report says the limit was reached.
 - Conversations are not split again if messages are deleted.
 - A conversation whose subject changes part-way (someone edits the subject of a
   reply) continues as a new conversation.

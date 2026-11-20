@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
-use crate::engine::{Engine, EngineLimits};
+use crate::engine::{Engine, EngineLimits, Scope};
 use crate::error::Error;
 use crate::imap::conn::{parse_response, MAX_NESTING};
 use crate::imap::fake::{
@@ -11,13 +11,22 @@ use crate::imap::fake::{
 };
 use crate::imap::session::{Connector, Unsolicited, MAX_VANISHED_RANGES};
 use crate::model::{Account, AccountId, Folder, FolderRole, MessageSummary, Paging, SyncStrategy};
-use crate::secret::{Secret, SecretKey};
+use crate::owner::OwnerId;
+use crate::secret::{Secret, SecretKey, SecretKind};
 use crate::smtp::client::SmtpConnector;
 use crate::tls::{config_with_roots, TlsSource};
 
+pub(crate) fn imap_key(account: AccountId) -> SecretKey {
+    SecretKey::new(OwnerId::local(), account, SecretKind::ImapPassword)
+}
+
+pub(crate) fn smtp_key(account: AccountId) -> SecretKey {
+    SecretKey::new(OwnerId::local(), account, SecretKind::SmtpPassword)
+}
+
 struct Fixture {
     server: FakeServer,
-    engine: Engine,
+    engine: Scope,
     account: Account,
 }
 
@@ -796,7 +805,7 @@ async fn references_are_capped() {
 
 // ------------------------------------------------------------------- TLS paths
 
-fn tls_engine(cert: &TestCert) -> Engine {
+fn tls_engine(cert: &TestCert) -> Scope {
     let config = config_with_roots(vec![cert.cert.clone()]).unwrap();
     Engine::with_connector(Connector::for_tests(TlsSource::Fixed(config), false))
 }
@@ -839,7 +848,7 @@ async fn implicit_tls_verifies_certificate() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Tls(_)), "{err:?}");
+    assert!(matches!(err.cause(), Error::Tls(_)), "{err:?}");
 
     // An untrusted certificate is rejected.
     let err = tls_engine(&TestCert::new(&["127.0.0.1"]))
@@ -858,7 +867,7 @@ async fn implicit_tls_verifies_certificate() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Tls(_)), "{err:?}");
+    assert!(matches!(err.cause(), Error::Tls(_)), "{err:?}");
 }
 
 #[tokio::test]
@@ -894,7 +903,7 @@ async fn starttls_upgrades_and_refuses_servers_without_it() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Insecure(_)), "{err:?}");
+    assert!(matches!(err.cause(), Error::Insecure(_)), "{err:?}");
     assert_eq!(plain.with(|s| s.logins), 0);
     assert!(!plain
         .with(|s| s.commands.clone())
@@ -913,16 +922,16 @@ async fn plaintext_is_refused_without_the_test_switch() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::Insecure(_)), "{err:?}");
+    assert!(matches!(err.cause(), Error::Insecure(_)), "{err:?}");
     assert!(server.with(|s| s.commands.is_empty()));
 }
 
 // ------------------------------------------------- second security review fixes
 
-fn engine_with_limits(limits: EngineLimits) -> Engine {
+fn engine_with_limits(limits: EngineLimits) -> Scope {
     Engine::with_limits(
         Connector::for_tests(TlsSource::Platform, true),
-        SmtpConnector::default(),
+        SmtpConnector::for_tests(TlsSource::Platform, false),
         limits,
     )
 }
@@ -1021,12 +1030,9 @@ async fn removed_account_cannot_leak_into_a_new_account_with_its_id() {
         async move { engine.sync_account(attacker.id).await }
     });
     hold.reached.notified().await;
-    // A second sync queues behind it.
-    let queued = tokio::spawn({
-        let engine = engine.clone();
-        async move { engine.sync_account(attacker.id).await }
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // A second sync does not queue behind it: it is refused at once.
+    let queued = engine.sync_account(attacker.id).await;
+    assert!(matches!(queued, Err(Error::Busy(_))), "{queued:?}");
 
     tokio::time::timeout(Duration::from_secs(30), engine.remove_account(attacker.id))
         .await
@@ -1042,10 +1048,6 @@ async fn removed_account_cannot_leak_into_a_new_account_with_its_id() {
     hold.release.notify_one();
 
     let stalled = tokio::time::timeout(Duration::from_secs(30), stalled)
-        .await
-        .unwrap()
-        .unwrap();
-    let queued = tokio::time::timeout(Duration::from_secs(30), queued)
         .await
         .unwrap()
         .unwrap();
@@ -1067,16 +1069,6 @@ async fn removed_account_cannot_leak_into_a_new_account_with_its_id() {
             })
         ),
         "{stalled:?}"
-    );
-    assert!(
-        matches!(
-            queued,
-            Err(Error::NotFound {
-                what: "account",
-                ..
-            })
-        ),
-        "{queued:?}"
     );
     // The victim's account works, and nothing of the attacker's is left.
     engine.sync_account(victim.id).await.unwrap();
@@ -1108,20 +1100,14 @@ async fn account_secrets_are_removed_and_never_inherited() {
         .unwrap();
     f.engine.remove_account(f.account.id).await.unwrap();
     let secrets = f.engine.secrets_for_tests().clone();
-    assert!(secrets
-        .get(&SecretKey::imap_password(f.account.id))
-        .unwrap()
-        .is_none());
-    assert!(secrets
-        .get(&SecretKey::smtp_password(f.account.id))
-        .unwrap()
-        .is_none());
+    assert!(secrets.get(&imap_key(f.account.id)).unwrap().is_none());
+    assert!(secrets.get(&smtp_key(f.account.id)).unwrap().is_none());
 
     // A secret store that outlived its database still holds a secret for the id the
     // next account gets.
     let next = AccountId(f.account.id.0 + 1);
     secrets
-        .set(&SecretKey::smtp_password(next), Secret::from("stale-Pa55"))
+        .set(&smtp_key(next), Secret::from("stale-Pa55"))
         .unwrap();
     let account = f
         .engine
@@ -1132,14 +1118,8 @@ async fn account_secrets_are_removed_and_never_inherited() {
         .await
         .unwrap();
     assert_eq!(account.id, next);
-    assert!(secrets
-        .get(&SecretKey::smtp_password(account.id))
-        .unwrap()
-        .is_none());
-    assert!(secrets
-        .get(&SecretKey::imap_password(account.id))
-        .unwrap()
-        .is_some());
+    assert!(secrets.get(&smtp_key(account.id)).unwrap().is_none());
+    assert!(secrets.get(&imap_key(account.id)).unwrap().is_some());
     // Operations on the removed account fail; nothing reaches the new one.
     assert!(matches!(
         f.engine.sync_account(f.account.id).await,

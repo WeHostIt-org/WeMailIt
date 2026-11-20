@@ -34,7 +34,8 @@ client, so there is no compose window yet.
   A message over these limits is refused before anything is sent.
 - **Tells you exactly what happened:**
   - which recipients the server accepted and which it refused, with the server's
-    reason (for example an address that does not exist). If some recipients are
+    reason, shortened to 100 characters (for example an address that does not
+    exist). If some recipients are
     refused, the message still goes to the others;
   - if *every* recipient is refused, nothing is sent;
   - if the message was sent but the copy in *Sent* could not be saved, WeMailIt says
@@ -45,6 +46,17 @@ client, so there is no compose window yet.
   - if the message is larger than the server allows, it is not sent.
 - **Addresses with non-Latin characters** (for example `jürgen@bücher.example`) work
   when the server supports them (Mailcow does).
+- **Pressing Send twice sends once.** The app can give each message a key when you
+  press Send; if the same message is sent again with that key within 24 hours (for
+  example after a lost connection to the WeMailIt server), WeMailIt reports the
+  first result instead of sending it again.
+- **Closing the window does not cut off a send.** Once WeMailIt has started handing
+  the message to your server, it finishes and remembers the result, even if the app
+  or browser tab that asked for it goes away.
+- **On a shared WeMailIt server** the same protections as for
+  [mail sync](mail-sync.md#on-a-shared-wemailit-server) apply: only your own accounts
+  can send, a reply can only refer to your own messages, and the sending server must
+  be a public mail server unless the administrator allows it.
 
 ## Your Password
 

@@ -285,12 +285,18 @@ excludes it from the other Rust jobs. Without `web/dist`, add
 
 ## Mail Engine
 
-`crates/wemailit-core` is the engine. Front-ends only use the `Engine` handle; every
-mail operation is `async` and returns plain `Serialize` types from `model.rs`.
+`crates/wemailit-core` is the engine. Front-ends hold an `Engine` and run every mail
+operation through the owner-scoped `OwnerHandle` from `engine.for_owner(owner)`
+(see [Owners](#owners)); every operation is `async`, returns plain `Serialize` types
+from `model.rs`, and fails with the client-safe `MailError` (see
+[Client Errors](#client-errors)).
 
 | Module | What it does |
 |---|---|
-| `engine.rs` | `Engine` handle: accounts, folders, sync, conversations, bodies, sending. Runs SQLite work on Tokio's blocking pool. |
+| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending; fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
+| `owner.rs` | `OwnerId`, the tenant an account belongs to. |
+| `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
+| `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
 | `config.rs` | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials). |
 | `model.rs` | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports, `SendReport` … |
 | `compose/` | `Draft` → RFC 5322 / MIME message: `Message-ID`, `Date`, threading headers, `multipart/alternative` and `/mixed`, RFC 2047 / 2231 encoding, quoted-printable / base64, header-injection checks, Bcc only in the envelope and the Sent copy. `encode.rs` holds the encoders. |
@@ -306,29 +312,37 @@ mail operation is `async` and returns plain `Serialize` types from `model.rs`.
 | `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
 | `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server; SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
 | `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
+| `owner_tests.rs` | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy. |
 
 Engine API (all `async` except construction):
 
-- `Engine::new()` (ephemeral: in-memory store and secrets, default limits) or
-  `Engine::open(EngineOptions::new(store, secrets))` (SQLite file + a `SecretStore`).
-  `EngineOptions::limits` is an `EngineLimits` (see [Resource Limits](#resource-limits));
-  both structs are `#[non_exhaustive]`: start from `new` / `default` and set fields.
+- `Engine::new()` (ephemeral: in-memory store and secrets, default limits, `server`
+  connect policy) or `Engine::open(EngineOptions::new(store, secrets))` (SQLite file +
+  a `SecretStore`). `EngineOptions::limits` is an `EngineLimits` (see
+  [Resource Limits](#resource-limits)) and `EngineOptions::policy` a `ConnectPolicy`
+  (see [Connect Policy](#connect-policy)); both structs are `#[non_exhaustive]`: start
+  from `new` / `default` and set fields.
+- `engine.for_owner(owner) -> OwnerHandle`; the operations below are methods of the
+  handle:
 - `add_account(config, password)` (logs in to verify, stores account and folder list),
   `accounts()`, `set_password(..)`, `remove_account(..)` (local data and all secrets of
   the account; nothing on the server).
 - `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
 - `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
   `fetch_body(message)`.
-- `send_message(account, Draft) -> SendOutcome { report, sent_copy }`: compose, submit
-  over SMTP and return; then, in the background, `APPEND` to the Sent folder with
-  `\Seen` and sync that folder. `sent_copy.outcome().await` resolves to the `SentCopy`.
+- `send_message(account, Draft, Option<IdempotencyKey>) -> SendOutcome { report,
+  sent_copy, replayed }`: compose, submit over SMTP and return; then, in the
+  background, `APPEND` to the Sent folder with `\Seen` and sync that folder.
+  `sent_copy.outcome().await` resolves to the `SentCopy`. See
+  [Idempotent Sending](#idempotent-sending).
   `set_smtp_password(account, Option<Secret>)` sets a separate SMTP password (default:
   the IMAP password).
 
 Account lifecycle: ids (accounts, folders, messages, conversations) are never reused
 (`AUTOINCREMENT`, store migration 2). Every operation on an account holds the
 account's lifecycle lock shared and re-reads the account under it; syncs and the Sent
-copy also hold its sync lock. `remove_account` first signals removal, which ends the
+copy also hold its sync lock (a second sync of the account is refused as `busy`
+instead of queuing; the Sent copy waits). `remove_account` first signals removal, which ends the
 account's running and queued operations (`NotFound`), takes the lock exclusively,
 deletes the secrets (`SecretStore::delete_account`, one operation) and then the data.
 `add_account` deletes any secrets left under the new id before storing the password.
@@ -340,9 +354,9 @@ it.
 
 | Result | Meaning |
 |---|---|
-| `Ok(SendOutcome)` | Accepted for at least one recipient. `report.rejected` lists refused recipients (code + server text); `report.message_id` is the new `Message-ID`. The `SendOutcome` is returned without waiting for the account's sync lock (a stalled sync cannot delay it). `sent_copy.outcome()` later gives `Saved { folder_id, message_id }`, `NoSentFolder` or `Failed { reason }`; dropping the handle does not cancel the save. A failed Sent copy is **not** an error: the message went out and must not be resent. |
-| `Err(InvalidDraft)` (also for drafts over the `EngineLimits`, checked before anything is contacted), `Err(Insecure)`, `Err(AuthenticationFailed)`, `Err(MessageTooLarge)`, `Err(Unsupported)`, `Err(RecipientsRejected)`, `Err(SmtpRejected)`, connection/TLS errors | Nothing was sent. |
-| `Err(SendOutcomeUnknown)` | The connection failed after the complete message was transmitted, before the server confirmed it. It may have been sent; do not resend automatically. |
+| `Ok(SendOutcome)` | Accepted for at least one recipient. `report.rejected` lists refused recipients (code + short sanitised reason); `report.message_id` is the new `Message-ID`. The `SendOutcome` is returned without waiting for the account's sync lock (a stalled sync cannot delay it). `sent_copy.outcome()` later gives `Saved { folder_id, message_id }`, `NoSentFolder`, `Failed { error }` (a `MailError`) or, for a replay, `Unknown`; dropping the handle does not cancel the save. A failed Sent copy is **not** an error: the message went out and must not be resent. |
+| `Err` with code `invalid_input` / `too_large` (draft checks against the `EngineLimits`, before anything is contacted), `not_found`, `authentication_failed`, `connection_failed`, `server_rejected` (also when every recipient was refused: `MailError::rejected`), `busy`, `timeout` | Nothing was sent. |
+| `Err` with code `outcome_unknown` | The connection failed after the complete message was transmitted, before the server confirmed it (or an earlier send with the same key was interrupted). It may have been sent; do not resend automatically. |
 
 Security rules the engine follows, and reviews should check:
 
@@ -364,14 +378,114 @@ Security rules the engine follows, and reviews should check:
   is checked for CR, LF, NUL and other control characters (header injection); attachment
   content types must be a bare `type/subtype`. Bcc addresses are never in the
   transmitted headers. Attachment file names have `/` and `\` replaced.
-- The `EHLO` name is the local IP address literal (e.g. `[192.168.1.10]`), never the
-  host name.
+- The `EHLO` name is the fixed literal `[127.0.0.1]`: it reveals neither the host name
+  nor the (often private) local address of the deployment.
+- Every IMAP and SMTP connection is made under the [connect policy](#connect-policy),
+  and every id from a client is looked up within its [owner](#owners).
 - Everything an IMAP server sends is untrusted (one engine serves many users in the
   server). Responses are bounded by the limits below; anything that cannot be parsed
   fails the command rather than being skipped, and sync state only advances on
   complete results.
 - Threading never mixes Junk, Trash and other folders (`thread::ThreadScope`), and
   list views only aggregate messages of the listed folder's scope.
+
+### Owners
+
+Every account belongs to one `OwnerId` (1–128 ASCII letters, digits, `.`, `_`, `:`,
+`-`). The host supplies it and the engine trusts it: the server passes the signed-in
+user (for example `user:42`), the desktop app `OwnerId::local()` (the value `local` is
+reserved for it; store migration 3 gave every existing account this owner).
+
+- `OwnerHandle` is the only public way to reach accounts, folders, conversations,
+  messages, bodies, sync and sending. The global-id entry points of `Engine` are gone;
+  the internal `Scope` behind the handle is crate-private.
+- Ownership is enforced in the SQL: every lookup by a client id joins `accounts` and
+  constrains `owner`. An id of another owner and an id that does not exist give the
+  same `not_found` error, from the same single query, before any gate, lock, secret
+  or connection is touched (so no partial work and the same timing class).
+- A reply/forward link (`DraftLink`) must name a message of the same owner and
+  account; the Sent copy is stored only in the sending account's Sent folder.
+- `owner_tests.rs` enumerates every operation through a macro-generated `Operation`
+  list and matches on it exhaustively: a new `OwnerHandle` method does not compile
+  until the cross-owner test covers it.
+
+### Connect Policy
+
+`EngineOptions::policy` applies to every connection: adding an account (IMAP login,
+and the SMTP host is vetted without connecting), sync, body download, sending and
+the Sent copy.
+
+1. The port is checked first (no DNS lookup for a refused port).
+2. The host is resolved once; **every** address is vetted. One refused address
+   refuses the host, so a name with mixed public and private addresses is refused.
+3. The engine connects to a vetted address itself (never to the name again, so DNS
+   rebinding cannot swap the target) and checks that the peer is that address. The
+   host name is still used for TLS SNI and certificate verification.
+
+| Preset | Addresses | Ports |
+|---|---|---|
+| `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` is private). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
+| `ConnectPolicy::desktop()` | Everything except unspecified, multicast and broadcast. | any but 0 |
+
+An administrator overrides the `server` rules with `allow_host(entry)` and
+`allow_port(port)`. An entry is a host name (all its addresses are allowed), an IP
+address, or a CIDR network. Cloud metadata addresses are only allowed by an entry for
+exactly that address, never by a host name or a network; unspecified, multicast and
+broadcast are never allowed. There is no other switch.
+
+### Client Errors
+
+`OwnerHandle` operations return `MailError { code, message, field, rejected }`. The
+message may be shown to end users. It never contains store, IO or TLS detail,
+addresses or server text, except a short sanitised reason (at most 100 characters,
+no control characters) for authentication failures and refused recipients. The
+detailed internal `Error` is logged with the owner and operation (`debug` for
+`not_found`, `invalid_input`, `busy`; `warn` otherwise).
+
+| `ErrorCode` | Typical HTTP status | Cause |
+|---|---|---|
+| `not_found` | 404 | Unknown id, another owner's id, or an account removed meanwhile. |
+| `invalid_input` | 400 / 422 | Invalid settings, draft or idempotency key; unencrypted transport. |
+| `authentication_failed` | 401 / 422 | Server refused the credentials, or none stored. |
+| `connection_failed` | 502 | Could not connect: resolution, policy, refused, TLS, STARTTLS, greeting. Under the `server` policy every cause reads the same (`Could not connect to the mail server.`); the desktop policy adds a hint. |
+| `server_rejected` | 502 | The server refused a command or answered something unusable (the command name is given, not the server's text). |
+| `too_large` | 413 | Draft, attachment, body or folder list over a limit. |
+| `busy` | 429 / 409 | A fairness limit, or a sync / send with the same key already running. Try later. |
+| `timeout` | 504 | The server did not answer, or the sync time limit was reached. |
+| `outcome_unknown` | 502 | A message may have been sent; do not resend automatically. |
+| `internal` | 500 | Store, secret store, MIME or task failure. |
+
+### Idempotent Sending
+
+`send_message` takes an optional `IdempotencyKey` (1–128 of `[A-Za-z0-9._:-]`),
+remembered per account in the store (`send_keys`) for `send_key_retention`, at most
+`max_send_keys_per_account` per account. A repeated key returns the first send's
+report with `replayed: true` (and its recorded Sent-copy outcome, or `Unknown`), or
+`busy` while the first send still runs. A send that failed before anything went out
+forgets its key; one with an unknown outcome stays `outcome_unknown`; a key found
+pending after a restart is `outcome_unknown`.
+
+The submission runs in its own Tokio task that owns the account access: dropping the
+caller's future does not cut off a message handed to SMTP, and the outcome is still
+recorded under the key and the Sent copy still saved.
+
+### Secret Store Contract
+
+`SecretStore` is synchronous and may block; the engine only calls it on Tokio's
+blocking pool. Keys are `SecretKey { owner, account, kind }` with the storage name
+`owner/<owner>/account/<id>/<kind>` (owner ids cannot contain `/`).
+`delete_account(owner, account)` must remove every key of that account at once.
+`MemorySecretStore` is the in-memory implementation. Persistent stores (not built
+yet) will need:
+
+- **Server**: a table keyed by (owner, account, kind) holding the value encrypted with
+  an AEAD (for example AES-256-GCM / XChaCha20-Poly1305) under a key from outside the
+  database, with the storage name as associated data so a row cannot be moved to
+  another key; `delete_account` as one transaction; no values in logs or errors.
+- **Desktop**: the OS keyring (Windows Credential Manager, macOS Keychain, Secret
+  Service). One entry per account holding all its kinds as one serialised map, so
+  `delete_account` is a single keyring delete; the service name per app and the
+  storage-name prefix as the entry name.
 
 ### Resource Limits
 
@@ -406,6 +520,20 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `sync_timeout` | 20 min | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`. |
 | `max_draft_size` | 25 MiB | Text + HTML + attachment data of a draft. |
 | `max_recipients` / `max_attachments` / `max_attachment_size` | 100 / 50 / 20 MiB | Per message. |
+| `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
+| `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
+| `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
+| `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
+| `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
+| `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
+
+One sync per account runs at a time; a second `sync_account` / `sync_folder` request
+for the account is refused as `busy` rather than queued.
+
+The store has one writer connection behind a mutex. A file database also has up to
+four read-only connections (WAL, `query_only`) for reads, so listing, reading
+messages and access checks do not wait for a sync's writes; an in-memory database
+uses the writer for everything.
 
 Envelope and body parsing runs on Tokio's blocking pool, not on the async workers.
 
