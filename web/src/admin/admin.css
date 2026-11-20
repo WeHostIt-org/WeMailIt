@@ -1,0 +1,343 @@
+/*
+ * Administration: the side navigation and the Single Sign-On page. Follows
+ * design/mockups/single-sign-on-people.html; the cards, people table and dialogs reuse
+ * twostep/twostep.css. Values come from styles/tokens.css only.
+ */
+
+/* ---------- Side navigation ---------- */
+.admin-layout {
+  display: grid;
+  grid-template-columns: var(--admin-nav-w) minmax(0, 1fr);
+  gap: var(--space-10);
+  align-items: start;
+}
+
+.admin-nav {
+  position: sticky;
+  top: var(--space-0);
+}
+
+.admin-nav .sub-head {
+  margin: var(--space-0) var(--space-0) var(--space-4);
+  padding: var(--space-0) var(--space-4);
+}
+
+.admin-nav ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.admin-nav .menu-item {
+  width: 100%;
+}
+
+.admin-nav .menu-item[aria-current="page"] {
+  background: var(--color-surface-selected);
+  color: var(--color-accent-text);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: inset var(--stripe-width) 0 0 var(--color-accent);
+}
+
+.admin-nav .menu-item[aria-current="page"] svg.icon {
+  color: var(--color-accent-text);
+}
+
+/* ---------- Single Sign-On page ---------- */
+.admin-sso .set-card {
+  container: card / inline-size;
+}
+
+.admin-sso .callout p {
+  margin: var(--space-0);
+}
+
+.admin-sso .callout p + p {
+  margin-top: var(--space-3);
+}
+
+.admin-sso .callout.warn .link-btn {
+  color: var(--color-warning-text);
+  text-decoration: underline;
+}
+
+.admin-sso .head-act:empty {
+  display: none;
+}
+
+.sso-kv {
+  margin: var(--space-0);
+}
+
+.kv-row {
+  display: grid;
+  grid-template-columns: var(--kv-label-w) minmax(0, 1fr);
+  column-gap: var(--space-6);
+  row-gap: var(--space-1);
+  align-items: center;
+  padding: var(--space-5) var(--space-7) var(--space-5)
+    calc(var(--space-7) + var(--avatar-md) + var(--space-6));
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.kv-row dt {
+  color: var(--color-text-muted);
+}
+
+.kv-row dd {
+  margin: var(--space-0);
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.kv-row dd .mono {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.kv-row dd .grow {
+  flex: 1;
+}
+
+.kv-row dd .help {
+  flex-basis: 100%;
+  margin: var(--space-0);
+}
+
+.kv-row dd .help:empty {
+  display: none;
+}
+
+.kv-row .faint {
+  color: var(--color-text-muted);
+}
+
+/* People: the bulk action */
+.bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-8);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.bulk .help {
+  flex: 1;
+  min-width: 0;
+  margin: var(--space-0);
+}
+
+.bulk.strong {
+  background: var(--color-warning-soft);
+}
+
+.bulk.strong .help {
+  color: var(--color-warning-text);
+}
+
+.sso-empty {
+  margin: var(--space-0);
+  padding: var(--space-5) var(--space-7) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.sso-people .act {
+  width: var(--col-relink-w);
+}
+
+.sso-people .person > span:last-child {
+  min-width: 0;
+}
+
+.sso-people .person b {
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.sso-people .person .pm {
+  overflow-wrap: anywhere;
+}
+
+.sso-people .act-why {
+  display: block;
+  white-space: normal;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-tight);
+  margin-top: var(--space-2);
+}
+
+.sso-people tr:last-child td {
+  border-bottom: var(--space-0);
+}
+
+/* Allow Re-Link dialog: the people it applies to */
+.dlg-people {
+  margin: var(--space-5) var(--space-0) var(--space-0);
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  list-style: none;
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+}
+
+.dlg-people li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.dlg-people b {
+  font-weight: var(--font-weight-semibold);
+}
+
+.dlg-people .pm {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+
+.dialog .callout p {
+  margin: var(--space-0);
+}
+
+/* Narrow cards (phone width): rows stack. 560px is the mockup's --card-narrow; container
+   queries cannot read custom properties. */
+@container card (max-width: 560px) {
+  .admin-sso .set-head {
+    grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+    row-gap: var(--space-5);
+  }
+
+  /* The mockup keeps the card icon at phone width (the settings pages hide it). */
+  .admin-sso .set-head > .set-icon {
+    display: grid;
+  }
+
+  .admin-sso .set-head > .head-act {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .admin-sso .set-head.no-icon {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-sso .set-head.no-icon > .head-act {
+    grid-column: 1;
+  }
+
+  .kv-row {
+    grid-template-columns: minmax(0, 1fr);
+    padding-left: var(--space-7);
+  }
+
+  .bulk .btn {
+    width: 100%;
+    white-space: normal;
+    height: auto;
+    min-height: var(--control-h);
+    padding-top: var(--space-3);
+    padding-bottom: var(--space-3);
+  }
+
+  .sso-people thead {
+    position: absolute;
+    width: var(--border-width);
+    height: var(--border-width);
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  table.sso-people,
+  .sso-people tbody,
+  .sso-people td {
+    display: block;
+  }
+
+  .sso-people tr {
+    display: grid;
+    gap: var(--space-4);
+    padding: var(--space-6) var(--space-7);
+    border-top: var(--border-width) solid var(--color-divider);
+  }
+
+  .sso-people td,
+  .sso-people td:first-child {
+    padding: var(--space-0);
+    border: var(--space-0);
+  }
+
+  .sso-people .act {
+    width: auto;
+    text-align: left;
+    padding: var(--space-0);
+  }
+
+  .sso-people .act:empty {
+    display: none;
+  }
+
+  .sso-people .act-why {
+    margin-top: var(--space-3);
+  }
+
+  .sso-people td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--font-size-2xs);
+    font-weight: var(--font-weight-semibold);
+    text-transform: uppercase;
+    letter-spacing: var(--letter-spacing-caps);
+    color: var(--color-text-muted);
+    margin-bottom: var(--space-1);
+  }
+}
+
+/* ---------- Phone width: the navigation becomes a row of links ---------- */
+@media (max-width: 600px) {
+  .admin-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-7);
+  }
+
+  .admin-nav {
+    position: static;
+  }
+
+  .admin-nav .sub-head {
+    display: none;
+  }
+
+  .admin-nav ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .admin-nav .menu-item {
+    width: auto;
+    border: var(--border-width) solid var(--color-border);
+  }
+
+  .admin-nav .menu-item[aria-current="page"] {
+    box-shadow: none;
+    border-color: var(--color-accent);
+  }
+
+  .admin-layout .page-sections {
+    margin-top: var(--space-7);
+  }
+}

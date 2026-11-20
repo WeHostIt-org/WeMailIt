@@ -15,6 +15,8 @@ interface SettingsShellProps {
   onBack: () => void;
   onSignOut: () => Promise<void>;
   onOpenPage: (page: AccountPage) => void;
+  /** Side navigation beside the page (Administration). */
+  nav?: ReactNode;
   children: ReactNode;
 }
 
@@ -24,6 +26,7 @@ export function SettingsShell({
   onBack,
   onSignOut,
   onOpenPage,
+  nav,
   children,
 }: SettingsShellProps) {
   return (
@@ -39,7 +42,14 @@ export function SettingsShell({
         <AccountMenu user={user} onSignOut={onSignOut} onOpenPage={onOpenPage} />
       </header>
       <main className="settings-page" id="main">
-        <div className="page-inner">{children}</div>
+        {nav ? (
+          <div className="admin-layout">
+            {nav}
+            <div className="page-inner">{children}</div>
+          </div>
+        ) : (
+          <div className="page-inner">{children}</div>
+        )}
       </main>
     </div>
   );

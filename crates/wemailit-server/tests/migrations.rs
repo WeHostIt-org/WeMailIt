@@ -213,3 +213,96 @@ fn a_database_from_before_single_sign_on_migrates() {
     })
     .unwrap();
 }
+
+/// The schema before re-link: migrations 1 to 6.
+const BEFORE_RELINK_SCHEMA: usize = 6;
+
+/// A database from before re-link (schema 6) migrates: links are kept and marked
+/// as not re-linked, providers have no recorded issuer or client id change, nobody
+/// may re-link, and the new rules hold: disabling a person, linking them, or
+/// changing the provider's issuer withdraws a permission to re-link.
+#[test]
+fn a_database_from_before_re_link_migrates() {
+    let dir = TempDir::new();
+    {
+        let mut conn = Connection::open(dir.path().join(DB_FILE_NAME)).unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(BEFORE_RELINK_SCHEMA).enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", i64::try_from(i + 1).unwrap())
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name,
+                                        issuer, client_id, scopes, email_claim, new_people,
+                                        require_verified_email, created_at, updated_at)
+               VALUES ('p1', 'example-sso', 0, 'authentik', 'Example SSO',
+                       'https://sso.example.com/', 'wemailit', 'openid', 'email',
+                       'create_automatically', 1, 1, 1);
+             INSERT INTO users (id, public_id, email, name, role, created_at, updated_at, origin)
+               VALUES (1, 'pub-sam', 'sam@example.net', 'Sam', 'user', 1, 1, 'single_sign_on'),
+                      (2, 'pub-kim', 'kim@example.net', 'Kim', 'user', 1, 1, 'single_sign_on');
+             INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject,
+                                         created_at, last_used_at)
+               VALUES (1, 'p1', 'https://sso.example.com/', 'wemailit', 'sub-sam', 1, 5);",
+        )
+        .unwrap();
+    }
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let relinked: i64 =
+            conn.query_row("SELECT relinked FROM sso_identities", [], |r| r.get(0))?;
+        assert_eq!(relinked, 0);
+        let changed: (Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT issuer_changed_at, client_id_changed_at FROM sso_providers",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(changed, (None, None));
+        let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        assert_eq!(count("SELECT COUNT(*) FROM sso_link_history")?, 0);
+
+        let allow = |user: i64| {
+            conn.execute(
+                "INSERT OR REPLACE INTO sso_relink_allowances
+                   (user_id, provider_id, issuer, client_id, created_by, created_at, expires_at)
+                 VALUES (?1, 'p1', 'https://sso.example.com/', 'wemailit', 'dana@example.com',
+                         1, 999999)",
+                params![user],
+            )
+        };
+        // Linking the person withdraws it.
+        allow(2)?;
+        conn.execute(
+            "INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject,
+                                         created_at)
+             VALUES (2, 'p1', 'https://sso.example.com/', 'wemailit', 'sub-kim', 1)",
+            [],
+        )?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        // Disabling the person withdraws it.
+        conn.execute("DELETE FROM sso_identities WHERE user_id = 2", [])?;
+        allow(2)?;
+        conn.execute("UPDATE users SET disabled = 1 WHERE id = 2", [])?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        // A new issuer withdraws it; other provider changes do not.
+        allow(1)?;
+        conn.execute("UPDATE sso_providers SET button_name = 'Other'", [])?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 1);
+        conn.execute(
+            "UPDATE sso_providers SET issuer = 'https://new.example.com/'",
+            [],
+        )?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        // Removing the provider removes its permissions and history; people stay.
+        allow(1)?;
+        conn.execute("DELETE FROM sso_providers WHERE public_id = 'p1'", [])?;
+        assert_eq!(count("SELECT COUNT(*) FROM sso_relink_allowances")?, 0);
+        assert_eq!(count("SELECT COUNT(*) FROM users")?, 2);
+        Ok(())
+    })
+    .unwrap();
+}

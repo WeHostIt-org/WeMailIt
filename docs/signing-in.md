@@ -40,7 +40,9 @@ page. What it offers depends on the sign-in methods the administrator turned on 
   sign-in page) and back to WeMailIt, signed in. The first time, WeMailIt creates your
   account from the email address the provider gives, unless an account with that
   address already exists: then single sign-on is refused, and you sign in the way you
-  did before. A button is greyed out when the server is not ready for it (the
+  did before. If your administrator changed the provider, your link to it is removed and
+  single sign-on is refused until they allow you to re-link; then signing in once links
+  you again. A button is greyed out when the server is not ready for it (the
   administrator has not finished setting it up). People who signed in this way cannot
   open their mail yet, and administrators cannot use it unless the administrator
   allowed it.

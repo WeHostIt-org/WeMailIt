@@ -42,7 +42,10 @@ import {
   type PendingStage,
   type ProofResult,
   type RecoveryCodeResult,
+  type RelinkAllResult,
+  type RelinkResult,
   type ResetTwoStepResult,
+  type SingleSignOnAdmin,
   type SecondStep,
   type SessionMethod,
   type SetupConfirmResult,
@@ -891,6 +894,82 @@ class HttpAdminClient implements AdminClient {
     if (reply.status === 404) return { kind: "notFound" };
     throw accountFailure(reply, "Resetting two-step verification");
   }
+
+  /** GET /admin/single-sign-on → 200 `SingleSignOnAdminResponse` (never a client secret). */
+  async singleSignOn(): Promise<SingleSignOnAdmin> {
+    const reply = await this.http.request("GET", "/admin/single-sign-on", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading single sign-on");
+    return parseSingleSignOn(reply.body);
+  }
+
+  /**
+   * POST /admin/single-sign-on/providers/{p}/people/{u}/allow-relink → 200 the page [needs
+   * proof]; 409 refused (the message says why); 404.
+   */
+  async allowRelink(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.relink(providerId, userId, "allow-relink", "Allowing the re-link");
+  }
+
+  /** POST …/people/{u}/cancel-relink → 200 the page; 409 nothing to cancel; 404. */
+  async cancelRelink(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.relink(providerId, userId, "cancel-relink", "Cancelling the re-link");
+  }
+
+  private async relink(
+    providerId: string,
+    userId: string,
+    action: "allow-relink" | "cancel-relink",
+    what: string,
+  ): Promise<RelinkResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/people/${encodeURIComponent(userId)}/${action}`,
+      "session",
+    );
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, what);
+  }
+
+  /** POST /admin/single-sign-on/providers/{p}/allow-relink-all → 200 counts and the page [needs proof]. */
+  async allowRelinkAll(providerId: string): Promise<RelinkAllResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/allow-relink-all`,
+      "session",
+    );
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (
+      reply.status !== 200 ||
+      !isObject(reply.body) ||
+      typeof reply.body.allowed !== "number" ||
+      typeof reply.body.leftOut !== "number"
+    )
+      throw accountFailure(reply, "Allowing the re-links");
+    return {
+      kind: "ok",
+      allowed: reply.body.allowed,
+      leftOut: reply.body.leftOut,
+      page: parseSingleSignOn(reply.body.singleSignOn),
+    };
+  }
+}
+
+function parseSingleSignOn(body: unknown): SingleSignOnAdmin {
+  if (
+    !isObject(body) ||
+    typeof body.enabled !== "boolean" ||
+    typeof body.relinkDays !== "number" ||
+    objects(body.providers) === null ||
+    !(body.providers as Json[]).every((p) => objects(p.people) !== null)
+  )
+    throw new ApiError("Unexpected single sign-on page from the server", 200);
+  return body as unknown as SingleSignOnAdmin;
 }
 
 /**

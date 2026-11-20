@@ -15,6 +15,8 @@
 //! | `sign_in_methods` | One row per method with its settings as JSON |
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
 //! | `sso_identities` | Links of a provider's (issuer, client id, subject) to a person; never matched by email |
+//! | `sso_relink_allowances` | An administrator's one-time, 7-day permission for one person to be linked again (by verified email), under the provider's issuer and client id at the time |
+//! | `sso_link_history` | Per person and provider: last sign-in, when the link was removed, when a re-link was cancelled and by whom |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
 //! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
 //! | `pending_sign_ins` | Hashes of pending sign-in tokens (password accepted, second step not done), stage, expiry |
@@ -323,6 +325,68 @@ CREATE TABLE sso_identities (
 ) STRICT;
 CREATE INDEX sso_identities_by_user ON sso_identities (user_id);
 ",
+    // Re-linking people to single sign-on after their link was removed (the
+    // provider's issuer or client id changed). An administrator allows one person
+    // to re-link (`sso_relink_allowances`): for 7 days, once, only under the
+    // provider's issuer and client id at the time. The triggers withdraw an
+    // allowance when the provider's issuer or client id changes, the provider is
+    // removed, the person is disabled, or the person is linked. `sso_link_history`
+    // keeps, per person and provider, the last sign-in and when the link was
+    // removed or a re-link cancelled, for the Single Sign-On page. `relinked`: the
+    // link was made by a re-link. `issuer_changed_at`, `client_id_changed_at`: when
+    // the administrator last changed them.
+    r"
+CREATE TABLE sso_relink_allowances (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_by_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    UNIQUE (provider_id, user_id)
+) STRICT;
+CREATE INDEX sso_relink_allowances_by_user ON sso_relink_allowances (user_id);
+CREATE INDEX sso_relink_allowances_by_expiry ON sso_relink_allowances (expires_at);
+
+CREATE TABLE sso_link_history (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    last_sign_in_at INTEGER,
+    unlinked_at INTEGER,
+    relink_cancelled_at INTEGER,
+    relink_cancelled_by TEXT,
+    PRIMARY KEY (user_id, provider_id)
+) STRICT;
+
+ALTER TABLE sso_identities ADD COLUMN relinked INTEGER NOT NULL DEFAULT 0
+    CHECK (relinked IN (0, 1));
+ALTER TABLE sso_providers ADD COLUMN issuer_changed_at INTEGER;
+ALTER TABLE sso_providers ADD COLUMN client_id_changed_at INTEGER;
+
+CREATE TRIGGER sso_relink_provider_changed AFTER UPDATE OF issuer, client_id ON sso_providers
+WHEN OLD.issuer IS NOT NEW.issuer OR OLD.client_id IS NOT NEW.client_id
+BEGIN
+    DELETE FROM sso_relink_allowances WHERE provider_id = NEW.public_id;
+END;
+CREATE TRIGGER sso_relink_provider_removed AFTER DELETE ON sso_providers
+BEGIN
+    DELETE FROM sso_relink_allowances WHERE provider_id = OLD.public_id;
+    DELETE FROM sso_link_history WHERE provider_id = OLD.public_id;
+END;
+CREATE TRIGGER sso_relink_user_disabled AFTER UPDATE OF disabled ON users
+WHEN NEW.disabled = 1
+BEGIN
+    DELETE FROM sso_relink_allowances WHERE user_id = NEW.id;
+END;
+CREATE TRIGGER sso_relink_person_linked AFTER INSERT ON sso_identities
+BEGIN
+    DELETE FROM sso_relink_allowances
+     WHERE user_id = NEW.user_id AND provider_id = NEW.provider_id;
+END;
+",
 ];
 
 /// Limits on the audit log, applied whenever an entry is written and at start-up.
@@ -617,6 +681,7 @@ pub fn purge_expired(conn: &Connection, now: i64) -> Result<()> {
         "DELETE FROM trusted_browsers WHERE expires_at <= ?1",
         params![now],
     )?;
+    delete_expired_relink_allowances(conn, now)?;
     Ok(())
 }
 
@@ -1908,12 +1973,24 @@ pub fn create_sso_user(
 }
 
 /// Deletes every identity link of a provider (its issuer or client id changed).
-/// The people stay. Returns how many links were deleted.
+/// The people stay; for each, `sso_link_history` keeps when they last signed in
+/// and when the link was removed (for the Single Sign-On page). Returns how many
+/// links were deleted.
 ///
 /// # Errors
 ///
 /// SQLite errors.
-pub fn delete_sso_identities(conn: &Connection, provider_id: &str) -> Result<usize> {
+pub fn delete_sso_identities(conn: &Connection, provider_id: &str, now: i64) -> Result<usize> {
+    conn.execute(
+        "INSERT INTO sso_link_history (user_id, provider_id, last_sign_in_at, unlinked_at)
+         SELECT user_id, provider_id, last_used_at, ?2 FROM sso_identities WHERE provider_id = ?1
+         ON CONFLICT (user_id, provider_id) DO UPDATE SET
+             last_sign_in_at = COALESCE(excluded.last_sign_in_at, last_sign_in_at),
+             unlinked_at = excluded.unlinked_at,
+             relink_cancelled_at = NULL,
+             relink_cancelled_by = NULL",
+        params![provider_id, now],
+    )?;
     Ok(conn.execute(
         "DELETE FROM sso_identities WHERE provider_id = ?1",
         params![provider_id],
@@ -1986,6 +2063,365 @@ pub fn delete_administrator_sso_sessions(conn: &Connection) -> Result<usize> {
            AND user_id IN (SELECT id FROM users WHERE role = 'administrator')",
         params![prefix],
     )?)
+}
+
+/// Records when a provider's issuer or client id was changed by an administrator.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mark_provider_identity_changed(
+    conn: &Connection,
+    provider_id: &str,
+    issuer: bool,
+    client_id: bool,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE sso_providers SET
+             issuer_changed_at = CASE WHEN ?2 THEN ?4 ELSE issuer_changed_at END,
+             client_id_changed_at = CASE WHEN ?3 THEN ?4 ELSE client_id_changed_at END
+         WHERE public_id = ?1",
+        params![provider_id, issuer, client_id, now],
+    )?;
+    Ok(())
+}
+
+/// When a provider's issuer and client id were last changed.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn provider_identity_changes(
+    conn: &Connection,
+    provider_id: &str,
+) -> Result<(Option<i64>, Option<i64>)> {
+    Ok(conn
+        .query_row(
+            "SELECT issuer_changed_at, client_id_changed_at FROM sso_providers WHERE public_id = ?1",
+            params![provider_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or((None, None)))
+}
+
+// ---------------------------------------------------------------------------
+// Single sign-on re-link
+// ---------------------------------------------------------------------------
+
+/// How long an administrator's permission to re-link lasts.
+pub const RELINK_SECONDS: i64 = 7 * 24 * 3600;
+
+/// An unexpired permission to re-link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelinkAllowance {
+    /// Email address of the administrator who allowed it.
+    pub created_by: String,
+    /// When.
+    pub created_at: i64,
+    /// Until when it can be used.
+    pub expires_at: i64,
+}
+
+/// One person on the Single Sign-On page of a provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoPersonRow {
+    /// The person.
+    pub user: User,
+    /// They have a WeMailIt password.
+    pub has_password: bool,
+    /// `users.origin`.
+    pub origin: Option<String>,
+    /// Their link to this provider: when it was made, and whether by a re-link.
+    pub link: Option<(i64, bool)>,
+    /// Last sign-in through this provider (the link's, or the one kept when the
+    /// link was removed).
+    pub last_sign_in_at: Option<i64>,
+    /// When their link to this provider was last removed.
+    pub unlinked_at: Option<i64>,
+    /// When a re-link was last cancelled, and by whom.
+    pub relink_cancelled: Option<(i64, String)>,
+    /// An unexpired permission to re-link.
+    pub allowance: Option<RelinkAllowance>,
+}
+
+/// Why a person cannot be allowed to re-link (or use a permission to).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelinkRefused {
+    /// Not created by single sign-on (Local Accounts, Mailbox Login, setup).
+    NotSingleSignOn,
+    /// They have a WeMailIt password.
+    HasPassword,
+    /// Disabled.
+    Disabled,
+    /// Already linked to this provider.
+    Linked,
+    /// An administrator, and "Allow Administrators" is off.
+    Administrator,
+}
+
+/// Deletes expired permissions to re-link. Returns how many.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_expired_relink_allowances(conn: &Connection, now: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM sso_relink_allowances WHERE expires_at <= ?1",
+        params![now],
+    )?)
+}
+
+/// The people of one provider's Single Sign-On page: everyone not disabled who is
+/// linked to it or may re-link to it, and everyone created by single sign-on who
+/// has no link to any provider. By name.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_people(conn: &Connection, provider_id: &str, now: i64) -> Result<Vec<SsoPersonRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {USER_COLS},
+                EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id), u.origin,
+                i.created_at, i.relinked, i.last_used_at,
+                h.last_sign_in_at, h.unlinked_at, h.relink_cancelled_at, h.relink_cancelled_by,
+                a.created_by, a.created_at, a.expires_at
+           FROM users u
+           LEFT JOIN sso_identities i ON i.user_id = u.id AND i.provider_id = ?1
+           LEFT JOIN sso_link_history h ON h.user_id = u.id AND h.provider_id = ?1
+           LEFT JOIN sso_relink_allowances a
+                  ON a.user_id = u.id AND a.provider_id = ?1 AND a.expires_at > ?2
+          WHERE u.disabled = 0
+            AND (i.id IS NOT NULL OR a.id IS NOT NULL
+                 OR (u.origin = ?3
+                     AND NOT EXISTS (SELECT 1 FROM sso_identities o WHERE o.user_id = u.id)))
+          ORDER BY u.name COLLATE NOCASE, u.id"
+    ))?;
+    let n = USER_COL_COUNT;
+    let rows = stmt
+        .query_map(params![provider_id, now, ORIGIN_SINGLE_SIGN_ON], |r| {
+            let linked_at: Option<i64> = r.get(n + 2)?;
+            let relinked: Option<bool> = r.get(n + 3)?;
+            let link_used: Option<i64> = r.get(n + 4)?;
+            let kept_sign_in: Option<i64> = r.get(n + 5)?;
+            let unlinked_at: Option<i64> = r.get(n + 6)?;
+            let cancelled_at: Option<i64> = r.get(n + 7)?;
+            let cancelled_by: Option<String> = r.get(n + 8)?;
+            let allowed_by: Option<String> = r.get(n + 9)?;
+            let allowed_at: Option<i64> = r.get(n + 10)?;
+            let expires_at: Option<i64> = r.get(n + 11)?;
+            Ok((
+                user_from_row(r)?,
+                r.get::<_, bool>(n)?,
+                r.get::<_, Option<String>>(n + 1)?,
+                linked_at.map(|at| (at, relinked.unwrap_or(false))),
+                if linked_at.is_some() {
+                    link_used
+                } else {
+                    kept_sign_in
+                },
+                unlinked_at,
+                cancelled_at.zip(cancelled_by),
+                match (allowed_by, allowed_at, expires_at) {
+                    (Some(created_by), Some(created_at), Some(expires_at)) => {
+                        Some(RelinkAllowance {
+                            created_by,
+                            created_at,
+                            expires_at,
+                        })
+                    }
+                    _ => None,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|t| {
+            Ok(SsoPersonRow {
+                user: build_user(t.0)?,
+                has_password: t.1,
+                origin: t.2,
+                link: t.3,
+                last_sign_in_at: t.4,
+                unlinked_at: t.5,
+                relink_cancelled: t.6,
+                allowance: t.7,
+            })
+        })
+        .collect()
+}
+
+/// Why `user` cannot re-link to `provider_id` now, if anything stands in the way.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn relink_refused(
+    conn: &Connection,
+    user: &User,
+    provider_id: &str,
+    allow_administrators: bool,
+) -> Result<Option<RelinkRefused>> {
+    let (password, origin): (bool, Option<String>) = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id), u.origin
+           FROM users u WHERE u.id = ?1",
+        params![user.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let linked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = ?1 AND provider_id = ?2)",
+        params![user.id, provider_id],
+        |r| r.get(0),
+    )?;
+    Ok(if origin.as_deref() != Some(ORIGIN_SINGLE_SIGN_ON) {
+        Some(RelinkRefused::NotSingleSignOn)
+    } else if password {
+        Some(RelinkRefused::HasPassword)
+    } else if user.disabled {
+        Some(RelinkRefused::Disabled)
+    } else if linked {
+        Some(RelinkRefused::Linked)
+    } else if user.role == Role::Administrator && !allow_administrators {
+        Some(RelinkRefused::Administrator)
+    } else {
+        None
+    })
+}
+
+/// Allows `user` to re-link to `provider` once within [`RELINK_SECONDS`], under
+/// the provider's current issuer and client id (replacing an earlier permission).
+/// The caller has checked [`relink_refused`]. Returns the expiry.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn allow_relink(
+    conn: &Connection,
+    provider: &StoredProvider,
+    user: &User,
+    by: &User,
+    now: i64,
+) -> Result<i64> {
+    let expires_at = now + RELINK_SECONDS;
+    conn.execute(
+        "INSERT INTO sso_relink_allowances (user_id, provider_id, issuer, client_id, created_by,
+                                            created_by_user_id, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT (provider_id, user_id) DO UPDATE SET
+             issuer = excluded.issuer, client_id = excluded.client_id,
+             created_by = excluded.created_by, created_by_user_id = excluded.created_by_user_id,
+             created_at = excluded.created_at, expires_at = excluded.expires_at",
+        params![
+            user.id,
+            provider.public_id,
+            provider.issuer,
+            provider.client_id,
+            by.email,
+            by.id,
+            now,
+            expires_at
+        ],
+    )?;
+    Ok(expires_at)
+}
+
+/// Withdraws `user`'s unexpired permission to re-link to `provider_id`, noting
+/// who did it. Returns whether there was one.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn cancel_relink(
+    conn: &Connection,
+    provider_id: &str,
+    user_id: i64,
+    by: &str,
+    now: i64,
+) -> Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM sso_relink_allowances
+          WHERE provider_id = ?1 AND user_id = ?2 AND expires_at > ?3",
+        params![provider_id, user_id, now],
+    )?;
+    if n == 0 {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO sso_link_history (user_id, provider_id, relink_cancelled_at, relink_cancelled_by)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (user_id, provider_id) DO UPDATE SET
+             relink_cancelled_at = excluded.relink_cancelled_at,
+             relink_cancelled_by = excluded.relink_cancelled_by",
+        params![user_id, provider_id, now, by],
+    )?;
+    Ok(true)
+}
+
+/// Uses a permission to re-link, at a single sign-on callback whose ID token was
+/// fully validated, matched no link, and carried `email` with `email_verified`
+/// exactly `true`. Inside the caller's transaction: finds the person with that
+/// address who holds an unexpired permission for this provider, recorded under the
+/// issuer and client id of `id` (the provider's current ones); checks that they
+/// may still re-link (created by single sign-on, no WeMailIt password, not
+/// disabled, not linked to this provider); deletes the permission (compare and
+/// delete: exactly one row, so it is used once even under a race); and links the
+/// subject to them. Administrators are checked by the caller as at every single
+/// sign-on. Returns the person, or `None` when nothing applies.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn take_relink(
+    conn: &Connection,
+    id: &SsoIdentity<'_>,
+    email: &str,
+    now: i64,
+) -> Result<Option<User>> {
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {USER_COLS}, a.id FROM sso_relink_allowances a
+                   JOIN users u ON u.id = a.user_id
+                  WHERE u.email = ?1 AND a.provider_id = ?2 AND a.issuer = ?3
+                    AND a.client_id = ?4 AND a.expires_at > ?5"
+            ),
+            params![email, id.provider_id, id.issuer, id.client_id, now],
+            |r| Ok((user_from_row(r)?, r.get::<_, i64>(USER_COL_COUNT)?)),
+        )
+        .optional()?;
+    let Some((row, allowance_id)) = row else {
+        return Ok(None);
+    };
+    let user = build_user(row)?;
+    // Administrators are let through here and refused by the caller's check while
+    // "Allow Administrators" is off (the transaction is then rolled back).
+    if relink_refused(conn, &user, id.provider_id, true)?.is_some()
+        || sso_identity_user(conn, id)?.is_some()
+    {
+        return Ok(None);
+    }
+    let taken = conn.execute(
+        "DELETE FROM sso_relink_allowances WHERE id = ?1 AND expires_at > ?2",
+        params![allowance_id, now],
+    )?;
+    if taken != 1 {
+        return Ok(None);
+    }
+    conn.execute(
+        "INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at,
+                                     last_used_at, relinked)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1)",
+        params![
+            user.id,
+            id.provider_id,
+            id.issuer,
+            id.client_id,
+            id.subject,
+            now
+        ],
+    )?;
+    Ok(Some(user))
 }
 
 // ---------------------------------------------------------------------------

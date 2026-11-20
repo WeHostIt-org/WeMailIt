@@ -372,6 +372,7 @@ The UI is the main mail window from the approved mockup
 | `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
 | `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
 | `compose/` | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css` |
+| `admin/` | Administration from `design/mockups/single-sign-on-people.html`: the side navigation (`AdminNav.tsx`) and the Single Sign-On page (`SingleSignOnPage.tsx`: provider read-only, people, Allow Re-Link and Cancel Re-Link) |
 | `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
 
 **Data.** Components never import the sample data. They call `useMailSource()` and use
@@ -508,6 +509,17 @@ so a real authenticator app works with the setup key it shows):
 | `two-step-optional` | Signed in with it off: Account Security offers to turn it on |
 | `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
 | `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
+
+Administration · Single Sign-On states (signed in as the administrator; open
+Administration from the account menu, then Single Sign-On in the side navigation). The
+extra people are fictional `example.test` addresses:
+
+| Value | Start |
+|---|---|
+| `sso-admin` | The issuer changed two days ago: two people re-linked, one may re-link, three not linked (one an administrator, so Allow Re-Link is disabled for them) |
+| `sso-admin-allow-admins` | The same with "Allow Administrators" on |
+| `sso-after` | The issuer changed just now: nobody is linked; the notice and the bulk action show |
+| `sso-linked` | Everyone is linked: no notice and no actions |
 
  The fake's Setup Code and test accounts are the constants at the
 top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is

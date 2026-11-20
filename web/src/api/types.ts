@@ -460,10 +460,81 @@ export type ResetTwoStepResult =
   | { kind: "self" }
   | { kind: "notFound" };
 
+/** Wire: `SsoLinkStatus`. */
+export type SsoLinkStatus = "linked" | "not_linked" | "relink_allowed";
+
+/** Wire: `RelinkBlock`: why Allow Re-Link is not offered. */
+export type RelinkBlock = "administrator" | "password";
+
+/** Wire: `SsoPerson`. Times are Unix seconds. */
+export interface SsoPerson {
+  id: string;
+  name: string;
+  email: string;
+  role: "administrator" | "user";
+  status: SsoLinkStatus;
+  linkedAt: number | null;
+  relinked: boolean;
+  unlinkedAt: number | null;
+  relinkCancelledAt: number | null;
+  relinkCancelledBy: string | null;
+  relinkAllowedAt: number | null;
+  relinkAllowedBy: string | null;
+  relinkExpiresAt: number | null;
+  lastSignInAt: number | null;
+  relinkBlocked: RelinkBlock | null;
+}
+
+/** Wire: `SsoProviderPeople`: one provider (never its client secret) and its people. */
+export interface SsoProviderPeople {
+  id: string;
+  slug: string;
+  type: SsoProviderType;
+  buttonName: string;
+  issuer: string;
+  clientId: string;
+  clientSecretSet: boolean;
+  redirectUri: string | null;
+  redirectPath: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  issuerChangedAt: number | null;
+  clientIdChangedAt: number | null;
+  people: SsoPerson[];
+}
+
+/** Wire: `SingleSignOnAdminResponse`. */
+export interface SingleSignOnAdmin {
+  enabled: boolean;
+  allowAdministrators: boolean;
+  relinkDays: number;
+  providers: SsoProviderPeople[];
+}
+
+export type RelinkResult =
+  | { kind: "ok"; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  /** The person cannot be (or is no longer) allowed or cancelled; `message` says why. */
+  | { kind: "refused"; message: string }
+  | { kind: "notFound" };
+
+export type RelinkAllResult =
+  | { kind: "ok"; allowed: number; leftOut: number; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  | { kind: "notFound" };
+
 export interface AdminClient {
   twoStep(): Promise<TwoStepAdmin>;
   saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>>;
   resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult>;
+  /** The Single Sign-On page: providers (read-only) and their people. */
+  singleSignOn(): Promise<SingleSignOnAdmin>;
+  /** Needs a fresh proof. */
+  allowRelink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Needs no proof: it only takes access away. */
+  cancelRelink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Everyone not linked who can be; needs a fresh proof. */
+  allowRelinkAll(providerId: string): Promise<RelinkAllResult>;
 }
 
 // ---------------------------------------------------------------- mail

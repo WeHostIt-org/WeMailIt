@@ -313,7 +313,8 @@ impl AppState {
 
     /// Starts the background housekeeping of the running server: every minute,
     /// drops the deferred mailboxes (and their passwords) whose pending sign-in
-    /// expired or was deleted ([`api::two_step::sweep_deferred_mailboxes`]).
+    /// expired or was deleted ([`api::two_step::sweep_deferred_mailboxes`]), and
+    /// deletes expired permissions to re-link single sign-on.
     /// Call once, inside the Tokio runtime.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
         let state = self.clone();
@@ -324,6 +325,14 @@ impl AppState {
                 tick.tick().await;
                 if let Err(err) = api::two_step::sweep_deferred_mailboxes(&state).await {
                     tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
+                }
+                let now = state.clock().now();
+                if let Err(err) = state
+                    .db()
+                    .call(move |c| store::delete_expired_relink_allowances(c, now))
+                    .await
+                {
+                    tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
                 }
             }
         })

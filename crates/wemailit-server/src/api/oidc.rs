@@ -34,6 +34,15 @@
 //!    (an existing account is never linked or taken over), and fewer than
 //!    `WEMAILIT_SSO_MAX_PEOPLE` were created this way. With "require verified
 //!    email" the token must say `email_verified: true`.
+//!
+//!    **Re-link.** Before that, when no link matches and the token carries an
+//!    email with `email_verified` exactly `true` (whatever "require verified
+//!    email" says): if the person with that address holds an administrator's
+//!    unexpired permission to re-link to this provider, recorded under its current
+//!    issuer and client id ([`store::take_relink`]), the permission is used up
+//!    (compare and delete) and the subject is linked to them, in the same
+//!    transaction as the rest; recorded as `sso.relinked`. Otherwise nothing
+//!    changes.
 //! 6. Disabled people are refused; administrators unless the administrator
 //!    setting allows single sign-on for them.
 //! 7. [`super::two_step::open_after_first_step`] opens the session or a pending
@@ -301,14 +310,17 @@ struct Person {
     subject: String,
     email: Option<String>,
     email_verified: bool,
+    /// `email_verified` is the JSON value `true` (not the string some providers
+    /// send): required for a re-link, whatever the provider's setting.
+    email_verified_exactly: bool,
     name: String,
 }
 
 fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person {
     let s = |k: &str| claims.get(k).and_then(Value::as_str);
     let email = s(email_claim).and_then(normalize_email);
-    let email_verified = matches!(claims.get("email_verified"), Some(Value::Bool(true)))
-        || s("email_verified") == Some("true");
+    let email_verified_exactly = matches!(claims.get("email_verified"), Some(Value::Bool(true)));
+    let email_verified = email_verified_exactly || s("email_verified") == Some("true");
     let name: String = s("name")
         .unwrap_or_default()
         .chars()
@@ -330,6 +342,7 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
         subject: s("sub").unwrap_or_default().to_owned(),
         email,
         email_verified,
+        email_verified_exactly,
         name,
     }
 }
@@ -499,6 +512,7 @@ pub async fn callback(
     let prov = p.clone();
     let person_email = who.email.clone();
     let max_people = state.oidc().options().max_people;
+    let first_ip = ip_text.clone();
     let outcome = state
         .db()
         .call(move |c| {
@@ -510,7 +524,16 @@ pub async fn callback(
                 subject: &who.subject,
             };
             let allow_admins = store::sign_in(&tx)?.is_some_and(|s| s.sso_allow_administrators);
-            let (user, created) = if let Some(user) = store::sso_identity_user(&tx, &id)? {
+            let relinked = match (&who.email, who.email_verified_exactly) {
+                // No link: a permission to re-link, by verified email only.
+                (Some(email), true) if store::sso_identity_user(&tx, &id)?.is_none() => {
+                    store::take_relink(&tx, &id, email, now)?
+                }
+                _ => None,
+            };
+            let (user, created) = if let Some(user) = relinked.clone() {
+                (user, false)
+            } else if let Some(user) = store::sso_identity_user(&tx, &id)? {
                 (user, false)
             } else {
                 {
@@ -540,7 +563,21 @@ pub async fn callback(
                 return Ok(Outcome::Refused("disabled"));
             }
             if user.role == Role::Administrator && !allow_admins {
+                // Also undoes a re-link made above (the transaction is not committed).
                 return Ok(Outcome::Refused("administrator"));
+            }
+            if relinked.is_some() {
+                store::audit(
+                    &tx,
+                    &NewAudit {
+                        actor_user_id: Some(user.id),
+                        actor: &user.email,
+                        action: "sso.relinked",
+                        client_ip: Some(&first_ip),
+                        details: serde_json::json!({ "provider": prov.slug }),
+                    },
+                    now,
+                )?;
             }
             store::touch_sso_identity(&tx, &id, now)?;
             let opened = super::two_step::open_after_first_step(
@@ -552,6 +589,7 @@ pub async fn callback(
                     "method": "single_sign_on",
                     "provider": prov.slug,
                     "personCreated": created,
+                    "relinked": relinked.is_some(),
                 }),
                 now,
             )?;

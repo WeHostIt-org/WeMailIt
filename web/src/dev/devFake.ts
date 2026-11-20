@@ -37,17 +37,34 @@ const TWO_STEP: Record<string, Pick<FakeOptions, "start" | "twoStep">> = {
   },
 };
 
+/**
+ * Administration · Single Sign-On states (`?fake=sso-…`), signed in as the administrator.
+ * Open Administration from the account menu, then Single Sign-On.
+ */
+const SINGLE_SIGN_ON: Record<string, NonNullable<FakeOptions["singleSignOn"]>> = {
+  // The issuer changed two days ago: re-linked, Re-Link Allowed and Not Linked people.
+  "sso-admin": { people: "mixed" },
+  // The same with "Allow Administrators" on: Casey Ford can be allowed too.
+  "sso-admin-allow-admins": { people: "mixed", allowAdministrators: true },
+  // The issuer changed just now: nobody is linked; the notice and the bulk action show.
+  "sso-after": { people: "after" },
+  // Everyone is linked: no notice, no actions.
+  "sso-linked": { people: "everyone" },
+};
+
 export function devFakeProps(env: ImportMetaEnv): AppProps {
   // `?fake=signed-out` in the address picks another start state without a restart.
   const mode =
     new URLSearchParams(window.location.search).get("fake") ?? env.VITE_WEMAILIT_FAKE_API ?? "";
   const latency = Number(env.VITE_WEMAILIT_FAKE_LATENCY ?? "600");
   const twoStep = TWO_STEP[mode];
+  const singleSignOn = SINGLE_SIGN_ON[mode];
   const options: FakeOptions = {
-    start: twoStep?.start ?? STARTS[mode] ?? "setupRequired",
+    start: singleSignOn ? "signedIn" : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
     latencyMs: Number.isFinite(latency) ? latency : 600,
     clock: () => Date.now() / 1000,
     ...(twoStep?.twoStep ? { twoStep: twoStep.twoStep } : {}),
+    ...(singleSignOn ? { singleSignOn } : {}),
   };
   const clients = new FakeServer(options);
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);

@@ -274,7 +274,8 @@ its issuer and its client id. **Never by email address.**
 - **The address belongs to an existing person.** The sign-in is refused. WeMailIt
   never links a provider identity to an existing account (WeMailIt password, Mailbox
   Login or administrator), so whoever controls the identity provider cannot take over
-  an account by giving an identity that address.
+  an account by giving an identity that address. The one exception is a person an
+  administrator allowed to **re-link** (see [Re-Linking People](#re-linking-people)).
 - **"Must be added by an administrator first".** There is no way yet to link a person
   to a provider identity by hand, so with this setting only people already linked can
   sign in (in practice nobody new).
@@ -296,12 +297,13 @@ route).
 ### Changing a Provider
 
 - **Changing the issuer or the client id** ends every single sign-on session and
-  deletes that provider's identity links. The people stay, but they **can no longer
-  sign in with single sign-on**: their address now belongs to an existing person,
-  existing people are never linked, and there is no way to link them again (linking
-  by hand is not available yet). Changing the issuer back does not bring the links
-  back. Plan such a change, and give those people another way to sign in first.
-  Sign-ins that were in progress fail. A new issuer also needs the client secret again.
+  deletes that provider's identity links. Nobody is deleted: their mail, contacts and
+  settings stay. But they **cannot sign in with single sign-on until an administrator
+  allows them to re-link** on the Single Sign-On page (see
+  [Re-Linking People](#re-linking-people)). Changing the issuer back does not bring the
+  links back. The change also cancels every outstanding re-link permission for that
+  provider. Sign-ins that were in progress fail. A new issuer also needs the client
+  secret again.
 - Because of that, `PUT /api/v1/admin/settings/sign-in` refuses such a change with
   `409 conflict` while the provider has identity links; the message says how many it
   would remove, and nothing is saved. Send it again with
@@ -310,7 +312,62 @@ route).
 - Adding or removing only a trailing `/` on the issuer is not a change: the links and
   sessions stay (the stored links follow the new spelling).
 - Removing a provider, or turning Single Sign-On off, ends the sessions signed in
-  through it.
+  through it. Removing a provider also cancels its re-link permissions.
+
+### The Single Sign-On Page
+
+Administrators open it from the account menu: **Administration**, then **Single
+Sign-On** in the side navigation (next to Two-Step Verification). It shows:
+
+- **Provider**, read-only: issuer, client id, whether a client secret is set (the
+  secret itself is never shown or sent to the browser), the redirect URI with a Copy
+  button, Who Gets In, Require Verified Email, and Allow Administrators (a server
+  setting, the same for every provider). **Change Provider** is not available yet: use
+  the administrator settings API.
+- **People**: everyone who signs in with that provider, or whose link to it was
+  removed, with their status (**Linked**, **Not Linked**, or **Re-Link Allowed** with
+  the days left) and their last single sign-on sign-in. Disabled people are not listed.
+- A notice at the top while anyone is **Not Linked**, saying how many people cannot
+  sign in and why.
+
+### Re-Linking People
+
+After an issuer or client id change, the people whose link was removed are **Not
+Linked**. An administrator can choose **Allow Re-Link** for one person, or **Allow
+Re-Link For All Not Linked** for everyone it can apply to. Both ask "Confirm It Is
+You" first, then a dialog that says exactly what will happen.
+
+What it does: the **next time** that person signs in through the provider, and the
+provider says their email address is **verified** and it matches the email address of
+their WeMailIt account, WeMailIt links that sign-in to the existing account. After
+that they sign in as usual.
+
+The risk, in plain words: **whoever signs in at the provider with that email address
+gets that WeMailIt account.** Only allow it if you trust the provider to confirm
+email addresses. The rules that limit the risk:
+
+- It works **once**, and lapses after **7 days**. It can be cancelled on the page until
+  then (**Cancel Re-Link** does not ask to confirm: it only takes access away).
+- The email must be **verified**: the token must carry `email_verified` exactly
+  `true`, even when the provider's "Require Verified Email" is off.
+- It is tied to the provider's **current issuer and client id**. Another change of
+  either cancels it.
+- It only applies to people **created by single sign-on**, with **no WeMailIt
+  password**, **not disabled** and **not linked** to that provider. Disabling the
+  person, or the person becoming linked, cancels it.
+- **Administrators** only while **Allow Administrators** is on, checked when it is
+  allowed and again when it is used. With it off their row shows the action disabled,
+  and the bulk action leaves them out.
+- A provider identity already linked to someone else is never moved: that sign-in goes
+  to the person it is linked to, and the permission stays unused.
+- The sign-in still goes through the usual checks afterwards (disabled people,
+  administrators, the second step if one is asked).
+- Allowing, cancelling and using it are recorded in the audit log (below). Nobody is
+  ever deleted.
+
+The permission is a record on the server (the person, the provider, its issuer and
+client id, who allowed it and when it expires). Expired permissions are removed by the
+server's regular clean-up.
 
 ### Connections to the Provider
 
@@ -353,7 +410,10 @@ and whether the person was created), `auth.second_step_required`, and
 `email_unverified`, `account_exists`, `administrator`, `people_limit`,
 `provider_address_refused` or `cross_site_start`. Setting up or changing providers is recorded with the
 settings (`issuerChanged`, `clientIdChanged`, `identityLinksRemoved`,
-`identityLinksMoved`). Secrets and
+`identityLinksMoved`). Re-linking is recorded as `sso.relink_allowed` (with the
+provider, the person and the expiry; one entry per person for the bulk action),
+`sso.relink_cancelled` and `sso.relinked` (when the person signed in and was linked
+again; the `auth.signed_in` entry then has `relinked: true`). Secrets and
 tokens are never recorded.
 
 ## Passwords
@@ -618,6 +678,15 @@ Administrators can read and change the general settings, the sign-in methods and
 mail server under `/api/v1/admin/settings/...`, and read the audit log at
 `/api/v1/admin/audit-log`. Changes are checked with the same rules as setup.
 
+The single sign-on people and re-link permissions are under
+`/api/v1/admin/single-sign-on` (administrators only): `GET` lists each provider
+(never its client secret, and no subjects) with its people; `POST
+.../providers/{providerId}/people/{userId}/allow-relink` and `POST
+.../providers/{providerId}/allow-relink-all` need a fresh "Confirm It Is You" (the
+second skips people it cannot apply to and answers how many were allowed and left
+out); `POST .../people/{userId}/cancel-relink` needs none. The web client shows them on
+the [Single Sign-On page](#the-single-sign-on-page).
+
 **Secrets are write-only.** The SSO client secrets and the Mailcow API key are never
 sent back; the settings only say whether one is set (`clientSecretSet`,
 `apiKeySet`). To keep a secret, leave it out of the update; to replace it, send the new
@@ -641,7 +710,8 @@ internal address is stopped there.
 every session signed in with a WeMailIt password. The same applies to Mailbox Login,
 and to Single Sign-On or one removed SSO provider. Changing an SSO provider's issuer or
 client id ends every single sign-on session and deletes that provider's identity links
-(see [Changing a Provider](#changing-a-provider)). Two kinds of session are kept:
+until an administrator allows those people to re-link (see
+[Changing a Provider](#changing-a-provider)). Two kinds of session are kept:
 recovery sessions, and the session of the administrator making the change. The number
 of sessions ended is in the audit entry (`sessionsRevoked`).
 
@@ -649,7 +719,7 @@ The audit log records: setup code accepted or replaced, setup completed, sign-in
 recovery sign-ins and failures, lockouts, account budget refusals, password changes,
 settings changes, two-step verification turned on, off or reset, recovery codes used
 or replaced, code locks, "Confirm It Is You", sessions signed out from Account
-Security, and re-encryption after a key change. It never contains passwords,
+Security, single sign-on re-link allowed, cancelled and used, and re-encryption after a key change. It never contains passwords,
 secrets or tokens.
 
 Events caused by requests without a session (failed recovery sign-ins, lockouts) have
@@ -815,11 +885,13 @@ filesystem is otherwise read-only.
 
 ## Not Available Yet
 
-- Settings pages in the web UI other than Two-Step Verification and Account Security
-  (use the administrator settings API).
+- Settings pages in the web UI other than Two-Step Verification, Single Sign-On
+  (people and re-link; the provider is read-only there) and Account Security (use the
+  administrator settings API).
 - Mail for people signed in with Single Sign-On (their sessions get `403` on mail).
-- Linking an existing person to a single sign-on identity, or adding someone in advance
-  for a provider set to "must be added by an administrator first".
+- Linking an existing person to a single sign-on identity by hand (only re-linking
+  people whose link was removed, see [Re-Linking People](#re-linking-people)), or adding
+  someone in advance for a provider set to "must be added by an administrator first".
 - Using the administrator group from the provider (the setting is stored only).
 - "Confirm It Is You" by signing in with the provider again: a single sign-on session
   without two-step verification cannot confirm yet.

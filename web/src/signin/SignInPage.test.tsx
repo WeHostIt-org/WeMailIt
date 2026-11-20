@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { App } from "../App.tsx";
@@ -193,6 +193,6 @@ describe("sign-in page", () => {
       "Single sign-on did not work. Try again, or ask your administrator for help.",
     );
     // The address no longer says so: a reload does not repeat the message.
-    expect(window.location.search).toBe("");
+    await waitFor(() => expect(window.location.search).toBe(""));
   });
 });

@@ -27,6 +27,7 @@ import {
 } from "../setup/web/model.ts";
 import {
   FAKE_ADMIN,
+  FAKE_SSO_PROVIDER_ID,
   FAKE_LIMITS,
   FAKE_MAILBOX,
   FAKE_UNKNOWN_OUTCOME,
@@ -247,6 +248,10 @@ describe("contract with api/openapi.json", () => {
       "/account/sessions/{sessionId}",
       "/admin/two-step",
       "/admin/two-step/people/{userId}/reset",
+      "/admin/single-sign-on",
+      "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+      "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
+      "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
     ])
       expect(spec.paths[path], path).toBeDefined();
   });
@@ -730,6 +735,37 @@ describe("contract with api/openapi.json", () => {
       required: true,
       resetBy: FAKE_ADMIN.name,
     });
+    expectContract(fake);
+  });
+
+  it("administration: single sign-on people; allowing re-link needs a proof, cancelling does not", async () => {
+    const fake = new FakeServer({ start: "signedIn", singleSignOn: { people: "mixed" } });
+    const { admin, account } = fake;
+    await fake.auth.getSession();
+    const page = await admin.singleSignOn();
+    const provider = page.providers[0];
+    expect(provider).toMatchObject({ id: FAKE_SSO_PROVIDER_ID, clientSecretSet: true });
+    expect(JSON.stringify(page)).not.toMatch(/subject/i);
+    const pid = provider?.id ?? "";
+    const jamie = provider?.people.find((p) => p.name === "Jamie Ross");
+    const priya = provider?.people.find((p) => p.name === "Priya Nair");
+    const casey = provider?.people.find((p) => p.name === "Casey Ford");
+    expect(casey).toMatchObject({ status: "not_linked", relinkBlocked: "administrator" });
+    expect(await admin.allowRelink(pid, jamie?.id ?? "")).toEqual({ kind: "confirmRequired" });
+    expect(await admin.allowRelinkAll(pid)).toEqual({ kind: "confirmRequired" });
+    // Cancelling needs no proof.
+    expect(await admin.cancelRelink(pid, priya?.id ?? "")).toMatchObject({ kind: "ok" });
+    expect(await admin.cancelRelink(pid, priya?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await admin.allowRelink(pid, casey?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await admin.allowRelink("no-such-provider", jamie?.id ?? "")).toEqual({
+      kind: "notFound",
+    });
+    const one = await admin.allowRelink(pid, jamie?.id ?? "");
+    expect(
+      one.kind === "ok" && one.page.providers[0]?.people.find((p) => p.id === jamie?.id),
+    ).toMatchObject({ status: "relink_allowed", relinkAllowedBy: FAKE_ADMIN.email });
+    expect(await admin.allowRelinkAll(pid)).toMatchObject({ kind: "ok", allowed: 2, leftOut: 1 });
     expectContract(fake);
   });
 

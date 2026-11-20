@@ -124,6 +124,8 @@ export interface FakeOptions {
   ssoAvailable?: boolean;
   /** Two-step verification; by default optional and off for everyone (as test fixtures). */
   twoStep?: FakeTwoStep;
+  /** The people of the Single Sign-On page (Administration); by default one, linked. */
+  singleSignOn?: FakeSingleSignOn;
   /**
    * The clock in Unix seconds. Defaults to a fixed fake time that tests move forward;
    * development passes the real clock so codes from a real authenticator app work.
@@ -141,6 +143,47 @@ export interface FakeTwoStep {
   /** How many unused recovery codes those people have (default 10). */
   recoveryCodesLeft?: number;
 }
+
+export interface FakeSingleSignOn {
+  /**
+   * `linked`: everyone who signs in with single sign-on is linked (one person). `mixed`:
+   * the issuer changed a while ago; two people were re-linked, one may re-link, three are
+   * not linked (one an administrator). `after`: the issuer changed just now; nobody is
+   * linked. `everyone`: the six extra people, all linked. The extra people are fictional
+   * (example.test).
+   */
+  people?: "linked" | "mixed" | "after" | "everyone";
+  /** The server setting "Allow Administrators" (default off). */
+  allowAdministrators?: boolean;
+}
+
+/** A person's link to the fake's single sign-on provider. */
+interface FakeSsoLink {
+  status: "linked" | "not_linked" | "relink_allowed";
+  linkedAt: number | null;
+  relinked: boolean;
+  unlinkedAt: number | null;
+  relinkCancelledAt: number | null;
+  relinkCancelledBy: string | null;
+  relinkAllowedAt: number | null;
+  relinkAllowedBy: string | null;
+  relinkExpiresAt: number | null;
+  lastSignInAt: number | null;
+}
+
+/** Fictional people for the Single Sign-On page states (`FakeSingleSignOn.people`). */
+const FAKE_SSO_PEOPLE: { id: string; name: string; email: string; admin?: boolean }[] = [
+  { id: "u-lc", name: "Lee Chen", email: "lee.chen@example.test" },
+  { id: "u-mh", name: "Morgan Hale", email: "morgan.hale@example.test" },
+  { id: "u-pn", name: "Priya Nair", email: "priya.nair@example.test" },
+  { id: "u-jr", name: "Jamie Ross", email: "jamie.ross@example.test" },
+  { id: "u-am", name: "Alex Moreno", email: "alex.moreno@example.test" },
+  { id: "u-cf", name: "Casey Ford", email: "casey.ford@example.test", admin: true },
+];
+
+const RELINK_DAYS = 7;
+const DAY = 86_400;
+export const FAKE_SSO_PROVIDER_ID = "p-example-sso";
 
 const DEFAULT_SIGN_IN: FakeSignIn = {
   local: true,
@@ -328,6 +371,8 @@ export class FakeServer implements ApiClients {
   unreachable: boolean;
   setupRequired: boolean;
   signIn: FakeSignIn;
+  /** "Allow Administrators" of single sign-on (a server setting). */
+  ssoAllowAdministrators: boolean;
   /** Two-step verification settings (`/admin/two-step`). */
   twoStepPolicy: TwoStepPolicy;
   askAfterMailboxLogin: boolean;
@@ -343,6 +388,9 @@ export class FakeServer implements ApiClients {
   private readonly setupSessions = new Set<string>();
   private readonly pendings = new Map<string, Pending>();
   private readonly trusted = new Map<string, Trusted>();
+  /** Links to the single sign-on provider, by account id (people who sign in with it). */
+  private readonly ssoLinks = new Map<string, FakeSsoLink>();
+  private ssoIssuerChangedAt: number | null = null;
   /** The browser's cookie jar for this origin. */
   private readonly jar: {
     session: string | null;
@@ -420,6 +468,9 @@ export class FakeServer implements ApiClients {
           person("u2", "user", FAKE_USER),
           person("u3", "user", FAKE_SSO_PERSON, "single_sign_on"),
         ];
+    const sso = options.singleSignOn ?? {};
+    this.ssoAllowAdministrators = sso.allowAdministrators ?? false;
+    if (!this.setupRequired) this.seedSingleSignOn(sso.people ?? "linked", person);
     for (const email of two.enabledFor ?? []) {
       const account = this.accounts.find((a) => a.email === email);
       if (!account) continue;
@@ -620,6 +671,10 @@ export class FakeServer implements ApiClients {
         if (path === "/admin/two-step" || path.startsWith("/admin/two-step/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.adminRoute(method, path, session, body),
+          );
+        if (path === "/admin/single-sign-on" || path.startsWith("/admin/single-sign-on/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.ssoAdminRoute(method, path, session),
           );
         if (path.startsWith("/mail/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
@@ -1602,6 +1657,238 @@ export class FakeServer implements ApiClients {
       default:
         return err(404, "not_found", "No such API endpoint");
     }
+  }
+
+  // ------------------------------------------------------------ single sign-on page
+
+  private seedSingleSignOn(
+    people: NonNullable<FakeSingleSignOn["people"]>,
+    person: (
+      id: string,
+      role: Account["role"],
+      who: { name: string; email: string; password: string },
+      signsInWith?: SignsInWith,
+    ) => Account,
+  ): void {
+    const now = this.now;
+    const link = (patch: Partial<FakeSsoLink>): FakeSsoLink => ({
+      status: "linked",
+      linkedAt: now - 200 * DAY,
+      relinked: false,
+      unlinkedAt: null,
+      relinkCancelledAt: null,
+      relinkCancelledBy: null,
+      relinkAllowedAt: null,
+      relinkAllowedBy: null,
+      relinkExpiresAt: null,
+      lastSignInAt: now - 2 * DAY,
+      ...patch,
+    });
+    for (const a of this.accounts)
+      if (a.signsInWith === "single_sign_on") this.ssoLinks.set(a.id, link({}));
+    if (people === "linked") return;
+    for (const p of FAKE_SSO_PEOPLE)
+      this.accounts.push(
+        person(
+          p.id,
+          p.admin ? "administrator" : "user",
+          { name: p.name, email: p.email, password: "" },
+          "single_sign_on",
+        ),
+      );
+    if (people === "everyone") {
+      const ago = [600, DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
+      FAKE_SSO_PEOPLE.forEach((p, i) => {
+        this.ssoLinks.set(p.id, link({ lastSignInAt: now - (ago[i] ?? DAY) }));
+      });
+      return;
+    }
+    if (people === "after") {
+      this.ssoIssuerChangedAt = now - 600;
+      const ago = [600, DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
+      FAKE_SSO_PEOPLE.forEach((p, i) => {
+        this.ssoLinks.set(
+          p.id,
+          link({
+            status: "not_linked",
+            linkedAt: null,
+            unlinkedAt: now - 600,
+            lastSignInAt: now - (ago[i] ?? DAY),
+          }),
+        );
+      });
+      for (const a of this.accounts)
+        if (a.id === "u3") this.ssoLinks.set(a.id, link({ status: "not_linked", linkedAt: null }));
+      return;
+    }
+    // Mixed: the issuer changed two days ago.
+    const changed = now - 2 * DAY;
+    this.ssoIssuerChangedAt = changed;
+    const removed = { status: "not_linked" as const, linkedAt: null, unlinkedAt: changed };
+    const states: FakeSsoLink[] = [
+      link({ linkedAt: now - DAY, relinked: true, unlinkedAt: changed, lastSignInAt: now - 3600 }),
+      link({ linkedAt: now - DAY, relinked: true, unlinkedAt: changed, lastSignInAt: now - DAY }),
+      link({
+        ...removed,
+        status: "relink_allowed",
+        relinkAllowedAt: now - DAY,
+        relinkAllowedBy: FAKE_ADMIN.email,
+        relinkExpiresAt: now - DAY + RELINK_DAYS * DAY,
+        lastSignInAt: changed - DAY,
+      }),
+      link({ ...removed, lastSignInAt: changed - DAY }),
+      link({ ...removed, lastSignInAt: changed - 6 * DAY }),
+      link({ ...removed, lastSignInAt: changed - 47 * DAY }),
+    ];
+    FAKE_SSO_PEOPLE.forEach((p, i) => {
+      const state = states[i];
+      if (state) this.ssoLinks.set(p.id, state);
+    });
+  }
+
+  private ssoBody(): unknown {
+    const providers = this.signIn.sso.map((p, i) => ({
+      id: i === 0 ? FAKE_SSO_PROVIDER_ID : `p-${p.slug}`,
+      slug: p.slug,
+      type: "authentik",
+      buttonName: p.buttonName,
+      issuer:
+        i === 0 && this.ssoIssuerChangedAt !== null
+          ? "https://login.example.test/realms/example"
+          : "https://sso.example.test/application/o/wemailit/",
+      clientId: "wemailit",
+      clientSecretSet: true,
+      redirectUri: `https://webmail.example.test/auth/oidc/${p.slug}/callback`,
+      redirectPath: `/auth/oidc/${p.slug}/callback`,
+      newPeople: "create_automatically",
+      requireVerifiedEmail: true,
+      issuerChangedAt: i === 0 ? this.ssoIssuerChangedAt : null,
+      clientIdChangedAt: null,
+      people:
+        i === 0
+          ? this.accounts
+              .filter((a) => this.ssoLinks.has(a.id))
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map((a) => this.ssoPerson(a))
+          : [],
+    }));
+    return {
+      enabled: this.signIn.sso.length > 0,
+      allowAdministrators: this.ssoAllowAdministrators,
+      relinkDays: RELINK_DAYS,
+      providers,
+    };
+  }
+
+  private ssoPerson(a: Account): unknown {
+    const link = this.ssoLinks.get(a.id);
+    if (link?.status === "relink_allowed" && (link.relinkExpiresAt ?? 0) <= this.now)
+      Object.assign(link, {
+        status: "not_linked",
+        relinkAllowedAt: null,
+        relinkAllowedBy: null,
+        relinkExpiresAt: null,
+      });
+    const status = link?.status ?? "linked";
+    return {
+      id: a.id,
+      name: a.name,
+      email: a.email,
+      role: a.role,
+      status,
+      linkedAt: link?.linkedAt ?? null,
+      relinked: link?.relinked ?? false,
+      unlinkedAt: link?.unlinkedAt ?? null,
+      relinkCancelledAt: link?.relinkCancelledAt ?? null,
+      relinkCancelledBy: link?.relinkCancelledBy ?? null,
+      relinkAllowedAt: link?.relinkAllowedAt ?? null,
+      relinkAllowedBy: link?.relinkAllowedBy ?? null,
+      relinkExpiresAt: link?.relinkExpiresAt ?? null,
+      lastSignInAt: link?.lastSignInAt ?? null,
+      relinkBlocked:
+        status !== "linked" && a.role === "administrator" && !this.ssoAllowAdministrators
+          ? "administrator"
+          : null,
+    };
+  }
+
+  /** Whether `a` may be allowed to re-link now (the server's rule, as far as the fake knows). */
+  private relinkRefusal(a: Account | undefined): string | null {
+    const link = a ? this.ssoLinks.get(a.id) : undefined;
+    if (!a || !link) return "Only people created by single sign-on can be allowed to re-link.";
+    if (link.status === "linked") return "This person is already linked to this provider.";
+    if (a.role === "administrator" && !this.ssoAllowAdministrators)
+      return 'Administrators can be re-linked only while "Allow Administrators" is on.';
+    return null;
+  }
+
+  private allowRelinkFor(a: Account, by: Account): void {
+    const link = this.ssoLinks.get(a.id);
+    if (!link) return;
+    Object.assign(link, {
+      status: "relink_allowed",
+      relinkAllowedAt: this.now,
+      relinkAllowedBy: by.email,
+      relinkExpiresAt: this.now + RELINK_DAYS * DAY,
+    });
+  }
+
+  /** `/admin/single-sign-on*` (administrators only; allowing needs a fresh proof). */
+  private ssoAdminRoute(method: string, path: string, session: Session): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    if (method === "GET" && path === "/admin/single-sign-on") return ok(this.ssoBody());
+    // ["providers", "{p}", "people", "{u}", "allow-relink"] or ["providers", "{p}", "allow-relink-all"]
+    const parts = path.split("/").slice(3).map(decodeURIComponent);
+    if (method !== "POST" || parts[0] !== "providers")
+      return err(404, "not_found", "No such API endpoint");
+    const action = parts.length === 5 && parts[2] === "people" ? parts[4] : parts[2];
+    if (!(
+      (parts.length === 5 && (action === "allow-relink" || action === "cancel-relink")) ||
+      (parts.length === 3 && action === "allow-relink-all")
+    ))
+      return err(404, "not_found", "No such API endpoint");
+    if (action !== "cancel-relink" && !this.proofOk(session)) return this.confirmRequired();
+    if (parts[1] !== FAKE_SSO_PROVIDER_ID) return err(404, "not_found", "No such provider.");
+    if (action === "allow-relink-all") {
+      let allowed = 0;
+      let leftOut = 0;
+      for (const a of this.accounts) {
+        if (this.ssoLinks.get(a.id)?.status !== "not_linked") continue;
+        if (this.relinkRefusal(a) !== null) {
+          leftOut += 1;
+          continue;
+        }
+        this.allowRelinkFor(a, you);
+        allowed += 1;
+      }
+      return ok({ allowed, leftOut, singleSignOn: this.ssoBody() });
+    }
+    const target = this.accounts.find((a) => a.id === parts[3]);
+    if (!target) return err(404, "not_found", "No such person.");
+    const link = this.ssoLinks.get(target.id);
+    if (action === "cancel-relink") {
+      if (link?.status !== "relink_allowed" || (link.relinkExpiresAt ?? 0) <= this.now)
+        return err(
+          409,
+          "conflict",
+          "This person has no permission to re-link: it was used, expired or cancelled.",
+        );
+      Object.assign(link, {
+        status: "not_linked",
+        relinkAllowedAt: null,
+        relinkAllowedBy: null,
+        relinkExpiresAt: null,
+        relinkCancelledAt: this.now,
+        relinkCancelledBy: you.email,
+      });
+      return ok(this.ssoBody());
+    }
+    const refusal = this.relinkRefusal(target);
+    if (refusal !== null) return err(409, "conflict", refusal);
+    this.allowRelinkFor(target, you);
+    return ok(this.ssoBody());
   }
 
   // ------------------------------------------------------------ mail

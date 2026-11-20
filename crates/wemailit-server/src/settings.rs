@@ -784,7 +784,8 @@ pub struct SingleSignOnInput {
     /// Accept that this change deletes single sign-on identity links. Changing
     /// an existing provider's issuer (other than a trailing `/`) or client id
     /// deletes that provider's links: the people stay, but cannot sign in with
-    /// single sign-on any more and cannot be linked again. Without `true` such a
+    /// single sign-on until an administrator allows them to re-link
+    /// (`/admin/single-sign-on`). Without `true` such a
     /// change is refused with `409 conflict` saying how many links it would
     /// remove. Default `false`; ignored when no link would be removed.
     #[serde(default)]

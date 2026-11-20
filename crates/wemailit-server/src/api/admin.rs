@@ -70,10 +70,10 @@ pub struct ProviderChanges {
     /// Ids of providers whose client id changed.
     pub client_id_changed: Vec<String>,
     /// Single sign-on identity links deleted because a provider's issuer or client
-    /// id changed. The people stay, but they can no longer sign in with single
-    /// sign-on: a new sign-in finds an existing person with their address and is
-    /// refused (an existing person is never linked), and there is no way yet to
-    /// link them again.
+    /// id changed. The people stay, but they cannot sign in with single sign-on
+    /// until an administrator allows them to re-link on the Single Sign-On page:
+    /// a new sign-in finds an existing person with their address and is refused
+    /// (an existing person is never linked by email alone).
     pub identity_links_removed: usize,
     /// Identity links that moved to the new spelling of an issuer that names the
     /// same issuer (only a trailing `/` differs).
@@ -195,8 +195,16 @@ pub fn apply_sign_in(
             if issuer_changed || client_changed {
                 // Identities issued under the old issuer or client id no longer
                 // name anyone here. The caller has made sure the administrator
-                // accepted this (`removeIdentityLinks`).
-                changes.identity_links_removed += store::delete_sso_identities(conn, id)?;
+                // accepted this (`removeIdentityLinks`). Permissions to re-link
+                // given under the old values are withdrawn by the database.
+                changes.identity_links_removed += store::delete_sso_identities(conn, id, now)?;
+                store::mark_provider_identity_changed(
+                    conn,
+                    id,
+                    issuer_changed,
+                    client_changed,
+                    now,
+                )?;
             } else if old.issuer != p.issuer {
                 // Same issuer, other spelling: the links follow it.
                 changes.identity_links_moved +=
@@ -451,7 +459,7 @@ fn refuse_from_recovery(current: &CurrentSession, what: &str) -> Result<(), AppE
     Ok(())
 }
 
-fn audit_admin(
+pub(super) fn audit_admin(
     conn: &Connection,
     current: &CurrentSession,
     ip: &str,
@@ -574,8 +582,9 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 ///
 /// Changing an existing provider's issuer (a trailing `/` alone does not count)
 /// or client id deletes its single sign-on identity links and ends every single
-/// sign-on session. The people stay but cannot sign in with single sign-on again
-/// (there is no way yet to link them again). Such a change is refused with `409
+/// sign-on session, and withdraws its permissions to re-link. The people stay but
+/// cannot sign in with single sign-on until an administrator allows them to
+/// re-link (`/admin/single-sign-on`). Such a change is refused with `409
 /// conflict`, saying how many links it would remove, unless
 /// `singleSignOn.removeIdentityLinks` is `true`.
 #[utoipa::path(
@@ -641,8 +650,9 @@ pub async fn put_sign_in(
                 return Ok(Err(AppError::confirm_required()));
             }
             // Changing a provider's issuer or client id deletes its identity
-            // links, and those people cannot sign in with single sign-on again
-            // (there is no re-link). Only with an explicit acknowledgement.
+            // links, and those people cannot sign in with single sign-on until an
+            // administrator allows them to re-link. Only with an explicit
+            // acknowledgement.
             let at_risk = identity_links_at_risk(&tx, &cfg)?;
             if at_risk > 0 && !body.single_sign_on.remove_identity_links {
                 return Ok(Err(AppError::new(
@@ -651,7 +661,8 @@ pub async fn put_sign_in(
                     format!(
                         "This change of a provider's issuer or client id removes {at_risk} \
                          single sign-on identity link{}. Those people can then no longer sign \
-                         in with single sign-on, and they cannot be linked again. To go ahead, \
+                         in with single sign-on until an administrator allows them to \
+                         re-link on the Single Sign-On page. To go ahead, \
                          send the change again with singleSignOn.removeIdentityLinks set to true.",
                         if at_risk == 1 { "" } else { "s" }
                     ),

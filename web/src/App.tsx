@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
+import { SingleSignOnPage } from "./admin/SingleSignOnPage.tsx";
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
 import type { ApiClients, PendingSignIn, SessionUser } from "./api/types.ts";
@@ -38,6 +40,7 @@ import "./compose/composer.css";
 import "./setup/setup.css";
 import "./signin/signin.css";
 import "./twostep/twostep.css";
+import "./admin/admin.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -125,6 +128,8 @@ export function App({
 
   /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
   const [page, setPage] = useState<"mail" | AccountPage>("mail");
+  /** Which Administration page is open. */
+  const [adminPage, setAdminPage] = useState<AdminPage>("two-step");
   const { show: showToast, toast } = useToast();
 
   /** Opens the mail window; leaves `/recovery` so a reload does not show it again. */
@@ -252,8 +257,15 @@ export function App({
             }}
             onSignOut={signOut}
             onOpenPage={setPage}
+            nav={
+              page === "admin" && user.administrator ? (
+                <AdminNav current={adminPage} onOpen={setAdminPage} />
+              ) : undefined
+            }
           >
-            {page === "admin" && user.administrator ? (
+            {page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
+              <SingleSignOnPage toast={showToast} you={user.email} />
+            ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}
                 onOpenSecurity={() => {

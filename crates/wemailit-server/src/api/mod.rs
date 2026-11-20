@@ -51,6 +51,7 @@ pub mod mailbox_login;
 pub mod oidc;
 pub mod send;
 pub mod setup;
+pub mod sso_admin;
 pub mod two_step;
 
 use std::collections::BTreeMap;
@@ -432,6 +433,30 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .add(
             Method::GET,
+            "/admin/single-sign-on",
+            Administrator,
+            sso_admin::get_single_sign_on,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+            Administrator,
+            sso_admin::allow_relink,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
+            Administrator,
+            sso_admin::cancel_relink,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
+            Administrator,
+            sso_admin::allow_relink_all,
+        )
+        .add(
+            Method::GET,
             "/admin/audit-log",
             Administrator,
             admin::audit_log,
@@ -794,6 +819,10 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         admin::get_two_step,
         admin::put_two_step,
         admin::reset_two_step,
+        sso_admin::get_single_sign_on,
+        sso_admin::allow_relink,
+        sso_admin::cancel_relink,
+        sso_admin::allow_relink_all,
         admin::audit_log,
         mail::accounts,
         mail::folders,

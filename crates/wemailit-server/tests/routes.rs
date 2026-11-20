@@ -125,6 +125,46 @@ const PENDING_SIGN_IN: &[(&str, &str)] = &[
     ("POST", "/auth/two-step/cancel"),
 ];
 
+/// The reviewed Single Sign-On page routes: administrators only. Allowing a
+/// re-link needs a fresh "Confirm It Is You" (`tests/sso.rs`).
+const SINGLE_SIGN_ON_ADMIN: &[(&str, &str)] = &[
+    ("GET", "/admin/single-sign-on"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
+    ),
+];
+
+#[tokio::test]
+async fn single_sign_on_admin_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String, bool)> = table
+        .iter()
+        .filter(|r| r.path.starts_with("/admin/single-sign-on"))
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                r.access == Access::Administrator,
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, bool)> = SINGLE_SIGN_ON_ADMIN
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), true))
+        .collect();
+    assert_eq!(found, expected);
+}
+
 #[tokio::test]
 async fn pending_sign_in_routes_are_exactly_the_reviewed_list() {
     let s = TestServer::new();
