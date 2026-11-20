@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "WeMailIt API",
-    "description": "HTTP API of the WeMailIt engine, used by the web client.\n\nEvery error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are refused with `csrf_rejected` when they come from another site; with a session they also need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB, and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are write-only: responses only say whether one is set. Times are Unix seconds.",
+    "description": "HTTP API of the WeMailIt engine, used by the web client.\n\nEvery error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are refused with `csrf_rejected` when they come from another site; with a session they also need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB (sending mail: `maxRequestBytes` from `GET /mail/limits`), and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are write-only: responses only say whether one is set. Times are Unix seconds.",
     "license": {
       "name": "UNLICENSED",
       "identifier": "UNLICENSED"
@@ -979,6 +979,235 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/send": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Send a message from one of your accounts.",
+        "description": "The body may be larger than the usual 64 KiB: up to `maxRequestBytes` from\n`GET /mail/limits`. `200` means the message went out to at least one\nrecipient; `502 send_outcome_unknown` means it may have been sent; every\nother error means nothing was sent. A repeat with the same `idempotencyKey`\nnever sends again.",
+        "operationId": "send",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Sent to at least one recipient (see `rejected`), or a repeat of such a send (`replayed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendResultView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body did not arrive in time (no body)"
+          },
+          "413": {
+            "description": "`payload_too_large` (the request body is over `maxRequestBytes`) or `message_too_large` (the draft is over the limits, or the mail server refused its size)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent) or `send_sign_in_rejected` (the outgoing server refused the sign-in; nothing sent; the stored password is kept)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mail_busy` (retry with the same idempotency key) or `rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`send_outcome_unknown` (may have been sent: do not resend) or `mail_server_unavailable` (not sent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout` (not sent)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The outcome of the Sent copy of a send of yours, by its idempotency key.",
+        "description": "Kept for an hour after the send, in memory only.",
+        "operationId": "sent_copy",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idempotencyKey",
+            "in": "path",
+            "description": "The idempotency key of the send",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The Sent copy's outcome so far",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentCopyView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such send of yours on this account, or no longer known (expired or the server restarted)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/accounts/{accountId}/sync": {
       "post": {
         "tags": [
@@ -1398,6 +1627,52 @@
         "security": [
           {
             "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/limits": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The limits a draft must keep.",
+        "operationId": "limits",
+        "responses": {
+          "200": {
+            "description": "The draft limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailLimitsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
             "session": []
           }
         ]
@@ -1927,6 +2202,27 @@
   },
   "components": {
     "schemas": {
+      "AddressInput": {
+        "type": "object",
+        "description": "A recipient or sender.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "`local@domain` (at most 254 characters; quoted local parts and address\nliterals are not supported)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Display name (at most 256 characters, no line breaks or other control\ncharacters except tab)."
+          }
+        },
+        "additionalProperties": false
+      },
       "AdministratorInput": {
         "type": "object",
         "description": "The first administrator.",
@@ -1994,6 +2290,31 @@
             "description": "Seconds to wait before retrying (`rate_limited`)."
           }
         }
+      },
+      "AttachmentInput": {
+        "type": "object",
+        "description": "A file to attach.",
+        "required": [
+          "filename",
+          "contentType",
+          "contentBase64"
+        ],
+        "properties": {
+          "contentBase64": {
+            "type": "string",
+            "description": "The file content, standard base64 with padding."
+          },
+          "contentType": {
+            "type": "string",
+            "description": "MIME type without parameters, e.g. `application/pdf`.",
+            "example": "application/pdf"
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name shown to the recipient (1 to 255 characters, no control\ncharacters)."
+          }
+        },
+        "additionalProperties": false
       },
       "AuditEntry": {
         "type": "object",
@@ -2249,6 +2570,14 @@
         },
         "additionalProperties": false
       },
+      "DraftLinkKind": {
+        "type": "string",
+        "description": "How the message relates to a stored message.",
+        "enum": [
+          "reply",
+          "forward"
+        ]
+      },
       "Endpoint": {
         "type": "object",
         "description": "A server address.",
@@ -2305,6 +2634,10 @@
           "mail_server_unavailable",
           "mail_server_timeout",
           "message_too_large",
+          "recipients_refused",
+          "mail_busy",
+          "send_outcome_unknown",
+          "send_sign_in_rejected",
           "internal"
         ]
       },
@@ -2391,6 +2724,25 @@
           "fr",
           "nl"
         ]
+      },
+      "LinkInput": {
+        "type": "object",
+        "description": "The message this one replies to or forwards (for threading headers).",
+        "required": [
+          "kind",
+          "messageId"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/DraftLinkKind",
+            "description": "Reply or forward."
+          },
+          "messageId": {
+            "type": "string",
+            "description": "A message id of the same account, from the mail routes."
+          }
+        },
+        "additionalProperties": false
       },
       "LocalAccountsMethod": {
         "type": "object",
@@ -2663,6 +3015,49 @@
             "type": "integer",
             "format": "int32",
             "description": "Unread messages stored for it.",
+            "minimum": 0
+          }
+        }
+      },
+      "MailLimitsView": {
+        "type": "object",
+        "description": "The limits a draft must keep. The web client shows them and checks drafts\nagainst them before sending; the server checks them again.",
+        "required": [
+          "maxMessageBytes",
+          "maxAttachmentBytes",
+          "maxAttachments",
+          "maxRecipients",
+          "maxRequestBytes"
+        ],
+        "properties": {
+          "maxAttachmentBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest single attachment (decoded bytes).",
+            "minimum": 0
+          },
+          "maxAttachments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most attachments per message.",
+            "minimum": 0
+          },
+          "maxMessageBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest message: the UTF-8 bytes of subject, text and HTML plus the\n(decoded) bytes of every attachment.",
+            "minimum": 0
+          },
+          "maxRecipients": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most recipients (To, Cc and Bcc together) per message.",
+            "minimum": 0
+          },
+          "maxRequestBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest send request body: twice `maxMessageBytes` plus 1 MiB. Any draft\nwithin the limits above fits when attachments are sent as base64 and text\nhas no control characters other than line breaks and tabs.",
             "minimum": 0
           }
         }
@@ -3049,6 +3444,32 @@
         },
         "additionalProperties": false
       },
+      "RejectedRecipientView": {
+        "type": "object",
+        "description": "A recipient the mail server refused.",
+        "required": [
+          "address",
+          "code",
+          "reason"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address."
+          },
+          "code": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The SMTP reply code (`4xx` temporary, `5xx` permanent).",
+            "example": 550,
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "The mail server's short reason (sanitised)."
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "description": "A role.",
@@ -3072,6 +3493,164 @@
           "enabled": {
             "type": "boolean",
             "description": "Turned on by the administrator."
+          }
+        }
+      },
+      "SendMessageRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/accounts/{accountId}/send`.",
+        "required": [
+          "idempotencyKey",
+          "text"
+        ],
+        "properties": {
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttachmentInput"
+            },
+            "description": "Attachments."
+          },
+          "bcc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressInput"
+            },
+            "description": "Bcc: they receive the message without appearing in any header."
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressInput"
+            },
+            "description": "Cc."
+          },
+          "from": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AddressInput",
+                "description": "The sender. Only the account's own address is allowed; the name defaults\nto the account's display name."
+              }
+            ]
+          },
+          "html": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An HTML alternative to `text`. Sent as given; never returned."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Generated by the client when the person presses Send (for example a\nUUID) and reused only for automatic retries of that press: 1 to 128\nASCII letters, digits, `.`, `_`, `:` or `-`.",
+            "example": "3f2b8c1e-5d4a-4b7e-9c61-0a8f2e7d9b13"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LinkInput",
+                "description": "The message this one replies to or forwards."
+              }
+            ]
+          },
+          "subject": {
+            "type": "string",
+            "description": "Subject (may be empty; at most 998 characters, no line breaks)."
+          },
+          "text": {
+            "type": "string",
+            "description": "The plain-text body. Always required, also with `html`."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressInput"
+            },
+            "description": "To."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SendResultView": {
+        "type": "object",
+        "description": "The message went out to at least one recipient.",
+        "required": [
+          "messageId",
+          "accepted",
+          "rejected",
+          "sentCopy",
+          "replayed"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Recipients the mail server accepted."
+          },
+          "messageId": {
+            "type": "string",
+            "description": "The `Message-ID` header, without angle brackets."
+          },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RejectedRecipientView"
+            },
+            "description": "Recipients the mail server refused; the message went to the others."
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "This request repeated an earlier one with the same idempotency key, which\nhad sent the message; nothing was sent now."
+          },
+          "sentCopy": {
+            "$ref": "#/components/schemas/SentCopyView",
+            "description": "The copy in the Sent folder."
+          }
+        }
+      },
+      "SentCopyStatus": {
+        "type": "string",
+        "description": "What happened to the copy in the Sent folder.",
+        "enum": [
+          "saved",
+          "no_sent_folder",
+          "failed",
+          "pending",
+          "unknown"
+        ]
+      },
+      "SentCopyView": {
+        "type": "object",
+        "description": "The outcome of the Sent copy.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Sent folder, when saved."
+          },
+          "messageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The stored copy, when saved and synced."
+          },
+          "status": {
+            "$ref": "#/components/schemas/SentCopyStatus",
+            "description": "What happened."
           }
         }
       },
@@ -3683,7 +4262,7 @@
     },
     {
       "name": "mail",
-      "description": "The signed-in person's own mail (read-only, plus sync). Not available to recovery sessions; administrators see only their own."
+      "description": "The signed-in person's own mail (reading, sync and sending). Not available to recovery sessions; administrators see only their own."
     }
   ]
 }

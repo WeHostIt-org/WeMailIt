@@ -203,6 +203,29 @@
   --strength-w: 160px;
   --review-key-w: 200px; /* review key column (a literal in the mockup) */
 
+  /* Composer (design/mockups/composer.html, "Composer (new)") */
+  --composer-label-w: 64px; /* From / To / Cc / Bcc / Subject column */
+  --composer-label-w-sm: 52px;
+  --send-min-w: 88px;
+  --chip-h: 24px; /* = control-h minus space-3 */
+  --chip-x: 20px; /* chip remove button */
+  --chip-input-min: 140px;
+  --suggest-w: 380px;
+  --editor-min-h: 200px;
+  --editor-inline-min-h: 110px;
+  --dialog-w: 420px;
+  --toast-w: 460px;
+  --popout-w: 900px;
+  --popout-h: 780px;
+  --win-title-h: 34px;
+  --list-w-narrow: 300px; /* list pane while composing in a narrow window */
+  --z-composer-drop: 5;
+  --z-toast: 6;
+  --z-composer-dialog: 8;
+  --z-popout: 30;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --spin: 900ms linear infinite;
+
   /* Motion and states */
   --transition-fast: 120ms ease;
 
@@ -263,6 +286,8 @@
     --avatar-6-bg: #20262c;
     --avatar-6-fg: #c3ccd5;
 
+    --color-scrim: rgba(0, 0, 0, 0.55);
+
     color-scheme: dark;
   }
 }
@@ -314,6 +339,8 @@
   --tag-pink-fg: #ff9bdf;
   --avatar-6-bg: #20262c;
   --avatar-6-fg: #c3ccd5;
+
+  --color-scrim: rgba(0, 0, 0, 0.55);
 
   color-scheme: dark;
 }

@@ -29,67 +29,96 @@ impl<T: DeserializeOwned> FromRequest<AppState> for ApiJson<T> {
     type Rejection = AppError;
 
     async fn from_request(req: Request, state: &AppState) -> Result<Self, Self::Rejection> {
-        let is_json = req
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split(';').next())
-            .map(|v| v.trim().to_ascii_lowercase())
-            .is_some_and(|v| v == "application/json");
-        if !is_json {
-            return Err(AppError::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                ErrorCode::UnsupportedMediaType,
-                "Send the body as application/json.",
-            ));
-        }
+        require_json(req.headers())?;
         let bytes = Bytes::from_request(req, state).await.map_err(|rej| {
             if rej.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                AppError::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    ErrorCode::PayloadTooLarge,
-                    "The request body is too large.",
-                )
+                payload_too_large()
             } else {
-                AppError::new(
-                    StatusCode::BAD_REQUEST,
-                    ErrorCode::InvalidBody,
-                    "The request body could not be read.",
-                )
+                unreadable_body()
             }
         })?;
-        let de = &mut serde_json::Deserializer::from_slice(&bytes);
-        match serde_path_to_error::deserialize::<_, T>(de) {
-            Ok(v) => Ok(Self(v)),
-            Err(err) => {
-                let path = err.path().to_string();
-                let syntax = err.inner().is_syntax() || err.inner().is_eof();
-                let (message, fields) = if syntax || path == "." {
-                    (
-                        "The request body is not valid JSON or is missing required fields."
-                            .to_owned(),
-                        None,
-                    )
-                } else {
-                    (
-                        format!("The field {path} is missing, unknown or has the wrong type."),
-                        Some(vec![FieldError {
-                            field: path,
-                            code: "invalid".to_owned(),
-                            message: "Missing, unknown or wrong type.".to_owned(),
-                        }]),
-                    )
-                };
-                Err(AppError::Api {
-                    status: StatusCode::BAD_REQUEST,
-                    body: super::error::ApiError {
-                        code: ErrorCode::InvalidBody,
-                        message,
-                        fields,
-                        retry_after_seconds: None,
-                    },
-                })
-            }
+        parse_json(&bytes).map(Self)
+    }
+}
+
+/// `415 unsupported_media_type` unless the `Content-Type` is `application/json`.
+///
+/// # Errors
+///
+/// The `415` answer.
+pub fn require_json(headers: &HeaderMap) -> Result<(), AppError> {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .is_some_and(|v| v == "application/json");
+    if is_json {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ErrorCode::UnsupportedMediaType,
+            "Send the body as application/json.",
+        ))
+    }
+}
+
+/// `413 payload_too_large`.
+pub fn payload_too_large() -> AppError {
+    AppError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        ErrorCode::PayloadTooLarge,
+        "The request body is too large.",
+    )
+}
+
+/// `400 invalid_body` for a body that could not be read.
+pub fn unreadable_body() -> AppError {
+    AppError::new(
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidBody,
+        "The request body could not be read.",
+    )
+}
+
+/// Parses a JSON body like [`ApiJson`]: `400 invalid_body` naming only the path of
+/// the offending field, never a submitted value.
+///
+/// # Errors
+///
+/// The `400` answer.
+pub fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AppError> {
+    let de = &mut serde_json::Deserializer::from_slice(bytes);
+    match serde_path_to_error::deserialize::<_, T>(de) {
+        Ok(v) => Ok(v),
+        Err(err) => {
+            let path = err.path().to_string();
+            let syntax = err.inner().is_syntax() || err.inner().is_eof();
+            let (message, fields) = if syntax || path == "." {
+                (
+                    "The request body is not valid JSON or is missing required fields.".to_owned(),
+                    None,
+                )
+            } else {
+                (
+                    format!("The field {path} is missing, unknown or has the wrong type."),
+                    Some(vec![FieldError {
+                        field: path,
+                        code: "invalid".to_owned(),
+                        message: "Missing, unknown or wrong type.".to_owned(),
+                    }]),
+                )
+            };
+            Err(AppError::Api {
+                status: StatusCode::BAD_REQUEST,
+                body: super::error::ApiError {
+                    code: ErrorCode::InvalidBody,
+                    message,
+                    fields,
+                    retry_after_seconds: None,
+                },
+            })
         }
     }
 }

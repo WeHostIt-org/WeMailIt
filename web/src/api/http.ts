@@ -32,8 +32,13 @@ import {
   type MailAccountWire,
   type MailClient,
   type MailFolderWire,
+  type MailLimits,
   type MessageBodyWire,
   type MethodAvailability,
+  type SendRequestWire,
+  type SendResult,
+  type SentCopyStatus,
+  type SentCopyWire,
   type SyncResult,
   type SessionUser,
   type SetupClient,
@@ -420,6 +425,103 @@ function objects(body: unknown): Json[] | null {
   return Array.isArray(body) && body.every(isObject) ? body : null;
 }
 
+const SENT_COPY_STATUSES: readonly SentCopyStatus[] = [
+  "saved",
+  "no_sent_folder",
+  "failed",
+  "pending",
+  "unknown",
+];
+
+function sentCopyOf(body: unknown): SentCopyWire | null {
+  if (!isObject(body)) return null;
+  const status = SENT_COPY_STATUSES.find((s) => s === body.status);
+  if (!status) return null;
+  return { status, folderId: str(body.folderId) ?? null, messageId: str(body.messageId) ?? null };
+}
+
+/** The answer to a send request, by status and error code (see `send`). */
+function sendResult(reply: Reply): SendResult {
+  const code = errorCode(reply.body);
+  const body = isObject(reply.body) ? reply.body : null;
+  if (reply.status === 200 && body) {
+    const sentCopy = sentCopyOf(body.sentCopy);
+    const accepted = Array.isArray(body.accepted)
+      ? body.accepted.filter((a): a is string => typeof a === "string")
+      : [];
+    const rejected = (objects(body.rejected) ?? []).flatMap((r) => {
+      const address = str(r.address);
+      return address !== undefined && typeof r.code === "number"
+        ? [{ address, code: r.code, reason: str(r.reason) ?? "" }]
+        : [];
+    });
+    return {
+      kind: "sent",
+      messageId: str(body.messageId) ?? "",
+      accepted,
+      rejected,
+      sentCopy: sentCopy ?? { status: "unknown", folderId: null, messageId: null },
+      replayed: body.replayed === true,
+    };
+  }
+  switch (reply.status) {
+    case 400:
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    case 401:
+      return {
+        kind: "failed",
+        message: "Your session has ended. Sign in again. Nothing was sent.",
+      };
+    case 403:
+      return {
+        kind: "failed",
+        message: "The server refused the request. Reload the page and try again. Nothing was sent.",
+      };
+    case 404:
+      return {
+        kind: "failed",
+        message: "This account is no longer available. Nothing was sent.",
+      };
+    case 413:
+      if (code === "payload_too_large" || code === "message_too_large") return { kind: "tooLarge" };
+      return { kind: "ambiguous" };
+    case 422:
+      if (code === "recipients_refused")
+        return {
+          kind: "refused",
+          recipients: errorFields(reply.body).map((f) => ({
+            field: f.field,
+            code: f.code,
+            reason: f.message,
+          })),
+        };
+      if (code === "send_sign_in_rejected") return { kind: "signInRejected" };
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    case 429:
+      return code === "mail_busy"
+        ? { kind: "busy", retryAfterSeconds: retryAfter(reply) }
+        : code === "rate_limited"
+          ? { kind: "throttled", retryAfterSeconds: retryAfter(reply) }
+          : { kind: "ambiguous" };
+    case 502:
+      if (code === "send_outcome_unknown") return { kind: "unknown" };
+      if (code === "mail_server_unavailable")
+        return { kind: "unavailable", message: mailFailure(reply, "Sending").message };
+      return { kind: "ambiguous" };
+    case 504:
+      if (code === "mail_server_timeout")
+        return { kind: "unavailable", message: mailFailure(reply, "Sending").message };
+      return { kind: "ambiguous" };
+    default:
+      // 408, other 5xx and proxy pages: the request may have been carried out.
+      if (reply.status === 408 || reply.status >= 500) return { kind: "ambiguous" };
+      return {
+        kind: "failed",
+        message: `Sending failed with HTTP ${String(reply.status)}. Nothing was sent.`,
+      };
+  }
+}
+
 class HttpMailClient implements MailClient {
   private readonly http: Transport;
 
@@ -487,6 +589,56 @@ class HttpMailClient implements MailClient {
     if (!isObject(body) || typeof body.hasHtml !== "boolean")
       throw new ApiError("Unexpected message from the server", 200);
     return body as unknown as MessageBodyWire;
+  }
+
+  /** GET /mail/limits → 200 `MailLimitsView`. */
+  async limits(): Promise<MailLimits> {
+    const body = await this.get("/mail/limits", "Loading the message limits");
+    const keys = [
+      "maxMessageBytes",
+      "maxAttachmentBytes",
+      "maxAttachments",
+      "maxRecipients",
+      "maxRequestBytes",
+    ] as const;
+    if (!isObject(body) || !keys.every((k) => typeof body[k] === "number"))
+      throw new ApiError("Unexpected limits from the server", 200);
+    return body as unknown as MailLimits;
+  }
+
+  /**
+   * POST /mail/accounts/{id}/send `SendMessageRequest` → 200 `SendResultView`.
+   * 502 `send_outcome_unknown` may have been sent; every other error means nothing was
+   * sent. An answer that may not come from the server at all (no connection, a proxy's
+   * error page, 408, a 5xx without a WeMailIt error code) is `ambiguous`: the caller may
+   * retry with the same idempotency key, which never sends twice.
+   */
+  async send(accountId: string, request: SendRequestWire): Promise<SendResult> {
+    let reply: Reply;
+    try {
+      reply = await this.http.request(
+        "POST",
+        `/mail/accounts/${encodeURIComponent(accountId)}/send`,
+        "session",
+        request,
+      );
+    } catch {
+      return { kind: "ambiguous" };
+    }
+    return sendResult(reply);
+  }
+
+  /** GET /mail/accounts/{id}/sent-copies/{key} → 200 `SentCopyView`; 404 unknown. */
+  async sentCopy(accountId: string, idempotencyKey: string): Promise<SentCopyWire | null> {
+    const reply = await this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/sent-copies/${encodeURIComponent(idempotencyKey)}`,
+      "none",
+    );
+    if (reply.status === 404) return null;
+    const copy = reply.status === 200 ? sentCopyOf(reply.body) : null;
+    if (!copy) throw mailFailure(reply, "Checking the Sent copy");
+    return copy;
   }
 
   /**

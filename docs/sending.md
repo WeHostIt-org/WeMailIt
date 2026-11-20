@@ -1,8 +1,9 @@
 # Sending Mail
 
-This page describes what WeMailIt's mail engine can do when sending mail today. Like
-[mail sync](mail-sync.md), sending is not yet connected to the desktop app or the web
-client, so there is no compose window yet.
+This page describes what happens when WeMailIt sends mail. In the web client you write
+messages in the composer (see [The Mail Window](mail-window.md#writing-and-sending));
+the WeMailIt server sends them with the mail engine described here. The desktop app
+cannot send yet.
 
 ## What It Does
 
@@ -30,8 +31,13 @@ client, so there is no compose window yet.
   accepted it; the copy in *Sent* is saved right after, in the background (if a sync
   of the account is running, after it), and its result is reported separately.
 - **Checks limits before sending.** By default a message may have at most 100
-  recipients and 50 attachments of up to 20 MB each, and be at most 25 MB in total.
-  A message over these limits is refused before anything is sent.
+  recipients and 50 attachments of up to 20 MB each, and be at most 25 MB in total
+  (the text counts towards the 25 MB too). A message over these limits is refused
+  before anything is sent. The composer gets these limits from the server, so it shows
+  the same numbers the server checks, and warns before you press Send.
+- **Always sends from your own address.** The From address is the address of the
+  mailbox you choose in the composer; the server refuses any other, and it only ever
+  uses the mail server settings stored for that mailbox.
 - **Tells you exactly what happened:**
   - which recipients the server accepted and which it refused, with the server's
     reason, shortened to 100 characters (for example an address that does not
@@ -46,10 +52,19 @@ client, so there is no compose window yet.
   - if the message is larger than the server allows, it is not sent.
 - **Addresses with non-Latin characters** (for example `jürgen@bücher.example`) work
   when the server supports them (Mailcow does).
-- **Pressing Send twice sends once.** The app can give each message a key when you
-  press Send; if the same message is sent again with that key within 24 hours (for
-  example after a lost connection to the WeMailIt server), WeMailIt reports the
-  first result instead of sending it again.
+- **Pressing Send twice sends once.** The web client gives each press of Send a key.
+  If the answer is lost on the way back (for example a dropped connection to the
+  WeMailIt server), it asks again with the same key, up to three more times; the
+  server then reports the first result instead of sending the message again. When it
+  still cannot tell, the composer says **May Have Been Sent** and offers no way to send
+  the message again: look in *Sent* first.
+- **A refused sign-in for sending is not treated as a wrong password.** If the
+  outgoing server refuses the sign-in, the message is not sent and the composer says
+  so, but your saved password is kept and you stay signed in, because such a refusal
+  can be temporary.
+- **Limits per person** on a shared WeMailIt server: at most 20 messages in 10 minutes
+  and 200 recipients in an hour, one message at a time. Repeats of a send (same key) do
+  not count.
 - **Closing the window does not cut off a send.** Once WeMailIt has started handing
   the message to your server, it finishes and remembers the result, even if the app
   or browser tab that asked for it goes away.
@@ -65,12 +80,13 @@ store, to logs or to error messages.
 
 ## Not Supported Yet
 
-- A compose window in the app or web client.
-- Drafts saved on the server, and editing a message over several sessions.
+- Writing and sending in the desktop app.
+- Drafts saved on the server, and editing a message over several sessions. The web
+  client keeps a draft only in the open browser tab.
+- Including the original's attachments when forwarding (only its text is forwarded).
 - An outbox: sending while offline, or retrying later automatically. If sending fails,
   you try again yourself.
 - Marking the original message as answered or forwarded after you reply or forward.
-- Attaching the original message automatically when forwarding.
 - Encryption and signatures (PGP, S/MIME).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Inline images referenced from the HTML (`cid:` images); images can be attached as

@@ -45,6 +45,7 @@ pub mod error;
 pub mod extract;
 pub mod mail;
 pub mod mailbox_login;
+pub mod send;
 pub mod setup;
 
 use std::collections::BTreeMap;
@@ -331,6 +332,13 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mail::conversation,
         )
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
+        .mail(Method::GET, "/mail/limits", send::limits)
+        .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+            send::sent_copy,
+        )
         .finish()
 }
 
@@ -576,7 +584,8 @@ impl Modify for SecuritySchemes {
         description = "HTTP API of the WeMailIt engine, used by the web client.\n\n\
 Every error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are \
 refused with `csrf_rejected` when they come from another site; with a session they also \
-need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB, \
+need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB \
+(sending mail: `maxRequestBytes` from `GET /mail/limits`), \
 and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are \
 write-only: responses only say whether one is set. Times are Unix seconds."
     ),
@@ -610,6 +619,9 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::sync_folder,
         mail::conversation,
         mail::body,
+        send::limits,
+        send::send,
+        send::sent_copy,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),
@@ -618,7 +630,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "setup", description = "First-time setup. Only usable until an administrator exists."),
         (name = "auth", description = "Signing in and out"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (read-only, plus sync). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, sync and sending). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

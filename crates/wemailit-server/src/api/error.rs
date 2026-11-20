@@ -23,7 +23,9 @@ pub enum ErrorCode {
     InvalidBody,
     /// The body is not `application/json` (415).
     UnsupportedMediaType,
-    /// The body is larger than 64 KiB (413).
+    /// The body is larger than 64 KiB, or, for `POST
+    /// /mail/accounts/{accountId}/send`, larger than `maxRequestBytes` from `GET
+    /// /mail/limits` (413).
     PayloadTooLarge,
     /// The request is well-formed but some values are not acceptable (422); see
     /// `fields`.
@@ -69,8 +71,29 @@ pub enum ErrorCode {
     MailServerUnavailable,
     /// The mail server did not answer in time (504).
     MailServerTimeout,
-    /// The message is larger than this server downloads (413).
+    /// The message is larger than this server downloads, or (sending) a message or
+    /// attachment is larger than the limits from `GET /mail/limits` or than the
+    /// mail server accepts (413). Nothing was sent.
     MessageTooLarge,
+    /// Sending: the mail server refused every recipient, so nothing was sent
+    /// (422). `fields` has one entry per refused recipient: `field` is its place
+    /// in the request (`to[0]`, `cc[1]`, `bcc[2]` …), `code` the SMTP reply code
+    /// (e.g. `"550"`) and `message` the mail server's short reason.
+    RecipientsRefused,
+    /// Sending: another message of this person is being sent, the server is
+    /// sending as many messages as it allows at once, or the mail connections are
+    /// busy (429). Nothing was sent by this request; retrying it with the same
+    /// idempotency key after `retryAfterSeconds` is safe.
+    MailBusy,
+    /// Sending: the connection to the mail server broke after the whole message
+    /// was handed over, so it **may have been sent** (502). Do not send it again:
+    /// repeating the request with the same idempotency key returns this answer
+    /// again and never sends.
+    SendOutcomeUnknown,
+    /// Sending: the outgoing mail server did not accept the sign-in, so nothing was
+    /// sent (422). Unlike `mail_authentication_failed`, the stored password is kept
+    /// and no session is ended: a refused SMTP sign-in may be temporary.
+    SendSignInRejected,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

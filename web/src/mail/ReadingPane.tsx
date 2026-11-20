@@ -1,5 +1,10 @@
 import { useCallback, useState } from "react";
 
+import { useCompose } from "../compose/composeApi.ts";
+import { NEW_DRAFT, replyKey } from "../compose/composeState.ts";
+import { Composer } from "../compose/Composer.tsx";
+import type { ReplyMode } from "../compose/replyDefaults.ts";
+import { PartialResult, PopPlaceholder, SentToast } from "../compose/SendResults.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
@@ -18,22 +23,68 @@ interface ReadingPaneProps {
 const names = (people: Person[], owner: Person) =>
   people.map((p) => (p.address === owner.address ? owner.name : p.name)).join(", ");
 
+const REPLY_BUTTONS: { mode: ReplyMode; label: string; icon: "reply" | "replyAll" | "forward" }[] =
+  [
+    { mode: "reply", label: "Reply", icon: "reply" },
+    { mode: "replyAll", label: "Reply All", icon: "replyAll" },
+    { mode: "forward", label: "Forward", icon: "forward" },
+  ];
+
 export function ReadingPane({ conversation, owner, tags }: ReadingPaneProps) {
+  const compose = useCompose();
+  const notice = compose.notice;
+  const toast = notice?.kind === "sent" ? <SentToast notice={notice} /> : null;
+
+  // New Message is docked here (or shows where it went while popped out).
+  if (compose.newOpen && compose.drafts.has(NEW_DRAFT))
+    return (
+      <article className="reader" aria-label="New Message">
+        <div className="dock-slot">
+          {compose.popped === NEW_DRAFT ? (
+            <PopPlaceholder />
+          ) : (
+            <Composer key={NEW_DRAFT} draftKey={NEW_DRAFT} layout="docked" />
+          )}
+        </div>
+      </article>
+    );
+
+  if (notice?.kind === "partial")
+    return (
+      <article className="reader" aria-label="Send Result">
+        <div className="dock-slot">
+          <PartialResult notice={notice} />
+        </div>
+      </article>
+    );
+
+  const draft = conversation ? compose.drafts.get(replyKey(conversation.id)) : undefined;
+
   return (
     <article className="reader" aria-labelledby={conversation ? "conv-title" : "reader-empty"}>
       <div className="reader-toolbar" role="toolbar" aria-label="Message Actions">
-        <InertButton label="Reply" className="btn btn-ghost">
-          <Icon name="reply" />
-          <span className="lbl-core">Reply</span>
-        </InertButton>
-        <InertButton label="Reply All" className="btn btn-ghost">
-          <Icon name="replyAll" />
-          <span className="lbl-core">Reply All</span>
-        </InertButton>
-        <InertButton label="Forward" className="btn btn-ghost">
-          <Icon name="forward" />
-          <span className="lbl-core">Forward</span>
-        </InertButton>
+        {REPLY_BUTTONS.map((b) =>
+          compose.available && conversation ? (
+            <button
+              key={b.mode}
+              type="button"
+              className="btn btn-ghost"
+              aria-label={b.label}
+              aria-pressed={draft?.mode === b.mode}
+              onClick={() => {
+                compose.openReply(conversation, b.mode);
+              }}
+            >
+              <Icon name={b.icon} />
+              <span className="lbl-core">{b.label}</span>
+            </button>
+          ) : (
+            <InertButton key={b.mode} label={b.label} className="btn btn-ghost">
+              <Icon name={b.icon} />
+              <span className="lbl-core">{b.label}</span>
+            </InertButton>
+          ),
+        )}
         <span className="sep" aria-hidden="true" />
         <InertButton label="Archive" shortcut="E" className="btn btn-ghost">
           <Icon name="archive" />
@@ -73,6 +124,7 @@ export function ReadingPane({ conversation, owner, tags }: ReadingPaneProps) {
           </div>
         </div>
       )}
+      {toast}
     </article>
   );
 }
@@ -87,6 +139,9 @@ function Thread({
   tags: Tag[];
 }) {
   const source = useMailSource();
+  const compose = useCompose();
+  const draftKey = replyKey(conversation.id);
+  const hasDraft = compose.drafts.has(draftKey);
   const load = useCallback(() => source.getMessages(conversation.id), [source, conversation.id]);
   const messages = useAsync(load);
   // Messages the user expanded or collapsed, relative to the default (the newest two open).
@@ -154,49 +209,87 @@ function Thread({
                 }}
               />
             ))}
+            {hasDraft && (
+              <div className="inline-reply">
+                {compose.popped === draftKey ? (
+                  <PopPlaceholder />
+                ) : (
+                  <Composer key={draftKey} draftKey={draftKey} layout="inline" messages={list} />
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      <form
-        className="quick-reply"
-        aria-label="Quick Reply"
-        onSubmit={(e) => {
-          e.preventDefault();
-        }}
-      >
-        <div className="inner">
-          <div className="qr-box">
-            <div className="qr-to">Reply to {others.map((p) => p.name).join(", ")}</div>
-            <label className="visually-hidden" htmlFor="quick-reply">
-              Quick Reply
-            </label>
-            <textarea
-              id="quick-reply"
-              placeholder="Write a quick reply…"
-              readOnly
-              {...inertProps("Quick Reply")}
-            />
-            <div className="qr-tools">
-              <InertButton label="Formatting" className="icon-btn">
-                <Icon name="bold" size="sm" />
-              </InertButton>
-              <InertButton label="Attach File" className="icon-btn">
-                <Icon name="clip" size="sm" />
-              </InertButton>
-              <InertButton label="Open Full Composer" className="icon-btn">
-                <Icon name="expand" size="sm" />
-              </InertButton>
-              <span className="spacer" />
-              <span className="hint">Ctrl+Enter to Send</span>
-              <InertButton label="Send" className="btn btn-primary">
-                <Icon name="send" size="sm" />
-                Send
-              </InertButton>
+      {!hasDraft && (
+        <form
+          className="quick-reply"
+          aria-label="Quick Reply"
+          onSubmit={(e) => {
+            e.preventDefault();
+          }}
+        >
+          <div className="inner">
+            <div className="qr-box">
+              <div className="qr-to">Reply to {others.map((p) => p.name).join(", ")}</div>
+              <label className="visually-hidden" htmlFor="quick-reply">
+                Quick Reply
+              </label>
+              {compose.available ? (
+                <textarea
+                  id="quick-reply"
+                  placeholder="Write a reply…"
+                  title="Opens the reply below the conversation"
+                  onFocus={() => {
+                    compose.openReply(conversation, "reply");
+                  }}
+                />
+              ) : (
+                <textarea
+                  id="quick-reply"
+                  placeholder="Write a quick reply…"
+                  readOnly
+                  {...inertProps("Quick Reply")}
+                />
+              )}
+              {compose.available ? (
+                <div className="qr-tools">
+                  <span className="spacer" />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      compose.openReply(conversation, "reply");
+                    }}
+                  >
+                    <Icon name="reply" size="sm" />
+                    Reply
+                  </button>
+                </div>
+              ) : (
+                <div className="qr-tools">
+                  <InertButton label="Formatting" className="icon-btn">
+                    <Icon name="bold" size="sm" />
+                  </InertButton>
+                  <InertButton label="Attach File" className="icon-btn">
+                    <Icon name="clip" size="sm" />
+                  </InertButton>
+                  <InertButton label="Open Full Composer" className="icon-btn">
+                    <Icon name="expand" size="sm" />
+                  </InertButton>
+                  <span className="spacer" />
+                  <span className="hint">Ctrl+Enter to Send</span>
+                  <InertButton label="Send" className="btn btn-primary">
+                    <Icon name="send" size="sm" />
+                    Send
+                  </InertButton>
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      </form>
+        </form>
+      )}
     </>
   );
 }

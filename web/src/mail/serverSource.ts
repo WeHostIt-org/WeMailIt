@@ -21,6 +21,7 @@ import type {
   MessageBody,
   Person,
 } from "./model.ts";
+import type { PeopleBook } from "../compose/peopleBook.ts";
 import type { MailSource } from "./source.ts";
 
 /** Conversations loaded per folder: the newest page. */
@@ -74,7 +75,8 @@ function attachment(a: MailAttachmentWire, index: number): Attachment {
 }
 
 /**
- * The signed-in person's mail from the WeMailIt server (`/api/v1/mail`, read-only).
+ * The signed-in person's mail from the WeMailIt server (`/api/v1/mail`). Sending is done
+ * by the composer (`compose/`) through the same client.
  *
  * The server stores mail per person and syncs it with the mail server on request; this
  * source only reads what is stored. Each folder shows its newest `PAGE_SIZE`
@@ -89,8 +91,10 @@ export class ServerMailSource implements MailSource {
   constructor(
     private readonly client: MailClient,
     private readonly user: SessionUser,
-    /** Bumped after each sync; views reload when the source changes. */
+    /** Bumped after each sync or send; views reload when the source changes. */
     readonly revision = 0,
+    /** Collects the addresses of loaded mail for recipient suggestions. */
+    private readonly people?: PeopleBook,
   ) {}
 
   now(): Date {
@@ -148,7 +152,7 @@ export class ServerMailSource implements MailSource {
         state: "server",
         server: "WeMailIt Server",
         serverKind: "imap",
-        protocolDetail: "Read Only",
+        protocolDetail: "Read And Send",
         tls: "",
         lastSync: synced.length > 0 ? fromSeconds(Math.max(...synced)) : null,
         storageUsedBytes: 0,
@@ -203,6 +207,7 @@ export class ServerMailSource implements MailSource {
     folder: MailFolderWire,
     own: Set<string>,
   ): Conversation {
+    for (const p of c.participants) this.people?.add(p);
     const everyone = c.participants.map(person);
     const others = everyone.filter((p) => !own.has(p.address.toLowerCase()));
     return {
@@ -223,6 +228,8 @@ export class ServerMailSource implements MailSource {
 
   async getMessages(conversationId: string): Promise<Message[]> {
     const conv = await this.client.conversation(conversationId);
+    for (const m of conv.messages)
+      for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
     return conv.messages.map((m) => ({
       id: m.id,
       conversationId: conv.id,

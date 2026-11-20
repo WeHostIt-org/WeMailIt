@@ -106,8 +106,8 @@ impl Builder {
         self
     }
 
-    pub fn throttle(mut self, p: wemailit_server::throttle::Policies) -> Self {
-        self.throttle = Some(p);
+    pub fn throttle(mut self, p: &wemailit_server::throttle::Policies) -> Self {
+        self.throttle = Some(*p);
         self
     }
 

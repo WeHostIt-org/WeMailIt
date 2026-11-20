@@ -48,7 +48,6 @@ use axum::{http::StatusCode, Router};
 use tower_http::{
     classify::ServerErrorsFailureClass,
     services::{ServeDir, ServeFile},
-    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
 use wemailit_core::{Engine, EngineOptions, StoreLocation};
@@ -129,6 +128,12 @@ struct Inner {
     mail_options: MailOptions,
     /// Owners with a sync started from the API that has not finished.
     syncing: Mutex<HashSet<String>>,
+    /// Users with a send request in progress (one at a time per person).
+    sending: Mutex<HashSet<i64>>,
+    /// Server-wide permits for send requests in progress.
+    send_permits: Arc<tokio::sync::Semaphore>,
+    /// Sent-copy outcomes by idempotency key (see `api::send`).
+    sent_copies: Mutex<api::send::SentCopyRegistry>,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -194,8 +199,13 @@ impl AppState {
                 keys,
                 engine,
                 mailbox_checks: tokio::sync::Semaphore::new(options.mail.verify_concurrency.max(1)),
+                send_permits: Arc::new(tokio::sync::Semaphore::new(
+                    options.mail.send_concurrency.max(1),
+                )),
                 mail_options: options.mail,
                 syncing: Mutex::new(HashSet::new()),
+                sending: Mutex::new(HashSet::new()),
+                sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -254,6 +264,21 @@ impl AppState {
     /// Owners with an API sync in progress.
     pub(crate) fn syncing(&self) -> &Mutex<HashSet<String>> {
         &self.inner.syncing
+    }
+
+    /// Users with a send request in progress.
+    pub(crate) fn sending(&self) -> &Mutex<HashSet<i64>> {
+        &self.inner.sending
+    }
+
+    /// Server-wide permits for send requests in progress.
+    pub(crate) fn send_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.send_permits
+    }
+
+    /// Sent-copy outcomes by idempotency key.
+    pub(crate) fn sent_copies(&self) -> &Mutex<api::send::SentCopyRegistry> {
+        &self.inner.sent_copies
     }
 
     /// Rebuilds the mail engine's connect policy from the stored settings. Called
@@ -465,13 +490,47 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
     Ok(())
 }
 
+/// Whether a request is `POST /api/v1/mail/accounts/{id}/send` (the only route
+/// with a longer time limit and its own body limit).
+pub(crate) fn is_send_request(method: &axum::http::Method, path: &str) -> bool {
+    if method != axum::http::Method::POST {
+        return false;
+    }
+    let Some(rest) = path.strip_prefix("/api/v1/mail/accounts/") else {
+        return false;
+    };
+    match rest.split_once('/') {
+        Some((id, "send")) => !id.is_empty(),
+        _ => false,
+    }
+}
+
+/// Answers `408` when a request takes longer than its time limit (see [`app`]).
+async fn request_timeout(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let limit = if is_send_request(req.method(), req.uri().path()) {
+        serve::SEND_REQUEST_TIMEOUT
+    } else {
+        serve::REQUEST_TIMEOUT
+    };
+    match tokio::time::timeout(limit, next.run(req)).await {
+        Ok(res) => res,
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
 /// Builds the application router.
 ///
 /// - `/api/v1/...` is the JSON API (see [`api::ApiDoc`]).
 /// - Everything else is served from `web_dir`; unknown paths fall back to
 ///   `index.html` so client-side routing works.
 /// - Every response carries the security headers from [`headers`].
-/// - Every request must be answered within [`serve::REQUEST_TIMEOUT`] (else `408`).
+/// - Every request must be answered within [`serve::REQUEST_TIMEOUT`] (else `408`),
+///   except `POST /api/v1/mail/accounts/{accountId}/send`, which may carry a large
+///   body and wait for the mail server: [`serve::SEND_REQUEST_TIMEOUT`].
 /// - Responses under `/api/v1` that did not come from the classified route table are
 ///   replaced by a `500` ([`api::require_classified`]).
 /// - `5xx` responses are logged at `ERROR`, except the expected `501 not available
@@ -505,10 +564,7 @@ pub fn app(state: &AppState, web_dir: &Path) -> Router {
         .nest("/api/v1", api)
         .fallback_service(spa)
         .layer(axum::middleware::from_fn(api::require_classified))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            serve::REQUEST_TIMEOUT,
-        ))
+        .layer(axum::middleware::from_fn(request_timeout))
         .layer(axum::middleware::from_fn(move |req, next| {
             headers::security_headers(secure, req, next)
         }))

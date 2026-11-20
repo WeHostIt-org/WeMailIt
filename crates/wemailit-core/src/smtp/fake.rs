@@ -1,5 +1,5 @@
-//! An in-process fake SMTP submission server for tests (compiled only for
-//! `cargo test`).
+//! An in-process fake SMTP submission server for tests (compiled for `cargo test`
+//! and for the `test-support` feature, see [`crate::testing`]).
 //!
 //! It implements `EHLO`, `STARTTLS`, `AUTH PLAIN` (with or without initial
 //! response), `AUTH LOGIN`, `MAIL FROM` (with `SIZE` checking), `RCPT TO` with
@@ -27,6 +27,8 @@ pub(crate) struct FakeSmtpConfig {
     pub auth: Vec<&'static str>,
     pub user: String,
     pub password: String,
+    /// More accepted `(user, password)` pairs besides `user`/`password`.
+    pub users: Vec<(String, String)>,
     /// `SIZE` limit to announce.
     pub size: Option<u64>,
     pub smtputf8: bool,
@@ -54,6 +56,7 @@ impl Default for FakeSmtpConfig {
             auth: vec!["PLAIN", "LOGIN"],
             user: "ada@example.org".into(),
             password: "correct \"horse\" battery\\staple".into(),
+            users: Vec::new(),
             size: Some(10 * 1024 * 1024),
             smtputf8: true,
             advertise_starttls: true,
@@ -89,6 +92,8 @@ pub(crate) struct FakeSmtpState {
     pub commands: Vec<String>,
     pub messages: Vec<Received>,
     pub logins: u32,
+    /// TCP connections accepted.
+    pub connections: u32,
 }
 
 /// A running fake server.
@@ -107,6 +112,7 @@ impl FakeSmtpServer {
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let state = shared.clone();
+                state.lock().unwrap().connections += 1;
                 let config = config.clone();
                 tokio::spawn(async move {
                     let _ = serve(stream, &config, &state).await;
@@ -326,7 +332,11 @@ async fn session<S: Io>(
                 match credentials {
                     None => "504 5.5.4 Unrecognized authentication type\r\n".into(),
                     Some((u, p))
-                        if u == config.user.as_bytes() && p == config.password.as_bytes() =>
+                        if (u == config.user.as_bytes() && p == config.password.as_bytes())
+                            || config
+                                .users
+                                .iter()
+                                .any(|(cu, cp)| u == cu.as_bytes() && p == cp.as_bytes()) =>
                     {
                         conn.authenticated = true;
                         state.lock().unwrap().logins += 1;

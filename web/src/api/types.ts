@@ -229,8 +229,8 @@ export interface AuthClient {
 // ---------------------------------------------------------------- mail
 
 /**
- * Wire: the read-only mail routes under `/mail` (access class "mail": the signed-in
- * person's own mail only). Ids are opaque strings; dates are Unix seconds.
+ * Wire: the mail routes under `/mail` (access class "mail": the signed-in person's own
+ * mail only). Ids are opaque strings; dates are Unix seconds.
  */
 export interface MailAccountWire {
   id: string;
@@ -332,11 +332,118 @@ export type SyncResult =
   /** The mail server refused or could not be reached; `message` says which, in plain words. */
   | { kind: "failed"; message: string };
 
+/** Wire: `MailLimitsView`. All sizes are bytes. */
+export interface MailLimits {
+  /** Subject, text and HTML (UTF-8) plus every attachment (decoded) together. */
+  maxMessageBytes: number;
+  maxAttachmentBytes: number;
+  maxAttachments: number;
+  /** To, Cc and Bcc together. */
+  maxRecipients: number;
+  /** The whole send request body (JSON, attachments as base64). */
+  maxRequestBytes: number;
+}
+
+/** Wire: `AddressInput`. */
+export interface AddressInputWire {
+  name?: string | null;
+  address: string;
+}
+
+/** Wire: `AttachmentInput`. */
+export interface AttachmentInputWire {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+}
+
+/** Wire: `SendMessageRequest`, the body of `POST /mail/accounts/{accountId}/send`. */
+export interface SendRequestWire {
+  /** Made once per press of Send; reused only for automatic retries of that press. */
+  idempotencyKey: string;
+  from?: AddressInputWire | null;
+  to: AddressInputWire[];
+  cc: AddressInputWire[];
+  bcc: AddressInputWire[];
+  subject: string;
+  /** Always sent, also with `html`. */
+  text: string;
+  html?: string | null;
+  attachments: AttachmentInputWire[];
+  link?: { kind: "reply" | "forward"; messageId: string } | null;
+}
+
+/** Wire: `SentCopyStatus`. */
+export type SentCopyStatus = "saved" | "no_sent_folder" | "failed" | "pending" | "unknown";
+
+/** Wire: `SentCopyView`. */
+export interface SentCopyWire {
+  status: SentCopyStatus;
+  folderId?: string | null;
+  messageId?: string | null;
+}
+
+/** Wire: `RejectedRecipientView`. */
+export interface RejectedRecipientWire {
+  address: string;
+  code: number;
+  reason: string;
+}
+
+/** A recipient the server refused when it refused every recipient (nothing was sent). */
+export interface RefusedRecipient {
+  /** Where it came from in the request: `to[0]`, `cc[1]`, `bcc[2]` … */
+  field: string;
+  /** The SMTP reply code, e.g. "550". */
+  code: string;
+  reason: string;
+}
+
 /**
- * Reading the signed-in person's mail. Failures other than the sync outcomes above throw
- * an `ApiError` whose message can be shown as it is.
+ * What one send attempt came to. Only `sent` and `unknown` mean something may have gone
+ * out; `busy` and `ambiguous` may be retried automatically with the same key; every other
+ * kind means nothing was sent.
+ */
+export type SendResult =
+  | {
+      kind: "sent";
+      messageId: string;
+      accepted: string[];
+      rejected: RejectedRecipientWire[];
+      sentCopy: SentCopyWire;
+      replayed: boolean;
+    }
+  /** `502 send_outcome_unknown`: it may have been sent. Never resend. */
+  | { kind: "unknown" }
+  /** The request may or may not have reached the server (network failure, proxy error). */
+  | { kind: "ambiguous" }
+  /** `429 mail_busy`: nothing sent; retrying with the same key is safe. */
+  | { kind: "busy"; retryAfterSeconds: number }
+  /** `429 rate_limited`: too many messages or recipients in a short time. */
+  | { kind: "throttled"; retryAfterSeconds: number }
+  /** `422 recipients_refused`: every recipient was refused. */
+  | { kind: "refused"; recipients: RefusedRecipient[] }
+  /** `422 validation_failed` (or `400 invalid_body`). */
+  | { kind: "invalid"; fields: FieldProblem[] }
+  /** `413`: over the limits, or the mail server refused the size. */
+  | { kind: "tooLarge" }
+  /** `422 send_sign_in_rejected`: the outgoing server refused the sign-in. */
+  | { kind: "signInRejected" }
+  /** `502 mail_server_unavailable` / `504`: the mail server could not be used. */
+  | { kind: "unavailable"; message: string }
+  /** Anything else (session ended, account gone …); `message` can be shown as it is. */
+  | { kind: "failed"; message: string };
+
+/**
+ * Reading the signed-in person's mail. Failures other than the sync and send outcomes
+ * above throw an `ApiError` whose message can be shown as it is.
  */
 export interface MailClient {
+  limits(): Promise<MailLimits>;
+  /** Never throws: a network failure is `{ kind: "ambiguous" }`. */
+  send(accountId: string, request: SendRequestWire): Promise<SendResult>;
+  /** The Sent copy of an earlier send by its key; null when the server no longer knows it. */
+  sentCopy(accountId: string, idempotencyKey: string): Promise<SentCopyWire | null>;
   accounts(): Promise<MailAccountWire[]>;
   folders(accountId: string): Promise<MailFolderWire[]>;
   conversations(

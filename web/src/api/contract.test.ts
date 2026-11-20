@@ -27,7 +27,9 @@ import {
 } from "../setup/web/model.ts";
 import {
   FAKE_ADMIN,
+  FAKE_LIMITS,
   FAKE_MAILBOX,
+  FAKE_UNKNOWN_OUTCOME,
   FAKE_SETUP_CODE,
   FAKE_USER,
   FakeServer,
@@ -220,19 +222,130 @@ describe("contract with api/openapi.json", () => {
       "/mail/folders/{folderId}/conversations",
       "/mail/conversations/{conversationId}",
       "/mail/messages/{messageId}/body",
+      "/mail/limits",
+      "/mail/accounts/{accountId}/send",
+      "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
     ])
       expect(spec.paths[path], path).toBeDefined();
   });
 
-  it("the contract has no route that sends or changes mail", () => {
+  it("the only mail routes that change anything are sync and send", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))
       .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
       .filter((route) => !route.startsWith("GET "));
     expect(mail.sort()).toEqual([
+      "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/folders/{folderId}/sync",
     ]);
+  });
+
+  it("sending: every request and answer matches, and HTML is never echoed", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    expect(await mail.limits()).toEqual(FAKE_LIMITS);
+    const base = {
+      to: [{ name: "Test Sender", address: "sender@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Hello",
+      text: "Plain text",
+      html: "<p>Html-Marker-7Q</p>",
+      attachments: [{ filename: "a.txt", contentType: "text/plain", contentBase64: "aGk=" }],
+    };
+    const sent = await mail.send(accountId, {
+      ...base,
+      idempotencyKey: "k1",
+      from: { name: "Me", address: FAKE_MAILBOX.email },
+      link: { kind: "reply", messageId: "m1" },
+    });
+    expect(sent).toMatchObject({ kind: "sent", replayed: false, sentCopy: { status: "saved" } });
+    expect(await mail.send(accountId, { ...base, idempotencyKey: "k1" })).toMatchObject({
+      kind: "sent",
+      replayed: true,
+    });
+    expect(fake.transmitted).toHaveLength(1);
+    expect(await mail.sentCopy(accountId, "k1")).toMatchObject({ status: "saved" });
+    expect(await mail.sentCopy(accountId, "never-used")).toBeNull();
+    // Partly and wholly refused, unknown outcome and its repeat.
+    expect(
+      await mail.send(accountId, {
+        ...base,
+        idempotencyKey: "k2",
+        cc: [{ address: "refuse-1@example.test" }],
+      }),
+    ).toMatchObject({ kind: "sent", rejected: [{ address: "refuse-1@example.test", code: 550 }] });
+    expect(
+      await mail.send(accountId, {
+        ...base,
+        idempotencyKey: "k3",
+        to: [{ address: "refuse@x.test" }],
+      }),
+    ).toEqual({
+      kind: "refused",
+      recipients: [{ field: "to[0]", code: "550", reason: "No such user here" }],
+    });
+    const unknown = { ...base, idempotencyKey: "k4", to: [{ address: FAKE_UNKNOWN_OUTCOME }] };
+    expect(await mail.send(accountId, unknown)).toEqual({ kind: "unknown" });
+    expect(await mail.send(accountId, unknown)).toEqual({ kind: "unknown" });
+    expect(fake.transmitted).toHaveLength(3);
+    // Field errors, limits, and every kind of trouble.
+    expect(
+      await mail.send(accountId, {
+        ...base,
+        idempotencyKey: "k5",
+        to: [{ address: "not an address" }],
+        from: { address: "someone@else.test" },
+        link: { kind: "forward", messageId: "not-mine" },
+      }),
+    ).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "from.address" }, { field: "to[0].address" }, { field: "link.messageId" }],
+    });
+    fake.nextSends.push("busy", "throttled", "unavailable", "signInRejected", "tooLarge");
+    const kinds = [];
+    for (let i = 0; i < 5; i++)
+      kinds.push((await mail.send(accountId, { ...base, idempotencyKey: `t${String(i)}` })).kind);
+    expect(kinds).toEqual(["busy", "throttled", "unavailable", "signInRejected", "tooLarge"]);
+    fake.sentCopyMode = "pending";
+    expect(await mail.send(accountId, { ...base, idempotencyKey: "k6" })).toMatchObject({
+      sentCopy: { status: "pending" },
+    });
+    expect(await mail.sentCopy(accountId, "k6")).toMatchObject({ status: "pending" });
+    expect(await mail.sentCopy(accountId, "k6")).toMatchObject({ status: "saved" });
+    expect(await mail.send("not-mine", { ...base, idempotencyKey: "k7" })).toMatchObject({
+      kind: "failed",
+    });
+    expectContract(fake);
+    for (const e of fake.exchanges)
+      expect(JSON.stringify(e.response ?? null)).not.toContain("Html-Marker-7Q");
+  });
+
+  it("sending: a lost answer is retried with the same key and never sends twice", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await fake.mail.accounts())[0]?.id ?? "";
+    const request = {
+      idempotencyKey: "press-1",
+      to: [{ address: "sender@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "",
+      text: "x",
+      attachments: [],
+    };
+    fake.nextSends.push("lost");
+    expect(await fake.mail.send(accountId, request)).toEqual({ kind: "ambiguous" });
+    expect(await fake.mail.send(accountId, request)).toMatchObject({
+      kind: "sent",
+      replayed: true,
+    });
+    expect(fake.transmitted).toHaveLength(1);
+    expectContract(fake);
   });
 
   it("mailbox sign-in and reading mail: every request and answer matches", async () => {

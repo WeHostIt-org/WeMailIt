@@ -110,6 +110,11 @@ pub struct Policies {
     pub setup_ip_attempts: WindowLimit,
     /// `POST /mail/.../sync`: sync requests per signed-in user.
     pub mail_sync: WindowLimit,
+    /// `POST /mail/accounts/{accountId}/send`: messages sent per signed-in user.
+    pub mail_send: WindowLimit,
+    /// `POST /mail/accounts/{accountId}/send`: recipients (To, Cc and Bcc
+    /// together) per signed-in user.
+    pub mail_send_recipients: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -171,6 +176,14 @@ impl Default for Policies {
                 max: 20,
                 window: 5 * 60,
             },
+            mail_send: WindowLimit {
+                max: 20,
+                window: 10 * 60,
+            },
+            mail_send_recipients: WindowLimit {
+                max: 200,
+                window: 60 * 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -203,6 +216,10 @@ pub enum Scope {
     SetupIpAttempts,
     /// Mail sync requests per signed-in user.
     MailSync,
+    /// Messages sent per signed-in user.
+    MailSend,
+    /// Recipients of sent messages per signed-in user.
+    MailSendRecipients,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }
@@ -418,15 +435,42 @@ impl Throttle {
         limit: WindowLimit,
         now: i64,
     ) -> Result<(), RetryAfter> {
-        match st.windows.get(&scope).and_then(|t| t.map.get(key)) {
-            Some(w) if now - w.start < limit.window && w.count >= limit.max => {
+        Self::window_check_n(st, scope, key, limit, 1, now)
+    }
+
+    /// Refuses if `n` more events do not fit in the window for `key`. More than
+    /// `limit.max` events never fit; they are refused for a whole window.
+    fn window_check_n(
+        st: &State,
+        scope: Scope,
+        key: &str,
+        limit: WindowLimit,
+        n: u32,
+        now: i64,
+    ) -> Result<(), RetryAfter> {
+        let current = st.windows.get(&scope).and_then(|t| t.map.get(key));
+        match current {
+            Some(w) if now - w.start < limit.window && w.count.saturating_add(n) > limit.max => {
                 Err(RetryAfter((w.start + limit.window - now).max(1)))
             }
+            _ if n > limit.max => Err(RetryAfter(limit.window.max(1))),
             _ => Ok(()),
         }
     }
 
     fn window_count(&self, st: &mut State, scope: Scope, key: &str, limit: WindowLimit, now: i64) {
+        self.window_count_n(st, scope, key, limit, 1, now);
+    }
+
+    fn window_count_n(
+        &self,
+        st: &mut State,
+        scope: Scope,
+        key: &str,
+        limit: WindowLimit,
+        n: u32,
+        now: i64,
+    ) {
         let cap = self.cap();
         let table = st.windows.entry(scope).or_default();
         table.make_room(key, cap, now);
@@ -442,7 +486,33 @@ impl Throttle {
                 span: limit.window,
             };
         }
-        w.count = w.count.saturating_add(1);
+        w.count = w.count.saturating_add(n);
+    }
+
+    /// Checks whether `n` more events fit in the window for `key`, without
+    /// counting them (see [`Throttle::count_n`]).
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] when they do not fit.
+    pub fn check_n(
+        &self,
+        scope: Scope,
+        key: &str,
+        limit: WindowLimit,
+        n: u32,
+        now: i64,
+    ) -> Result<(), RetryAfter> {
+        let st = self.lock(now);
+        Self::window_check_n(&st, scope, key, limit, n, now)
+    }
+
+    /// Counts `n` events for `key` without refusing them. Used after
+    /// [`Throttle::check_n`] when the counted operation can only run once per key
+    /// at a time, so the check cannot race.
+    pub fn count_n(&self, scope: Scope, key: &str, limit: WindowLimit, n: u32, now: i64) {
+        let mut st = self.lock(now);
+        self.window_count_n(&mut st, scope, key, limit, n, now);
     }
 
     /// Counts one event against `limit` for `key` and refuses it if the window is
@@ -678,6 +748,32 @@ mod tests {
         t.hit(Scope::SetupIpAttempts, "a", LIMIT, 110).unwrap();
         // A new window starts after the old one ends.
         t.hit(Scope::LoginIpAttempts, "a", LIMIT, 160).unwrap();
+    }
+
+    #[test]
+    fn counted_budgets_check_n_events_at_once() {
+        let t = Throttle::default();
+        let limit = WindowLimit {
+            max: 10,
+            window: 100,
+        };
+        let k = "user";
+        t.check_n(Scope::MailSendRecipients, k, limit, 10, 0)
+            .unwrap();
+        assert_eq!(
+            t.check_n(Scope::MailSendRecipients, k, limit, 11, 0),
+            Err(RetryAfter(100))
+        );
+        t.count_n(Scope::MailSendRecipients, k, limit, 7, 0);
+        t.check_n(Scope::MailSendRecipients, k, limit, 3, 10)
+            .unwrap();
+        assert_eq!(
+            t.check_n(Scope::MailSendRecipients, k, limit, 4, 10),
+            Err(RetryAfter(90))
+        );
+        // A new window starts after the old one ends.
+        t.check_n(Scope::MailSendRecipients, k, limit, 10, 100)
+            .unwrap();
     }
 
     #[test]

@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
 import type { ApiClients, SessionUser } from "./api/types.ts";
+import type { ComposeServices } from "./compose/composeApi.ts";
+import { PeopleBook } from "./compose/peopleBook.ts";
 import { getEngineInfo, isTauri, type EngineInfo } from "./engine.ts";
 import { MailSourceContext } from "./mail/mailSourceContext.ts";
 import { SampleMailSource } from "./mail/sampleSource.ts";
@@ -26,6 +28,7 @@ import {
 import { StartChecking, StartUnreachable } from "./start/StartMessage.tsx";
 import "./App.css";
 import "./mail/mail.css";
+import "./compose/composer.css";
 import "./setup/setup.css";
 import "./signin/signin.css";
 
@@ -128,14 +131,30 @@ export function App({
   // each sync makes every view reload.
   const [syncRevision, setSyncRevision] = useState(0);
   const signedInUser = start.kind === "mail" ? start.user : null;
+  // Recipient suggestions: addresses from this person's loaded mail, in memory only.
+  const people = useMemo(() => (signedInUser ? new PeopleBook() : null), [signedInUser]);
   const serverSource = useMemo(
     () =>
       runtime === "web" && signedInUser
-        ? new ServerMailSource(clients.mail, signedInUser, syncRevision)
+        ? new ServerMailSource(clients.mail, signedInUser, syncRevision, people ?? undefined)
         : null,
-    [runtime, signedInUser, clients, syncRevision],
+    [runtime, signedInUser, clients, syncRevision, people],
   );
   const source = sourceProp ?? serverSource ?? sampleSource;
+  // Sending works with the server's mail only; the sample data keeps it "Not Available Yet".
+  const composeServices = useMemo<ComposeServices | undefined>(
+    () =>
+      source === serverSource && people
+        ? {
+            client: clients.mail,
+            people,
+            onSent: () => {
+              setSyncRevision((n) => n + 1);
+            },
+          }
+        : undefined,
+    [source, serverSource, people, clients],
+  );
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -195,6 +214,7 @@ export function App({
             onRetryEngine={retryEngine}
             account={start.user ? { user: start.user, onSignOut: signOut } : undefined}
             onSync={source === serverSource ? syncServerMail : undefined}
+            compose={composeServices}
             {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
           />
         </MailSourceContext>

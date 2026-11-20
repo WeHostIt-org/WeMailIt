@@ -54,6 +54,13 @@ pub struct MailOptions {
     /// How long a Mailbox Login waits for "add the mailbox automatically" before
     /// answering (the addition then continues in the background).
     pub auto_add_wait: Duration,
+    /// Send requests whose bodies may be read and sent at once (server-wide); one
+    /// per person on top of that. Each holds up to `maxRequestBytes` in memory.
+    pub send_concurrency: usize,
+    /// How long a send request waits for the Sent copy before answering
+    /// `pending` (the save continues; ask again with `GET
+    /// /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`).
+    pub sent_copy_wait: Duration,
     /// Test hooks; empty (and inert) in every production build.
     pub test_hooks: TestHooks,
 }
@@ -66,6 +73,8 @@ impl Default for MailOptions {
             verify_wait: Duration::from_secs(5),
             verify_timeout: Duration::from_secs(15),
             auto_add_wait: Duration::from_secs(8),
+            send_concurrency: 4,
+            sent_copy_wait: Duration::from_secs(5),
             test_hooks: TestHooks::default(),
         }
     }

@@ -1,9 +1,11 @@
 //! Test support for other crates (the `test-support` feature only).
 //!
-//! The engine's own tests use an in-process fake IMAP server. This module makes it
-//! reachable from the server crate's integration tests, so they can exercise
-//! Mailbox Login and the mail routes against a real IMAP conversation over TLS
-//! without any production switch that weakens TLS or the connect policy:
+//! The engine's own tests use in-process fake IMAP and SMTP servers. This module
+//! makes them reachable from the server crate's integration tests, so they can
+//! exercise Mailbox Login, the mail routes and sending against real IMAP and SMTP
+//! conversations over TLS without any production switch that weakens TLS or the
+//! connect policy ([`FakeSmtp`] works like [`FakeImap`]; trust both certificates
+//! with one [`TestHooks::trust_roots`] call):
 //!
 //! - [`FakeImap::start`] runs the fake on `127.0.0.1` with implicit TLS and a
 //!   fresh self-signed certificate for `127.0.0.1`;
@@ -131,5 +133,135 @@ impl FakeImap {
     /// TCP connections accepted so far.
     pub fn connections(&self) -> u32 {
         self.server.with(|s| s.connections)
+    }
+}
+
+/// What a [`FakeSmtp`] does besides accepting mail.
+#[derive(Debug, Clone, Default)]
+pub struct FakeSmtpOptions {
+    /// Accepted `(user, password)` pairs for `AUTH PLAIN` / `AUTH LOGIN`.
+    pub users: Vec<(String, String)>,
+    /// `(address, reply line)`: `RCPT TO` replies for specific recipients, for
+    /// example `("x@example.net", "550 5.1.1 No such user")`.
+    pub reject: Vec<(String, String)>,
+    /// Close the connection after the message data instead of answering (the
+    /// client cannot know whether the message was taken). The message is not
+    /// recorded.
+    pub drop_after_data: bool,
+    /// `SIZE` limit to announce (default: 10 MiB).
+    pub size: Option<u64>,
+    /// Stall the answer to the message data (after recording it) until released;
+    /// see [`FakeSmtp::held`].
+    pub hold_after_data: bool,
+}
+
+/// A message a [`FakeSmtp`] accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeSmtpMessage {
+    /// The `MAIL FROM` address.
+    pub from: String,
+    /// The accepted `RCPT TO` addresses.
+    pub recipients: Vec<String>,
+    /// The message as transmitted, after dot-unstuffing.
+    pub data: Vec<u8>,
+}
+
+/// A running fake SMTP submission server (implicit TLS on `127.0.0.1`). It stops
+/// when the test's Tokio runtime ends.
+pub struct FakeSmtp {
+    server: crate::smtp::fake::FakeSmtpServer,
+    cert: Vec<u8>,
+    hold: Option<(
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    )>,
+}
+
+impl std::fmt::Debug for FakeSmtp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeSmtp")
+            .field("port", &self.server.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeSmtp {
+    /// Starts a server with a fresh self-signed certificate for `127.0.0.1`.
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(options: FakeSmtpOptions) -> Self {
+        use crate::smtp::fake::{FakeSmtpConfig, FakeSmtpServer};
+        let cert = TestCert::new(&["127.0.0.1"]);
+        let hold = options
+            .hold_after_data
+            .then(|| crate::imap::fake::Hold::new("DATA"));
+        let notifiers = hold
+            .as_ref()
+            .map(|h| (h.reached.clone(), h.release.clone()));
+        let config = FakeSmtpConfig {
+            tls: FakeTls::Implicit(cert.server_config.clone()),
+            // The built-in pair is unusable; users come from the options.
+            user: "\u{0}unused".into(),
+            password: "\u{0}unused".into(),
+            users: options.users,
+            size: options.size.or(Some(10 * 1024 * 1024)),
+            reject: options.reject,
+            drop_after_data: options.drop_after_data,
+            hold_after_data: hold,
+            ..FakeSmtpConfig::default()
+        };
+        let server = FakeSmtpServer::start(config).await;
+        Self {
+            server,
+            cert: cert.cert.to_vec(),
+            hold: notifiers,
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.server.port
+    }
+
+    /// The server certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// Messages accepted so far.
+    pub fn messages(&self) -> Vec<FakeSmtpMessage> {
+        self.server
+            .messages()
+            .into_iter()
+            .map(|m| FakeSmtpMessage {
+                from: m.from,
+                recipients: m.recipients,
+                data: m.data,
+            })
+            .collect()
+    }
+
+    /// Successful logins so far.
+    pub fn logins(&self) -> u32 {
+        self.server.with(|s| s.logins)
+    }
+
+    /// TCP connections accepted so far.
+    pub fn connections(&self) -> u32 {
+        self.server.with(|s| s.connections)
+    }
+
+    /// With [`FakeSmtpOptions::hold_after_data`]: the first notifier is notified
+    /// when a message has arrived and its answer is held; notify the second to let
+    /// it be answered.
+    pub fn held(
+        &self,
+    ) -> Option<(
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    )> {
+        self.hold.clone()
     }
 }

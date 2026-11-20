@@ -7,6 +7,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
+import { useCompose } from "../compose/composeApi.ts";
 import { AccountMenu } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
 import { SyncChip, type SyncControl } from "./SyncChip.tsx";
@@ -27,12 +28,20 @@ export interface AccountProps {
 }
 
 export function TopBar({ overview, prefs, searchRef, account, sync }: TopBarProps) {
+  const compose = useCompose();
   return (
     <header className="topbar">
-      <InertButton label="New Message" className="btn btn-primary new-msg">
-        <Icon name="pen" />
-        New Message
-      </InertButton>
+      {compose.available ? (
+        <button type="button" className="btn btn-primary new-msg" onClick={compose.openNew}>
+          <Icon name="pen" />
+          New Message
+        </button>
+      ) : (
+        <InertButton label="New Message" className="btn btn-primary new-msg">
+          <Icon name="pen" />
+          New Message
+        </InertButton>
+      )}
 
       <div className="search" role="search">
         <Icon name="search" />

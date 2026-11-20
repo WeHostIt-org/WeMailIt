@@ -1,0 +1,1339 @@
+/**
+ * The message composer (design/mockups/composer.html): docked in the reading pane for a
+ * new message, inline under the conversation for Reply / Reply All / Forward, or in the
+ * in-page pop-out window. Sending goes through `sendFlow.ts` (one idempotency key per
+ * press of Send); the result shows here (refusals, "May Have Been Sent") or in the
+ * reading pane (`SendResults.tsx`).
+ */
+
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+
+import type { SendRequestWire } from "../api/types.ts";
+import { clock, fileBadge } from "../mail/format.ts";
+import { useMailSource } from "../mail/mailSourceContext.ts";
+import type { Message } from "../mail/model.ts";
+import { Icon } from "../ui/Icon.tsx";
+import { InertButton } from "../ui/Inert.tsx";
+import type { Recipient } from "./addresses.ts";
+import { useCompose } from "./composeApi.ts";
+import {
+  type Banner,
+  composerTitle,
+  type Draft,
+  type Field,
+  hasContent,
+  NEW_DRAFT,
+  type Notice,
+  recipientCount,
+  withMessages,
+  withMode,
+} from "./composeState.ts";
+import { ConfirmDialog, LinkDialog } from "./Dialogs.tsx";
+import { runCommand } from "./editingEngine.ts";
+import { Editor, type EditorHandle, FormatToolbar } from "./Editor.tsx";
+import { type Block, normaliseText, toHtml, toText, withoutFormatting } from "./editorModel.ts";
+import {
+  type AttachedFile,
+  base64Of,
+  checkAttachments,
+  contentTypeOf,
+  fileNameOf,
+  requestFits,
+  sizeLabel,
+  utf8Bytes,
+} from "./limits.ts";
+import { RecipientField, type RecipientFieldHandle } from "./RecipientField.tsx";
+import {
+  forwardRows,
+  previewText,
+  quoteBlocks,
+  quoteHead,
+  type ReplyMode,
+} from "./replyDefaults.ts";
+import { mayHaveBeenSent, newIdempotencyKey, sendWithRetries } from "./sendFlow.ts";
+
+export type ComposerLayout = "docked" | "inline" | "popout";
+
+type Dialog = "subject" | "attach" | "discard" | "link" | null;
+
+const MENTION = /\b(attached|attaching|attachments?|enclosed)\b/i;
+
+let nextFileId = 1;
+
+const MODES: { mode: ReplyMode; label: string }[] = [
+  { mode: "reply", label: "Reply" },
+  { mode: "replyAll", label: "Reply All" },
+  { mode: "forward", label: "Forward" },
+];
+
+/** The message as sent: the body plus, for replies and forwards, the quoted original. */
+function messageBlocks(draft: Draft, now: Date): Block[] {
+  const ctx = draft.context;
+  if (draft.kind !== "reply" || !ctx?.body) return draft.body;
+  return [...draft.body, ...quoteBlocks(draft.mode, ctx.target, ctx.subject, ctx.body, now)];
+}
+
+function rowError(list: Recipient[]): string | null {
+  const bad = list.filter((r) => r.bad);
+  const first = bad[0];
+  if (bad.length === 1 && first)
+    return `“${first.address}” is not a complete email address. Select it to fix it, or remove it.`;
+  if (bad.length > 1)
+    return `${String(bad.length)} addresses are not complete. Fix or remove them before sending.`;
+  return null;
+}
+
+export function Composer({
+  draftKey,
+  layout,
+  messages,
+  autoFocus = true,
+}: {
+  draftKey: string;
+  layout: ComposerLayout;
+  /** Reply drafts: the conversation's messages (for the defaults and the quote). */
+  messages?: Message[] | undefined;
+  autoFocus?: boolean;
+}) {
+  const compose = useCompose();
+  const source = useMailSource();
+  const draft = compose.drafts.get(draftKey);
+  const { update, mine } = compose;
+  const id = useId();
+  const editor = useRef<EditorHandle>(null);
+  const toField = useRef<RecipientFieldHandle>(null);
+  const ccField = useRef<RecipientFieldHandle>(null);
+  const bccField = useRef<RecipientFieldHandle>(null);
+  const fields = { to: toField, cc: ccField, bcc: bccField };
+  const fileInput = useRef<HTMLInputElement>(null);
+  const attachError = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLElement>(null);
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [mention, setMention] = useState("attached");
+  const [required, setRequired] = useState(false);
+  const [tooMany, setTooMany] = useState<Field | null>(null);
+  const [fromOpen, setFromOpen] = useState(false);
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const [dragging, setDragging] = useState(0);
+  const [linkText, setLinkText] = useState("");
+
+  const change = useCallback(
+    (fn: (d: Draft) => Draft) => {
+      update(draftKey, (d) => ({ ...fn(d), editedAt: new Date() }));
+    },
+    [update, draftKey],
+  );
+
+  // A reply's defaults, once the conversation's messages are known.
+  const needsContext = draft?.kind === "reply" && !draft.context;
+  useEffect(() => {
+    if (needsContext && messages && messages.length > 0)
+      update(draftKey, (d) => (d.context ? d : withMessages(d, messages, mine)));
+  }, [needsContext, messages, update, draftKey, mine]);
+
+  // The original's text for the quote.
+  const target = draft?.context?.target;
+  const bodyMissing =
+    draft?.context !== null && draft?.context?.body === null && draft.context.bodyError === null;
+  useEffect(() => {
+    if (!target || !bodyMissing) return;
+    let cancelled = false;
+    source.getBody(target.id).then(
+      (body) => {
+        if (!cancelled)
+          update(draftKey, (d) => (d.context ? { ...d, context: { ...d.context, body } } : d));
+      },
+      (err: unknown) => {
+        if (!cancelled)
+          update(draftKey, (d) =>
+            d.context
+              ? {
+                  ...d,
+                  context: {
+                    ...d.context,
+                    bodyError: err instanceof Error ? err.message : String(err),
+                  },
+                }
+              : d,
+          );
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [target, bodyMissing, source, update, draftKey]);
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    // Through the DOM: the field handles are attached by ref callbacks, which React's
+    // development double-mount may not have re-attached yet when this runs.
+    const target =
+      draftKey === NEW_DRAFT && (draft?.to.length ?? 0) === 0
+        ? root.current?.querySelector<HTMLElement>(".chipbox input")
+        : root.current?.querySelector<HTMLElement>(".editor");
+    target?.focus();
+    // Only when the composer appears.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (!draft) return null;
+
+  const now = source.now();
+  const busy = draft.status !== "editing";
+  const account = compose.accounts.find((a) => a.id === draft.accountId) ?? compose.accounts[0];
+  const limits = compose.limits.status === "ready" ? compose.limits.limits : null;
+  const blocks = messageBlocks(draft, now);
+  const text = normaliseText(toText(blocks));
+  const html = draft.format === "rich" ? toHtml(blocks) : null;
+  const textBytes = utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0);
+  const check = limits ? checkAttachments(draft.files, textBytes, limits) : null;
+  const total = recipientCount(draft);
+  const room = (limits?.maxRecipients ?? Number.POSITIVE_INFINITY) - total;
+  const present = (address: string) =>
+    [...draft.to, ...draft.cc, ...draft.bcc].some(
+      (r) => r.address.toLowerCase() === address.toLowerCase(),
+    );
+  const suggest = (q: string, exclude: (a: string) => boolean) =>
+    compose.people?.search(q, (a) => exclude(a) || mine(a)) ?? [];
+  const tooManyText = `A message can go to at most ${String(limits?.maxRecipients ?? 0)} recipients.`;
+  const errorFor = (field: Field): string | null =>
+    rowError(draft[field]) ??
+    draft.serverErrors[field] ??
+    (tooMany === field ? tooManyText : null) ??
+    (field === "to" && required ? "Add at least one recipient in To, Cc or Bcc." : null);
+
+  const setList = (field: Field) => (list: Recipient[]) => {
+    setRequired(false);
+    setTooMany(null);
+    change((d) => ({
+      ...d,
+      [field]: list,
+      serverErrors: { ...d.serverErrors, [field]: undefined },
+    }));
+  };
+
+  const addFiles = (files: File[]) => {
+    if (busy || files.length === 0) return;
+    change((d) => ({
+      ...d,
+      files: [...d.files, ...files.map((file) => ({ id: `f${String(nextFileId++)}`, file }))],
+    }));
+  };
+
+  const removeFile = (file: AttachedFile) => {
+    change((d) => ({ ...d, files: d.files.filter((f) => f.id !== file.id) }));
+  };
+
+  const close = () => {
+    compose.close(draftKey);
+  };
+
+  const requestClose = () => {
+    if (draft.status === "sending") return;
+    if (draft.status === "maybe" || !hasContent(draft)) close();
+    else setDialog("discard");
+  };
+
+  const togglePop = () => {
+    compose.setPopped(layout === "popout" ? null : draftKey);
+  };
+
+  const setMode = (mode: ReplyMode) => {
+    if (busy) return;
+    update(draftKey, (d) => withMode(d, mode, mine));
+  };
+
+  const setFormat = (format: "rich" | "plain") => {
+    if (format === draft.format) return;
+    if (format === "plain") editor.current?.replace(withoutFormatting(draft.body));
+    change((d) => ({ ...d, format }));
+  };
+
+  const finish = (key: string, notice: Notice) => {
+    compose.sent(key, notice);
+  };
+
+  const send = async (current: Draft, request: SendRequestWire) => {
+    const outcome = await sendWithRetries(
+      compose.client ?? (null as never),
+      current.accountId,
+      request,
+    );
+    const result = outcome.result;
+    const set = (banner: Banner | null, extra: Partial<Draft> = {}) => {
+      update(draftKey, (d) => ({ ...d, status: "editing", banner, ...extra }));
+    };
+    if (mayHaveBeenSent(outcome)) {
+      update(draftKey, (d) => ({
+        ...d,
+        status: "maybe",
+        banner: { kind: "maybe", cause: result.kind === "unknown" ? "server" : "network" },
+      }));
+      return;
+    }
+    switch (result.kind) {
+      case "sent": {
+        const base = {
+          copy: result.sentCopy.status,
+          accountId: current.accountId,
+          idempotencyKey: request.idempotencyKey,
+        };
+        if (result.rejected.length === 0)
+          finish(draftKey, {
+            kind: "sent",
+            reply: current.kind === "reply",
+            accepted: result.accepted.length,
+            ...base,
+          });
+        else
+          finish(draftKey, {
+            kind: "partial",
+            subject: current.subject,
+            accepted: result.accepted,
+            rejected: result.rejected,
+            recipients: [...current.to, ...current.cc, ...current.bcc],
+            ...base,
+          });
+        return;
+      }
+      case "refused": {
+        const lists: Record<string, Recipient[]> = {
+          to: current.to,
+          cc: current.cc,
+          bcc: current.bcc,
+        };
+        set({
+          kind: "refused",
+          recipients: result.recipients.map((r) => {
+            const m = /^(to|cc|bcc)\[(\d+)\]$/.exec(r.field);
+            const address = m ? (lists[m[1] ?? ""]?.[Number(m[2])]?.address ?? r.field) : r.field;
+            return { address, code: r.code, reason: r.reason };
+          }),
+        });
+        return;
+      }
+      case "invalid": {
+        const serverErrors: Partial<Record<Field, string>> = {};
+        const messages: string[] = [];
+        for (const f of result.fields) {
+          const m = /^(to|cc|bcc)\[\d+\]/.exec(f.field);
+          if (m)
+            serverErrors[m[1] as Field] = `The server did not accept an address here: ${f.message}`;
+          else if (f.field === "link.messageId")
+            messages.push("The message you are replying to or forwarding is no longer available.");
+          else messages.push(f.message);
+        }
+        set(
+          messages.length > 0 || Object.keys(serverErrors).length === 0
+            ? { kind: "invalid", messages }
+            : null,
+          {
+            serverErrors,
+          },
+        );
+        return;
+      }
+      case "tooLarge":
+        set({ kind: "tooLarge" });
+        return;
+      case "signInRejected":
+        set({ kind: "signIn" });
+        return;
+      case "unavailable":
+        set({ kind: "unavailable" });
+        return;
+      case "throttled":
+        set({ kind: "throttled", seconds: result.retryAfterSeconds });
+        return;
+      case "busy":
+        set({ kind: "busy" });
+        return;
+      case "failed":
+        set({ kind: "failed", message: result.message });
+        return;
+      case "unknown":
+      case "ambiguous":
+        return;
+    }
+  };
+
+  const trySend = async (opts: { skipSubject?: boolean; skipAttach?: boolean } = {}) => {
+    if (busy) return;
+    const to = fields.to.current?.commit() ?? draft.to;
+    const cc = fields.cc.current?.commit() ?? draft.cc;
+    const bcc = fields.bcc.current?.commit() ?? draft.bcc;
+    const all = [...to, ...cc, ...bcc];
+    if (all.length === 0) {
+      setRequired(true);
+      fields.to.current?.focus();
+      return;
+    }
+    const badField = (["to", "cc", "bcc"] as const).find((f) =>
+      (f === "to" ? to : f === "cc" ? cc : bcc).some((r) => r.bad),
+    );
+    if (badField) {
+      fields[badField].current?.focusBad();
+      return;
+    }
+    if (!limits) {
+      if (compose.limits.status === "error") compose.reloadLimits();
+      update(draftKey, (d) => ({
+        ...d,
+        banner: {
+          kind: "failed",
+          message:
+            "The message limits could not be loaded from the server yet. Try again in a moment.",
+        },
+      }));
+      return;
+    }
+    if (all.length > limits.maxRecipients) {
+      setTooMany("to");
+      return;
+    }
+    if (check && check.problems.length > 0) {
+      attachError.current?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (!opts.skipSubject && draft.subject.trim() === "") {
+      setDialog("subject");
+      return;
+    }
+    const said = MENTION.exec(toText(draft.body));
+    if (!opts.skipAttach && draft.files.length === 0 && said && draft.mode !== "forward") {
+      setMention(said[0]);
+      setDialog("attach");
+      return;
+    }
+    const current: Draft = { ...draft, to, cc, bcc };
+    const sendingBytes = textBytes + (check?.attachmentBytes ?? 0);
+    update(draftKey, (d) => ({
+      ...d,
+      status: "sending",
+      banner: null,
+      serverErrors: {},
+      sendingBytes,
+    }));
+    let attachments: SendRequestWire["attachments"];
+    try {
+      attachments = await Promise.all(
+        current.files.map(async (f) => ({
+          filename: fileNameOf(f.file),
+          contentType: contentTypeOf(f.file),
+          contentBase64: await base64Of(f.file),
+        })),
+      );
+    } catch {
+      update(draftKey, (d) => ({
+        ...d,
+        status: "editing",
+        banner: {
+          kind: "failed",
+          message:
+            "An attached file could not be read. Remove it and attach it again. Nothing was sent.",
+        },
+      }));
+      return;
+    }
+    const wire = (r: Recipient) =>
+      r.name ? { name: r.name, address: r.address } : { address: r.address };
+    const request: SendRequestWire = {
+      // One key per press of Send, reused only for this press's automatic retries.
+      idempotencyKey: newIdempotencyKey(),
+      from: account ? { name: account.name, address: account.address } : null,
+      to: to.map(wire),
+      cc: cc.map(wire),
+      bcc: bcc.map(wire),
+      subject: normaliseText(current.subject)
+        .replace(/[\n\t]+/g, " ")
+        .trim(),
+      text,
+      html,
+      attachments,
+      link:
+        current.kind === "reply" && current.context
+          ? {
+              kind: current.mode === "forward" ? "forward" : "reply",
+              messageId: current.context.target.id,
+            }
+          : null,
+    };
+    if (!requestFits(JSON.stringify(request), limits)) {
+      update(draftKey, (d) => ({ ...d, status: "editing", banner: { kind: "tooLarge" } }));
+      return;
+    }
+    await send(current, request);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (e.key === "Enter" && mod) {
+      e.preventDefault();
+      void trySend();
+    } else if (e.key === "Escape" && !e.defaultPrevented) {
+      e.preventDefault();
+      if (fromOpen) setFromOpen(false);
+      else requestClose();
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "o") {
+      e.preventDefault();
+      togglePop();
+    }
+  };
+
+  const recipientsText = `${String(total)} ${total === 1 ? "Recipient" : "Recipients"}`;
+  const inline = layout === "inline";
+  const classes = ["composer", inline ? "inline" : "", layout === "popout" ? "popped" : ""]
+    .filter(Boolean)
+    .join(" ");
+  const ctx = draft.context;
+  const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
+  const origAttachments = ctx?.body?.attachments ?? [];
+
+  return (
+    <section
+      ref={root}
+      className={classes}
+      role="region"
+      aria-labelledby={`${id}-title`}
+      data-format={draft.format}
+      data-status={draft.status}
+      data-drag={dragging > 0 ? "true" : "false"}
+      onKeyDown={onKeyDown}
+      onDragEnter={(e) => {
+        if (!e.dataTransfer.types.includes("Files") || busy) return;
+        e.preventDefault();
+        setDragging((n) => n + 1);
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDragLeave={() => {
+        setDragging((n) => Math.max(0, n - 1));
+      }}
+      onDrop={(e) => {
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(0);
+        addFiles(Array.from(e.dataTransfer.files));
+      }}
+    >
+      <header className="cmp-head">
+        <h2 className={inline ? "cmp-title visually-hidden" : "cmp-title"} id={`${id}-title`}>
+          {composerTitle(draft)}
+        </h2>
+        {draft.kind === "reply" && (
+          <>
+            <div className="segmented" role="group" aria-label="Reply Mode">
+              {MODES.map((m) => (
+                <button
+                  key={m.mode}
+                  type="button"
+                  aria-pressed={draft.mode === m.mode}
+                  disabled={busy}
+                  onClick={() => {
+                    setMode(m.mode);
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <span className="ctx-note">In This Conversation</span>
+          </>
+        )}
+        <span className="spacer" />
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={layout === "popout" ? "Dock In Main Window" : "Open In Separate Window"}
+          title={
+            layout === "popout" ? "Dock In Main Window" : "Open In Separate Window (Shift+Ctrl+O)"
+          }
+          onClick={togglePop}
+        >
+          <Icon name={layout === "popout" ? "dock" : "popout"} />
+        </button>
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Close"
+          title="Close (Escape)"
+          disabled={draft.status === "sending"}
+          onClick={requestClose}
+        >
+          <Icon name="x" />
+        </button>
+      </header>
+
+      {draft.status === "sending" ? (
+        <div className="cmp-banners">
+          <div className="callout busy" role="status">
+            <Icon name="loader" />
+            <div>
+              <strong>Sending To {recipientsText}…</strong>
+              <p>
+                Handing over {sizeLabel(draft.sendingBytes)} to your mail server. The message cannot
+                be edited while it is being sent.
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : (
+        draft.banner && (
+          <div className="cmp-banners">
+            <BannerView banner={draft.banner} address={account?.address ?? ""} />
+          </div>
+        )
+      )}
+
+      <fieldset className="cmp-fields" disabled={busy}>
+        <legend className="visually-hidden">Sender, Recipients And Subject</legend>
+        <div className="frow">
+          <label htmlFor={`${id}-from`}>From</label>
+          <div className="from-wrap">
+            <button
+              type="button"
+              className="acct-pick"
+              id={`${id}-from`}
+              data-acct={account?.color === 2 ? "2" : "1"}
+              aria-haspopup="listbox"
+              aria-expanded={fromOpen}
+              aria-controls={`${id}-fromlist`}
+              title="Choose The Account To Send From"
+              onClick={() => {
+                setFromOpen((o) => !o);
+              }}
+            >
+              <span className="nm">{account?.name}</span>
+              <span className="ad">{account?.address}</span>
+              <span className="server-badge">IMAP</span>
+              <Icon name="chevronDown" size="sm" />
+            </button>
+            {fromOpen && (
+              <div className="menu cmp-menu">
+                <div className="menu-cap" aria-hidden="true">
+                  Send From
+                </div>
+                <ul role="listbox" id={`${id}-fromlist`} aria-label="Send From">
+                  {compose.accounts.map((a) => (
+                    <li
+                      key={a.id}
+                      className="opt acct"
+                      data-acct={a.color === 2 ? "2" : "1"}
+                      role="option"
+                      aria-selected={a.id === draft.accountId}
+                      tabIndex={-1}
+                      ref={(el) => {
+                        if (el && a.id === draft.accountId) el.focus();
+                      }}
+                      onClick={() => {
+                        change((d) => ({ ...d, accountId: a.id }));
+                        setFromOpen(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          change((d) => ({ ...d, accountId: a.id }));
+                          setFromOpen(false);
+                        } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                          e.preventDefault();
+                          const li = e.currentTarget;
+                          const next =
+                            e.key === "ArrowDown"
+                              ? (li.nextElementSibling ?? li.parentElement?.firstElementChild)
+                              : (li.previousElementSibling ?? li.parentElement?.lastElementChild);
+                          (next as HTMLElement | null | undefined)?.focus();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFromOpen(false);
+                        }
+                      }}
+                    >
+                      <Icon name="check" size="sm" className="chk" />
+                      <span>
+                        {a.name}
+                        <span className="sub2">{a.address}</span>
+                      </span>
+                      <span className="server-badge">IMAP</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+        <RecipientField
+          ref={toField}
+          id={`${id}-to`}
+          label="To"
+          recipients={draft.to}
+          onChange={setList("to")}
+          disabled={busy}
+          room={room}
+          onTooMany={() => {
+            setTooMany("to");
+          }}
+          error={errorFor("to")}
+          placeholder="Add Recipients"
+          suggest={suggest}
+          present={present}
+          tools={
+            <span className="row-tools">
+              {!draft.showCc && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="Add Cc Recipients"
+                  onClick={() => {
+                    change((d) => ({ ...d, showCc: true }));
+                    setTimeout(() => fields.cc.current?.focus(), 0);
+                  }}
+                >
+                  Cc
+                </button>
+              )}
+              {!draft.showBcc && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="Add Bcc Recipients"
+                  onClick={() => {
+                    change((d) => ({ ...d, showBcc: true }));
+                    setTimeout(() => fields.bcc.current?.focus(), 0);
+                  }}
+                >
+                  Bcc
+                </button>
+              )}
+            </span>
+          }
+        />
+        {(draft.showCc || draft.cc.length > 0) && (
+          <RecipientField
+            ref={ccField}
+            id={`${id}-cc`}
+            label="Cc"
+            recipients={draft.cc}
+            onChange={setList("cc")}
+            disabled={busy}
+            room={room}
+            onTooMany={() => {
+              setTooMany("cc");
+            }}
+            error={errorFor("cc")}
+            suggest={suggest}
+            present={present}
+            help={
+              draft.kind === "reply" && draft.mode === "replyAll" && account ? (
+                <p className="help">Everyone on the original except you ({account.address}).</p>
+              ) : undefined
+            }
+          />
+        )}
+        {(draft.showBcc || draft.bcc.length > 0) && (
+          <RecipientField
+            ref={bccField}
+            id={`${id}-bcc`}
+            label="Bcc"
+            recipients={draft.bcc}
+            onChange={setList("bcc")}
+            disabled={busy}
+            room={room}
+            onTooMany={() => {
+              setTooMany("bcc");
+            }}
+            error={errorFor("bcc")}
+            suggest={suggest}
+            present={present}
+            help={
+              <p className="help">
+                Bcc recipients get the message without the other recipients seeing them.
+              </p>
+            }
+          />
+        )}
+        <div className="frow subj-row">
+          <label htmlFor={`${id}-subj`}>Subject</label>
+          <input
+            className="subj"
+            id={`${id}-subj`}
+            type="text"
+            placeholder="Add A Subject"
+            maxLength={998}
+            value={draft.subject}
+            onChange={(e) => {
+              const subject = e.target.value;
+              change((d) => ({ ...d, subject }));
+            }}
+          />
+        </div>
+      </fieldset>
+
+      {!busy && (
+        <FormatToolbar
+          format={draft.format}
+          disabled={busy}
+          onFormat={setFormat}
+          onCommand={(command) => {
+            editor.current?.focus();
+            if (command === "link") {
+              setLinkText(editor.current?.selectedText() ?? "");
+              setDialog("link");
+              return;
+            }
+            runCommand(command);
+            change((d) => d);
+          }}
+        />
+      )}
+
+      <div className="cmp-scroll">
+        <span className="visually-hidden" id={`${id}-bodylbl`}>
+          Message Body
+        </span>
+        <Editor
+          ref={editor}
+          id={`${id}-body`}
+          labelId={`${id}-bodylbl`}
+          initial={draft.body}
+          format={draft.format}
+          disabled={busy}
+          onChange={(body) => {
+            change((d) => ({ ...d, body }));
+          }}
+          onLinkRequest={() => {
+            setLinkText(editor.current?.selectedText() ?? "");
+            setDialog("link");
+          }}
+          onFiles={addFiles}
+        />
+
+        {draft.kind === "reply" && ctx && (
+          <div className="quoted-wrap">
+            <button
+              type="button"
+              className="quote-toggle"
+              aria-expanded={quoteOpen}
+              aria-controls={`${id}-quoted`}
+              onClick={() => {
+                setQuoteOpen((o) => !o);
+              }}
+            >
+              <Icon name="chevronDown" size="sm" />
+              <span>
+                {quoteOpen
+                  ? draft.mode === "forward"
+                    ? "Hide Forwarded Message"
+                    : "Hide Quoted Message"
+                  : draft.mode === "forward"
+                    ? "Show Forwarded Message"
+                    : "Show Quoted Message"}
+              </span>
+              <span aria-hidden="true">· {quoteName}</span>
+            </button>
+            <blockquote className="quoted" id={`${id}-quoted`} hidden={!quoteOpen}>
+              {draft.mode === "forward" ? (
+                <>
+                  <p className="qhead">Forwarded Message</p>
+                  <dl>
+                    {forwardRows(ctx.target, ctx.subject, now).map(([k, v]) => (
+                      <div key={k} className="qrow">
+                        <dt>{k}</dt>
+                        <dd>{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </>
+              ) : (
+                <p className="qhead">{quoteHead(draft.mode, ctx.target, now)[0]}</p>
+              )}
+              {ctx.body ? (
+                previewText(ctx.body)
+                  .split("\n")
+                  .map((line, i) => <p key={i}>{line === "" ? " " : line}</p>)
+              ) : ctx.bodyError ? (
+                <p className="error">
+                  The original could not be loaded, so it is not included: {ctx.bodyError}
+                </p>
+              ) : (
+                <p>Loading the original…</p>
+              )}
+            </blockquote>
+          </div>
+        )}
+
+        {draft.files.length > 0 && (
+          <section className="cmp-attach" aria-labelledby={`${id}-atth`}>
+            <div className="att-head">
+              <Icon name="clip" size="sm" />
+              <h3 id={`${id}-atth`}>Attachments</h3>
+              {limits && check ? (
+                <>
+                  <span className={check.overTotal ? "att-total over" : "att-total"}>
+                    {draft.files.length} {draft.files.length === 1 ? "file" : "files"} ·{" "}
+                    {sizeLabel(check.totalBytes)} of {sizeLabel(limits.maxMessageBytes)}
+                  </span>
+                  <Meter
+                    value={check.totalBytes}
+                    max={limits.maxMessageBytes}
+                    over={check.overTotal || check.tooLarge.length > 0}
+                  />
+                </>
+              ) : (
+                <span className="att-total">
+                  {compose.limits.status === "error"
+                    ? "Limits could not be loaded"
+                    : "Checking limits…"}
+                </span>
+              )}
+            </div>
+            <ul className="attach-strip" aria-label="Attached Files">
+              {draft.files.map((f) => {
+                const badge = fileBadge(f.file.name);
+                const over = check?.tooLarge.includes(f) ?? false;
+                return (
+                  <li key={f.id} className={over ? "attach bad" : "attach"}>
+                    <span className={`file-badge file-${badge.tone}`} aria-hidden="true">
+                      {badge.label}
+                    </span>
+                    <span className="finfo">
+                      <span className="fname" title={f.file.name}>
+                        {f.file.name}
+                      </span>
+                      <span className="fsize">
+                        {sizeLabel(f.file.size)}
+                        {over ? " · Too Large" : ""}
+                      </span>
+                    </span>
+                    {!busy && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Remove ${f.file.name}`}
+                        title="Remove"
+                        onClick={() => {
+                          removeFile(f);
+                        }}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
+              {check && check.problems.length > 0 && (
+                <div className="callout bad">
+                  <Icon name="alert" />
+                  <div>
+                    <strong>Attachments Over The Limit</strong>
+                    {check.problems.map((p) => (
+                      <p key={p}>{p}</p>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {draft.kind === "reply" && draft.mode === "forward" && origAttachments.length > 0 && (
+          <fieldset className="fwd-att" disabled>
+            <legend>
+              Include Attachments From The Original{" "}
+              <span className="na-tag">Not Available Yet</span>
+            </legend>
+            <div className="fwd-list">
+              {origAttachments.map((a, i) => {
+                const badge = fileBadge(a.fileName);
+                return (
+                  <div key={a.id} className="fwd-check">
+                    <input
+                      type="checkbox"
+                      id={`${id}-of${String(i)}`}
+                      checked={false}
+                      disabled
+                      readOnly
+                    />
+                    <span className={`file-badge file-${badge.tone}`} aria-hidden="true">
+                      {badge.label}
+                    </span>
+                    <label htmlFor={`${id}-of${String(i)}`}>{a.fileName}</label>
+                    <span className="fsize">{sizeLabel(a.sizeBytes)}</span>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="fwd-total">Only the text of the original is forwarded for now.</p>
+          </fieldset>
+        )}
+      </div>
+
+      <footer className="cmp-actions">
+        {draft.status === "maybe" ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                compose.openSentFolder(draft.accountId);
+                close();
+              }}
+            >
+              <Icon name="send" size="sm" />
+              Open Sent Folder
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={close}>
+              Close
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary send"
+              title="Send (Ctrl+Enter)"
+              aria-disabled={busy || (check?.problems.length ?? 0) > 0 || undefined}
+              {...(check && check.problems.length > 0
+                ? { "aria-describedby": `${id}-atterr` }
+                : {})}
+              onClick={() => {
+                void trySend();
+              }}
+            >
+              <Icon name={busy ? "loader" : "send"} size="sm" className={busy ? "spin" : ""} />
+              <span>{busy ? "Sending…" : "Send"}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              title={
+                limits
+                  ? `Attach Files: up to ${String(limits.maxAttachments)} files, ${sizeLabel(limits.maxAttachmentBytes)} each, ${sizeLabel(limits.maxMessageBytes)} in total. You can also drag files into the message.`
+                  : "Attach Files. You can also drag files into the message."
+              }
+              onClick={() => fileInput.current?.click()}
+            >
+              <Icon name="clip" size="sm" />
+              Attach
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(e) => {
+                addFiles(Array.from(e.target.files ?? []));
+                e.target.value = "";
+              }}
+            />
+          </>
+        )}
+        <span className="spacer" />
+        {draft.status === "editing" && (
+          <span className="hint" aria-hidden="true">
+            <span className="kbd">Ctrl+Enter</span>Send <span className="kbd">Esc</span>Close
+          </span>
+        )}
+        <span
+          className="draft-ind"
+          tabIndex={0}
+          title="Drafts are kept in this browser tab only, until you send, discard, sign out, reload or close it. Saving drafts to the server: Not Available Yet."
+        >
+          <Icon name="monitor" size="sm" />
+          Kept In This Tab
+          {draft.editedAt && <span className="time">&nbsp;· {clock(draft.editedAt)}</span>}
+        </span>
+        {draft.status !== "maybe" && (
+          <button
+            type="button"
+            className="btn btn-ghost btn-danger"
+            aria-label="Discard"
+            title="Discard This Message"
+            disabled={busy}
+            onClick={() => {
+              setDialog("discard");
+            }}
+          >
+            <Icon name="trash" size="sm" />
+            <span className="lbl-opt">Discard</span>
+          </button>
+        )}
+      </footer>
+
+      <div className="dropzone" aria-hidden="true">
+        <div>
+          <Icon name="upload" />
+          <strong>Drop Files To Attach</strong>
+          <span>
+            {limits
+              ? `Up to ${sizeLabel(limits.maxAttachmentBytes)} per file and ${sizeLabel(limits.maxMessageBytes)} per message.`
+              : "Drop the files anywhere in the message."}
+          </span>
+        </div>
+      </div>
+
+      {dialog === "subject" && (
+        <ConfirmDialog
+          title="Send Without A Subject?"
+          text="Recipients will see “(No Subject)”. Messages without a subject are easy to miss."
+          onCancel={() => {
+            setDialog(null);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setDialog(null);
+              void trySend({ skipSubject: true });
+            }}
+          >
+            Send Anyway
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-autofocus
+            onClick={() => {
+              setDialog(null);
+              root.current?.querySelector<HTMLInputElement>(".subj")?.focus();
+            }}
+          >
+            Add A Subject
+          </button>
+        </ConfirmDialog>
+      )}
+      {dialog === "attach" && (
+        <ConfirmDialog
+          title="Send Without An Attachment?"
+          text={`Your message says “${mention}”, but no files are attached.`}
+          onCancel={() => {
+            setDialog(null);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              setDialog(null);
+              void trySend({ skipSubject: true, skipAttach: true });
+            }}
+          >
+            Send Anyway
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-autofocus
+            onClick={() => {
+              setDialog(null);
+              fileInput.current?.click();
+            }}
+          >
+            <Icon name="clip" size="sm" />
+            Attach Files
+          </button>
+        </ConfirmDialog>
+      )}
+      {dialog === "discard" && (
+        <ConfirmDialog
+          title="Discard This Message?"
+          text="It is removed from this tab. This cannot be undone."
+          onCancel={() => {
+            setDialog(null);
+          }}
+        >
+          <button type="button" className="btn btn-danger-solid" onClick={close}>
+            Discard
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-autofocus
+            onClick={() => {
+              setDialog(null);
+              editor.current?.focus();
+            }}
+          >
+            Keep Editing
+          </button>
+        </ConfirmDialog>
+      )}
+      {dialog === "link" && (
+        <LinkDialog
+          initialText={linkText}
+          onCancel={() => {
+            setDialog(null);
+            editor.current?.focus();
+          }}
+          onInsert={(linkLabel, href) => {
+            setDialog(null);
+            editor.current?.insertLink(linkLabel, href);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function Meter({ value, max, over }: { value: number; max: number; over: boolean }) {
+  const fill = useRef<HTMLSpanElement>(null);
+  const percent = max > 0 ? Math.min(100, (value / max) * 100) : 0;
+  // Dynamic sizes go through the CSSOM (the CSP allows no inline styles).
+  useEffect(() => {
+    fill.current?.style.setProperty("width", `${percent.toFixed(1)}%`);
+  }, [percent]);
+  return (
+    <span
+      className={over ? "meter over" : "meter"}
+      role="meter"
+      aria-label="Message Size Used"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(max / 1024)}
+      aria-valuenow={Math.round(value / 1024)}
+      aria-valuetext={`${sizeLabel(value)} of ${sizeLabel(max)}`}
+    >
+      <span ref={fill} />
+    </span>
+  );
+}
+
+function BannerView({ banner, address }: { banner: Banner; address: string }) {
+  switch (banner.kind) {
+    case "maybe":
+      return (
+        <div className="callout warn" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>May Have Been Sent</strong>
+            <p>
+              {banner.cause === "server"
+                ? "The connection dropped after the message was handed to your mail server, so WeMailIt cannot tell whether it was delivered."
+                : "The connection to the WeMailIt server was lost while sending, so WeMailIt cannot tell whether the message went out."}
+            </p>
+            <p>
+              Before sending anything again, look for it in the Sent folder. If it is not there it
+              may still have been delivered, because the copy is saved only after sending finishes —
+              check with a recipient first. Your text stays here until you close this message.
+            </p>
+          </div>
+        </div>
+      );
+    case "tooLarge":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>Not Sent: The Message Is Too Large</strong>
+            <p>
+              The mail server refused it because of its size. Nothing was sent to anyone. Remove or
+              replace large attachments, then send again.
+            </p>
+          </div>
+        </div>
+      );
+    case "signIn":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="key" />
+          <div>
+            <strong>Not Sent: Sign-In Failed</strong>
+            <p>
+              The server did not accept the sign-in for {address}. Nothing was sent. Your message is
+              still here.
+            </p>
+            <div className="acts">
+              <InertButton label="Open Account Settings" className="btn btn-secondary btn-sm">
+                Open Account Settings
+              </InertButton>
+            </div>
+          </div>
+        </div>
+      );
+    case "unavailable":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="plug" />
+          <div>
+            <strong>Not Sent: Could Not Connect</strong>
+            <p>
+              WeMailIt could not reach the mail server. Nothing was sent. Check your connection,
+              then send again.
+            </p>
+          </div>
+        </div>
+      );
+    case "throttled": {
+      const minutes = Math.max(1, Math.ceil(banner.seconds / 60));
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>Not Sent: Too Many Messages</strong>
+            <p>
+              You have sent many messages or recipients in a short time. Nothing was sent. Wait{" "}
+              {minutes} {minutes === 1 ? "minute" : "minutes"}, then send again.
+            </p>
+          </div>
+        </div>
+      );
+    }
+    case "busy":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>Not Sent: The Server Is Busy</strong>
+            <p>The server is sending other messages. Nothing was sent. Send again in a moment.</p>
+          </div>
+        </div>
+      );
+    case "refused":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="xCircle" />
+          <div>
+            <strong>Not Sent: Every Recipient Was Refused</strong>
+            <p>The mail server refused all recipients, so nothing was sent.</p>
+            <ul className="refused-list">
+              {banner.recipients.map((r) => (
+                <li key={`${r.address}-${r.code}`}>
+                  {r.address}: {r.reason} <span className="mono">{r.code}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      );
+    case "invalid":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>Not Sent: Some Values Need Attention</strong>
+            {banner.messages.length === 0 ? (
+              <p>The server did not accept the marked fields. Nothing was sent.</p>
+            ) : (
+              banner.messages.map((m) => <p key={m}>{m}</p>)
+            )}
+          </div>
+        </div>
+      );
+    case "failed":
+      return (
+        <div className="callout bad" role="alert">
+          <Icon name="alert" />
+          <div>
+            <strong>Not Sent</strong>
+            <p>{banner.message}</p>
+          </div>
+        </div>
+      );
+  }
+}

@@ -19,11 +19,13 @@
 //!
 //! # What is exposed
 //!
-//! Read-only: accounts, folders, conversations, messages, and message text. HTML
+//! Reading: accounts, folders, conversations, messages, and message text. HTML
 //! bodies are **not** returned (they are not sanitised); `hasHtml` says one exists.
-//! Sync is the only `POST`: rate limited per person, one at a time per person
-//! (`409 sync_in_progress` while one runs). Accounts are only added by Mailbox
-//! Login; there is no route to add, change or remove one, and none to send.
+//! Sync is rate limited per person, one at a time per person (`409
+//! sync_in_progress` while one runs). Sending, the draft limits and Sent-copy
+//! outcomes are in [`super::send`], under the same access class. Accounts are
+//! only added by Mailbox Login; there is no route to add, change or remove one,
+//! and none that changes or deletes stored mail.
 //!
 //! # Errors
 //!
@@ -50,7 +52,7 @@ use wemailit_core::{
     AccountId, ConversationId, ErrorCode as MailCode, FolderId, MailError, MessageId, Paging,
 };
 
-pub use self::access::MailAccess;
+pub use self::access::{MailAccess, SendSlot};
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use crate::store::{self, SessionKind};
 use crate::AppState;
@@ -136,6 +138,25 @@ mod access {
         }
     }
 
+    /// One send request of a person in progress, holding one of the server-wide
+    /// send permits; both are released when it is dropped.
+    pub struct SendSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for SendSlot {
+        fn drop(&mut self) {
+            let mut set = self
+                .state
+                .sending()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set.remove(&self.user_id);
+        }
+    }
+
     /// One running sync of an owner; ends the "in progress" mark when dropped.
     pub struct SyncSlot {
         state: AppState,
@@ -203,6 +224,141 @@ mod access {
                 state: state.clone(),
                 owner,
             })
+        }
+
+        /// The engine's draft limits (they are the same for everyone).
+        pub fn limits(&self) -> wemailit_core::EngineLimits {
+            self.ctx.state.engine().limits().clone()
+        }
+
+        /// How long a send request waits for the Sent copy.
+        pub fn sent_copy_wait(&self) -> std::time::Duration {
+            self.ctx.state.mail_options().sent_copy_wait
+        }
+
+        /// Marks a send request of this person as running and takes a server-wide
+        /// send permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` while another send of the person runs or all permits
+        /// are taken.
+        pub fn begin_send(&self) -> Result<SendSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
+            {
+                let mut set = state
+                    .sending()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !set.insert(user_id) {
+                    return Err(super::super::send::mail_busy(
+                        "Another message of yours is being sent. Wait a moment and try again.",
+                    ));
+                }
+            }
+            if let Ok(permit) = state.send_permits().clone().try_acquire_owned() {
+                Ok(SendSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                })
+            } else {
+                state
+                    .sending()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&user_id);
+                Err(super::super::send::mail_busy(
+                    "The server is sending many messages right now. Wait a moment and try \
+                     again.",
+                ))
+            }
+        }
+
+        /// Checks that one more message to `recipients` recipients fits in the
+        /// person's sending limits, without counting it.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn check_send_budget(&self, recipients: u32) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let p = state.throttle().policies;
+            let key = self.ctx.user_id.to_string();
+            state
+                .throttle()
+                .check_n(Scope::MailSend, &key, p.mail_send, 1, now)
+                .and_then(|()| {
+                    state.throttle().check_n(
+                        Scope::MailSendRecipients,
+                        &key,
+                        p.mail_send_recipients,
+                        recipients,
+                        now,
+                    )
+                })
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Counts a message to `recipients` recipients against the person's
+        /// sending limits.
+        pub fn count_send(&self, recipients: u32) {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let p = state.throttle().policies;
+            let key = self.ctx.user_id.to_string();
+            state
+                .throttle()
+                .count_n(Scope::MailSend, &key, p.mail_send, 1, now);
+            state.throttle().count_n(
+                Scope::MailSendRecipients,
+                &key,
+                p.mail_send_recipients,
+                recipients,
+                now,
+            );
+        }
+
+        /// Records what became of this person's send with `key` on `account`.
+        pub fn record_sent_copy(
+            &self,
+            account: AccountId,
+            key: &str,
+            copy: super::super::send::Recorded,
+        ) {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            state
+                .sent_copies()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(self.registry_key(account, key), copy, now);
+        }
+
+        /// What is recorded for this person's send with `key` on `account`
+        /// (`None`: nothing, another person's, or expired).
+        pub fn sent_copy(
+            &self,
+            account: AccountId,
+            key: &str,
+        ) -> Option<super::super::send::Recorded> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            state
+                .sent_copies()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&self.registry_key(account, key), now)
+        }
+
+        fn registry_key(&self, account: AccountId, key: &str) -> super::super::send::RegistryKey {
+            (
+                self.handle.owner().as_str().to_owned(),
+                account.0,
+                key.to_owned(),
+            )
         }
 
         /// The mail server rejected the stored password of `account`: delete the
@@ -294,13 +450,13 @@ impl<S: Send + Sync> FromRequestParts<S> for MailAccess {
 // Errors
 // ---------------------------------------------------------------------------
 
-fn not_found() -> AppError {
+pub(super) fn not_found() -> AppError {
     AppError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "Not found.")
 }
 
 /// Maps an engine error to the API (see the table in `docs/development.md`).
 /// `authentication_failed` is handled by the callers that know the account.
-fn mail_error(err: &MailError) -> AppError {
+pub(super) fn mail_error(err: &MailError) -> AppError {
     match err.code {
         MailCode::NotFound => not_found(),
         MailCode::InvalidInput => AppError::new(
@@ -346,7 +502,7 @@ fn mail_error(err: &MailError) -> AppError {
 
 /// Parses a path id. Anything that is not a positive number is "not found", like an
 /// unknown or foreign id.
-fn parse_id(raw: &str) -> ApiResult<i64> {
+pub(super) fn parse_id(raw: &str) -> ApiResult<i64> {
     raw.parse::<i64>()
         .ok()
         .filter(|v| *v > 0 && raw.bytes().all(|b| b.is_ascii_digit()))

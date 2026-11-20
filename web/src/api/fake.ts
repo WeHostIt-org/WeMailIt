@@ -21,6 +21,7 @@ import type {
   AuthClient,
   FieldProblem,
   MailClient,
+  MailLimits,
   SetupClient,
   SetupCompleteRequest,
   SsoTestRequest,
@@ -47,6 +48,30 @@ export const FAKE_MAILBOX = {
 } as const;
 
 export type FakeStart = "setupRequired" | "signedOut" | "signedIn" | "unreachable";
+
+/** See `FakeServer.nextSends`. */
+export type FakeSendTrouble =
+  "lost" | "busy" | "throttled" | "unavailable" | "signInRejected" | "tooLarge" | "proxyError";
+
+const MIB = 1024 * 1024;
+
+/** The real server's default draft limits (wemailit-core `EngineLimits`). */
+export const FAKE_LIMITS: MailLimits = {
+  maxMessageBytes: 25 * MIB,
+  maxAttachmentBytes: 20 * MIB,
+  maxAttachments: 50,
+  maxRecipients: 100,
+  maxRequestBytes: 51 * MIB,
+};
+
+/**
+ * Recipient addresses with special effects in the fake "mail server", for tests and for
+ * trying the composer in development: an address starting with `refuse` is refused
+ * (`550`); `unknown@example.test` makes the connection drop after the message was handed
+ * over (`502 send_outcome_unknown`).
+ */
+export const FAKE_REFUSED_PREFIX = "refuse";
+export const FAKE_UNKNOWN_OUTCOME = "unknown@example.test";
 
 /** The sign-in settings the fake starts with when it is already set up. */
 export interface FakeSignIn {
@@ -184,6 +209,28 @@ export class FakeServer implements ApiClients {
     session: null,
     setup: null,
   };
+  /**
+   * What the next send requests meet, one entry per request (tests and development):
+   * `lost` sends the message but loses the answer (a network failure for the browser),
+   * `busy` is `429 mail_busy`, `throttled` `429 rate_limited`, `unavailable` `502`,
+   * `signInRejected` `422 send_sign_in_rejected`, `tooLarge` the mail server's `413`,
+   * `proxyError` a `502` page without a WeMailIt body (nothing sent).
+   */
+  readonly nextSends: FakeSendTrouble[] = [];
+  /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
+  sentCopyMode: "saved" | "pending" | "no_sent_folder" | "failed" = "saved";
+  pendingPolls = 2;
+  /** The draft limits (`GET /mail/limits`). */
+  limits: MailLimits = { ...FAKE_LIMITS };
+  /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
+  readonly transmitted: {
+    from: string;
+    recipients: string[];
+    subject: string;
+    text: string;
+    html: string | null;
+  }[] = [];
+  private loseResponse = false;
   private codeFailures = 0;
   private codePausedUntil = 0;
   private setupAttempts = 0;
@@ -223,6 +270,11 @@ export class FakeServer implements ApiClients {
     return this.exchanges.filter((e) => e.path === path).map((e) => e.request);
   }
 
+  /** Whether the last request's answer is to be lost on the way back. */
+  private responseLost(): boolean {
+    return this.loseResponse;
+  }
+
   /** A `fetch` that answers like `wemailit-server` under /api/v1. */
   readonly fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const ms = this.options.latencyMs ?? 0;
@@ -244,12 +296,15 @@ export class FakeServer implements ApiClients {
         request = init.body;
       }
     }
+    this.loseResponse = false;
     if (init.body !== undefined && headers.get("Content-Type") !== "application/json") {
       answer = err(415, "unsupported_media_type", "Send the body as application/json.");
     } else {
       answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);
     }
     this.exchanges.push({ method, path, request, status: answer.status, response: answer.body });
+    // The request was carried out, but the answer never reaches the browser.
+    if (this.responseLost()) throw new TypeError("Failed to fetch");
     return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
       status: answer.status,
       headers: {
@@ -296,7 +351,7 @@ export class FakeServer implements ApiClients {
       default:
         if (path.startsWith("/mail/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
-            this.mailRoute(method, path, session),
+            this.mailRoute(method, path, session, body),
           );
         return err(404, "not_found", "No such API endpoint");
     }
@@ -657,7 +712,199 @@ export class FakeServer implements ApiClients {
   private readonly mailboxes = new Map<string, FakeMailbox>();
 
   /** The signed-in person's mail routes; another person's id is the same 404 as none. */
-  private mailRoute(method: string, fullPath: string, session: Session): Answer {
+  /**
+   * `POST /mail/accounts/{id}/send` like the server's: the same validation order, field
+   * paths and codes (a subset of the checks), idempotency by key (a repeat replays the
+   * first answer and never transmits again), and the special recipients above.
+   */
+  private sendMessage(box: FakeMailbox, body: unknown): Answer {
+    if (!isObject(body) || typeof body.idempotencyKey !== "string" || typeof body.text !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (JSON.stringify(body).length > this.limits.maxRequestBytes)
+      return err(413, "payload_too_large", "The request body is too large.");
+    const key = body.idempotencyKey;
+    const earlier = box.sends.get(key);
+    if (earlier) {
+      if (earlier.kind === "unknown") return sendOutcomeUnknown();
+      return ok({ ...earlier.result, sentCopy: earlier.copy, replayed: true });
+    }
+    const trouble = this.nextSends.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "Another message is being sent. Wait a moment.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "throttled")
+      return err(429, "rate_limited", "Too many messages in a short time.", {
+        retryAfterSeconds: 120,
+      });
+    if (trouble === "proxyError") return { status: 502 };
+    const problems: FieldProblem[] = [];
+    const add = (field: string, code: string, message: string) => {
+      problems.push({ field, code, message });
+    };
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key))
+      add("idempotencyKey", "invalid", "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    const from = isObject(body.from) ? body.from : null;
+    if (from && normaliseEmail(String(from.address)) !== box.account.email)
+      add("from.address", "not_allowed", "You can only send from this account's own address.");
+    const lists = { to: body.to, cc: body.cc, bcc: body.bcc };
+    const recipients: { field: string; address: string }[] = [];
+    for (const [name, list] of Object.entries(lists)) {
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) return err(400, "invalid_body", "The request body is not valid.");
+      list.forEach((r: unknown, i) => {
+        const address = isObject(r) && typeof r.address === "string" ? r.address : "";
+        if (!/^[^@\s"(),:;<>[\]\\]+@[A-Za-z0-9.-]+$/.test(address))
+          add(`${name}[${String(i)}].address`, "invalid", "Enter a complete email address.");
+        recipients.push({ field: `${name}[${String(i)}]`, address: address.toLowerCase() });
+      });
+    }
+    if (recipients.length === 0) add("to", "required", "Add at least one recipient.");
+    if (recipients.length > this.limits.maxRecipients)
+      add("recipients", "too_many", "Too many recipients.");
+    const subject = typeof body.subject === "string" ? body.subject : "";
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(subject))
+      add("subject", "invalid", "The subject cannot contain line breaks or control characters.");
+    const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+    if (attachments.length > this.limits.maxAttachments)
+      add("attachments", "too_many", "Too many attachments.");
+    let size = new TextEncoder().encode(
+      subject + body.text + (typeof body.html === "string" ? body.html : ""),
+    ).length;
+    let tooLarge = false;
+    for (const [i, a] of (attachments as unknown[]).entries()) {
+      const b64 = isObject(a) && typeof a.contentBase64 === "string" ? a.contentBase64 : "";
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) {
+        add(`attachments[${String(i)}].contentBase64`, "invalid", "This is not valid base64.");
+        continue;
+      }
+      const bytes = (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+      if (bytes > this.limits.maxAttachmentBytes) tooLarge = true;
+      size += bytes;
+      const type = isObject(a) && typeof a.contentType === "string" ? a.contentType : "";
+      if (!/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(type))
+        add(
+          `attachments[${String(i)}].contentType`,
+          "invalid",
+          "Use a MIME type such as application/pdf.",
+        );
+    }
+    const link = isObject(body.link) ? body.link : null;
+    if (
+      link &&
+      !box.conversations.some((c) => c.messages.some((m) => m.meta.id === link.messageId))
+    )
+      add(
+        "link.messageId",
+        "not_found",
+        "The message you are replying to or forwarding was not found.",
+      );
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    if (tooLarge || size > this.limits.maxMessageBytes)
+      return err(413, "message_too_large", "The message is too large.");
+    if (trouble === "signInRejected")
+      return err(422, "send_sign_in_rejected", "The mail server did not accept the sign-in.");
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    if (trouble === "tooLarge")
+      return err(413, "message_too_large", "The mail server refused the message's size.");
+    const refused = recipients.filter((r) => r.address.startsWith(FAKE_REFUSED_PREFIX));
+    if (refused.length === recipients.length)
+      return err(422, "recipients_refused", "The mail server refused every recipient.", {
+        fields: refused.map((r) => ({ field: r.field, code: "550", message: "No such user here" })),
+      });
+    const accepted = recipients.filter((r) => !r.address.startsWith(FAKE_REFUSED_PREFIX));
+    this.transmitted.push({
+      from: box.account.email,
+      recipients: accepted.map((r) => r.address),
+      subject,
+      text: body.text,
+      html: typeof body.html === "string" ? body.html : null,
+    });
+    if (accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME)) {
+      box.sends.set(key, { kind: "unknown" });
+      return sendOutcomeUnknown();
+    }
+    const messageId = `fake-${String(this.transmitted.length)}@example.test`;
+    const stored = `m-sent-${String(this.transmitted.length)}`;
+    const copy =
+      this.sentCopyMode === "saved"
+        ? { status: "saved", folderId: "f2", messageId: stored }
+        : this.sentCopyMode === "pending"
+          ? { status: "pending", folderId: null, messageId: stored }
+          : { status: this.sentCopyMode, folderId: null, messageId: null };
+    if (this.sentCopyMode === "saved" || this.sentCopyMode === "pending")
+      this.storeSentCopy(
+        box,
+        stored,
+        subject,
+        body.text,
+        accepted.map((r) => r.address),
+      );
+    const result = {
+      messageId,
+      accepted: accepted.map((r) => r.address),
+      rejected: refused.map((r) => ({
+        address: r.address,
+        code: 550,
+        reason: "No such user here",
+      })),
+    };
+    box.sends.set(key, { kind: "sent", result, copy, polls: 0 });
+    if (trouble === "lost") this.loseResponse = true;
+    return ok({ ...result, sentCopy: copy, replayed: false });
+  }
+
+  /** Puts the sent message into the Sent folder as its own conversation. */
+  private storeSentCopy(
+    box: FakeMailbox,
+    id: string,
+    subject: string,
+    text: string,
+    to: string[],
+  ): void {
+    const me = { name: box.account.displayName, address: box.account.email };
+    const recipients = to.map((address) => ({ name: null, address }));
+    const snippet = text.slice(0, 80);
+    box.conversations.unshift({
+      folderId: "f2",
+      summary: {
+        id: `c-${id}`,
+        subject,
+        participants: [me, ...recipients],
+        messageCount: 1,
+        unreadCount: 0,
+        flagged: false,
+        hasAttachments: false,
+        latestDate: this.now,
+        snippet,
+      },
+      messages: [
+        {
+          meta: {
+            id,
+            folderId: "f2",
+            date: this.now,
+            subject,
+            from: [me],
+            to: recipients,
+            cc: [],
+            flags: { seen: true, answered: false, flagged: false, draft: false },
+            hasAttachments: false,
+            snippet,
+            size: text.length,
+          },
+          body: { messageId: id, text, hasHtml: false, attachments: [] },
+        },
+      ],
+    });
+    const sent = box.folders.find((f) => f.id === "f2");
+    if (sent) sent.totalCount += 1;
+  }
+
+  private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
         403,
@@ -671,7 +918,26 @@ export class FakeServer implements ApiClients {
     const route = `${method} ${parts[0] ?? ""}/${parts.length > 1 ? "{id}" : ""}${parts.length > 2 ? `/${parts[2] ?? ""}` : ""}`;
     const id = parts[1] ?? "";
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
+    if (route === "GET limits/") return ok(this.limits);
     if (!box) return notFound;
+    if (
+      method === "GET" &&
+      parts.length === 4 &&
+      parts[0] === "accounts" &&
+      parts[2] === "sent-copies"
+    ) {
+      const record =
+        id === box.account.id ? box.sends.get(decodeURIComponent(parts[3] ?? "")) : undefined;
+      if (!record || record.kind !== "sent") return notFound;
+      if (record.copy.status === "pending") {
+        record.polls += 1;
+        if (record.polls >= this.pendingPolls)
+          record.copy = { status: "saved", folderId: "f2", messageId: record.copy.messageId };
+      }
+      return ok(record.copy);
+    }
+    if (route === "POST accounts/{id}/send")
+      return id === box.account.id ? this.sendMessage(box, body) : notFound;
     const folder = box.folders.find((f) => f.id === id);
     switch (route) {
       case "GET accounts/{id}/folders":
@@ -750,6 +1016,25 @@ interface FakeMailbox {
   }[];
   /** Nothing is listed until the first sync, as on the server. */
   synced: boolean;
+  /** Sends by idempotency key (the engine keeps them per account). */
+  sends: Map<
+    string,
+    | { kind: "unknown" }
+    | {
+        kind: "sent";
+        result: { messageId: string; accepted: string[]; rejected: unknown[] };
+        copy: { status: string; folderId: string | null; messageId: string | null };
+        polls: number;
+      }
+  >;
+}
+
+function sendOutcomeUnknown(): Answer {
+  return err(
+    502,
+    "send_outcome_unknown",
+    "The connection to the mail server broke after the message was handed over, so it may have been sent.",
+  );
 }
 
 /** Fictional mail for `FAKE_MAILBOX`. Bodies are text; one message is HTML only. */
@@ -778,6 +1063,7 @@ function fakeMailbox(email: string): FakeMailbox {
     account: { id: "a1", email, displayName: FAKE_MAILBOX.name },
     folders: [folder("f1", "INBOX", "inbox"), folder("f2", "Sent", "sent")],
     synced: false,
+    sends: new Map(),
     conversations: [
       {
         folderId: "f1",

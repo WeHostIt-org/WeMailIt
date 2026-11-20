@@ -62,6 +62,9 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         .json();
     let message = conv["messages"][0]["id"].as_str().unwrap().to_owned();
     HashMap::from([
+        // Sends are found by their idempotency key; this one is the person's
+        // only once they send with it.
+        ("idempotencyKey", format!("send-key-{account}")),
         ("accountId", account),
         ("folderId", inbox),
         ("conversationId", conversation),
@@ -136,11 +139,20 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
 /// covered automatically, and a new kind of id fails until the test knows it.
 #[tokio::test]
 async fn other_peoples_ids_are_not_found_on_every_mail_route() {
-    let (_fake, s) = mailfake::start().await;
+    let (_fakes, s) = mailfake::start_sending().await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
     let b_ids = ids_of(&mut b).await;
+    // The body each route needs for the owner's own request to succeed. B's send
+    // below makes B's idempotency key known (the send route comes before the
+    // sent-copy route in the table).
+    let body_for = |path: &str| -> Option<serde_json::Value> {
+        path.ends_with("/send").then(|| {
+            json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
+                "subject": "To myself", "text": "Hello." })
+        })
+    };
     for (k, v) in &a_ids {
         assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");
     }
@@ -156,14 +168,25 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         if !r.path.contains('{') {
             continue;
         }
+        let body = body_for(r.path);
         let foreign = a
-            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;
         let absent = a
-            .send(r.method.clone(), &fill(r.path, &missing), None, &[])
+            .send(
+                r.method.clone(),
+                &fill(r.path, &missing),
+                body.as_ref(),
+                &[],
+            )
             .await;
         let bad = a
-            .send(r.method.clone(), &fill(r.path, &malformed), None, &[])
+            .send(
+                r.method.clone(),
+                &fill(r.path, &malformed),
+                body.as_ref(),
+                &[],
+            )
             .await;
         assert_eq!(
             foreign.status,
@@ -179,7 +202,7 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         assert_eq!(bad.status, StatusCode::NOT_FOUND);
         // The owner still reaches their own.
         let own = b
-            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;
         assert!(
             own.status.is_success(),
@@ -190,9 +213,11 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         );
         checked += 1;
     }
+    let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
+    assert_eq!(without_ids, 2, "GET /mail/accounts and GET /mail/limits");
     assert_eq!(
         checked,
-        mail_routes.len() - 1,
+        mail_routes.len() - without_ids,
         "every route with an id was checked"
     );
 
@@ -322,7 +347,7 @@ async fn throttles_apply_before_the_mail_server_is_contacted() {
     policies.login_pair.free_failures = 2;
     let s = TestServer::builder()
         .mail(mailfake::options(&fake))
-        .throttle(policies)
+        .throttle(&policies)
         .build();
     s.set_up().await;
     mailfake::point_mail_server(&s, fake.port()).await;
@@ -349,7 +374,7 @@ async fn throttles_apply_before_the_mail_server_is_contacted() {
     fake2.add_user(ADA, ADA_PASSWORD);
     let s2 = TestServer::builder()
         .mail(mailfake::options(&fake2))
-        .throttle(policies)
+        .throttle(&policies)
         .build();
     s2.set_up().await;
     mailfake::point_mail_server(&s2, fake2.port()).await;

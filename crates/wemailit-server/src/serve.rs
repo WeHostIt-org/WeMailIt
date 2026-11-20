@@ -9,7 +9,8 @@
 //!   is closed. This also closes idle keep-alive connections.
 //! - **Request timeout** ([`REQUEST_TIMEOUT`], 30 seconds, applied in
 //!   [`crate::app`]): reading the body and producing the response must finish in
-//!   this time, or the server answers `408 Request Timeout`.
+//!   this time, or the server answers `408 Request Timeout`. Sending mail
+//!   ([`SEND_REQUEST_TIMEOUT`], 10 minutes) is the one exception.
 //! - **Connection cap** ([`ServeLimits::max_connections`], 1024): beyond this many
 //!   open connections, new ones wait in the operating system's accept queue until
 //!   one closes.
@@ -30,6 +31,11 @@ use tower::ServiceExt as _;
 
 /// Longest time to read a request body and produce the response.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// [`REQUEST_TIMEOUT`] for `POST /api/v1/mail/accounts/{accountId}/send`, which
+/// uploads attachments and waits for the mail server. Its body must also arrive
+/// within the route's own, size-dependent deadline (see `api::send`).
+pub const SEND_REQUEST_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// Connection limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

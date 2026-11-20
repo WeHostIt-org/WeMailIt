@@ -85,9 +85,10 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
 | `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the read-only mail views, sync (one at a time, rate limited), the `MailError` → status table, deleting a stored password the mail server refused |
+| `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, audit log |
-| `api/extract.rs` | `ApiJson` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
+| `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
 | `store.rs` | SQLite (`server.db`): versioned migrations, all SQL (including `mail_secrets` and its disable trigger), audit log limits and coalescing |
@@ -162,16 +163,61 @@ Security rules for this code, which reviews should check:
 
   A second sync of the same person is `409 sync_in_progress`; a sync not finished in
   20 seconds answers `202` with `status: running` and continues.
+
+  Sending maps some codes differently, because the client must know whether the
+  message went out:
+
+  | Send outcome | Status (`code`) |
+  |---|---|
+  | sent to at least one recipient (or a repeat of such a send) | `200`, `rejected` lists refused recipients, `replayed` marks a repeat |
+  | `server_rejected` with every recipient refused | `422 recipients_refused`, one `fields` entry per recipient: `to[i]`/`cc[i]`/`bcc[i]`, `code` = SMTP code, `message` = the server's sanitised reason |
+  | `outcome_unknown` | `502 send_outcome_unknown` (may have been sent; a repeat with the key answers the same and never sends) |
+  | `busy`, or another send of the person running, or all send permits taken | `429 mail_busy`, `Retry-After: 5` (safe to retry with the same key) |
+  | `too_large` (the mail server's `SIZE`), or the draft over the limits | `413 message_too_large` (`fields`: `attachments[i]` or `message`, code `too_large`, for the server's own check) |
+  | body over `maxRequestBytes` | `413 payload_too_large` |
+  | `not_found` for the linked message, or a link to another person's / account's / a missing message | `422 validation_failed`, `link.messageId`, code `not_found` (identical in every case) |
+  | `invalid_input` | `422 validation_failed`, field `message` |
+  | `connection_failed`, other `server_rejected` | `502 mail_server_unavailable` |
+  | `authentication_failed` (the outgoing server refused the sign-in) | `422 send_sign_in_rejected`: the stored password is **not** deleted and no session ends, because a refused SMTP sign-in alone may be temporary |
+  | `timeout`, other `not_found` | as above |
+
 - **Mailbox passwords** are written by the engine through `MailSecrets` only (only
   for an existing, active user, only after a successful IMAP login), sealed with the
   row's owner, account and kind as associated data, and deleted per account in one
   statement, by `ON DELETE CASCADE` with the user, by a trigger when the user is
   disabled, and when the mail server refuses them.
 - **No switches that weaken security** other than `WEMAILIT_INSECURE_DEV_COOKIES`.
-  There is none for TLS or the connect policy: tests reach the engine's fake IMAP
-  server through the `test-support` feature (below).
+  There is none for TLS or the connect policy: tests reach the engine's fake IMAP and
+  SMTP servers through the `test-support` feature (below).
 - Request bodies are limited to 64 KiB; header and request timeouts and the connection
   cap are in `serve.rs`. Direct exposure without a reverse proxy is unsupported.
+- **Sending is the one exception to the body limit, and is bounded instead**
+  (`api/send.rs`): the body may be up to `maxRequestBytes` = 2 × the engine's
+  `max_draft_size` + 1 MiB (51 MiB by default), refused early on a larger
+  `Content-Length`, read with a hard cap and a deadline of 15 s + 1 s per 128 KiB;
+  the request may take 10 minutes (`serve::SEND_REQUEST_TIMEOUT`, every other request
+  30 s). One send per person at a time and `MailOptions::send_concurrency` (4)
+  server-wide, taken before the body is read (`429 mail_busy`), so at most 4 bodies
+  are in memory. Per person, 20 messages per 10 minutes and 200 recipients per hour
+  (`Policies::mail_send`, `mail_send_recipients`; `429 rate_limited`), checked after
+  validation and counted only for a message that went out or whose outcome is
+  unknown; a repeat of a key this server already answered is never refused by them.
+  The sender is always the account's own address: a `from` in the request must
+  equal it (`422 not_allowed` otherwise), and SMTP and the Sent save use only the
+  account's stored endpoints; nothing in the request names a host or port. The
+  idempotency key is scoped by the engine to the owner and account (there is no
+  server-side cache of bare keys; the Sent-copy registry is keyed by owner, account
+  and key). Every field is validated
+  server-side (address syntax as the engine's, no control characters in headers,
+  file names, MIME types, base64, counts and sizes) with `422` field errors that
+  never echo values; no response returns the subject, text, HTML or attachments.
+- **The Sent copy** is saved by the engine in the background. The send waits up to
+  `MailOptions::sent_copy_wait` (5 s) and answers `saved`, `no_sent_folder`, `failed`
+  or `pending` (`unknown` for a repeat whose copy was not recorded). Outcomes live in
+  memory (`SentCopyRegistry`, keyed by owner, account and idempotency key, 1 hour, at
+  most 10 000, oldest dropped) and `GET
+  /mail/accounts/{accountId}/sent-copies/{idempotencyKey}` returns them; another
+  person's, an expired or a forgotten key is the same `404`.
 
 To test:
 
@@ -206,10 +252,25 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   server, and throttles refuse before the fake sees a login; mailbox passwords are
   absent from responses, the log and both database files; ciphertexts moved to another
   row do not open; every deletion path; key rotation; one sync at a time.
+- **Sending** (`tests/send.rs`) also uses the engine's fake SMTP server
+  (`wemailit_core::testing::FakeSmtp`, same feature, implicit TLS on `127.0.0.1`;
+  `mailfake::start_with_smtp` trusts both certificates and points the Mail Server's
+  IMAP and SMTP at the two fakes). It covers: a send with Cc, Bcc (in no header), HTML
+  and an attachment reaches the fake exactly once, and the same key replays without a
+  second transmission; the Sent copy (`saved`, and `pending` then `saved` through the
+  sent-copies route, which another person cannot read); partly and wholly refused
+  recipients; `send_outcome_unknown` and that its repeat does not contact the server;
+  field errors for every field without echoing values; links to another person's,
+  missing and malformed message ids give the identical `422`, another person's
+  account the same `404` as a missing one; `GET /mail/limits`; a 1 MiB attachment
+  passes while other routes keep the 64 KiB limit; request and draft size limits;
+  the rate limits (repeats are not refused) and one send at a time per person.
 
 `tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
-the mail routes are a reviewed list (no send route), and that recovery sessions get
-`403` on all of them.
+the mail routes are a reviewed list (reading, sync and sending; nothing changes stored
+mail), and that recovery sessions get `403` on all of them. The cross-owner test in
+`tests/mail.rs` covers the send and sent-copy routes too (with a valid body, so the
+owner's own send succeeds).
 
 ### Web UI Structure
 
@@ -239,6 +300,7 @@ The UI is the main mail window from the approved mockup
 | `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
 | `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
 | `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
+| `compose/` | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css` |
 | `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
 
 **Data.** Components never import the sample data. They call `useMailSource()` and use
@@ -252,6 +314,66 @@ view reloads. Bodies of server mail are loaded per message (`bodyText: null`, th
 `getBody`) and rendered as React text nodes only; the server never sends HTML.
 `renderApp()` in tests uses the sample source unless given `source: "server"`.
 
+#### Sending From The Web Client
+
+Composing is offered only with the server's mail: `App` passes `ComposeServices`
+(the `MailClient`, a `PeopleBook` and `onSent`) to `AppShell` when the source is the
+`ServerMailSource`. Without them (`SampleMailSource`, the desktop app) `useCompose()`
+answers `available: false` and New Message, Reply, Reply All, Forward and the quick
+reply stay inert.
+
+- **Routes.** `GET /mail/limits` once a draft exists (the limits are never hard-coded
+  in the UI); `POST /mail/accounts/{id}/send`; `GET
+  /mail/accounts/{id}/sent-copies/{key}` to follow a `pending` Sent copy (every 3 s,
+  up to 10 times, then the lists reload). After a send `onSent` bumps the source
+  revision, so every view reloads through the normal data paths.
+- **Keys and retries** (`sendFlow.ts`). One idempotency key (`crypto.randomUUID()`)
+  per press of Send, reused only for that press's automatic retries: an answer that
+  never arrived (`ambiguous`: network error, 408, a 5xx without a WeMailIt code) is
+  retried after 1, 3 and 6 s; `429 mail_busy` after its `Retry-After` (at most 10 s).
+  Everything else is final. An unknown outcome (`502 send_outcome_unknown`, or the
+  last attempt still ambiguous) shows **May Have Been Sent** and the composer then
+  offers only Open Sent Folder and Close: there is no Send button, and Ctrl+Enter does
+  nothing. `http.ts` maps answers to `SendResult`; `send()` never throws.
+- **The From address** is chosen among the person's own accounts; the request carries
+  that account's address, and the server refuses any other (`422 not_allowed`).
+- **Attachment limits** (`limits.ts`). Each file at most `maxAttachmentBytes`, at most
+  `maxAttachments` files, and subject + text + HTML (UTF-8) + files at most
+  `maxMessageBytes`, exactly the engine's check, so the meter counts the text too.
+  Encoding overhead never blocks a draft the meter allows: `maxRequestBytes` is 2 ×
+  `maxMessageBytes` + 1 MiB, base64 adds a third and JSON at most doubles text whose
+  control characters are removed (`normaliseText`); the real request body is still
+  checked against `maxRequestBytes` before it is sent.
+- **The editor** is our own small `contenteditable`, no rich-text library: the browser's
+  editing commands (`editingEngine.ts`, `document.execCommand`, deprecated but still
+  the only API with native undo) change the DOM, and `editorModel.ts` reads it back
+  through an allow-list into a small model (paragraphs, line breaks, bold, italic,
+  underline, bulleted and numbered lists, quotes, links). Links must be `http:`,
+  `https:` or `mailto:` without credentials (`safeHref`). Pasted and dropped HTML is
+  parsed in an inert `DOMParser` document (no scripts run, no images load), reduced
+  to the allow-list and inserted as DOM nodes built with `createElement`; attributes
+  are never copied (a `span`'s bold or italic style is read, for Google Docs). The HTML
+  that is sent is built from the model with every value escaped (`toHtml`), and a
+  plain-text alternative (`toText`) is always sent. Plain Text mode sends no HTML. The
+  quoted original is plain text, and the UI never uses `dangerouslySetInnerHTML`.
+- **Drafts** live in `ComposeProvider` state for the life of the tab and are never
+  written to `localStorage`, `sessionStorage` or the server; the draft indicator says
+  "Kept In This Tab". Recipient suggestions (`PeopleBook`) come from addresses in the
+  person's loaded mail, in memory, at most 2000.
+- **Shortcuts.** In the composer: Ctrl+Enter sends, Escape closes (asking first when
+  there is text), Shift+Ctrl+O pops out or docks, and Ctrl+K inserts a link while the
+  focus is in the message text. The shell's Ctrl+K (search) ignores events the
+  composer already handled (`defaultPrevented`).
+- **Pop Out** is an in-page window (`PopOut.tsx`); the main window is `inert` meanwhile.
+- **Tests.** `compose/editorModel.test.ts` (the allow-list, hostile pastes, links,
+  plain text), `compose/composeHelpers.test.ts` (addresses, limits, reply defaults, key
+  reuse and retries) and `compose/Composer.test.tsx` (the composer against `FakeServer`
+  after a Mailbox Login: validation, every result, no resend after an unknown outcome,
+  a lost answer retried with the same key, limits from the server, drafts not stored,
+  shortcuts, Reply / Reply All / Forward). `FakeServer` has knobs for this:
+  `nextSends`, `sentCopyMode`, `limits`, `transmitted`, and the recipient addresses
+  `refuse…` and `unknown@example.test` (`web/src/api/fake.ts`).
+
 **Unbuilt features.** Controls for features that do not exist yet use `InertButton` or
 `inertProps(label)`: they stay focusable, carry `aria-disabled="true"` and an
 `aria-describedby` pointing at a hidden "Not Available Yet" text, do nothing when
@@ -262,8 +384,8 @@ control to fake behaviour; make it inert until the feature exists.
 sends with the web UI, are `script-src 'self'; style-src 'self'` with no
 `unsafe-inline` (the server's also has `connect-src 'self'` and `frame-ancestors
 'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
-scripts. The only runtime styles are two genuinely dynamic values set through the CSSOM
-(the storage meter width and the tooltip position), which the policy allows.
+scripts. The only runtime styles are genuinely dynamic values set through the CSSOM (the
+storage and attachment meter widths and the tooltip position), which the policy allows.
 
 User documentation for the window is in [mail-window.md](mail-window.md); update it
 when the window changes.
@@ -328,7 +450,9 @@ All colours, spacing, type and radii live in `web/src/styles/tokens.css` as CSS 
 properties, with light and dark themes and the Compact density overrides. Components use
 only `var(--…)` values. The token names and values are the mockup's, except that account,
 tag and file-badge colours are named by slot or hue (`--color-account-1`,
-`--tag-cyan-bg`) rather than by the sample content (`work`, `harbor`).
+`--tag-cyan-bg`) rather than by the sample content (`work`, `harbor`). The composer's
+own tokens (`design/mockups/composer.html`, "Composer (new)") are in their own group,
+with `--color-scrim` in both dark blocks.
 
 The visual theme follows the design tokens of WeManageIt, our sibling product: its
 "Graphite" theme (WeManageIt's `DESIGN.md`, with the values in `web/src/graphite.css`,
@@ -420,7 +544,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 | `thread.rs` | Threading rules: References/In-Reply-To with matching subject, subject fallback with shared participant, Junk/Trash scopes, reference caps. |
 | `mime.rs` | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`. |
 | `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
-| `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server; SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
+| `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server (also behind `test-support`, as `testing::FakeSmtp`); SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
 | `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
 | `owner_tests.rs` | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy. |
 
@@ -676,7 +800,9 @@ in-memory streams use Tokio's paused clock (`start_paused`).
 Other crates' tests reach the same fake through the **`test-support`** feature:
 `wemailit_core::testing::FakeImap` (implicit TLS on `127.0.0.1` with a fresh
 certificate, users, messages, `hold`, login and connection counters) and
-`TestHooks::trust_roots`, which makes an `Engine` trust that one certificate. Enable
+`wemailit_core::testing::FakeSmtp` (the fake SMTP server below: users, rejections,
+dropping or holding the answer after the message, message and connection counters),
+and `TestHooks::trust_roots`, which makes an `Engine` trust those certificates. Enable
 the feature only from `[dev-dependencies]`; it does not compile without
 `debug_assertions`. Without it, `TestHooks` is an empty struct and changes nothing.
 

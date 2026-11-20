@@ -1,8 +1,9 @@
 # The Mail Window
 
-> **Web client: your own mail, read-only.** After you sign in, the web client shows the
-> mail the WeMailIt server has synced for you. You can read it; writing, replying and
-> changing mail are not available yet.
+> **Web client: your own mail.** After you sign in, the web client shows the mail the
+> WeMailIt server has synced for you. You can read it and write, reply to and forward
+> messages (see [Writing and Sending](#writing-and-sending)); changing mail (moving,
+> deleting, flags) is not available yet.
 >
 > **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
 > It shows a built-in, fictional sample mailbox so you can see how the window works.
@@ -19,7 +20,7 @@ From left to right:
 | Top bar | New Message, search, sync status (the **Sync** button in the web client), density, theme and your account. |
 | Folder pane | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. |
 | Message list | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
-| Reading pane | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. |
+| Reading pane | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation. |
 | Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels. |
 | Status bar | Connection and storage, how many conversations are listed and the engine version. |
 
@@ -61,24 +62,71 @@ your mailbox was added but has never been synced: press Sync.
   therefore never loaded.
 - Attachments are listed by name and size; opening or saving them is not available yet.
 - The contact sidebar shows the person's address only: there is no address book yet.
-- The status bar says "Mail Synced by WeMailIt Server (IMAP) · Read Only", and the time
-  of the last sync. Storage use is not shown, because it is not known yet.
+- The status bar says "Mail Synced by WeMailIt Server (IMAP) · Read And Send", and the
+  time of the last sync. Storage use is not shown, because it is not known yet.
 
 If something cannot be loaded, the list or reading pane says why, for example "Your
 session has ended. Sign in again." A recovery sign-in cannot open mail; the window says
 so.
 
+## Writing and Sending
+
+In the web client, **New Message** (top bar) opens the composer in the reading pane.
+**Reply**, **Reply All** and **Forward** (reading pane toolbar), or clicking into the
+quick reply box, open it below the conversation; switch between the three at the top
+of the composer. What happens when a message is sent, and the limits, are described in
+[Sending Mail](sending.md).
+
+- **From**: choose which of your mailboxes sends the message. It is always sent from
+  that mailbox's own address.
+- **To, Cc, Bcc**: type addresses and end each with a comma, semicolon, Enter or Tab;
+  each becomes a chip. Suggestions come from people in your mail ("From Your Mail").
+  An incomplete address stays as a red chip and blocks sending; select it to edit it.
+  **Cc** and **Bcc** add those rows. Reply goes to the sender; Reply All adds everyone
+  else on the original except you; Forward starts empty.
+- **Subject**: replies get "Re:", forwards "Fwd:", never twice. Sending without a
+  subject asks first.
+- **Formatted or Plain Text**: Formatted offers bold, italic, underline, bulleted and
+  numbered lists, quotes, links and Clear Formatting; a plain-text version is always
+  sent along. Plain Text sends text only. Links can only be web (`https://`,
+  `http://`) or email (`mailto:`) addresses. Pasted text keeps only these kinds of
+  formatting; anything else (images, colours, fonts, scripts) is removed.
+- **The original** is quoted below a reply or forward as plain text, collapsed; Show
+  Quoted Message shows it. Forwarding includes only the original's text: including its
+  attachments is **not available yet**.
+- **Attachments**: Attach or drag files onto the message. The composer shows each
+  file's size and the total against the server's limits, and says what to remove when
+  something is too large; the message cannot be sent until it fits. If the message
+  mentions an attachment ("attached") but has none, it asks before sending.
+- **Drafts are kept only in this browser tab.** A message you are writing survives
+  switching conversations, modules and the pop-out window, but is gone when you send or
+  discard it, sign out, reload or close the tab. Nothing is saved to the server or the
+  browser's storage; the composer says "Kept In This Tab".
+- **Pop Out** (the arrow button at the top right, or Shift+Ctrl+O) shows the message in
+  a larger window on top of the mail window; the same button or shortcut brings it back.
+
+**While and after sending.** The composer shows "Sending To … Recipients…" and cannot
+be edited meanwhile. Then:
+
+| You see | Meaning |
+|---|---|
+| Message Sent / Reply Sent | The mail server accepted it for every recipient. The note says whether the copy is in Sent. |
+| Sent To 2 Of 4 Recipients | Some recipients were refused; the card lists each recipient with the server's reason. Nothing more is sent automatically. |
+| Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy). Your message stays in the composer; fix it and press Send again. |
+| May Have Been Sent | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again. |
+
 ## What Works Today
 
 You can browse folders, filter and sort the list, open conversations, expand and
-collapse messages, sync (web client), collapse the contact sidebar, and change the
-theme and density. With the desktop app's sample data you can also browse tags.
+collapse messages, sync (web client), write, reply to and forward messages (web
+client), collapse the contact sidebar, and change the theme and density. With the
+desktop app's sample data you can also browse tags.
 
-Everything else is visible but **not available yet**: New Message, search, Reply, Reply
-All, Forward, Archive, Delete, Tag, Flag, attachments, the quick reply box, contact
-actions, and reviewing quarantined messages. In the desktop app the account button is
-not available yet either; in the web client it opens a menu with your name, email
-address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
+Everything else is visible but **not available yet**: search, Archive, Delete, Tag,
+Flag, opening or saving attachments, contact actions, and reviewing quarantined
+messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
+box are not available yet, and neither is the account button; in the web client the
+account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
 as unavailable for assistive technology and show "Not Available Yet" when you point at
 them or move the keyboard focus to them. Pressing them does nothing.
 
@@ -104,8 +152,12 @@ storage (for example in a private window), the choice applies until you close th
 | Home, End | Move to the first or last conversation |
 | Enter or Space | Open the focused conversation in the reading pane |
 | Ctrl+1 to Ctrl+5 | Switch to Mail, Calendar, Contacts, Tasks or Notes |
-| Ctrl+K | Go to search (search is not available yet) |
-| Escape | Close the theme menu |
+| Ctrl+K | Go to search (search is not available yet); in the composer's message text, Insert Link |
+| Ctrl+Enter | Send (in the composer) |
+| Escape | Close the theme menu; in the composer, close a menu or suggestions, then close the message (asks first if it has text) |
+| Shift+Ctrl+O | Pop the composer out, or bring it back |
+| Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Space | Bold, italic, underline, clear formatting (Formatted messages) |
+| Ctrl+Shift+8, Ctrl+Shift+7, Ctrl+Shift+9 | Bulleted list, numbered list, quote (Formatted messages) |
 | Up/Down Arrow in the theme menu | Choose a theme option; Enter selects it |
 
 In a web browser some Ctrl shortcuts (such as Ctrl+1) may switch browser tabs instead;

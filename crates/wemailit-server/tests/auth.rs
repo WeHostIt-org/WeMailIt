@@ -734,7 +734,7 @@ async fn busy_sign_in_lane_fails_fast_and_leaves_room_for_recovery_and_password_
 async fn anonymous_password_checks_have_a_server_wide_ceiling() {
     let mut p = wemailit_server::throttle::Policies::default();
     p.unauthenticated_verifications.max = 3;
-    let s = TestServer::builder().throttle(p).build();
+    let s = TestServer::builder().throttle(&p).build();
     s.set_up().await;
     let mut home = s.client();
     home.ip = "203.0.113.80:1".parse().unwrap();
@@ -771,7 +771,7 @@ async fn ipv6_failures_are_also_counted_per_48() {
     let mut p = wemailit_server::throttle::Policies::default();
     p.login_ip_failures.max = 2;
     p.ipv6_wide_factor = 3;
-    let s = TestServer::builder().throttle(p).build();
+    let s = TestServer::builder().throttle(&p).build();
     s.set_up().await;
     // Three /64s in one /48, two failures each: the /48 allows 2 * 3.
     for net in 0..3 {

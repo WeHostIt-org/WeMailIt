@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { useCompose } from "../compose/composeApi.ts";
+import { replyKey } from "../compose/composeState.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { asyncValue, useAsync } from "../ui/useAsync.ts";
@@ -94,6 +96,7 @@ function EmptyList({
 
 export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewProps) {
   const source = useMailSource();
+  const compose = useCompose();
   const [view, setView] = useState<MailboxView>({ kind: "unified-inbox" });
   const [filter, setFilter] = useState<ListFilter>("all");
   const [sort, setSort] = useState<ListSort>("newest");
@@ -124,11 +127,34 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
     [onListInfo],
   );
 
+  // "Open Sent Folder" after a send: show that account's Sent folder (state adjusted
+  // during render, once per request).
+  const sentFolder = compose.sentFolder;
+  const [sentSeen, setSentSeen] = useState(sentFolder?.n ?? 0);
+  if (sentFolder && sentFolder.n !== sentSeen) {
+    setSentSeen(sentFolder.n);
+    const folder = overview.folders.find(
+      (f) => f.accountId === sentFolder.accountId && f.role === "sent",
+    );
+    if (folder) {
+      setView({ kind: "folder", folderId: folder.id });
+      setSelectedId(null);
+    }
+  }
+
+  const composing =
+    compose.newOpen || (selected !== null && compose.drafts.has(replyKey(selected.id)));
+
   const { title, meta } = viewTitle(view, overview);
   const now = source.now();
 
   return (
-    <main className="workspace" id="main" data-sidebar={sidebarOpen ? "open" : "closed"}>
+    <main
+      className="workspace"
+      id="main"
+      data-sidebar={sidebarOpen ? "open" : "closed"}
+      data-composing={composing ? "true" : undefined}
+    >
       <FolderPane
         overview={overview}
         view={view}
@@ -205,7 +231,10 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
               <MessageList
                 conversations={conversations}
                 selectedId={selected?.id ?? null}
-                onOpen={setSelectedId}
+                onOpen={(id) => {
+                  setSelectedId(id);
+                  compose.hideNew();
+                }}
                 accounts={overview.accounts}
                 tags={overview.tags}
                 now={now}
