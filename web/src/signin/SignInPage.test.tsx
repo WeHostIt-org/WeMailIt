@@ -193,6 +193,8 @@ describe("sign-in page", () => {
       "Single sign-on did not work. Try again, or ask your administrator for help.",
     );
     // The address no longer says so: a reload does not repeat the message.
-    await waitFor(() => expect(window.location.search).toBe(""));
+    await waitFor(() => {
+      expect(window.location.search).toBe("");
+    });
   });
 });
