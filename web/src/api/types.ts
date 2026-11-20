@@ -414,9 +414,13 @@ export interface AccountClient {
   forgetTrustedBrowser(id: string): Promise<void>;
   /** How many were forgotten. */
   forgetTrustedBrowsers(): Promise<number>;
-  signOutSession(id: string): Promise<void>;
-  /** Every session but this one; how many were signed out. */
-  signOutOtherSessions(): Promise<number>;
+  /**
+   * Needs a fresh proof only in a Mailbox Login session of someone who also has a
+   * WeMailIt password.
+   */
+  signOutSession(id: string): Promise<ProofResult<object>>;
+  /** Every session but this one; `signedOut`: how many. Proof: as `signOutSession`. */
+  signOutOtherSessions(): Promise<ProofResult<{ signedOut: number }>>;
 }
 
 // ---------------------------------------------------------------- administrator

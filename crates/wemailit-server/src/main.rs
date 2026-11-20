@@ -237,6 +237,7 @@ async fn serve(config: Config) -> Result<()> {
     options.mail = config.mail.options();
     options.sso.max_people = config.sso_max_people;
     let state = AppState::open(options, keys)?;
+    let _housekeeping = state.spawn_housekeeping();
 
     let app = wemailit_server::app(&state, &config.web_dir);
     let listener = tokio::net::TcpListener::bind(config.bind)

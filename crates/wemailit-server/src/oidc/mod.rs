@@ -35,6 +35,13 @@ use crate::crypto::{b64url, random_bytes, sha256};
 pub const FLOW_SECONDS: i64 = 600;
 /// Most sign-ins in progress server-wide; beyond this new ones are refused.
 pub const MAX_FLOWS: usize = 10_000;
+/// Most sign-ins in progress per client address (IPv4 address or IPv6 /64);
+/// starting one more ends that address's oldest.
+pub const MAX_FLOWS_PER_CLIENT: usize = 20;
+/// How long a failed discovery is remembered per provider, in seconds: during
+/// this time sign-ins with that provider fail at once instead of waiting for it
+/// again.
+pub const DISCOVERY_FAILURE_SECONDS: i64 = 10;
 /// How long discovery documents and key sets are kept, in seconds.
 pub const CACHE_SECONDS: i64 = 3600;
 /// Least time between two key refreshes of one provider, in seconds.
@@ -70,6 +77,9 @@ pub struct Flow {
     pub verifier: Zeroizing<String>,
     /// When it ends (Unix seconds).
     pub expires_at: i64,
+    /// The client address that started it ([`crate::net::throttle_key`]), for
+    /// [`MAX_FLOWS_PER_CLIENT`].
+    pub client: String,
 }
 
 impl std::fmt::Debug for Flow {
@@ -87,7 +97,13 @@ impl Flow {
     /// # Errors
     ///
     /// Random number generator failure.
-    pub fn new(provider_id: &str, issuer: &str, client_id: &str, now: i64) -> anyhow::Result<Self> {
+    pub fn new(
+        provider_id: &str,
+        issuer: &str,
+        client_id: &str,
+        client: &str,
+        now: i64,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             provider_id: provider_id.to_owned(),
             issuer: issuer.to_owned(),
@@ -96,6 +112,7 @@ impl Flow {
             nonce: Zeroizing::new(b64url(&random_bytes::<32>()?)),
             verifier: Zeroizing::new(b64url(&random_bytes::<32>()?)),
             expires_at: now + FLOW_SECONDS,
+            client: client.to_owned(),
         })
     }
 
@@ -124,10 +141,23 @@ impl Flows {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keeps `flow` under `hash`. `false` when [`MAX_FLOWS`] are in progress.
+    /// Keeps `flow` under `hash`. A client address with
+    /// [`MAX_FLOWS_PER_CLIENT`] in progress loses its oldest, so one address
+    /// cannot fill the table. `false` when [`MAX_FLOWS`] are in progress.
     pub fn put(&self, hash: [u8; 32], flow: Flow, now: i64) -> bool {
         let mut map = self.lock();
         map.retain(|_, f| f.expires_at > now);
+        let mut own: Vec<([u8; 32], i64)> = map
+            .iter()
+            .filter(|(_, f)| f.client == flow.client)
+            .map(|(h, f)| (*h, f.expires_at))
+            .collect();
+        if own.len() >= MAX_FLOWS_PER_CLIENT {
+            own.sort_by_key(|(_, expires)| *expires);
+            for (h, _) in own.iter().take(own.len() + 1 - MAX_FLOWS_PER_CLIENT) {
+                map.remove(h);
+            }
+        }
         if map.len() >= MAX_FLOWS {
             return false;
         }
@@ -322,6 +352,11 @@ pub struct Oidc {
     client: Client,
     flows: Flows,
     discovery: Mutex<HashMap<String, Cached<Discovery>>>,
+    /// Recent discovery failures, per provider ([`DISCOVERY_FAILURE_SECONDS`]).
+    discovery_failed: Mutex<HashMap<String, Cached<ProviderError>>>,
+    /// One discovery request per provider at a time: the others wait for its
+    /// outcome (without holding a client slot) instead of asking again.
+    discovery_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     keys: Mutex<HashMap<String, Cached<Arc<Vec<Jwk>>>>>,
     options: OidcOptions,
 }
@@ -343,6 +378,8 @@ impl Oidc {
             client: Client::new(tls_override),
             flows: Flows::default(),
             discovery: Mutex::new(HashMap::new()),
+            discovery_failed: Mutex::new(HashMap::new()),
+            discovery_gates: Mutex::new(HashMap::new()),
             keys: Mutex::new(HashMap::new()),
             options,
         }
@@ -363,10 +400,37 @@ impl Oidc {
     pub fn forget_provider(&self, provider_id: &str) {
         self.flows.forget_provider(provider_id);
         lock(&self.discovery).remove(provider_id);
+        lock(&self.discovery_failed).remove(provider_id);
+        lock(&self.discovery_gates).remove(provider_id);
         lock(&self.keys).remove(provider_id);
     }
 
-    /// The provider's discovery document (cached).
+    /// The cached discovery document, or the cached failure, if still valid.
+    fn cached_discovery(
+        &self,
+        p: &ProviderRef<'_>,
+        now: i64,
+    ) -> Option<Result<Discovery, ProviderError>> {
+        if let Some(c) = lock(&self.discovery).get(p.id) {
+            if c.issuer == p.issuer && now - c.fetched_at < CACHE_SECONDS && now >= c.fetched_at {
+                return Some(Ok(c.value.clone()));
+            }
+        }
+        if let Some(c) = lock(&self.discovery_failed).get(p.id) {
+            if c.issuer == p.issuer
+                && now - c.fetched_at < DISCOVERY_FAILURE_SECONDS
+                && now >= c.fetched_at
+            {
+                return Some(Err(c.value.clone()));
+            }
+        }
+        None
+    }
+
+    /// The provider's discovery document (cached for [`CACHE_SECONDS`]). A
+    /// failure is remembered for [`DISCOVERY_FAILURE_SECONDS`], and only one
+    /// request per provider fetches it at a time, so a provider that is down
+    /// holds at most one of the client's slots.
     ///
     /// # Errors
     ///
@@ -376,23 +440,49 @@ impl Oidc {
         p: &ProviderRef<'_>,
         now: i64,
     ) -> Result<Discovery, ProviderError> {
-        if let Some(c) = lock(&self.discovery).get(p.id) {
-            if c.issuer == p.issuer && now - c.fetched_at < CACHE_SECONDS && now >= c.fetched_at {
-                return Ok(c.value.clone());
+        if let Some(found) = self.cached_discovery(p, now) {
+            return found;
+        }
+        let gate = lock(&self.discovery_gates)
+            .entry(p.id.to_owned())
+            .or_default()
+            .clone();
+        let _one_at_a_time = gate.lock().await;
+        // Another request may have fetched it (or failed) while this one waited.
+        if let Some(found) = self.cached_discovery(p, now) {
+            return found;
+        }
+        let fetched = self.fetch_discovery(p).await;
+        match &fetched {
+            Ok(d) => {
+                lock(&self.discovery_failed).remove(p.id);
+                lock(&self.discovery).insert(
+                    p.id.to_owned(),
+                    Cached {
+                        issuer: p.issuer.to_owned(),
+                        fetched_at: now,
+                        value: d.clone(),
+                    },
+                );
+            }
+            Err(e) => {
+                lock(&self.discovery_failed).insert(
+                    p.id.to_owned(),
+                    Cached {
+                        issuer: p.issuer.to_owned(),
+                        fetched_at: now,
+                        value: e.clone(),
+                    },
+                );
             }
         }
+        fetched
+    }
+
+    async fn fetch_discovery(&self, p: &ProviderRef<'_>) -> Result<Discovery, ProviderError> {
         let trust = p.trust()?;
         let body = self.client.get(&trust, &discovery_url(p.issuer)?).await?;
-        let d = parse_discovery(&parse_json(&body)?, p.issuer)?;
-        lock(&self.discovery).insert(
-            p.id.to_owned(),
-            Cached {
-                issuer: p.issuer.to_owned(),
-                fetched_at: now,
-                value: d.clone(),
-            },
-        );
-        Ok(d)
+        parse_discovery(&parse_json(&body)?, p.issuer)
     }
 
     /// The provider's signing keys (cached). With `refresh_for` (a `kid` not in
@@ -565,9 +655,28 @@ mod tests {
     }
 
     #[test]
+    fn one_client_address_cannot_fill_the_flows() {
+        let f = Flows::default();
+        for i in 0..u8::try_from(MAX_FLOWS_PER_CLIENT + 5).unwrap() {
+            let at = 100 + i64::from(i);
+            let flow = Flow::new("p", "https://a", "c", "198.51.100.7", at).unwrap();
+            assert!(f.put([i; 32], flow, at));
+        }
+        assert_eq!(f.len(), MAX_FLOWS_PER_CLIENT);
+        // The oldest of that address were ended, the newest kept.
+        assert!(f.take(&[0; 32], 200).is_none());
+        assert!(f.take(&[4; 32], 200).is_none());
+        assert!(f.take(&[5; 32], 200).is_some());
+        // Another address is not affected.
+        let other = Flow::new("p", "https://a", "c", "203.0.113.9", 200).unwrap();
+        assert!(f.put([200; 32], other, 200));
+        assert_eq!(f.len(), MAX_FLOWS_PER_CLIENT);
+    }
+
+    #[test]
     fn flows_are_single_use_and_expire() {
         let f = Flows::default();
-        let flow = Flow::new("p", "https://a", "c", 100).unwrap();
+        let flow = Flow::new("p", "https://a", "c", "198.51.100.7", 100).unwrap();
         assert_eq!(flow.challenge().len(), 43);
         assert!(f.put([1; 32], flow.clone(), 100));
         assert!(f.take(&[1; 32], 101).is_some());

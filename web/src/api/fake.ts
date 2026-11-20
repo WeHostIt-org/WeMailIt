@@ -969,8 +969,8 @@ export class FakeServer implements ApiClients {
     stage: Pending["stage"],
     requiredFor: Pending["requiredFor"],
   ): Answer {
-    if (this.jar.session) this.sessions.delete(this.jar.session);
-    this.jar.session = null;
+    // As the server: a session already open in this browser stays until the new sign-in
+    // has finished (opening its session ends the old one).
     if (this.jar.pending) this.pendings.delete(this.jar.pending);
     const token = this.token();
     this.pendings.set(token, {
@@ -1309,10 +1309,25 @@ export class FakeServer implements ApiClients {
     return err(403, "confirm_required", "Confirm it is you first.");
   }
 
-  private confirmKind(account: Account): "password" | "code" | "mailbox_password" | "unavailable" {
-    if (account.signsInWith === "local_accounts") return "password";
+  /**
+   * As the server: with two-step verification on, a code (or a recovery code) whatever the
+   * session; else the WeMailIt password when the person has one; else the mailbox password
+   * in a Mailbox Login session; else (single sign-on) none.
+   */
+  private confirmKind(
+    account: Account,
+    session: Session,
+  ): "password" | "code" | "mailbox_password" | "unavailable" {
     if (account.twoStep.secret) return "code";
-    return account.signsInWith === "mailbox_login" ? "mailbox_password" : "unavailable";
+    if (session.method === "local_accounts" || session.kind === "recovery") return "password";
+    if (session.method === "mailbox_login")
+      return account.password ? "password" : "mailbox_password";
+    return "unavailable";
+  }
+
+  /** A Mailbox Login session of someone who also has a WeMailIt password. */
+  private needsPasswordProof(account: Account, session: Session): boolean {
+    return session.method === "mailbox_login" && account.password !== "";
   }
 
   private sessionsOf(email: string, currentToken: string): unknown[] {
@@ -1371,7 +1386,7 @@ export class FakeServer implements ApiClients {
       },
       sessions: this.sessionsOf(account.email, token),
       confirm: {
-        kind: this.confirmKind(account),
+        kind: this.confirmKind(account, session),
         confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
       },
     };
@@ -1404,6 +1419,8 @@ export class FakeServer implements ApiClients {
       );
       if (!entry) return err(404, "not_found", "Not found.");
       if (entry[0] === token) return err(409, "conflict", "Use Sign Out for this session.");
+      if (this.needsPasswordProof(account, session) && !this.proofOk(session))
+        return this.confirmRequired();
       this.sessions.delete(entry[0]);
       return { status: 204 };
     }
@@ -1411,21 +1428,31 @@ export class FakeServer implements ApiClients {
       case "GET /account/security":
         return ok(this.securityBody(account, token, session));
       case "POST /account/confirm": {
-        const kind = this.confirmKind(account);
+        const kind = this.confirmKind(account, session);
         if (kind === "unavailable")
           return err(409, "conflict", "Confirming is not available for this account.");
+        if (kind === "code" && typeof input.code !== "string")
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [{ field: "code", code: "required", message: "Enter a code." }],
+          });
         if (typeof input.code === "string") {
           if (!account.twoStep.secret) return this.wrongStep();
-          const problem = this.checkCode(account, account.twoStep.secret, input.code);
-          if (problem) return problem;
+          const recovery = normaliseRecoveryCode(input.code);
+          const index = account.twoStep.recoveryCodes.indexOf(recovery);
+          if (recovery.length === 10 && index >= 0) {
+            // A recovery code confirms too (and is used up).
+            account.twoStep.recoveryCodes.splice(index, 1);
+          } else {
+            const problem = this.checkCode(account, account.twoStep.secret, input.code);
+            if (problem) return problem;
+          }
         } else {
           const wait = this.loginLockout.retryAfter(account.email, this.now);
           if (wait !== null)
             return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
               retryAfterSeconds: wait,
             });
-          const expected =
-            account.signsInWith === "mailbox_login" ? FAKE_MAILBOX.password : account.password;
+          const expected = kind === "mailbox_password" ? FAKE_MAILBOX.password : account.password;
           if (typeof input.password !== "string" || input.password !== expected) {
             this.loginLockout.fail(account.email, this.now);
             return err(422, "validation_failed", "Some values need attention.", {
@@ -1451,8 +1478,10 @@ export class FakeServer implements ApiClients {
         if (problem) return problem;
         const turningOn = account.twoStep.secret === null;
         this.turnOn(account, key);
-        // A new app makes trusted browsers ask again.
+        // A new app makes trusted browsers ask again and ends the other sessions.
         for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        for (const [t, s] of this.sessions)
+          if (s.email === account.email && t !== token) this.sessions.delete(t);
         return ok({ recoveryCodes: turningOn ? this.recoveryCodesOf(account.email) : null });
       }
       case "POST /account/two-step/recovery-codes": {
@@ -1479,6 +1508,8 @@ export class FakeServer implements ApiClients {
         return ok({ forgotten });
       }
       case "DELETE /account/sessions": {
+        if (this.needsPasswordProof(account, session) && !this.proofOk(session))
+          return this.confirmRequired();
         let signedOut = 0;
         for (const [t, s] of this.sessions)
           if (s.email === account.email && t !== token) {

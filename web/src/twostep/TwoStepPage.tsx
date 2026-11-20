@@ -69,7 +69,8 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
   const [pending, setPending] = useState(initial);
   const [view, setView] = useState<View>(() => initialView(initial));
   const [lockSeconds, lock] = useLock();
-  const proof = useProof(account);
+  // Its only proof is for Make New Codes right after signing in with a recovery code.
+  const proof = useProof(account, true);
   const recovery = pending.kind === "recovery";
   const started = useRef(false);
 

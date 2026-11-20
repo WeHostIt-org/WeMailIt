@@ -62,6 +62,19 @@ describe("start gating (web)", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("continues a sign-in waiting for its second step even while a session is open", async () => {
+    // The server keeps the browser's session until the new sign-in has finished.
+    const fake = new FakeServer({ start: "signedIn" });
+    const pending = { kind: "standard", stage: "code" } as unknown as Awaited<
+      ReturnType<typeof fake.twoStep.getPending>
+    >;
+    fake.twoStep.getPending = () => Promise.resolve(pending);
+    await expect(resolveStart("web", fake, memoryFirstRunStore())).resolves.toEqual({
+      kind: "twoStep",
+      pending,
+    });
+  });
+
   it("fails safe when the session check fails after setup", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     fake.auth.getSession = () => Promise.reject(new Error("boom"));

@@ -60,11 +60,13 @@ export async function resolveStart(
   try {
     const status = await clients.setup.getStatus();
     if (status.setupRequired) return { kind: "webSetup" };
-    const user = await clients.auth.getSession();
-    if (user) return { kind: "mail", user };
-    // A sign-in waiting for its second step (also after a reload) continues there.
+    // A sign-in waiting for its second step (also after a reload) continues there. It
+    // comes first: a session already open in this browser stays until that sign-in has
+    // finished.
     const pending = await clients.twoStep.getPending();
     if (pending) return { kind: "twoStep", pending };
+    const user = await clients.auth.getSession();
+    if (user) return { kind: "mail", user };
     if (path === RECOVERY_PATH) return { kind: "recovery" };
     return { kind: "signIn", methods: await clients.auth.getMethods() };
   } catch (err: unknown) {

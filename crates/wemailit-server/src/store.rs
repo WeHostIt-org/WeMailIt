@@ -1194,6 +1194,49 @@ pub fn delete_other_user_sessions(conn: &Connection, user_id: i64, keep: &[u8]) 
     Ok(n)
 }
 
+/// Deletes every session of a person and every pending sign-in of theirs except
+/// `keep_pending` (the one turning two-step verification on). Returns how many
+/// sessions were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_user_sessions_except_pending(
+    conn: &Connection,
+    user_id: i64,
+    keep_pending: &[u8],
+) -> Result<usize> {
+    let n = conn.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE user_id = ?1 AND token_hash != ?2",
+        params![user_id, keep_pending],
+    )?;
+    Ok(n)
+}
+
+/// Token hashes of the pending sign-ins among `hashes` that still exist and
+/// have not expired (the in-memory state kept for them can be dropped otherwise).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn live_pending_hashes(
+    conn: &Connection,
+    hashes: &[[u8; 32]],
+    now: i64,
+) -> Result<std::collections::HashSet<[u8; 32]>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT 1 FROM pending_sign_ins WHERE token_hash = ?1 AND expires_at > ?2",
+    )?;
+    let mut live = std::collections::HashSet::new();
+    for h in hashes {
+        if stmt.exists(params![h.as_slice(), now])? {
+            live.insert(*h);
+        }
+    }
+    Ok(live)
+}
+
 /// Deletes one session.
 ///
 /// # Errors
@@ -1892,7 +1935,27 @@ pub fn user_has_sso_identity(conn: &Connection, user_id: i64) -> Result<bool> {
     )?)
 }
 
-/// How many identity links a provider has (tests and diagnostics).
+/// Moves a provider's identity links from `old_issuer` to `new_issuer`, when the
+/// issuer setting changed only in a way that names the same issuer (a trailing
+/// `/`). Returns how many links moved.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn rename_sso_identity_issuer(
+    conn: &Connection,
+    provider_id: &str,
+    old_issuer: &str,
+    new_issuer: &str,
+) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE sso_identities SET issuer = ?3 WHERE provider_id = ?1 AND issuer = ?2",
+        params![provider_id, old_issuer, new_issuer],
+    )?)
+}
+
+/// How many identity links a provider has (also: how many an issuer or client
+/// id change would remove).
 ///
 /// # Errors
 ///

@@ -217,6 +217,14 @@ pub(crate) fn classify_v6(ip: Ipv6Addr) -> AddressClass {
     }
 }
 
+/// Whether `ip` is a well-known cloud metadata service address (also in an IPv6
+/// form that embeds one). Such an address is never a mail server or an identity
+/// provider; the server refuses it in its settings and the `server` preset
+/// refuses it for every configured endpoint.
+pub fn is_cloud_metadata(ip: IpAddr) -> bool {
+    classify(ip) == AddressClass::Metadata
+}
+
 pub(crate) fn classify(ip: IpAddr) -> AddressClass {
     match ip {
         IpAddr::V4(v4) => classify_v4(v4),
@@ -515,6 +523,14 @@ impl ConnectPolicy {
     /// host and port.
     pub(crate) fn check_endpoint_address(&self, host: &str, port: u16, ip: IpAddr) -> Result<()> {
         let class = classify(ip);
+        // An endpoint entry never allows a cloud metadata address, whether the
+        // administrator named it as an address or as a host name that resolves to
+        // it: a mail server or identity provider is never the metadata service.
+        if self.mode == Mode::Server && class == AddressClass::Metadata {
+            return Err(Error::PolicyDenied(format!(
+                "{host} resolves to {ip}, a cloud metadata address"
+            )));
+        }
         if self.mode == Mode::Server && !class.never_allowed() {
             let literal = host
                 .trim()

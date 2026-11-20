@@ -195,7 +195,9 @@ be exactly that address, and a configured host **name** may resolve to a private
 address only when the administrator stated that the mail server is on a private network
 (**This Mail Server Is On A Private Network** in First Time Setup, or
 `"privateNetwork": true` on the Mail Server through the API; default off; see
-[Install](install.md#mail-limits)). Cloud metadata addresses are always refused. The
+[Install](install.md#mail-limits)). Cloud metadata addresses are always refused, also
+when a host is given as one (such a host is not even saved: `validation_failed`,
+`not_allowed`). The
 list is rebuilt at start and whenever the Mail Server or the sign-in settings change,
 so mail accounts stop reaching a server the administrator removed.
 
@@ -294,12 +296,19 @@ route).
 ### Changing a Provider
 
 - **Changing the issuer or the client id** ends every single sign-on session and
-  deletes that provider's identity links. The people stay, but they cannot sign in
-  with single sign-on any more: their address now belongs to an existing person, and
-  existing people are never linked (linking by hand is not available yet). Changing
-  the issuer back does not bring the links back. Plan such a change, and give those
-  people another way to sign in first.
+  deletes that provider's identity links. The people stay, but they **can no longer
+  sign in with single sign-on**: their address now belongs to an existing person,
+  existing people are never linked, and there is no way to link them again (linking
+  by hand is not available yet). Changing the issuer back does not bring the links
+  back. Plan such a change, and give those people another way to sign in first.
   Sign-ins that were in progress fail. A new issuer also needs the client secret again.
+- Because of that, `PUT /api/v1/admin/settings/sign-in` refuses such a change with
+  `409 conflict` while the provider has identity links; the message says how many it
+  would remove, and nothing is saved. Send it again with
+  `"singleSignOn": { ..., "removeIdentityLinks": true }` to go ahead. (The web client
+  has no page for these settings yet.)
+- Adding or removing only a trailing `/` on the issuer is not a change: the links and
+  sessions stay (the stored links follow the new spelling).
 - Removing a provider, or turning Single Sign-On off, ends the sessions signed in
   through it.
 
@@ -313,24 +322,38 @@ and the token request. All of them:
   then checks the address it actually connected to. Private, loopback and link-local
   addresses are refused, unless the provider is set with `"privateNetwork": true`
   (API only, default off): then only the issuer's own host and port may be private.
-  Cloud metadata addresses are always refused;
+  Cloud metadata addresses (such as `169.254.169.254` or `fd00:ec2::254`) are always
+  refused, also when the issuer names one directly and on a private network; such an
+  issuer is not even saved (`validation_failed`, `not_allowed`);
 - do not follow redirects, wait at most 10 seconds, and read at most 256 KiB;
 - run at most 8 at a time.
 
-The discovery document and the keys are kept for an hour. A token signed with an
-unknown key fetches the keys again, at most once a minute.
+The discovery document and the keys are kept for an hour. A failed discovery is
+remembered for 10 seconds, and only one discovery request per provider runs at a
+time, so a burst of starts asks the provider once. A token signed with an unknown key
+fetches the keys again, at most once a minute.
 
 ### Limits and Audit
 
-Both addresses are limited to 30 requests per minute per client address.
+Both addresses are limited to 30 requests per minute per client address. At most 20
+sign-ins started from one client address are kept in progress (a newer one drops the
+oldest). A start sent by a page on another site (`Sec-Fetch-Site: cross-site`) is
+refused (`cross_site_start`), so another site cannot start sign-ins in someone's
+browser; a typed address, a link from WeMailIt itself, and browsers that do not send
+the header go ahead.
+
+A session already open in the browser stays until the new sign-in has finished
+(including its second step, if one is asked); only then is it replaced. A sign-in that
+fails or is abandoned leaves it as it was.
 
 The audit log records `auth.signed_in` (with `method: single_sign_on`, the provider
 and whether the person was created), `auth.second_step_required`, and
 `auth.sso_refused` with the provider and a reason class: for example
 `state_invalid`, `code_refused`, `token_signature`, `token_audience`, `token_time`,
-`email_unverified`, `account_exists`, `administrator`, `people_limit` or
-`provider_address_refused`. Setting up or changing providers is recorded with the
-settings (`issuerChanged`, `clientIdChanged`, `identityLinksRemoved`). Secrets and
+`email_unverified`, `account_exists`, `administrator`, `people_limit`,
+`provider_address_refused` or `cross_site_start`. Setting up or changing providers is recorded with the
+settings (`issuerChanged`, `clientIdChanged`, `identityLinksRemoved`,
+`identityLinksMoved`). Secrets and
 tokens are never recorded.
 
 ## Passwords
@@ -528,7 +551,7 @@ Accounts is off) and set it up again.
 | Authenticator secret (160 random bits) | AES-256-GCM with the master key; the associated data names the person, so a secret cannot be moved to another person's row. Shown once, as the setup key and QR code, and never returned again. A secret that is not confirmed with a code expires (15 minutes) and never passes a sign-in. |
 | Last accepted time step | Per person; a code of that step or earlier is refused as "already used". |
 | Recovery codes (10 × 50 random bits, `XXXXX-XXXXX`) | HMAC-SHA256 with a random server key (itself encrypted with the master key) and the person's id. A fast keyed hash is enough: the codes are random, not chosen by people, so there is nothing to guess offline without the key. Each is deleted when used; **Make New Codes** replaces all. |
-| Trusted browser | A 256-bit random token in its own cookie (`__Host-wemailit_trusted`, `HttpOnly`, `Secure`, `SameSite=Strict`), stored as SHA-256 with the person, browser name and a fixed 30-day end. At most 10 per person. It replaces only the code, only for that person, and only while the administrator allows it; never on the recovery sign-in. Forgotten on password change, reset and turning off. |
+| Trusted browser | A 256-bit random token in its own cookie (`__Host-wemailit_trusted`, `HttpOnly`, `Secure`, `SameSite=Strict`), stored as SHA-256 with the person, browser name and a fixed 30-day end. At most 10 per person. It replaces only the code, only for that person, and only while the administrator allows it; never on the recovery sign-in. Forgotten on password change, on reset, when it is turned on or off, and when the authenticator app is replaced. |
 | Pending sign-in | A 256-bit token in its own cookie (`__Host-wemailit_pending`, `SameSite=Strict`), stored as SHA-256, for 5 minutes (15 while setting it up). It is not a session: it opens nothing but the second step. |
 
 ### Sign-In With Two Steps
@@ -540,7 +563,17 @@ Accounts is off) and set it up again.
    restart, so the person simply signs in again).
 3. The code, a recovery code, or (when required) setting it up opens the session,
    with a new token. The session records the second step separately from how the
-   password was checked.
+   password was checked. A session already open in that browser stays until then,
+   and is replaced only when the new one opens.
+
+**Turning it on**, at a sign-in or from Account Security, and **replacing the app**
+end every other session and every other pending sign-in of that person, and forget
+their trusted browsers: whatever was signed in before the second step existed (or
+with the old app) has to sign in again.
+
+A sign-in that can no longer finish (it ended or expired meanwhile, or, for Mailbox
+Login, the server that checks the passwords changed) is refused before the code or
+recovery code is checked, so the code is not used up and no attempt is counted.
 
 Codes and recovery codes share one lock per **account**: after 5 wrong in a row it
 waits 30 seconds, doubling up to 15 minutes. Each attempt is counted before the code
@@ -553,11 +586,23 @@ used" codes count as wrong. Locks are recorded in the audit log (`two_step.locke
 Setting up or replacing the app, new recovery codes, turning it off, and the
 administrator's two-step settings, policy and resets need a proof made in the same
 session within the last 5 minutes (`POST /api/v1/account/confirm`), otherwise `403
-confirm_required`. A WeMailIt or recovery session confirms with the password; a Mail
-Account or single sign-on session with a code when two-step verification is on; a
-Mail Account session without it with the mailbox password (checked by the mail server
-that checked it at sign-in). A single sign-on session without two-step verification
-cannot confirm.
+confirm_required`. What confirms depends on the person and the session:
+
+| | Confirms with |
+|---|---|
+| Two-step verification on (any session) | A code from the app, or a recovery code (used up). Never the password alone. |
+| Off; WeMailIt or recovery session | The WeMailIt password |
+| Off; Mail Account session of someone who also has a WeMailIt password | The WeMailIt password |
+| Off; Mail Account session, no WeMailIt password | The mailbox password (checked by the mail server that checked it at sign-in) |
+| Off; single sign-on session | Cannot confirm (`409 conflict`) |
+
+The web client's dialog takes the 6-digit code; a recovery code is accepted by the API
+only for now.
+
+A Mail Account session of someone who also has a WeMailIt password proves only the
+mailbox password, so signing out other sessions from it (Account Security) also needs
+a fresh proof with the WeMailIt password (or the code, when two-step verification is
+on). Other sessions sign out without one.
 
 ### Password Changes And Mailbox Passwords
 
@@ -738,9 +783,12 @@ filesystem is otherwise read-only.
 ## Known Limitations
 
 - **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
-  memory** (at most 1000 such sign-ins, until the pending sign-in ends) so that nothing
-  is stored before the second step. A restart drops it: the mailbox is then not added
-  automatically for that sign-in; signing in again adds it.
+  memory** (at most 1000 such sign-ins) so that nothing is stored before the second
+  step. It is dropped (and its memory wiped) when the sign-in finishes, fails, is
+  cancelled, or is ended by a password change, a reset, turning two-step verification
+  on, or an administrator's settings change; a sign-in that simply expires is swept
+  within a minute. A restart drops it too: the mailbox is then not added automatically
+  for that sign-in; signing in again adds it.
 - **Rate limit state resets on restart.** Locks, budgets, counters and remembered
   client addresses are kept in memory. Restarting the server clears them, so an
   attacker who can make the server restart gets a fresh set of attempts. Each table

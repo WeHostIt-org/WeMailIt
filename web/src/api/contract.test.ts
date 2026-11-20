@@ -623,7 +623,14 @@ describe("contract with api/openapi.json", () => {
       confirm: { kind: "password", confirmedUntil: null },
     });
     expect(before.sessions[0]).toMatchObject({ current: true });
-    expect(before.sessions.length).toBeGreaterThan(1);
+    expect(before.sessions.length).toBeGreaterThan(2);
+    // A WeMailIt session signs out others without a proof.
+    const others = before.sessions.filter((s) => !s.current);
+    expect(await account.signOutSession(others[0]?.id ?? "")).toEqual({ kind: "ok" });
+    expect(await account.signOutOtherSessions()).toEqual({
+      kind: "ok",
+      signedOut: others.length - 1,
+    });
     // Without a fresh proof: 403 confirm_required.
     expect(await account.startSetup()).toEqual({ kind: "confirmRequired" });
     expect(await account.confirm({ password: "wrong password" })).toEqual({ kind: "incorrect" });
@@ -645,9 +652,16 @@ describe("contract with api/openapi.json", () => {
       twoStep: { enabled: true, recoveryCodesLeft: 10 },
     });
     expect(await account.forgetTrustedBrowsers()).toBe(0);
-    const others = (await account.security()).sessions.filter((s) => !s.current);
-    await account.signOutSession(others[0]?.id ?? "");
-    expect(await account.signOutOtherSessions()).toBe(others.length - 1);
+    // With two-step verification on, only a code (or a recovery code) confirms.
+    expect((await account.security()).confirm.kind).toBe("code");
+    fake.now += 400;
+    expect(await account.disable()).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toEqual({
+      kind: "incorrect",
+    });
+    expect(await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" })).toMatchObject({
+      kind: "ok",
+    });
     expect(await account.disable()).toEqual({ kind: "ok" });
     expect(await auth.changePassword("wrong password", "a new long password")).toMatchObject({
       kind: "invalid",
@@ -669,8 +683,9 @@ describe("contract with api/openapi.json", () => {
     await fake.auth.getSession();
     expect(await account.security()).toMatchObject({
       twoStep: { enabled: true, required: true },
+      confirm: { kind: "code" },
     });
-    await account.confirm({ password: FAKE_ADMIN.password });
+    await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) });
     expect(await account.disable()).toEqual({ kind: "required" });
     expectContract(fake);
   });
@@ -696,7 +711,10 @@ describe("contract with api/openapi.json", () => {
     };
     expect(await admin.saveTwoStep(settings)).toEqual({ kind: "confirmRequired" });
     expect(await admin.resetTwoStep(other?.id ?? "", null)).toEqual({ kind: "confirmRequired" });
-    await account.confirm({ password: FAKE_ADMIN.password });
+    // Two-step verification is on for the administrator: a code confirms.
+    expect(await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) })).toMatchObject({
+      kind: "ok",
+    });
     expect(await admin.saveTwoStep(settings)).toMatchObject({
       kind: "ok",
       admin: { policy: "everyone", allowTrustedBrowsers: false },

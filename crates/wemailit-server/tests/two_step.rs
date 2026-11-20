@@ -97,6 +97,26 @@ async fn put_two_step(a: &mut Client<'_>, body: &Value) -> Res {
     a.put("/api/v1/admin/two-step", body).await
 }
 
+/// "Confirm It Is You" with a code (two-step verification on), at the next time
+/// step so the code is not one already used.
+async fn confirm_code(c: &mut Client<'_>, key: &str) {
+    c.server.clock.advance(30);
+    let now = c.server.clock.now();
+    let r = c
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "code": totp(key, now, 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// As `put_two_step`, for an administrator with two-step verification on.
+async fn put_two_step_code(a: &mut Client<'_>, key: &str, body: &Value) -> Res {
+    confirm_code(a, key).await;
+    a.put("/api/v1/admin/two-step", body).await
+}
+
 fn settings(policy: &str) -> Value {
     json!({ "policy": policy, "askAfterMailboxLogin": true, "askAfterSingleSignOn": false,
             "allowTrustedBrowsers": true })
@@ -656,14 +676,14 @@ async fn recovery_codes_are_single_use() {
 #[tokio::test]
 async fn new_recovery_codes_replace_the_old_and_the_last_one_asks_for_new() {
     let s = TestServer::new();
-    let (mut a, _key, old) = admin_with_two_step(&s).await;
+    let (mut a, key, old) = admin_with_two_step(&s).await;
     // Needs a fresh proof.
     s.clock.advance(301);
     let r = a
         .post("/api/v1/account/two-step/recovery-codes", &json!({}))
         .await;
     assert_eq!(r.code(), "confirm_required");
-    a.confirm_password(ADMIN_PASSWORD).await;
+    confirm_code(&mut a, &key).await;
     let r = a
         .post("/api/v1/account/two-step/recovery-codes", &json!({}))
         .await;
@@ -816,7 +836,7 @@ async fn trusted_browser_lifecycle() {
     assert_eq!(r.json()["session"]["secondStep"], "trusted_browser");
     let mut off = settings("administrators_only");
     off["allowTrustedBrowsers"] = json!(false);
-    let r = put_two_step(&mut a, &off).await;
+    let r = put_two_step_code(&mut a, &key, &off).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     logout(&mut a).await;
     let p = login_pending(&mut a, ADMIN_EMAIL, ADMIN_PASSWORD).await;
@@ -836,7 +856,7 @@ async fn trusted_browser_lifecycle() {
         "not offered, not set"
     );
     keep_csrf(&mut a, &r);
-    let r = put_two_step(&mut a, &settings("administrators_only")).await;
+    let r = put_two_step_code(&mut a, &key, &settings("administrators_only")).await;
     assert_eq!(r.status, StatusCode::OK);
 
     // Trust again; changing the password forgets it.
@@ -1051,12 +1071,12 @@ async fn turning_off_follows_the_policy() {
     s.add_user(USER_EMAIL, USER_PASSWORD).await;
     let mut u = s.client();
     u.login(USER_EMAIL, USER_PASSWORD).await;
-    enrol(&mut u, USER_PASSWORD).await;
-    enrol(&mut a, ADMIN_PASSWORD).await;
-    put_two_step(&mut a, &settings("administrators_only")).await;
+    let (ukey, _) = enrol(&mut u, USER_PASSWORD).await;
+    let (key, _) = enrol(&mut a, ADMIN_PASSWORD).await;
+    put_two_step_code(&mut a, &key, &settings("administrators_only")).await;
 
     // Administrator: required.
-    a.confirm_password(ADMIN_PASSWORD).await;
+    confirm_code(&mut a, &key).await;
     let r = a.post("/api/v1/account/two-step/disable", &json!({})).await;
     assert_eq!(
         (r.status, r.code().as_str()),
@@ -1069,7 +1089,7 @@ async fn turning_off_follows_the_policy() {
     s.clock.advance(301);
     let r = u.post("/api/v1/account/two-step/disable", &json!({})).await;
     assert_eq!(r.code(), "confirm_required");
-    u.confirm_password(USER_PASSWORD).await;
+    confirm_code(&mut u, &ukey).await;
     let r = u.post("/api/v1/account/two-step/disable", &json!({})).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
     let sec = u.get("/api/v1/account/security").await.json();
@@ -1602,7 +1622,7 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
 async fn replacing_the_app_keeps_the_recovery_codes() {
     let s = TestServer::new();
     let (mut a, old_key, codes) = admin_with_two_step(&s).await;
-    a.confirm_password(ADMIN_PASSWORD).await;
+    confirm_code(&mut a, &old_key).await;
     let new_key = a
         .post("/api/v1/account/two-step/setup", &json!({}))
         .await
@@ -1641,4 +1661,430 @@ async fn logout_any(c: &mut Client<'_>) {
     let r = c.get("/api/v1/auth/session").await;
     keep_csrf(c, &r);
     logout(c).await;
+}
+
+// ---------------------------------------------------------------------------
+// What turning it on, replacing the app and Mailbox Login sessions end or need
+// ---------------------------------------------------------------------------
+
+/// Turning two-step verification on from Account Security leaves only that
+/// session: the person's other sessions and pending sign-ins end.
+#[tokio::test]
+async fn turning_on_ends_the_other_sessions_and_pending_sign_ins() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(USER_EMAIL, USER_PASSWORD).await;
+    let mut u = s.client();
+    assert_eq!(
+        u.login(USER_EMAIL, USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let mut other = s.client();
+    assert_eq!(
+        other.login(USER_EMAIL, USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    // Under Everyone, a new sign-in waits for its set-up.
+    put_two_step(&mut a, &settings("everyone")).await;
+    let mut p = s.client();
+    assert_eq!(
+        login_pending(&mut p, USER_EMAIL, USER_PASSWORD).await["stage"],
+        "set_up"
+    );
+
+    enrol(&mut u, USER_PASSWORD).await;
+    assert_eq!(u.get("/api/v1/auth/session").await.status, StatusCode::OK);
+    assert_eq!(
+        other.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        p.get("/api/v1/auth/two-step").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // Someone else's session is untouched.
+    assert_eq!(a.get("/api/v1/auth/session").await.status, StatusCode::OK);
+}
+
+/// Turning it on at a sign-in ends the person's sessions and their other
+/// pending sign-ins (which can then set up nothing of their own).
+#[tokio::test]
+async fn turning_on_at_sign_in_ends_the_other_sessions_and_pending_sign_ins() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(USER_EMAIL, USER_PASSWORD).await;
+    let mut old = s.client();
+    assert_eq!(
+        old.login(USER_EMAIL, USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    put_two_step(&mut a, &settings("everyone")).await;
+    let mut p1 = s.client();
+    login_pending(&mut p1, USER_EMAIL, USER_PASSWORD).await;
+    let mut p2 = s.client();
+    login_pending(&mut p2, USER_EMAIL, USER_PASSWORD).await;
+
+    let r = p1.post("/api/v1/auth/two-step/setup", &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let key = r.json()["setupKey"].as_str().unwrap().to_owned();
+    let r = p1
+        .post(
+            "/api/v1/auth/two-step/setup/confirm",
+            &json!({ "code": totp(&key, s.clock.now(), 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        old.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        p2.get("/api/v1/auth/two-step").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        p2.post("/api/v1/auth/two-step/setup", &json!({}))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    let r = p1
+        .post(
+            "/api/v1/auth/two-step/finish",
+            &json!({ "savedCodes": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// With two-step verification on, "Confirm It Is You" takes a code or a
+/// recovery code (used up), never the password alone.
+#[tokio::test]
+async fn with_two_step_on_only_a_code_or_a_recovery_code_confirms() {
+    let s = TestServer::new();
+    let (mut a, key, codes) = admin_with_two_step(&s).await;
+    assert_eq!(
+        a.get("/api/v1/account/security").await.json()["confirm"]["kind"],
+        "code"
+    );
+    s.clock.advance(301);
+    let r = a
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), ["code"]);
+    assert_eq!(
+        a.post("/api/v1/account/two-step/recovery-codes", &json!({}))
+            .await
+            .code(),
+        "confirm_required"
+    );
+
+    let r = a
+        .post("/api/v1/account/confirm", &json!({ "code": codes[0] }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        a.get("/api/v1/account/security").await.json()["twoStep"]["recoveryCodesLeft"],
+        9
+    );
+    s.clock.advance(301);
+    let r = a
+        .post("/api/v1/account/confirm", &json!({ "code": codes[0] }))
+        .await;
+    assert_eq!(r.code(), "invalid_code", "{}", r.body);
+    confirm_code(&mut a, &key).await;
+}
+
+/// Replacing the authenticator app forgets the trusted browsers and ends the
+/// person's other sessions.
+#[tokio::test]
+async fn replacing_the_app_forgets_trusted_browsers_and_ends_other_sessions() {
+    let s = TestServer::new();
+    let (mut a, old_key, _) = admin_with_two_step(&s).await;
+    let mut t = s.client();
+    next_step(&s);
+    login_pending(&mut t, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let r = t
+        .post(
+            "/api/v1/auth/two-step/code",
+            &json!({ "code": totp(&old_key, s.clock.now(), 0), "trustBrowser": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let trusted = t.cookies[TRUSTED].clone();
+    let browsers = |r: &Res| {
+        r.json()["twoStep"]["trustedBrowsers"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(browsers(&a.get("/api/v1/account/security").await), 1);
+
+    confirm_code(&mut a, &old_key).await;
+    let r = a.post("/api/v1/account/two-step/setup", &json!({})).await;
+    let new_key = r.json()["setupKey"].as_str().unwrap().to_owned();
+    let r = a
+        .post(
+            "/api/v1/account/two-step/setup/confirm",
+            &json!({ "code": totp(&new_key, s.clock.now(), 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        t.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(browsers(&a.get("/api/v1/account/security").await), 0);
+    // That browser asks for a code again.
+    let mut t2 = s.client();
+    t2.cookies.insert(TRUSTED.into(), trusted);
+    assert_eq!(
+        login_pending(&mut t2, ADMIN_EMAIL, ADMIN_PASSWORD).await["stage"],
+        "code"
+    );
+}
+
+/// A Mailbox Login session of someone who also has a WeMailIt password proves
+/// only the mailbox password: changes to the whole person (two-step
+/// verification, signing out other sessions) need the WeMailIt password.
+#[tokio::test]
+async fn a_mailbox_session_needs_the_wemailit_password_for_the_whole_person() {
+    let s = TestServer::new();
+    s.set_up().await;
+    s.add_user(USER_EMAIL, USER_PASSWORD).await;
+    let mut u = s.client();
+    assert_eq!(
+        u.login(USER_EMAIL, USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let token = "mailbox-session-token-for-the-test-0123456789";
+    let now = s.clock.now();
+    s.state
+        .db()
+        .call(move |c| {
+            let id: i64 =
+                c.query_row("SELECT id FROM users WHERE email = ?1", [USER_EMAIL], |r| {
+                    r.get(0)
+                })?;
+            wemailit_server::store::insert_session(
+                c,
+                &wemailit_server::store::NewSession {
+                    token_hash: &wemailit_server::crypto::hash_token(token),
+                    public_id: "mailbox-session",
+                    user_id: id,
+                    kind: wemailit_server::store::SessionKind::Standard,
+                    idle_timeout: 3600,
+                    expires_at: now + 3600,
+                    client_ip: None,
+                    method: wemailit_server::store::SESSION_METHOD_MAILBOX,
+                    second_step: wemailit_server::store::SecondStep::None,
+                    label: "Test",
+                    verified_endpoint: None,
+                },
+                now,
+            )
+        })
+        .await
+        .unwrap();
+    let mut m = s.client();
+    m.cookies.insert(SESSION.into(), token.into());
+    let r = m.get("/api/v1/auth/session").await;
+    assert_eq!(r.json()["session"]["method"], "mailbox_login");
+    keep_csrf(&mut m, &r);
+    let sec = m.get("/api/v1/account/security").await.json();
+    assert_eq!(sec["confirm"]["kind"], "password");
+    let other = sec["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["current"] == false)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        m.delete("/api/v1/account/sessions").await.code(),
+        "confirm_required"
+    );
+    assert_eq!(
+        m.delete(&format!("/api/v1/account/sessions/{other}"))
+            .await
+            .code(),
+        "confirm_required"
+    );
+    assert_eq!(u.get("/api/v1/auth/session").await.status, StatusCode::OK);
+    m.confirm_password(USER_PASSWORD).await;
+    let r = m.delete("/api/v1/account/sessions").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["signedOut"], 1);
+    assert_eq!(
+        u.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Signing in again in a browser that has a session keeps that session until
+/// the new sign-in has finished its second step.
+#[tokio::test]
+async fn a_new_sign_in_keeps_the_old_session_until_it_finishes() {
+    let s = TestServer::new();
+    let (mut a, key, _) = admin_with_two_step(&s).await;
+    let old = a.session_cookie().unwrap();
+    let mut probe = s.client();
+    probe.cookies.insert(SESSION.into(), old.clone());
+    next_step(&s);
+    let r = a
+        .post(
+            "/api/v1/auth/login",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut a, &r);
+    assert_eq!(a.session_cookie().as_deref(), Some(old.as_str()));
+    assert_eq!(
+        probe.get("/api/v1/auth/session").await.status,
+        StatusCode::OK
+    );
+
+    let r = code(&mut a, &key, 0).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_ne!(a.session_cookie().as_deref(), Some(old.as_str()));
+    assert_eq!(
+        probe.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// A Mailbox Login sign-in that cannot finish (the mail server that checked the
+/// password changed meanwhile) checks no code: the code is not used up, and the
+/// mailbox password waiting for that sign-in is dropped.
+#[tokio::test]
+async fn a_sign_in_that_cannot_finish_uses_up_no_code() {
+    let (_fake, s) = mailfake::start().await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    put_two_step(&mut a, &settings("everyone")).await;
+    let mut c = s.client();
+    let r = c.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut c, &r);
+    let key = c
+        .post("/api/v1/auth/two-step/setup", &json!({}))
+        .await
+        .json()["setupKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = c
+        .post(
+            "/api/v1/auth/two-step/setup/confirm",
+            &json!({ "code": totp(&key, s.clock.now(), 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = c
+        .post(
+            "/api/v1/auth/two-step/finish",
+            &json!({ "savedCodes": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    next_step(&s);
+    let mut d = s.client();
+    let r = d.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert_eq!(r.json()["stage"], "code");
+    keep_csrf(&mut d, &r);
+    assert_eq!(s.state.deferred_mailboxes().len(), 1);
+    // As if the server that checked the password changed between the request
+    // reaching the server and its transaction (a race the routes cannot be
+    // made to lose on cue).
+    s.state
+        .db()
+        .call(|c| {
+            Ok(c.execute(
+                "UPDATE pending_sign_ins SET verified_endpoint = 'imap:elsewhere.example:993'",
+                [],
+            )?)
+        })
+        .await
+        .unwrap();
+    let r = code(&mut d, &key, 0).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert!(s.state.deferred_mailboxes().is_empty());
+    assert_eq!(
+        d.get("/api/v1/auth/two-step").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // The same code still works for the next sign-in.
+    let mut e = s.client();
+    let r = e.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut e, &r);
+    let r = code(&mut e, &key, 0).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// When an administrator's change ends Mailbox Login sign-ins that wait for
+/// their second step (here: the server that checks the passwords changed), the
+/// mailbox passwords waiting for them are dropped at once.
+#[tokio::test]
+async fn ended_mailbox_sign_ins_drop_their_waiting_passwords() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    put_two_step(&mut a, &settings("everyone")).await;
+    let mut d = s.client();
+    let r = d.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut d, &r);
+    assert_eq!(s.state.deferred_mailboxes().len(), 1);
+    let point = |imap: u16| {
+        json!({ "kind": "other",
+            "imap": { "host": "127.0.0.1", "port": imap, "security": "tls" },
+            "smtp": { "host": "127.0.0.1", "port": fake.port(), "security": "tls" } })
+    };
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &point(mailfake::closed_port()),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(s.state.deferred_mailboxes().is_empty());
+    assert_eq!(
+        d.get("/api/v1/auth/two-step").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+/// Mailbox passwords waiting for a second step go when their pending sign-in
+/// expires, at the next sweep.
+#[tokio::test]
+async fn waiting_mailbox_passwords_are_swept_with_their_sign_ins() {
+    let (_fake, s) = mailfake::start().await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    put_two_step(&mut a, &settings("everyone")).await;
+    let mut c = s.client();
+    let r = c.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert_eq!(s.state.deferred_mailboxes().len(), 1);
+    wemailit_server::api::two_step::sweep_deferred_mailboxes(&s.state)
+        .await
+        .unwrap();
+    assert_eq!(s.state.deferred_mailboxes().len(), 1, "still waiting: kept");
+    s.clock.advance(3600);
+    wemailit_server::api::two_step::sweep_deferred_mailboxes(&s.state)
+        .await
+        .unwrap();
+    assert!(s.state.deferred_mailboxes().is_empty());
 }

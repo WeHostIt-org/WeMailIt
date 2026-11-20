@@ -5,7 +5,10 @@
 //!
 //! # Start
 //!
-//! Needs setup complete, Single Sign-On on, the provider with a stored client
+//! Refused when the browser says the navigation came from another site
+//! (`Sec-Fetch-Site: cross-site`); allowed without the header, and for
+//! `same-origin`, `same-site` and `none`. Needs setup complete, Single Sign-On
+//! on, the provider with a stored client
 //! secret, and `WEMAILIT_PUBLIC_URL` (the redirect URI is
 //! `<public URL>/auth/oidc/<slug>/callback`, never taken from request headers).
 //! Fetches the discovery document (cached), stores a [`Flow`] (state, nonce, PKCE
@@ -192,11 +195,22 @@ pub async fn start(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     Path(slug): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
     let ip_text = ip.to_string();
     let slug: String = slug.chars().take(64).collect();
     if throttled(&state, ip) {
         return see_other(FAILED_PATH, Vec::new());
+    }
+    // Only the sign-in page (or the address typed or bookmarked) starts single
+    // sign-on: a link or form on another site must not sign the visitor in as
+    // someone else, nor replace their session. Browsers that send no
+    // `Sec-Fetch-Site` are let through.
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"cross-site"))
+    {
+        return refuse(&state, &ip_text, &slug, "cross_site_start", None).await;
     }
     let now = state.clock().now();
     let p = match usable_provider(&state, &slug).await {
@@ -215,7 +229,13 @@ pub async fn start(
         }
     };
     let (Ok(flow), Ok(token)) = (
-        Flow::new(&p.public_id, &p.issuer, &p.client_id, now),
+        Flow::new(
+            &p.public_id,
+            &p.issuer,
+            &p.client_id,
+            &crate::net::throttle_key(ip),
+            now,
+        ),
         Token::generate(),
     ) else {
         return refuse(&state, &ip_text, &slug, "internal", None).await;
@@ -559,10 +579,13 @@ fn signed_in(state: &AppState, opened: Opened) -> Response {
             set_cookie(session_cookie(state), &token, body.session.expires_at - now),
             clear_cookie(pending_cookie(state)),
         ],
-        Opened::Pending { token, body, .. } => vec![
-            set_cookie(pending_cookie(state), &token, body.expires_at - now),
-            clear_cookie(session_cookie(state)),
-        ],
+        // A session the browser already has is kept until the second step is
+        // done; it ends only when the new session opens.
+        Opened::Pending { token, body, .. } => vec![set_cookie(
+            pending_cookie(state),
+            &token,
+            body.expires_at - now,
+        )],
     };
     cookies.push(clear_cookie(oidc_cookie(state)));
     see_other(SIGNED_IN_PATH, cookies)

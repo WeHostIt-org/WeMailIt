@@ -122,7 +122,8 @@ Open it from the menu under your initials. It shows:
   whether it is required on this server. **Replace Authenticator App** (for a new
   phone; your recovery codes stay), **Make New Codes** (the old ones stop working; a
   warning shows when 3 or fewer are left), and **Turn Off Two-Step Verification** when
-  it is not required for you (this also forgets your trusted browsers).
+  it is not required for you (this also forgets your trusted browsers). Turning it on
+  or replacing the app signs out your other sessions and forgets your trusted browsers.
 - **Trusted Browsers**: the browsers that skip the code, with **This Browser** marked.
   Forget them to be asked for a code again.
 - **Password**: change your WeMailIt password. This signs out your other sessions and
@@ -132,9 +133,10 @@ Open it from the menu under your initials. It shows:
   active). Sign out one, or all others.
 
 Sensitive changes first ask you to **Confirm It Is You**, at most every 5 minutes:
-with your WeMailIt password; or, if you signed in with a Mail Account or single
-sign-on and have two-step verification on, with a code; or, with a Mail Account and
-no two-step verification, with your mailbox password.
+with a code from your app whenever two-step verification is on; otherwise with your
+WeMailIt password if you have one, or, with a Mail Account and no WeMailIt password,
+with your mailbox password. If you signed in with a Mail Account but also have a
+WeMailIt password, signing out your other sessions asks you to confirm too.
 
 ### Recovery Sign-In
 

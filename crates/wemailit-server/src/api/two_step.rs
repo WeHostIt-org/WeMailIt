@@ -10,8 +10,10 @@
 //! `__Host-wemailit_pending` (`HttpOnly`, `Secure`, `SameSite=Strict`, a 256-bit
 //! random token stored only as SHA-256), which lives at most
 //! [`crate::two_step::PENDING_CODE_SECONDS`] (or, while two-step verification is
-//! being set up, [`crate::two_step::PENDING_SET_UP_SECONDS`]). The session cookie
-//! is cleared and the session the request came with is deleted.
+//! being set up, [`crate::two_step::PENDING_SET_UP_SECONDS`]). A session the
+//! browser already has is left alone until the second step is done: only then,
+//! when the new session opens, is it deleted (so a sign-in that never finishes,
+//! for example one started from another site's link, ends nobody's session).
 //!
 //! A pending sign-in is **not authenticated**: it is not in the sessions table,
 //! so every route outside this module answers it exactly like a request without
@@ -158,8 +160,46 @@ impl DeferredMailboxes {
     }
 
     /// Takes the mailbox of the pending sign-in `hash`, if it has not expired.
+    /// Removed in any case (the password is zeroed when it is dropped).
     pub(crate) fn take(&self, hash: &[u8; 32], now: i64) -> Option<DeferredMailbox> {
         self.lock().remove(hash).filter(|m| m.expires_at > now)
+    }
+
+    /// Drops the mailbox of the pending sign-in `hash`, if any.
+    pub(crate) fn forget(&self, hash: &[u8; 32]) {
+        drop(self.lock().remove(hash));
+    }
+
+    /// Drops every mailbox waiting for a pending sign-in of the person, except
+    /// the one of `keep` (their pending sign-ins were deleted).
+    pub(crate) fn forget_user(&self, user_id: i64, keep: Option<&[u8; 32]>) {
+        self.lock()
+            .retain(|h, m| m.user_id != user_id || keep.is_some_and(|k| k == h));
+    }
+
+    /// The pending sign-in `hash` now ends at `expires_at`: so does its mailbox.
+    pub(crate) fn extend(&self, hash: &[u8; 32], expires_at: i64) {
+        if let Some(m) = self.lock().get_mut(hash) {
+            m.expires_at = expires_at;
+        }
+    }
+
+    /// Drops expired mailboxes, and those among `checked` whose pending sign-in
+    /// is gone (`live`: the ones of `checked` still in the database). Mailboxes
+    /// added after the check are kept.
+    pub(crate) fn retain_live(
+        &self,
+        now: i64,
+        checked: &[[u8; 32]],
+        live: &std::collections::HashSet<[u8; 32]>,
+    ) {
+        self.lock()
+            .retain(|h, m| m.expires_at > now && (live.contains(h) || !checked.contains(h)));
+    }
+
+    /// The pending sign-ins with a mailbox waiting.
+    pub(crate) fn hashes(&self) -> Vec<[u8; 32]> {
+        self.lock().keys().copied().collect()
     }
 
     /// How many are waiting (for tests and diagnostics).
@@ -392,11 +432,14 @@ pub fn open_after_first_step(
         }
         _ => false,
     };
-    if let Some(old) = first.replaces {
-        store::delete_session(conn, &old)?;
-    }
     let (stage, required_for) = match ts::plan(policy, &settings, &user, step, trusted) {
         Plan::Session(second_step) => {
+            // The session this browser had ends only when the new one opens. A
+            // sign-in that still needs its second step leaves it (and its
+            // cookie) alone until that is done (`complete_in`).
+            if let Some(old) = first.replaces {
+                store::delete_session(conn, &old)?;
+            }
             let (token, body) = start_session(
                 conn,
                 keys,
@@ -518,8 +561,8 @@ fn store_pending(
 }
 
 /// The response for [`Opened`]: `200` with the session cookie, or `202` with the
-/// pending sign-in cookie (and the session cookie cleared). `extra` cookies are
-/// appended.
+/// pending sign-in cookie (a session the browser already has is kept until the
+/// second step is done). `extra` cookies are appended.
 pub fn opened_response(state: &AppState, opened: Opened, extra: Vec<HeaderValue>) -> Response {
     let now = state.clock().now();
     let (status, mut cookies, body) = match opened {
@@ -533,10 +576,11 @@ pub fn opened_response(state: &AppState, opened: Opened, extra: Vec<HeaderValue>
         ),
         Opened::Pending { token, body, .. } => (
             StatusCode::ACCEPTED,
-            vec![
-                set_cookie(pending_cookie(state), &token, body.expires_at - now),
-                clear_cookie(session_cookie(state)),
-            ],
+            vec![set_cookie(
+                pending_cookie(state),
+                &token,
+                body.expires_at - now,
+            )],
             serde_json::to_value(&body),
         ),
     };
@@ -876,6 +920,7 @@ fn complete_in(
     second_step: SecondStep,
     trust_browser: bool,
     ip_text: &str,
+    replaces: Option<&[u8; 32]>,
     now: i64,
 ) -> anyhow::Result<Result<Completed, AppError>> {
     if !store::delete_pending_sign_in(conn, hash)? {
@@ -894,6 +939,11 @@ fn complete_in(
         if current.is_none() || current != p.verified_endpoint {
             return Ok(Err(AppError::unauthenticated()));
         }
+    }
+    // Only now, with the new session about to open, does the session this
+    // browser had before end (see `open_after_first_step`).
+    if let Some(old) = replaces {
+        store::delete_session(conn, old)?;
     }
     let (token, body) = start_session(
         conn,
@@ -956,6 +1006,12 @@ fn complete_in(
     }))
 }
 
+/// The session this browser had before a sign-in (its session cookie), which the
+/// new session replaces once the sign-in is complete.
+fn replaced_session(state: &AppState, headers: &HeaderMap) -> Option<[u8; 32]> {
+    cookie(headers, session_cookie(state).name).map(|t| hash_token(&t))
+}
+
 /// The response for a session opened from a pending sign-in: session cookie,
 /// pending cookie cleared, trusted-browser cookie when one was made.
 fn completed_cookies(state: &AppState, c: &Completed) -> Vec<HeaderValue> {
@@ -976,6 +1032,74 @@ fn completed_cookies(state: &AppState, c: &Completed) -> Vec<HeaderValue> {
         ));
     }
     cookies
+}
+
+/// Drops deferred mailboxes whose pending sign-in expired or was deleted (a
+/// password change, signing out other sessions, turning two-step verification
+/// on, an administrator's reset or settings change, or the `reset-two-step`
+/// command run in another process). [`AppState::spawn_housekeeping`] runs it
+/// every minute; the routes that end a pending sign-in drop its mailbox at once.
+///
+/// # Errors
+///
+/// Database errors.
+pub async fn sweep_deferred_mailboxes(state: &AppState) -> anyhow::Result<()> {
+    let now = state.clock().now();
+    let checked = state.deferred_mailboxes().hashes();
+    if checked.is_empty() {
+        return Ok(());
+    }
+    let query = checked.clone();
+    let live = state
+        .db()
+        .call(move |c| store::live_pending_hashes(c, &query, now))
+        .await?;
+    state.deferred_mailboxes().retain_live(now, &checked, &live);
+    Ok(())
+}
+
+/// Why a pending sign-in cannot become a session now, checked inside the
+/// transaction **before** any code or recovery code is checked, so that a
+/// sign-in that cannot finish never uses one up: the pending sign-in is gone,
+/// expired or no longer at `stage`, or (Mailbox Login) the server that checks
+/// Mailbox Login passwords changed meanwhile (then the pending sign-in is
+/// deleted).
+fn completion_refused(
+    conn: &Connection,
+    p: &PendingSignIn,
+    hash: &[u8; 32],
+    stage: PendingStage,
+    now: i64,
+) -> anyhow::Result<Option<(AppError, bool)>> {
+    match store::live_pending_sign_in(conn, hash, now)? {
+        None => return Ok(Some((AppError::unauthenticated(), true))),
+        Some(fresh) if fresh.stage != stage => return Ok(Some((AppError::wrong_step(), false))),
+        Some(_) => {}
+    }
+    if p.method == store::SESSION_METHOD_MAILBOX {
+        let server = store::mail_server(conn)?;
+        let sign_in = store::sign_in(conn)?;
+        let current = crate::mail::verifier_fingerprint(
+            server.as_ref(),
+            sign_in
+                .as_ref()
+                .filter(|s| s.mailbox.enabled)
+                .map(|s| &s.mailbox),
+        );
+        if current.is_none() || current != p.verified_endpoint {
+            store::delete_pending_sign_in(conn, hash)?;
+            return Ok(Some((AppError::unauthenticated(), true)));
+        }
+    }
+    Ok(None)
+}
+
+/// Why a code was not turned into a session.
+enum CodeFailure {
+    /// The code was checked and refused.
+    Code(CodeOutcome),
+    /// The sign-in could not finish; no code was checked.
+    Refused(AppError, bool),
 }
 
 /// After a Mailbox Login sign-in finished its second step: adds the mailbox that
@@ -1058,6 +1182,7 @@ pub struct CodeRequest {
 pub async fn submit_code(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     current: CurrentPending,
     ApiJson(body): ApiJson<CodeRequest>,
 ) -> ApiResult<Response> {
@@ -1070,16 +1195,23 @@ pub async fn submit_code(
     let ip_text = ip.to_string();
     let pending = p.clone();
     let ip_for_tx = ip_text.clone();
+    let replaces = replaced_session(&state, &headers);
     let outcome = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            if let Some((e, ended)) =
+                completion_refused(&tx, &pending, &hash, PendingStage::Code, now)?
+            {
+                tx.commit()?;
+                return Ok(Err(CodeFailure::Refused(e, ended)));
+            }
             let outcome = verify_code_in(&tx, st.keys(), &pending.user, body.code.expose(), now)?;
             if outcome != CodeOutcome::Accepted {
                 tx.commit()?;
-                return Ok(Err(outcome));
+                return Ok(Err(CodeFailure::Code(outcome)));
             }
-            let done = complete_in(
+            match complete_in(
                 &tx,
                 st.keys(),
                 &pending,
@@ -1087,10 +1219,17 @@ pub async fn submit_code(
                 SecondStep::Code,
                 body.trust_browser,
                 &ip_for_tx,
+                replaces.as_ref(),
                 now,
-            )?;
-            tx.commit()?;
-            Ok(Ok(done))
+            )? {
+                Ok(done) => {
+                    tx.commit()?;
+                    Ok(Ok(done))
+                }
+                // Not reached after `completion_refused`; if it were, the
+                // transaction is rolled back so the code is not used up.
+                Err(e) => Ok(Err(CodeFailure::Refused(e, true))),
+            }
         })
         .await;
     let outcome = match outcome {
@@ -1100,7 +1239,6 @@ pub async fn submit_code(
     match outcome {
         Ok(done) => {
             code_accepted(&state, &attempt, now);
-            let done = done?;
             let cookies = completed_cookies(&state, &done);
             add_deferred_mailbox(&state, &p, &hash, now).await;
             Ok((
@@ -1109,16 +1247,24 @@ pub async fn submit_code(
             )
                 .into_response())
         }
-        Err(CodeOutcome::NotEnabled) => {
+        Err(CodeFailure::Refused(e, ended)) => {
+            // No code was checked: the attempt is given back.
+            code_not_checked(&state, &attempt, now);
+            if ended {
+                state.deferred_mailboxes().forget(&hash);
+            }
+            Err(e)
+        }
+        Err(CodeFailure::Code(CodeOutcome::NotEnabled)) => {
             // Two-step verification was turned off (reset) meanwhile.
             code_not_checked(&state, &attempt, now);
             Err(AppError::wrong_step())
         }
-        Err(CodeOutcome::AlreadyUsed) => {
+        Err(CodeFailure::Code(CodeOutcome::AlreadyUsed)) => {
             code_refused(&state, attempt, &p.user, &ip_text, now).await?;
             Err(AppError::code_already_used())
         }
-        Err(_) => {
+        Err(CodeFailure::Code(_)) => {
             code_refused(&state, attempt, &p.user, &ip_text, now).await?;
             Err(AppError::invalid_code())
         }
@@ -1154,9 +1300,11 @@ pub struct RecoveryCodeRequest {
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // one transaction: checks first, then the code, then the last-code case
 pub async fn submit_recovery_code(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     current: CurrentPending,
     ApiJson(body): ApiJson<RecoveryCodeRequest>,
 ) -> ApiResult<Response> {
@@ -1172,12 +1320,21 @@ pub async fn submit_recovery_code(
     let ip_text = ip.to_string();
     let pending = p.clone();
     let ip_for_tx = ip_text.clone();
+    let replaces = replaced_session(&state, &headers);
     let result = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Checked before the code, so a sign-in that cannot finish never
+            // uses a recovery code up.
+            if let Some((e, ended)) =
+                completion_refused(&tx, &pending, &hash, PendingStage::Code, now)?
+            {
+                tx.commit()?;
+                return Ok(Err(CodeFailure::Refused(e, ended)));
+            }
             if !use_recovery_code_in(&tx, st.keys(), &pending.user, body.code.expose(), now)? {
-                return Ok(None);
+                return Ok(Err(CodeFailure::Code(CodeOutcome::Wrong)));
             }
             let left = store::recovery_codes_left(&tx, pending.user.id)?;
             store::audit(
@@ -1192,7 +1349,9 @@ pub async fn submit_recovery_code(
                 now,
             )?;
             let done = if left == 0 {
-                // No session until new codes are saved.
+                // No session until new codes are saved; the mailbox waiting for
+                // this sign-in follows its new end.
+                let until = now + ts::PENDING_SET_UP_SECONDS;
                 if !store::advance_pending_sign_in(
                     &tx,
                     &hash,
@@ -1200,13 +1359,16 @@ pub async fn submit_recovery_code(
                     PendingStage::Codes,
                     SecondStep::RecoveryCode,
                     Some(CodesReason::NoneLeft),
-                    now + ts::PENDING_SET_UP_SECONDS,
+                    until,
                 )? {
-                    return Ok(Some((left, Err(AppError::wrong_step()))));
+                    // Not reached after `completion_refused`; rolled back, so
+                    // the recovery code is not used up.
+                    return Ok(Err(CodeFailure::Refused(AppError::wrong_step(), false)));
                 }
-                Ok(None)
+                st.deferred_mailboxes().extend(&hash, until);
+                None
             } else {
-                complete_in(
+                match complete_in(
                     &tx,
                     st.keys(),
                     &pending,
@@ -1214,20 +1376,34 @@ pub async fn submit_recovery_code(
                     SecondStep::RecoveryCode,
                     false,
                     &ip_for_tx,
+                    replaces.as_ref(),
                     now,
-                )?
-                .map(Some)
+                )? {
+                    Ok(done) => Some(done),
+                    // Not reached after `completion_refused`; rolled back.
+                    Err(e) => return Ok(Err(CodeFailure::Refused(e, true))),
+                }
             };
             tx.commit()?;
-            Ok(Some((left, done)))
+            Ok(Ok((left, done)))
         })
         .await?;
-    let Some((left, done)) = result else {
-        code_refused(&state, attempt, &p.user, &ip_text, now).await?;
-        return Err(AppError::invalid_code());
+    let (left, done) = match result {
+        Ok(r) => r,
+        Err(CodeFailure::Refused(e, ended)) => {
+            code_not_checked(&state, &attempt, now);
+            if ended {
+                state.deferred_mailboxes().forget(&hash);
+            }
+            return Err(e);
+        }
+        Err(CodeFailure::Code(_)) => {
+            code_refused(&state, attempt, &p.user, &ip_text, now).await?;
+            return Err(AppError::invalid_code());
+        }
     };
     code_accepted(&state, &attempt, now);
-    match done? {
+    match done {
         Some(done) => {
             let cookies = completed_cookies(&state, &done);
             add_deferred_mailbox(&state, &p, &hash, now).await;
@@ -1268,7 +1444,7 @@ pub struct EmptyRequest {}
         (status = 200, description = "The secret to add", body = TwoStepSetupResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
-        (status = 409, description = "`wrong_step`", body = ApiError),
+        (status = 409, description = "`wrong_step`: not at stage `set_up`, or two-step verification was turned on meanwhile (by another sign-in or session)", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
@@ -1286,12 +1462,21 @@ pub async fn start_setup(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // The stage again, inside the transaction, and nothing to set up if
+            // two-step verification was turned on meanwhile (by another sign-in
+            // or session): a pending sign-in never replaces an authenticator.
+            let fresh = store::live_pending_sign_in(&tx, &hash, now)?;
+            if fresh.is_none_or(|f| f.stage != PendingStage::SetUp)
+                || store::two_step_credential(&tx, p.user.id)?.is_some()
+            {
+                return Ok(None);
+            }
             let out = start_set_up_in(&tx, st.keys(), &p.user, &hash, now, p.expires_at)?;
             tx.commit()?;
-            Ok(out)
+            Ok(Some(out))
         })
         .await?;
-    Ok(Json(body))
+    body.map(Json).ok_or_else(AppError::wrong_step)
 }
 
 /// The code that confirms a new authenticator app.
@@ -1307,7 +1492,8 @@ pub struct ConfirmSetupRequest {
 ///
 /// Turns two-step verification on and returns the recovery codes (shown only
 /// here). The pending sign-in moves to stage `codes`; finish it once they are
-/// saved. Wrong codes count towards the lock.
+/// saved. Wrong codes count towards the lock. Turning it on ends the person's
+/// other sessions and other pending sign-ins and forgets their trusted browsers.
 #[utoipa::path(
     post,
     path = "/auth/two-step/setup/confirm",
@@ -1318,7 +1504,7 @@ pub struct ConfirmSetupRequest {
         (status = 200, description = "Two-step verification is on; the recovery codes", body = RecoveryCodesResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
-        (status = 409, description = "`wrong_step`: not at stage `set_up`, or no set-up started", body = ApiError),
+        (status = 409, description = "`wrong_step`: not at stage `set_up`, or no set-up started, or two-step verification was turned on meanwhile (by another sign-in or session)", body = ApiError),
         (status = 422, description = "`invalid_code`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
@@ -1347,6 +1533,11 @@ pub async fn confirm_setup(
                 Some(fresh) if fresh.stage == PendingStage::SetUp => {}
                 _ => return Ok(Err(None)),
             }
+            // Turned on meanwhile (in another sign-in or session): this pending
+            // sign-in must not replace that authenticator or its codes.
+            if store::two_step_credential(&tx, pending.user.id)?.is_some() {
+                return Ok(Err(None));
+            }
             let out = confirm_set_up_in(
                 &tx,
                 st.keys(),
@@ -1359,6 +1550,7 @@ pub async fn confirm_setup(
             let SetUpOutcome::Confirmed(Some(codes)) = out else {
                 return Ok(Err(Some(matches!(out, SetUpOutcome::Wrong))));
             };
+            let until = now + ts::PENDING_SET_UP_SECONDS;
             store::advance_pending_sign_in(
                 &tx,
                 &hash,
@@ -1366,8 +1558,12 @@ pub async fn confirm_setup(
                 PendingStage::Codes,
                 SecondStep::Code,
                 Some(CodesReason::SetUp),
-                now + ts::PENDING_SET_UP_SECONDS,
+                until,
             )?;
+            // Every session and every other pending sign-in of the person ends:
+            // none of them proved the new authenticator.
+            let ended = store::delete_user_sessions_except_pending(&tx, pending.user.id, &hash)?;
+            let forgotten = store::delete_user_trusted_browsers(&tx, pending.user.id)?;
             store::audit(
                 &tx,
                 &NewAudit {
@@ -1375,11 +1571,19 @@ pub async fn confirm_setup(
                     actor: &pending.user.email,
                     action: "two_step.turned_on",
                     client_ip: Some(&ip_for_tx),
-                    details: serde_json::json!({ "atSignIn": true, "requiredFor": pending.required_for }),
+                    details: serde_json::json!({
+                        "atSignIn": true,
+                        "requiredFor": pending.required_for,
+                        "sessionsEnded": ended,
+                        "trustedBrowsersForgotten": forgotten,
+                    }),
                 },
                 now,
             )?;
             tx.commit()?;
+            st.deferred_mailboxes().extend(&hash, until);
+            st.deferred_mailboxes()
+                .forget_user(pending.user.id, Some(&hash));
             Ok(Ok(codes))
         })
         .await?;
@@ -1482,6 +1686,7 @@ pub struct FinishRequest {
 pub async fn finish(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     current: CurrentPending,
     ApiJson(body): ApiJson<FinishRequest>,
 ) -> ApiResult<Response> {
@@ -1497,6 +1702,7 @@ pub async fn finish(
     let hash = current.token_hash;
     let ip_text = ip.to_string();
     let pending = p.clone();
+    let replaces = replaced_session(&state, &headers);
     let done = state
         .db()
         .call(move |c| {
@@ -1505,7 +1711,7 @@ pub async fn finish(
             if pending.codes_reason == Some(CodesReason::NoneLeft)
                 && store::recovery_codes_left(&tx, pending.user.id)? == 0
             {
-                return Ok(Err(AppError::wrong_step()));
+                return Ok(Err((AppError::wrong_step(), false)));
             }
             let done = complete_in(
                 &tx,
@@ -1515,12 +1721,23 @@ pub async fn finish(
                 pending.second_step,
                 false,
                 &ip_text,
+                replaces.as_ref(),
                 now,
             )?;
             tx.commit()?;
-            Ok(done)
+            Ok(done.map_err(|e| (e, true)))
         })
-        .await??;
+        .await?;
+    let done = match done {
+        Ok(done) => done,
+        Err((e, ended)) => {
+            // The pending sign-in ended without a session: so does its mailbox.
+            if ended {
+                state.deferred_mailboxes().forget(&hash);
+            }
+            return Err(e);
+        }
+    };
     let cookies = completed_cookies(&state, &done);
     add_deferred_mailbox(&state, &p, &hash, now).await;
     Ok((
@@ -1545,12 +1762,11 @@ pub async fn finish(
 )]
 pub async fn cancel(State(state): State<AppState>, current: CurrentPending) -> ApiResult<Response> {
     let hash = current.token_hash;
-    let now = state.clock().now();
     state
         .db()
         .call(move |c| store::delete_pending_sign_in(c, &hash))
         .await?;
-    drop(state.deferred_mailboxes().take(&hash, now));
+    state.deferred_mailboxes().forget(&hash);
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, clear_cookie(pending_cookie(&state)))],

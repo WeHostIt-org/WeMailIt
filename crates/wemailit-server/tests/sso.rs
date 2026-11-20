@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use base64::Engine as _;
 use common::{Client, Res, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, CLIENT_SECRET};
 use http_body_util::{BodyExt, Full};
@@ -801,9 +801,29 @@ async fn changing_the_issuer_ends_sessions_and_links() {
     assert_eq!(session(&mut c).await.status, StatusCode::OK);
     assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
 
+    // Only a trailing slash added: the same issuer, links and sessions kept.
+    body["singleSignOn"]["providers"][0]["issuer"] = json!(format!("{}/", idp.issuer()));
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+
     body["singleSignOn"]["providers"][0]["issuer"] = json!(format!("{}2", idp.issuer()));
     // A new issuer needs the secret again (it is never sent to a new address).
     body["singleSignOn"]["providers"][0]["clientSecret"] = json!(CLIENT_SECRET);
+    // Refused while it would strand someone, saying how many.
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.code(), "conflict");
+    assert!(
+        r.body.contains("removes 1 single sign-on identity link."),
+        "{}",
+        r.body
+    );
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    // Saved once the administrator says the links may go.
+    body["singleSignOn"]["removeIdentityLinks"] = json!(true);
     let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(session(&mut c).await.status, StatusCode::UNAUTHORIZED);
@@ -1021,4 +1041,73 @@ async fn methods_and_start_need_a_public_url() {
     let mut c = s.client();
     let r = c.get("/auth/oidc/nobody/start").await;
     assert_refused(&r, &c);
+}
+
+/// A start from another site (`Sec-Fetch-Site: cross-site`) is refused before
+/// anything is fetched or stored; a start from this site, typed in, or from a
+/// browser that does not send the header goes ahead.
+#[tokio::test]
+async fn a_cross_site_start_is_refused() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let start = format!("/auth/oidc/{SLUG}/start");
+    let mut c = s.client();
+    let r = c
+        .send(
+            Method::GET,
+            &start,
+            None,
+            &[("sec-fetch-site", "cross-site")],
+        )
+        .await;
+    assert_refused(&r, &c);
+    assert_eq!(refusals(&s).await, vec!["cross_site_start"]);
+    assert!(idp.paths().is_empty(), "{:?}", idp.paths());
+    for (i, site) in ["same-origin", "none", "same-site", ""]
+        .into_iter()
+        .enumerate()
+    {
+        let mut d = s.client();
+        d.ip = SocketAddr::from(([203, 0, 113, 50 + u8::try_from(i).unwrap()], 40000));
+        let extra: &[(&str, &str)] = if site.is_empty() {
+            &[]
+        } else {
+            &[("sec-fetch-site", site)]
+        };
+        let r = d.send(Method::GET, &start, None, extra).await;
+        assert!(
+            location(&r).starts_with("https://127.0.0.1"),
+            "{site}: {r:?}"
+        );
+    }
+}
+
+/// A discovery failure is remembered for a short while: starts meanwhile are
+/// refused without asking the provider again.
+#[tokio::test]
+async fn a_failed_discovery_is_not_asked_again_at_once() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    idp.patch_discovery(json!({ "issuer": "https://elsewhere.example/" }));
+    let start = format!("/auth/oidc/{SLUG}/start");
+    let fetched = |idp: &FakeIdp| {
+        idp.paths()
+            .iter()
+            .filter(|p| p.ends_with("/.well-known/openid-configuration"))
+            .count()
+    };
+    for i in 0..3u8 {
+        let mut c = s.client();
+        c.ip = SocketAddr::from(([203, 0, 113, 60 + i], 40000));
+        let r = c.get(&start).await;
+        assert_refused(&r, &c);
+    }
+    assert_eq!(fetched(&idp), 1);
+    // Later it is asked again.
+    s.clock.advance(11);
+    let mut c = s.client();
+    c.ip = SocketAddr::from(([203, 0, 113, 70], 40000));
+    let r = c.get(&start).await;
+    assert_refused(&r, &c);
+    assert_eq!(fetched(&idp), 2);
 }

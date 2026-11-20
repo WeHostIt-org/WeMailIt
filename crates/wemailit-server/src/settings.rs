@@ -192,6 +192,11 @@ fn host(errors: &mut Errors, field: &str, value: &str) -> String {
         return String::new();
     }
     if let Some(h) = parse_host(value) {
+        if h.parse::<IpAddr>()
+            .is_ok_and(wemailit_core::is_cloud_metadata)
+        {
+            metadata_refused(errors, field);
+        }
         h
     } else {
         errors.add(
@@ -290,7 +295,25 @@ fn https_url(errors: &mut Errors, field: &str, value: &str) -> Option<url::Url> 
         );
         return None;
     }
+    let literal = match u.host() {
+        Some(url::Host::Ipv4(a)) => Some(IpAddr::V4(a)),
+        Some(url::Host::Ipv6(a)) => Some(IpAddr::V6(a)),
+        _ => None,
+    };
+    if literal.is_some_and(wemailit_core::is_cloud_metadata) {
+        metadata_refused(errors, field);
+        return None;
+    }
     Some(u)
+}
+
+/// A cloud metadata address is never a mail server or an identity provider.
+fn metadata_refused(errors: &mut Errors, field: &str) {
+    errors.add(
+        field,
+        "not_allowed",
+        "This is a cloud metadata address, not a server WeMailIt may connect to.",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -758,6 +781,14 @@ pub struct SingleSignOnInput {
     /// "Confirm It Is You".
     #[serde(default)]
     pub allow_administrators: bool,
+    /// Accept that this change deletes single sign-on identity links. Changing
+    /// an existing provider's issuer (other than a trailing `/`) or client id
+    /// deletes that provider's links: the people stay, but cannot sign in with
+    /// single sign-on any more and cannot be linked again. Without `true` such a
+    /// change is refused with `409 conflict` saying how many links it would
+    /// remove. Default `false`; ignored when no link would be removed.
+    #[serde(default)]
+    pub remove_identity_links: bool,
 }
 
 /// All sign-in methods as sent by the client.
@@ -1256,6 +1287,25 @@ mod tests {
         assert_eq!(normalize_email("a b@example.com"), None);
         assert_eq!(normalize_email("a@b@example.com"), None);
         assert_eq!(normalize_email("dana@localhost"), None);
+    }
+
+    #[test]
+    fn cloud_metadata_addresses_are_refused_in_settings() {
+        for value in ["169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254"] {
+            let mut e = Errors::default();
+            host(&mut e, "mailServer.host", value);
+            assert!(!e.is_empty(), "{value}");
+        }
+        let mut e = Errors::default();
+        assert_eq!(host(&mut e, "h", "10.0.0.5"), "10.0.0.5");
+        assert!(e.is_empty());
+        for value in ["https://169.254.169.254/", "https://[fd00:ec2::254]:8443/x"] {
+            let mut e = Errors::default();
+            assert!(https_url(&mut e, "issuer", value).is_none(), "{value}");
+            assert!(!e.is_empty(), "{value}");
+        }
+        let mut e = Errors::default();
+        assert!(https_url(&mut e, "issuer", "https://10.0.0.7:8443/").is_some());
     }
 
     #[test]

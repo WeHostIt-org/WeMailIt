@@ -271,9 +271,11 @@ impl Client {
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
             .await
             .map_err(|e| FetchError::Network(format!("HTTP: {e}")))?;
-        let driver = tokio::spawn(async move {
+        // Ends with this call on every path, including an error, an early
+        // return, or the caller's timeout dropping this future.
+        let _driver = AbortOnDrop(tokio::spawn(async move {
             let _ = conn.await;
-        });
+        }));
 
         let path = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),
@@ -311,7 +313,6 @@ impl Client {
             .map_err(|e| FetchError::Network(format!("HTTP: {e}")))?;
         let status = res.status();
         if status != StatusCode::OK {
-            driver.abort();
             return Err(FetchError::Status(status.as_u16()));
         }
         if let Some(len) = res
@@ -321,7 +322,6 @@ impl Client {
             .and_then(|v| v.parse::<usize>().ok())
         {
             if len > MAX_RESPONSE_BYTES {
-                driver.abort();
                 return Err(FetchError::TooLarge);
             }
         }
@@ -337,8 +337,16 @@ impl Client {
                     FetchError::Network(format!("reading the answer: {e}"))
                 }
             })?;
-        driver.abort();
         Ok(Zeroizing::new(collected.to_bytes().to_vec()))
+    }
+}
+
+/// Aborts the connection task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -433,5 +441,94 @@ mod tests {
         assert!(p
             .check_connect("sso.internal", 443, ip("10.0.0.5"))
             .is_err());
+
+        // An issuer given as a metadata address is refused even on a private
+        // network: the literal names exactly that address, but never that one.
+        for issuer in ["https://169.254.169.254/", "https://[fd00:ec2::254]:8443/"] {
+            let t = Trust::for_issuer(issuer, true).unwrap();
+            let (host, port) = (t.issuer_host.clone(), t.issuer_port);
+            let p = t.policy(&host, port).unwrap();
+            assert!(
+                p.check_connect(&host, port, host.parse().unwrap()).is_err(),
+                "{issuer}"
+            );
+        }
+        // A literal private issuer on a private network still works.
+        let t = Trust::for_issuer("https://10.0.0.7:8443/", true).unwrap();
+        let p = t.policy("10.0.0.7", 8443).unwrap();
+        assert!(p.check_connect("10.0.0.7", 8443, ip("10.0.0.7")).is_ok());
+    }
+
+    /// A provider that takes the request and then never answers: once the
+    /// caller gives up, the connection must be closed, not left to a task that
+    /// keeps it open.
+    #[tokio::test]
+    async fn a_request_given_up_on_closes_its_connection() {
+        // Stalled before the answer, and stalled halfway through its body.
+        given_up_closes(false).await;
+        given_up_closes(true).await;
+    }
+
+    async fn given_up_closes(start_answering: bool) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let certified = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let cert = certified.cert.der().clone();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+            rustls::pki_types::PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()),
+        );
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tls.read(&mut buf).await;
+            if start_answering {
+                tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{")
+                    .await
+                    .unwrap();
+                tls.flush().await.unwrap();
+            }
+            // Answer no more, and wait for the client to go.
+            loop {
+                match tls.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            let _ = closed_tx.send(());
+        });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client_config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let client = Client::new(Some(Arc::new(client_config)));
+        let issuer = format!("https://127.0.0.1:{port}/");
+        let trust = Trust::for_issuer(&issuer, true).unwrap();
+        let url = Url::parse(&format!("{issuer}.well-known/openid-configuration")).unwrap();
+        let gave_up = tokio::time::timeout(
+            Duration::from_millis(500),
+            client.request_inner(&trust, &url, None),
+        )
+        .await;
+        assert!(gave_up.is_err(), "the stalled provider answered");
+        tokio::time::timeout(Duration::from_secs(5), closed_rx)
+            .await
+            .expect("the connection stayed open after the request was given up")
+            .unwrap();
     }
 }

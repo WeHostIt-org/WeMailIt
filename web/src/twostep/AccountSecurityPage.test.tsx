@@ -33,6 +33,17 @@ async function confirmWithPassword() {
   fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
 }
 
+/** With two-step verification on, "Confirm It Is You" takes a code, never the password. */
+async function confirmWithCode(fake: FakeServer) {
+  const dialog = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+  expect(within(dialog).getByText(/enter a code from your authenticator app/)).toBeInTheDocument();
+  expect(within(dialog).queryByLabelText("Password")).toBeNull();
+  fireEvent.change(within(dialog).getByLabelText("6-Digit Code"), {
+    target: { value: fake.codeFor(ADMIN) },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+}
+
 describe("account security", () => {
   it("opens from the account menu and goes back to mail", async () => {
     await openPage("Account Security");
@@ -85,7 +96,7 @@ describe("account security", () => {
     expect(screen.getByText("Few Left")).toBeInTheDocument();
 
     click("Make New Codes");
-    await confirmWithPassword();
+    await confirmWithCode(fake);
     const renew = await screen.findByRole("dialog", { name: "Your New Recovery Codes" });
     expect(within(renew).getByText(/old recovery codes no longer work/)).toBeInTheDocument();
     fireEvent.click(within(renew).getByLabelText("I Have Saved These Codes"));
@@ -197,7 +208,7 @@ describe("administration: two-step verification", () => {
     expect(row && within(row).getByText("Set Up At Next Sign-In")).toBeInTheDocument();
 
     click("Save Changes");
-    await confirmWithPassword();
+    await confirmWithCode(fake);
     expect(await screen.findByText(/^Saved\. People who now need/)).toBeInTheDocument();
     expect(fake.sent("/admin/two-step").at(-1)).toMatchObject({ policy: "everyone" });
     await waitFor(() => {
@@ -216,7 +227,7 @@ describe("administration: two-step verification", () => {
     expect(mine && within(mine).getByRole("button", { name: "Account Security" })).toBeTruthy();
 
     click(`Reset Two-Step Verification For ${FAKE_USER.name}`);
-    await confirmWithPassword();
+    await confirmWithCode(fake);
     const dialog = await screen.findByRole("alertdialog", {
       name: `Reset Two-Step Verification For ${FAKE_USER.name}?`,
     });

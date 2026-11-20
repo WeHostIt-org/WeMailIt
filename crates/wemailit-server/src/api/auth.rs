@@ -1258,19 +1258,23 @@ pub async fn change_password(
     let ip_text = ip.to_string();
     let current_hash = current.token_hash;
     let label = label_of(&headers);
-    let (token, resp) = state
+    let uid = user.id;
+    let opened = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let origin = store::session_origin(&tx, &current_hash)?;
-            let method = origin
-                .as_ref()
-                .map_or(store::SESSION_METHOD_LOCAL, |o| o.method.as_str());
+            // The session may have ended while the password was hashed (signed
+            // out elsewhere, reset): then nothing changes. The new session keeps
+            // exactly how this one was signed in, never a default.
+            let Some(origin) = store::session_origin(&tx, &current_hash)? else {
+                return Ok(None);
+            };
+            let method = origin.method.as_str();
             store::set_password(&tx, user.id, &phc, now)?;
             store::delete_user_sessions(&tx, user.id)?;
             let forgotten = store::delete_user_trusted_browsers(&tx, user.id)?;
             // The new session opens exactly the mail the old one could.
-            let verified = origin.as_ref().and_then(|o| o.verified_endpoint.as_deref());
+            let verified = origin.verified_endpoint.as_deref();
             let out = start_session(
                 &tx,
                 st.keys(),
@@ -1301,9 +1305,14 @@ pub async fn change_password(
                 now,
             )?;
             tx.commit()?;
-            Ok(out)
+            Ok(Some(out))
         })
         .await?;
+    let Some((token, resp)) = opened else {
+        return Err(AppError::unauthenticated());
+    };
+    // Its pending sign-ins ended: so do the mailboxes waiting for them.
+    state.deferred_mailboxes().forget_user(uid, None);
     Ok(signed_in_response(&state, &token, resp, None))
 }
 

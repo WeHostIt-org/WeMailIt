@@ -25,9 +25,13 @@ function needsProof(value: unknown): boolean {
  * Runs actions that need a fresh proof. `run(action, fn)` asks "Confirm It Is You" first
  * unless a proof is known to be fresh, runs `fn`, and when the server still answers
  * `confirm_required` (the proof ran out meanwhile) asks once more and retries. Resolves to
- * `fn`'s result, or null when the person cancelled.
+ * `fn`'s result, or null when the person cancelled. `recoveryCode`: this session was opened
+ * with a recovery code, so a code proof asks for a recovery code instead.
  */
-export function useProof(account: AccountClient): {
+export function useProof(
+  account: AccountClient,
+  recoveryCode = false,
+): {
   run: <T>(action: string, fn: () => Promise<T>) => Promise<T | null>;
   remember: (known: Known) => void;
   dialog: ReactNode;
@@ -78,6 +82,7 @@ export function useProof(account: AccountClient): {
       account={account}
       kind={request.kind}
       action={request.action}
+      recoveryCode={recoveryCode}
       onConfirmed={(confirmedUntil) => {
         known.current = { kind: request.kind, confirmedUntil };
         setRequest(null);

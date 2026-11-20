@@ -191,6 +191,26 @@ fn endpoint_entries_allow_one_host_and_port_only() {
     assert!(policy
         .check_endpoint_address("mail.internal", 993, ip("0.0.0.0"))
         .is_err());
+    // An address entry naming a metadata address does not allow it, with or
+    // without the private-network statement (IPv4 and IPv6).
+    for (named, private) in [
+        ("169.254.169.254", false),
+        ("169.254.169.254", true),
+        ("fd00:ec2::254", true),
+        ("[fd00:ec2::254]", false),
+        ("100.100.100.200", true),
+    ] {
+        let p = ConnectPolicy::server()
+            .allow_endpoint(named, 443, private)
+            .unwrap();
+        let bare = named.trim_start_matches('[').trim_end_matches(']');
+        assert!(
+            p.check_connect(named, 443, ip(bare)).is_err(),
+            "{named} private={private}"
+        );
+    }
+    assert!(crate::is_cloud_metadata(ip("::ffff:169.254.169.254")));
+    assert!(!crate::is_cloud_metadata(ip("10.0.0.5")));
     assert!(ConnectPolicy::server()
         .allow_endpoint("x", 0, false)
         .is_err());

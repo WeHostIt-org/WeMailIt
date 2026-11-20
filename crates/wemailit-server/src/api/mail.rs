@@ -114,8 +114,8 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
             // No record of which server checked it: open nothing.
             None => return Err(Box::new(AppError::unauthenticated().into_response())),
         },
-        // Any other method (Single Sign-On, once it exists) proves no mailbox
-        // and gets no mail until it has its own rule: fail closed.
+        // Any other method (single sign-on today) proves no mailbox and gets
+        // no mail until it has its own rule: fail closed.
         _ => {
             return Err(Box::new(
                 AppError::new(

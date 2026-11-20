@@ -70,9 +70,14 @@ pub struct ProviderChanges {
     /// Ids of providers whose client id changed.
     pub client_id_changed: Vec<String>,
     /// Single sign-on identity links deleted because a provider's issuer or client
-    /// id changed (the people stay; they must be linked again by a new sign-in,
-    /// which never takes over an existing person).
+    /// id changed. The people stay, but they can no longer sign in with single
+    /// sign-on: a new sign-in finds an existing person with their address and is
+    /// refused (an existing person is never linked), and there is no way yet to
+    /// link them again.
     pub identity_links_removed: usize,
+    /// Identity links that moved to the new spelling of an issuer that names the
+    /// same issuer (only a trailing `/` differs).
+    pub identity_links_moved: usize,
     /// Providers whose cached documents and sign-ins in progress must be dropped.
     #[serde(skip)]
     pub forget: Vec<String>,
@@ -111,6 +116,24 @@ fn check_provider_secrets(
         }
     }
     Ok(())
+}
+
+/// How many single sign-on identity links saving `cfg` would delete: those of
+/// existing providers whose issuer (other than by a trailing `/`) or client id
+/// changes.
+fn identity_links_at_risk(conn: &Connection, cfg: &SignInConfig) -> anyhow::Result<i64> {
+    let stored = store::providers(conn)?;
+    let mut n = 0;
+    for p in &cfg.providers {
+        let Some(id) = &p.existing_id else { continue };
+        let Some(old) = stored.iter().find(|s| &s.public_id == id) else {
+            continue;
+        };
+        if !same_issuer(&old.issuer, &p.issuer) || old.client_id != p.client_id {
+            n += store::sso_identity_count(conn, id)?;
+        }
+    }
+    Ok(n)
 }
 
 /// Saves validated sign-in settings and providers (inside the caller's transaction).
@@ -159,7 +182,9 @@ pub fn apply_sign_in(
                 .iter()
                 .find(|e| &e.public_id == id)
                 .ok_or_else(|| anyhow::anyhow!("provider {id} vanished"))?;
-            let issuer_changed = old.issuer != p.issuer;
+            // The same normalisation as for "is the secret sent somewhere else":
+            // a trailing `/` alone does not make another issuer.
+            let issuer_changed = !same_issuer(&old.issuer, &p.issuer);
             let client_changed = old.client_id != p.client_id;
             if issuer_changed {
                 changes.issuer_changed.push(id.clone());
@@ -169,10 +194,16 @@ pub fn apply_sign_in(
             }
             if issuer_changed || client_changed {
                 // Identities issued under the old issuer or client id no longer
-                // name anyone here.
+                // name anyone here. The caller has made sure the administrator
+                // accepted this (`removeIdentityLinks`).
                 changes.identity_links_removed += store::delete_sso_identities(conn, id)?;
+            } else if old.issuer != p.issuer {
+                // Same issuer, other spelling: the links follow it.
+                changes.identity_links_moved +=
+                    store::rename_sso_identity_issuer(conn, id, &old.issuer, &p.issuer)?;
             }
-            if issuer_changed || client_changed || old.private_network != p.private_network {
+            if old.issuer != p.issuer || client_changed || old.private_network != p.private_network
+            {
                 changes.forget.push(id.clone());
             }
             (id.clone(), old.slug.clone())
@@ -395,6 +426,16 @@ fn withdraw_old_trust(
     Ok(Some(details))
 }
 
+/// After a change that may have ended pending sign-ins (Mailbox Login sign-ins
+/// when the server that checks their passwords changed, a method turned off):
+/// drops the mailbox passwords that were waiting for them at once, instead of at
+/// the next timed sweep.
+async fn drop_orphaned_mailbox_passwords(state: &AppState) {
+    if let Err(e) = super::two_step::sweep_deferred_mailboxes(state).await {
+        tracing::warn!(error = %e, "dropping waiting mailbox passwords failed");
+    }
+}
+
 /// Refuses a change that affects whose mail can be read from a recovery session.
 fn refuse_from_recovery(current: &CurrentSession, what: &str) -> Result<(), AppError> {
     if current.session.kind == store::SessionKind::Recovery {
@@ -530,6 +571,13 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 /// /account/confirm`); otherwise `403 confirm_required` and nothing is saved. A
 /// stricter policy applies from each person's next sign-in: sessions already open
 /// are not ended.
+///
+/// Changing an existing provider's issuer (a trailing `/` alone does not count)
+/// or client id deletes its single sign-on identity links and ends every single
+/// sign-on session. The people stay but cannot sign in with single sign-on again
+/// (there is no way yet to link them again). Such a change is refused with `409
+/// conflict`, saying how many links it would remove, unless
+/// `singleSignOn.removeIdentityLinks` is `true`.
 #[utoipa::path(
     put,
     path = "/admin/settings/sign-in",
@@ -541,9 +589,11 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes)", body = ApiError),
+        (status = 409, description = "`conflict`: the change would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // one transaction: every check before anything is saved, in order
 pub async fn put_sign_in(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -589,6 +639,23 @@ pub async fn put_sign_in(
                 cfg.sso_allow_administrators && !before.single_sign_on.allow_administrators;
             if (policy_changed || admins_allowed_now) && current.session.confirmed_until <= now {
                 return Ok(Err(AppError::confirm_required()));
+            }
+            // Changing a provider's issuer or client id deletes its identity
+            // links, and those people cannot sign in with single sign-on again
+            // (there is no re-link). Only with an explicit acknowledgement.
+            let at_risk = identity_links_at_risk(&tx, &cfg)?;
+            if at_risk > 0 && !body.single_sign_on.remove_identity_links {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    format!(
+                        "This change of a provider's issuer or client id removes {at_risk} \
+                         single sign-on identity link{}. Those people can then no longer sign \
+                         in with single sign-on, and they cannot be linked again. To go ahead, \
+                         send the change again with singleSignOn.removeIdentityLinks set to true.",
+                        if at_risk == 1 { "" } else { "s" }
+                    ),
+                )));
             }
             // Mailbox Login decides whose mail a sign-in opens: from a recovery
             // session it can only be turned off, nothing else.
@@ -648,6 +715,7 @@ pub async fn put_sign_in(
     }
     // Mailbox Login's custom IMAP server is part of the mail connect policy.
     state.refresh_mail_policy().await?;
+    drop_orphaned_mailbox_passwords(&state).await;
     Ok(Json(result))
 }
 
@@ -813,6 +881,7 @@ pub async fn put_mail_server(
         .await?;
     let mail_server = result?;
     state.refresh_mail_policy().await?;
+    drop_orphaned_mailbox_passwords(&state).await;
     Ok(Json(MailServerResponse { mail_server }))
 }
 
@@ -878,6 +947,7 @@ pub async fn delete_mail_server(
         .await?;
     result?;
     state.refresh_mail_policy().await?;
+    drop_orphaned_mailbox_passwords(&state).await;
     Ok(Json(MailServerResponse { mail_server: None }))
 }
 
@@ -1228,7 +1298,7 @@ pub async fn reset_two_step(
         return Err(AppError::validation(e.into_vec()));
     }
     let ip = ip.to_string();
-    state
+    let target = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
@@ -1264,8 +1334,10 @@ pub async fn reset_two_step(
                 now,
             )?;
             tx.commit()?;
-            Ok(Ok(()))
+            Ok(Ok(target.id))
         })
         .await??;
+    // Their pending sign-ins ended: so do the mailboxes waiting for them.
+    state.deferred_mailboxes().forget_user(target, None);
     Ok(StatusCode::NO_CONTENT)
 }

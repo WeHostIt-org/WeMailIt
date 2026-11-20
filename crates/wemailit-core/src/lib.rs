@@ -94,7 +94,7 @@ pub use model::{
     FolderRole, FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary, Paging,
     RejectedRecipient, SendReport, SentCopy, SyncStrategy,
 };
-pub use net::{ConnectPolicy, STANDARD_MAIL_PORTS};
+pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 

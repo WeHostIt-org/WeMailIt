@@ -74,7 +74,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (`password`: `incorrect` or `required`; `code`: `required`), `invalid_code` or `code_already_used`",
+            "description": "`validation_failed` (`password`: `incorrect` or `required`; `code`: `required`), `invalid_code` (a wrong code or recovery code) or `code_already_used`",
             "content": {
               "application/json": {
                 "schema": {
@@ -177,7 +177,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`",
+            "description": "`csrf_rejected`, or `confirm_required` (a Mailbox Login session of a person who also has a WeMailIt password needs a fresh \"Confirm It Is You\")",
             "content": {
               "application/json": {
                 "schema": {
@@ -228,7 +228,7 @@
             }
           },
           "403": {
-            "description": "`csrf_rejected`",
+            "description": "`csrf_rejected`, or `confirm_required` (a Mailbox Login session of a person who also has a WeMailIt password needs a fresh \"Confirm It Is You\")",
             "content": {
               "application/json": {
                 "schema": {
@@ -566,7 +566,7 @@
           "account"
         ],
         "summary": "Confirm the new authenticator app with a code from it.",
-        "description": "Turns two-step verification on (with new recovery codes), or replaces the app.\nWrong codes count towards the person's lock.",
+        "description": "Turns two-step verification on (with new recovery codes), or replaces the app.\nEither way every other session and pending sign-in of the person ends and\ntheir trusted browsers are forgotten. Wrong codes count towards the person's\nlock.",
         "operationId": "confirm_setup",
         "requestBody": {
           "content": {
@@ -1064,7 +1064,7 @@
           "admin"
         ],
         "summary": "Replace the sign-in method configuration.",
-        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.\n\nChanging `localAccounts.twoStepPolicy` needs a fresh \"Confirm It Is You\" (`POST\n/account/confirm`); otherwise `403 confirm_required` and nothing is saved. A\nstricter policy applies from each person's next sign-in: sessions already open\nare not ended.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.\n\nChanging `localAccounts.twoStepPolicy` needs a fresh \"Confirm It Is You\" (`POST\n/account/confirm`); otherwise `403 confirm_required` and nothing is saved. A\nstricter policy applies from each person's next sign-in: sessions already open\nare not ended.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session. The people stay but cannot sign in with single sign-on again\n(there is no way yet to link them again). Such a change is refused with `409\nconflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.",
         "operationId": "put_sign_in",
         "requestBody": {
           "content": {
@@ -1109,6 +1109,16 @@
           },
           "403": {
             "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the change would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -2198,7 +2208,7 @@
             }
           },
           "409": {
-            "description": "`wrong_step`",
+            "description": "`wrong_step`: not at stage `set_up`, or two-step verification was turned on meanwhile (by another sign-in or session)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2232,7 +2242,7 @@
           "auth"
         ],
         "summary": "Confirm the new authenticator app with a code (stage `set_up`).",
-        "description": "Turns two-step verification on and returns the recovery codes (shown only\nhere). The pending sign-in moves to stage `codes`; finish it once they are\nsaved. Wrong codes count towards the lock.",
+        "description": "Turns two-step verification on and returns the recovery codes (shown only\nhere). The pending sign-in moves to stage `codes`; finish it once they are\nsaved. Wrong codes count towards the lock. Turning it on ends the person's\nother sessions and other pending sign-ins and forgets their trusted browsers.",
         "operationId": "confirm_setup",
         "requestBody": {
           "content": {
@@ -2276,7 +2286,7 @@
             }
           },
           "409": {
-            "description": "`wrong_step`: not at stage `set_up`, or no set-up started",
+            "description": "`wrong_step`: not at stage `set_up`, or no set-up started, or two-step verification was turned on meanwhile (by another sign-in or session)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4036,7 +4046,7 @@
               "string",
               "null"
             ],
-            "description": "A code from the authenticator app (`code`).",
+            "description": "A code from the authenticator app, or a recovery code (`code`; a\nrecovery code is used up).",
             "writeOnly": true
           },
           "password": {
@@ -5947,6 +5957,10 @@
               "$ref": "#/components/schemas/SsoProviderInput"
             },
             "description": "Providers, in button order. At most 10. At least one when enabled."
+          },
+          "removeIdentityLinks": {
+            "type": "boolean",
+            "description": "Accept that this change deletes single sign-on identity links. Changing\nan existing provider's issuer (other than a trailing `/`) or client id\ndeletes that provider's links: the people stay, but cannot sign in with\nsingle sign-on any more and cannot be linked again. Without `true` such a\nchange is refused with `409 conflict` saying how many links it would\nremove. Default `false`; ignored when no link would be removed."
           }
         },
         "additionalProperties": false

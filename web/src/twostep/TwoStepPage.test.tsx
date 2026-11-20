@@ -182,9 +182,11 @@ describe("two-step verification at sign-in: recovery codes", () => {
     click("Verify");
     await heading("Signed In With A Recovery Code");
     click("Make New Codes");
+    // Signed in with a recovery code: another one confirms (the app is not at hand).
     const dialog = await screen.findByRole("dialog", { name: "Confirm It Is You" });
-    fireEvent.change(within(dialog).getByLabelText("Password"), {
-      target: { value: FAKE_ADMIN.password },
+    expect(within(dialog).getByText(/enter one of your recovery codes/)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Recovery Code"), {
+      target: { value: fake.recoveryCodesOf(ADMIN)[0] ?? "" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
     expect(await heading("Your New Recovery Codes")).toBeInTheDocument();

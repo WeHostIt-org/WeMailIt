@@ -812,22 +812,31 @@ class HttpAccountClient implements AccountClient {
     return reply.body.forgotten;
   }
 
-  /** DELETE /account/sessions/{id} → 204; 409 for the current session. */
-  async signOutSession(id: string): Promise<void> {
+  /**
+   * DELETE /account/sessions/{id} → 204; 409 for the current session [needs proof in a
+   * Mailbox Login session of someone with a WeMailIt password].
+   */
+  async signOutSession(id: string): Promise<ProofResult<object>> {
     const reply = await this.http.request(
       "DELETE",
       `/account/sessions/${encodeURIComponent(id)}`,
       "session",
     );
-    if (reply.status !== 204) throw accountFailure(reply, "Signing out that session");
+    if (reply.status === 204) return { kind: "ok" };
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    throw accountFailure(reply, "Signing out that session");
   }
 
-  /** DELETE /account/sessions → 200 { signedOut } (every session but this one). */
-  async signOutOtherSessions(): Promise<number> {
+  /**
+   * DELETE /account/sessions → 200 { signedOut } (every session but this one) [proof: as
+   * `signOutSession`].
+   */
+  async signOutOtherSessions(): Promise<ProofResult<{ signedOut: number }>> {
     const reply = await this.http.request("DELETE", "/account/sessions", "session");
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
     if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.signedOut !== "number")
       throw accountFailure(reply, "Signing out the other sessions");
-    return reply.body.signedOut;
+    return { kind: "ok", signedOut: reply.body.signedOut };
   }
 }
 

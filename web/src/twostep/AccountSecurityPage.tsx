@@ -76,7 +76,13 @@ export function AccountSecurityPage({
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const proof = useProof(account);
+  // A session opened with a recovery code confirms with another one (the app is likely
+  // not at hand); others with a code from the app.
+  const proof = useProof(
+    account,
+    load.kind === "ready" &&
+      load.security.sessions.some((s) => s.current && s.secondStep === "recovery_code"),
+  );
   const { remember } = proof;
   /** Where focus goes once the page has (re)loaded: a one-shot request. */
   const focusNext = useRef<"page" | "twoStep" | "sessions" | null>("page");
@@ -165,9 +171,16 @@ export function AccountSecurityPage({
       );
     });
 
+  // Signing out needs a proof only in some sessions (a Mailbox Login session of someone
+  // who also has a WeMailIt password): try first, and confirm only when the server asks.
   const signOutOne = (session: SessionEntry) =>
     act(async () => {
-      await account.signOutSession(session.id);
+      let result = await account.signOutSession(session.id);
+      if (result.kind === "confirmRequired")
+        result = (await proof.run("sign out that session", () =>
+          account.signOutSession(session.id),
+        )) ?? { kind: "confirmRequired" };
+      if (result.kind !== "ok") return;
       toast("Signed out that session.");
       focusNext.current = "sessions";
       reload();
@@ -175,7 +188,13 @@ export function AccountSecurityPage({
 
   const signOutOthers = () =>
     act(async () => {
-      const n = await account.signOutOtherSessions();
+      let result = await account.signOutOtherSessions();
+      if (result.kind === "confirmRequired")
+        result = (await proof.run("sign out your other sessions", () =>
+          account.signOutOtherSessions(),
+        )) ?? { kind: "confirmRequired" };
+      if (result.kind !== "ok") return;
+      const n = result.signedOut;
       toast(`Signed out ${String(n)} other session${n === 1 ? "" : "s"}.`);
       reload();
     });

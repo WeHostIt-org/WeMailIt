@@ -311,6 +311,24 @@ impl AppState {
         &self.inner.deferred_mailboxes
     }
 
+    /// Starts the background housekeeping of the running server: every minute,
+    /// drops the deferred mailboxes (and their passwords) whose pending sign-in
+    /// expired or was deleted ([`api::two_step::sweep_deferred_mailboxes`]).
+    /// Call once, inside the Tokio runtime.
+    pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                if let Err(err) = api::two_step::sweep_deferred_mailboxes(&state).await {
+                    tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
+                }
+            }
+        })
+    }
+
     /// Rebuilds the mail engine's connect policy from the stored settings. Called
     /// after every change of the Mail Server or the sign-in settings. If the
     /// settings cannot be turned into a policy, the bare `server` policy (no
