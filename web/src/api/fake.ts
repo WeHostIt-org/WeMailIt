@@ -48,7 +48,7 @@ export const FAKE_USER = {
   password: "fake-person-password",
 } as const;
 
-/** A person who signs in with single sign-on (not available yet), for the people list. */
+/** A person who signs in with single sign-on, for the people list. */
 export const FAKE_SSO_PERSON = {
   name: "Single Sign-On Person",
   email: "sso@example.test",
@@ -117,6 +117,11 @@ export interface FakeOptions {
    * reports `available: false`. Defaults to true.
    */
   mailboxAvailable?: boolean;
+  /**
+   * false: single sign-on providers are on but cannot be used (no public URL or client
+   * secret on the server), so they report `available: false`. Defaults to true.
+   */
+  ssoAvailable?: boolean;
   /** Two-step verification; by default optional and off for everyone (as test fixtures). */
   twoStep?: FakeTwoStep;
   /**
@@ -317,6 +322,8 @@ export class FakeServer implements ApiClients {
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
+  /** Full-page navigations the web client asked for (single sign-on starts). */
+  readonly navigations: string[] = [];
 
   unreachable: boolean;
   setupRequired: boolean;
@@ -430,6 +437,9 @@ export class FakeServer implements ApiClients {
     const clients = createHttpClients({
       fetch: this.fetch,
       origin: "https://webmail.example.test",
+      navigate: (url) => {
+        this.navigations.push(url);
+      },
     });
     this.setup = clients.setup;
     this.auth = clients.auth;
@@ -841,7 +851,6 @@ export class FakeServer implements ApiClients {
         available: set && s.local,
         selfRegistration: { enabled: false, available: false },
       },
-      // Single sign-on is stored but not implemented yet.
       mailboxLogin: {
         enabled: set && s.mailbox,
         available: set && s.mailbox && this.options.mailboxAvailable !== false,
@@ -854,7 +863,7 @@ export class FakeServer implements ApiClients {
               slug: p.slug,
               buttonName: p.buttonName,
               type: "generic",
-              available: false,
+              available: this.options.ssoAvailable !== false,
             }))
           : [],
       },

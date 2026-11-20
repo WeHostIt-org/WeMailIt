@@ -1,0 +1,584 @@
+//! Single sign-on routes: `GET /auth/oidc/{slug}/start` and
+//! `GET /auth/oidc/{slug}/callback` (not under `/api/v1`: the callback is the
+//! redirect URL administrators register at their provider). Both are browser
+//! navigations and answer only with `303` redirects, never with provider text.
+//!
+//! # Start
+//!
+//! Needs setup complete, Single Sign-On on, the provider with a stored client
+//! secret, and `WEMAILIT_PUBLIC_URL` (the redirect URI is
+//! `<public URL>/auth/oidc/<slug>/callback`, never taken from request headers).
+//! Fetches the discovery document (cached), stores a [`Flow`] (state, nonce, PKCE
+//! verifier; 10 minutes) under the hash of a new random token, sets that token in
+//! the `__Host-wemailit_oidc` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, so it
+//! comes back on the provider's cross-site redirect; nothing else reads it) and
+//! sends the browser to the provider with `response_type=code`, the scopes,
+//! `state`, `nonce` and an `S256` code challenge.
+//!
+//! # Callback
+//!
+//! 1. Per-address throttle (shared with start).
+//! 2. The flow of the cookie is **removed** (single use, also under a race),
+//!    then checked: the provider slug, unchanged issuer and client id, `state`.
+//! 3. Code exchange at the token endpoint (client secret by HTTP Basic or form,
+//!    PKCE verifier). Only the ID token is kept; nothing is stored afterwards.
+//! 4. ID token validation ([`crate::oidc::jwt`]): signature by `kid` against the
+//!    provider's keys (one refresh for an unknown `kid`, at most once a minute),
+//!    `iss`, `aud`/`azp`, times, `nonce`, `sub`.
+//! 5. The person is found by (provider, issuer, client id, subject), **never by
+//!    email**. Without a link, a person is created (role `user`) only when the
+//!    provider creates people automatically, no person has that email address
+//!    (an existing account is never linked or taken over), and fewer than
+//!    `WEMAILIT_SSO_MAX_PEOPLE` were created this way. With "require verified
+//!    email" the token must say `email_verified: true`.
+//! 6. Disabled people are refused; administrators unless the administrator
+//!    setting allows single sign-on for them.
+//! 7. [`super::two_step::open_after_first_step`] opens the session or a pending
+//!    sign-in (second step after single sign-on as the administrator chose), then
+//!    the browser goes to `/`.
+//!
+//! Every refusal sends the browser to `/?sso=failed` (the same for every cause)
+//! and is recorded as `auth.sso_refused` with a reason class.
+
+use axum::{
+    extract::{Path, RawQuery, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+};
+use serde_json::Value;
+use zeroize::Zeroizing;
+
+use super::auth::session_cookie;
+use super::extract::{clear_cookie, cookie, set_cookie, ClientIp, CookieSpec};
+use super::two_step::{pending_cookie, FirstStepDone, Opened};
+use crate::crypto::{ct_eq, hash_token, Token};
+use crate::oidc::{jwt, Discovery, Flow, ProviderError, ProviderRef};
+use crate::settings::{normalize_email, NewPeoplePolicy};
+use crate::store::{
+    self, NewAudit, Role, SessionKind, SsoCreateRefused, SsoIdentity, StoredProvider,
+};
+use crate::throttle::Scope;
+use crate::AppState;
+
+/// Where the browser goes after a successful sign-in.
+pub const SIGNED_IN_PATH: &str = "/";
+/// Where the browser goes after any refusal.
+pub const FAILED_PATH: &str = "/?sso=failed";
+/// Longest query string read on the callback.
+const MAX_QUERY: usize = 8 * 1024;
+
+/// The sign-in flow cookie. `Lax`: it must come back on the provider's
+/// cross-site top-level redirect to the callback. Only the callback reads it.
+pub fn oidc_cookie(state: &AppState) -> CookieSpec {
+    CookieSpec {
+        name: if state.secure_cookies() {
+            "__Host-wemailit_oidc"
+        } else {
+            "wemailit_oidc"
+        },
+        same_site: "Lax",
+        secure: state.secure_cookies(),
+    }
+}
+
+/// The redirect URI of a provider: from the configured public URL only.
+pub fn redirect_uri(state: &AppState, slug: &str) -> Option<String> {
+    state
+        .public_origin()
+        .map(|o| format!("{}/auth/oidc/{slug}/callback", o.trim_end_matches('/')))
+}
+
+fn see_other(location: &str, cookies: Vec<HeaderValue>) -> Response {
+    let mut res = StatusCode::SEE_OTHER.into_response();
+    let h = res.headers_mut();
+    h.insert(
+        header::LOCATION,
+        HeaderValue::from_str(location).unwrap_or(HeaderValue::from_static(FAILED_PATH)),
+    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    for c in cookies {
+        h.append(header::SET_COOKIE, c);
+    }
+    res
+}
+
+/// A refusal: recorded (reason class only, never provider text or tokens), and
+/// the browser goes to [`FAILED_PATH`] with the flow cookie cleared.
+async fn refuse(
+    state: &AppState,
+    ip_text: &str,
+    slug: &str,
+    reason: &'static str,
+    email: Option<&str>,
+) -> Response {
+    tracing::info!(provider = slug, reason, "single sign-on refused");
+    let now = state.clock().now();
+    let target = super::auth::audit_target(&match email {
+        Some(e) => format!("{slug}: {reason}: {e}"),
+        None => format!("{slug}: {reason}"),
+    });
+    let details = serde_json::json!({ "provider": slug, "reason": reason, "target": target });
+    let ip = ip_text.to_owned();
+    let result = state
+        .db()
+        .call(move |c| {
+            store::audit_coalesced(
+                c,
+                &NewAudit {
+                    actor_user_id: None,
+                    actor: store::ANONYMOUS_ACTOR,
+                    action: "auth.sso_refused",
+                    client_ip: Some(&ip),
+                    details,
+                },
+                &target,
+                now,
+            )
+        })
+        .await;
+    if let Err(e) = result {
+        tracing::error!(error = %e, "cannot record a single sign-on refusal");
+    }
+    see_other(FAILED_PATH, vec![clear_cookie(oidc_cookie(state))])
+}
+
+fn throttled(state: &AppState, ip: std::net::IpAddr) -> bool {
+    let limit = state.throttle().policies.sso_ip_requests;
+    state
+        .throttle()
+        .hit_ip(Scope::SsoIpRequests, ip, limit, state.clock().now())
+        .is_err()
+}
+
+fn provider_ref(p: &StoredProvider) -> ProviderRef<'_> {
+    ProviderRef {
+        id: &p.public_id,
+        issuer: &p.issuer,
+        private_network: p.private_network,
+    }
+}
+
+/// The provider for `slug` when single sign-on can be used with it now.
+async fn usable_provider(state: &AppState, slug: &str) -> Result<StoredProvider, &'static str> {
+    let slug = slug.to_owned();
+    let found = state
+        .db()
+        .call(move |c| {
+            let completed = store::setup_completed(c)?;
+            let on = store::sign_in(c)?.is_some_and(|s| s.sso_enabled);
+            let p = store::providers(c)?.into_iter().find(|p| p.slug == slug);
+            let secret = match &p {
+                Some(p) => store::secret_exists(c, &store::sso_secret_name(&p.public_id))?,
+                None => false,
+            };
+            Ok((completed, on, p, secret))
+        })
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "single sign-on: database error");
+            "internal"
+        })?;
+    match found {
+        (false, ..) => Err("setup_required"),
+        (_, false, ..) => Err("method_disabled"),
+        (_, _, None, _) => Err("unknown_provider"),
+        (_, _, Some(_), false) => Err("no_client_secret"),
+        (_, _, Some(p), true) => Ok(p),
+    }
+}
+
+/// Start single sign-on with one provider: sends the browser to the provider.
+pub async fn start(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(slug): Path<String>,
+) -> Response {
+    let ip_text = ip.to_string();
+    let slug: String = slug.chars().take(64).collect();
+    if throttled(&state, ip) {
+        return see_other(FAILED_PATH, Vec::new());
+    }
+    let now = state.clock().now();
+    let p = match usable_provider(&state, &slug).await {
+        Ok(p) => p,
+        Err(reason) => return refuse(&state, &ip_text, &slug, reason, None).await,
+    };
+    let Some(redirect) = redirect_uri(&state, &p.slug) else {
+        tracing::warn!("single sign-on needs WEMAILIT_PUBLIC_URL for its redirect URL");
+        return refuse(&state, &ip_text, &slug, "no_public_url", None).await;
+    };
+    let d = match state.oidc().discovery(&provider_ref(&p), now).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(provider = %p.slug, error = %e, "single sign-on: discovery failed");
+            return refuse(&state, &ip_text, &slug, e.reason(), None).await;
+        }
+    };
+    let (Ok(flow), Ok(token)) = (
+        Flow::new(&p.public_id, &p.issuer, &p.client_id, now),
+        Token::generate(),
+    ) else {
+        return refuse(&state, &ip_text, &slug, "internal", None).await;
+    };
+    let mut url = d.authorization_endpoint.clone();
+    url.query_pairs_mut()
+        .append_pair("response_type", "code")
+        .append_pair("client_id", &p.client_id)
+        .append_pair("redirect_uri", &redirect)
+        .append_pair("scope", &p.scopes.join(" "))
+        .append_pair("state", &flow.state)
+        .append_pair("nonce", &flow.nonce)
+        .append_pair("code_challenge", &flow.challenge())
+        .append_pair("code_challenge_method", "S256");
+    if !state.oidc().flows().put(token.hash, flow, now) {
+        return refuse(&state, &ip_text, &slug, "busy", None).await;
+    }
+    see_other(
+        url.as_str(),
+        vec![set_cookie(
+            oidc_cookie(&state),
+            &token.value,
+            crate::oidc::FLOW_SECONDS,
+        )],
+    )
+}
+
+/// The callback's query: `code` and `state`, or `error`. A parameter given twice
+/// makes the query unusable.
+#[derive(Default)]
+struct Answer {
+    code: Option<Zeroizing<String>>,
+    state: Option<Zeroizing<String>>,
+    error: bool,
+    duplicate: bool,
+}
+
+fn parse_answer(query: Option<&str>) -> Answer {
+    let mut a = Answer::default();
+    let Some(q) = query.filter(|q| q.len() <= MAX_QUERY) else {
+        return a;
+    };
+    for (k, v) in url::form_urlencoded::parse(q.as_bytes()) {
+        let slot = match k.as_ref() {
+            "code" => &mut a.code,
+            "state" => &mut a.state,
+            "error" => {
+                a.error = true;
+                continue;
+            }
+            _ => continue,
+        };
+        if slot.is_some() {
+            a.duplicate = true;
+        }
+        *slot = Some(Zeroizing::new(v.into_owned()));
+    }
+    a
+}
+
+/// What the ID token says about the person.
+struct Person {
+    subject: String,
+    email: Option<String>,
+    email_verified: bool,
+    name: String,
+}
+
+fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person {
+    let s = |k: &str| claims.get(k).and_then(Value::as_str);
+    let email = s(email_claim).and_then(normalize_email);
+    let email_verified = matches!(claims.get("email_verified"), Some(Value::Bool(true)))
+        || s("email_verified") == Some("true");
+    let name: String = s("name")
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(100)
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    let name = if name.is_empty() {
+        email
+            .as_deref()
+            .and_then(|e| e.split('@').next())
+            .unwrap_or("Single Sign-On")
+            .to_owned()
+    } else {
+        name
+    };
+    Person {
+        subject: s("sub").unwrap_or_default().to_owned(),
+        email,
+        email_verified,
+        name,
+    }
+}
+
+/// Validates the ID token, refreshing the keys once for an unknown `kid`.
+async fn validate(
+    state: &AppState,
+    p: &StoredProvider,
+    d: &Discovery,
+    id_token: &str,
+    nonce: &str,
+    now: i64,
+) -> Result<serde_json::Map<String, Value>, &'static str> {
+    let pref = provider_ref(p);
+    let expected = jwt::Expected {
+        issuer: &d.issuer,
+        client_id: &p.client_id,
+        nonce,
+        now,
+    };
+    let keys = state
+        .oidc()
+        .keys(&pref, d, None, now)
+        .await
+        .map_err(|e| e.reason())?;
+    match jwt::verify(id_token, &keys, &expected) {
+        Err(jwt::TokenError::UnknownKey) => {
+            let kid = jwt::header_kid(id_token);
+            let keys = state
+                .oidc()
+                .keys(&pref, d, kid.as_deref(), now)
+                .await
+                .map_err(|e| e.reason())?;
+            jwt::verify(id_token, &keys, &expected).map_err(jwt::TokenError::as_str)
+        }
+        other => other.map_err(jwt::TokenError::as_str),
+    }
+}
+
+enum Outcome {
+    Opened(Opened),
+    Refused(&'static str),
+}
+
+/// The provider's answer: finish single sign-on.
+#[allow(clippy::too_many_lines)] // the steps in the module docs, in order
+pub async fn callback(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Path(slug): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let ip_text = ip.to_string();
+    let slug: String = slug.chars().take(64).collect();
+    if throttled(&state, ip) {
+        return see_other(FAILED_PATH, vec![clear_cookie(oidc_cookie(&state))]);
+    }
+    let now = state.clock().now();
+    // Single use: the record is gone from here on, whatever happens next.
+    let flow = cookie(&headers, oidc_cookie(&state).name)
+        .and_then(|t| state.oidc().flows().take(&hash_token(&t), now));
+    let answer = parse_answer(query.as_deref());
+    let Some(flow) = flow else {
+        return refuse(&state, &ip_text, &slug, "state_invalid", None).await;
+    };
+    let p = match usable_provider(&state, &slug).await {
+        Ok(p) if p.public_id == flow.provider_id => p,
+        Ok(_) => return refuse(&state, &ip_text, &slug, "state_invalid", None).await,
+        Err(reason) => return refuse(&state, &ip_text, &slug, reason, None).await,
+    };
+    if p.issuer != flow.issuer || p.client_id != flow.client_id {
+        return refuse(&state, &ip_text, &slug, "settings_changed", None).await;
+    }
+    if answer.error {
+        return refuse(&state, &ip_text, &slug, "provider_error", None).await;
+    }
+    let state_ok = !answer.duplicate
+        && answer
+            .state
+            .as_ref()
+            .is_some_and(|s| ct_eq(s.as_bytes(), flow.state.as_bytes()));
+    if !state_ok {
+        return refuse(&state, &ip_text, &slug, "state_invalid", None).await;
+    }
+    let Some(code) = answer.code.filter(|c| !c.is_empty() && c.len() <= 4096) else {
+        return refuse(&state, &ip_text, &slug, "provider_error", None).await;
+    };
+    let Some(redirect) = redirect_uri(&state, &p.slug) else {
+        return refuse(&state, &ip_text, &slug, "no_public_url", None).await;
+    };
+
+    // The client secret, opened only for the token request.
+    let name = store::sso_secret_name(&p.public_id);
+    let sealed = {
+        let name = name.clone();
+        state.db().call(move |c| store::get_secret(c, &name)).await
+    };
+    let secret = match sealed {
+        Ok(Some(sealed)) => match state.keys().open(&name, &sealed) {
+            Ok(plain) => match String::from_utf8(plain.to_vec()) {
+                Ok(s) => Zeroizing::new(s),
+                Err(_) => return refuse(&state, &ip_text, &slug, "internal", None).await,
+            },
+            Err(_) => return refuse(&state, &ip_text, &slug, "internal", None).await,
+        },
+        _ => return refuse(&state, &ip_text, &slug, "no_client_secret", None).await,
+    };
+
+    let pref = provider_ref(&p);
+    let d = match state.oidc().discovery(&pref, now).await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(provider = %p.slug, error = %e, "single sign-on: discovery failed");
+            return refuse(&state, &ip_text, &slug, e.reason(), None).await;
+        }
+    };
+    let exchanged = state
+        .oidc()
+        .exchange(
+            &pref,
+            &d,
+            &crate::oidc::Exchange {
+                code: &code,
+                verifier: &flow.verifier,
+                redirect_uri: &redirect,
+                client_id: &p.client_id,
+                client_secret: &secret,
+            },
+        )
+        .await;
+    drop(secret);
+    let id_token = match exchanged {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(provider = %p.slug, error = %e, "single sign-on: token request failed");
+            let reason = match e {
+                ProviderError::Fetch(crate::oidc::http::FetchError::Status(_)) => "code_refused",
+                other => other.reason(),
+            };
+            return refuse(&state, &ip_text, &slug, reason, None).await;
+        }
+    };
+    let claims = match validate(&state, &p, &d, &id_token, &flow.nonce, now).await {
+        Ok(c) => c,
+        Err(reason) => {
+            tracing::warn!(provider = %p.slug, reason, "single sign-on: ID token refused");
+            return refuse(&state, &ip_text, &slug, reason, None).await;
+        }
+    };
+    drop(id_token);
+    let who = person(&claims, &p.email_claim);
+
+    // Find (or create) the person and open the session, in one transaction.
+    let Ok(public_id) = super::admin::new_public_id() else {
+        return refuse(&state, &ip_text, &slug, "internal", None).await;
+    };
+    let first = FirstStepDone::from_request(
+        &state,
+        &headers,
+        SessionKind::Standard,
+        &store::session_method_sso(&p.public_id),
+        None,
+        ip_text.clone(),
+    );
+    let st = state.clone();
+    let prov = p.clone();
+    let person_email = who.email.clone();
+    let max_people = state.oidc().options().max_people;
+    let outcome = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let id = SsoIdentity {
+                provider_id: &prov.public_id,
+                issuer: &prov.issuer,
+                client_id: &prov.client_id,
+                subject: &who.subject,
+            };
+            let allow_admins = store::sign_in(&tx)?.is_some_and(|s| s.sso_allow_administrators);
+            let (user, created) = if let Some(user) = store::sso_identity_user(&tx, &id)? {
+                (user, false)
+            } else {
+                {
+                    let Some(email) = &who.email else {
+                        return Ok(Outcome::Refused("email_missing"));
+                    };
+                    if prov.require_verified_email && !who.email_verified {
+                        return Ok(Outcome::Refused("email_unverified"));
+                    }
+                    if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
+                        return Ok(Outcome::Refused("not_added"));
+                    }
+                    match store::create_sso_user(
+                        &tx, &id, &public_id, email, &who.name, max_people, now,
+                    )? {
+                        Ok(user) => (user, true),
+                        Err(SsoCreateRefused::EmailTaken) => {
+                            return Ok(Outcome::Refused("account_exists"))
+                        }
+                        Err(SsoCreateRefused::Limit) => {
+                            return Ok(Outcome::Refused("people_limit"))
+                        }
+                    }
+                }
+            };
+            if user.disabled {
+                return Ok(Outcome::Refused("disabled"));
+            }
+            if user.role == Role::Administrator && !allow_admins {
+                return Ok(Outcome::Refused("administrator"));
+            }
+            store::touch_sso_identity(&tx, &id, now)?;
+            let opened = super::two_step::open_after_first_step(
+                &tx,
+                st.keys(),
+                &user,
+                &first,
+                serde_json::json!({
+                    "method": "single_sign_on",
+                    "provider": prov.slug,
+                    "personCreated": created,
+                }),
+                now,
+            )?;
+            tx.commit()?;
+            Ok(Outcome::Opened(opened))
+        })
+        .await;
+    match outcome {
+        Ok(Outcome::Opened(opened)) => signed_in(&state, opened),
+        Ok(Outcome::Refused(reason)) => {
+            refuse(&state, &ip_text, &slug, reason, person_email.as_deref()).await
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "single sign-on: database error");
+            refuse(&state, &ip_text, &slug, "internal", None).await
+        }
+    }
+}
+
+/// The browser goes to `/` with the session (or pending sign-in) cookie.
+fn signed_in(state: &AppState, opened: Opened) -> Response {
+    let now = state.clock().now();
+    let mut cookies = match opened {
+        Opened::Session { token, body } => vec![
+            set_cookie(session_cookie(state), &token, body.session.expires_at - now),
+            clear_cookie(pending_cookie(state)),
+        ],
+        Opened::Pending { token, body, .. } => vec![
+            set_cookie(pending_cookie(state), &token, body.expires_at - now),
+            clear_cookie(session_cookie(state)),
+        ],
+    };
+    cookies.push(clear_cookie(oidc_cookie(state)));
+    see_other(SIGNED_IN_PATH, cookies)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers() {
+        let a = parse_answer(Some("code=abc&state=xyz&session_state=1"));
+        assert_eq!(a.code.as_deref().map(String::as_str), Some("abc"));
+        assert!(!a.duplicate && !a.error);
+        assert!(parse_answer(Some("code=a&code=b&state=x")).duplicate);
+        assert!(parse_answer(Some("error=access_denied&error_description=x")).error);
+        assert!(parse_answer(None).code.is_none());
+    }
+}

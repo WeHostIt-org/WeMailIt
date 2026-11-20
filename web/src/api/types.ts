@@ -262,6 +262,11 @@ export interface AuthClient {
   /** The signed-in person, or null when nobody is signed in. */
   getSession(): Promise<SessionUser | null>;
   login(kind: LoginKind, email: string, password: string): Promise<LoginResult>;
+  /**
+   * Starts single sign-on with a provider (its slug): leaves the page for the identity
+   * provider. The browser comes back to `/`, or to `/?sso=failed` when it did not work.
+   */
+  startSso(slug: string): void;
   /** The administrator recovery sign-in (works even when Local Accounts is off). */
   recover(email: string, password: string): Promise<LoginResult>;
   logout(): Promise<void>;

@@ -14,6 +14,7 @@
 //! | `mail_server` | One row when a mail server is configured |
 //! | `sign_in_methods` | One row per method with its settings as JSON |
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
+//! | `sso_identities` | Links of a provider's (issuer, client id, subject) to a person; never matched by email |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
 //! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
 //! | `pending_sign_ins` | Hashes of pending sign-in tokens (password accepted, second step not done), stage, expiry |
@@ -298,6 +299,29 @@ BEGIN
     DELETE FROM pending_sign_ins WHERE user_id = NEW.id;
     DELETE FROM trusted_browsers WHERE user_id = NEW.id;
 END;
+",
+    // Single sign-on. A person is found by the identity provider's (issuer,
+    // subject), never by email address: `sso_identities` links one subject at one
+    // provider (with the issuer and client id it was issued under) to one person.
+    // Links are made only when single sign-on creates the person. Changing a
+    // provider's issuer or client id deletes its links. `private_network`: the
+    // administrator stated that the provider's issuer host is on a private network.
+    r"
+ALTER TABLE sso_providers ADD COLUMN private_network INTEGER NOT NULL DEFAULT 0
+    CHECK (private_network IN (0, 1));
+CREATE TABLE sso_identities (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER,
+    UNIQUE (provider_id, issuer, client_id, subject),
+    UNIQUE (provider_id, user_id)
+) STRICT;
+CREATE INDEX sso_identities_by_user ON sso_identities (user_id);
 ",
 ];
 
@@ -928,8 +952,7 @@ pub const SESSION_METHOD_RECOVERY: &str = "recovery";
 /// Session method of Mailbox Login.
 pub const SESSION_METHOD_MAILBOX: &str = "mailbox_login";
 
-/// Session method of a Single Sign-On sign-in through one provider (not available
-/// yet).
+/// Session method of a Single Sign-On sign-in through one provider.
 pub fn session_method_sso(provider_public_id: &str) -> String {
     format!("sso:{provider_public_id}")
 }
@@ -1513,11 +1536,15 @@ pub struct StoredSignIn {
     pub mailbox: MailboxLoginSettings,
     /// SSO on.
     pub sso_enabled: bool,
+    /// Administrators may sign in through SSO.
+    pub sso_allow_administrators: bool,
 }
 
 #[derive(serde::Deserialize, Serialize)]
 struct SsoSettings {
     enabled: bool,
+    #[serde(default)]
+    allow_administrators: bool,
 }
 
 /// The stored sign-in settings, or `None` before setup.
@@ -1542,10 +1569,12 @@ pub fn sign_in(conn: &Connection) -> Result<Option<StoredSignIn>> {
     ) else {
         return Ok(None);
     };
+    let sso: SsoSettings = serde_json::from_str(&s)?;
     Ok(Some(StoredSignIn {
         local: serde_json::from_str(&l)?,
         mailbox: serde_json::from_str(&m)?,
-        sso_enabled: serde_json::from_str::<SsoSettings>(&s)?.enabled,
+        sso_enabled: sso.enabled,
+        sso_allow_administrators: sso.allow_administrators,
     }))
 }
 
@@ -1569,6 +1598,7 @@ pub fn put_sign_in(conn: &Connection, s: &StoredSignIn, now: i64) -> Result<()> 
         "single_sign_on",
         serde_json::to_string(&SsoSettings {
             enabled: s.sso_enabled,
+            allow_administrators: s.sso_allow_administrators,
         })?,
     )
 }
@@ -1598,6 +1628,8 @@ pub struct StoredProvider {
     pub new_people: NewPeoplePolicy,
     /// Require verified email.
     pub require_verified_email: bool,
+    /// The issuer host may resolve to private addresses.
+    pub private_network: bool,
 }
 
 fn enum_to_str<T: Serialize>(v: &T) -> Result<String> {
@@ -1621,7 +1653,7 @@ fn enum_from_str<T: serde::de::DeserializeOwned>(s: &str) -> Result<T> {
 pub fn providers(conn: &Connection) -> Result<Vec<StoredProvider>> {
     let mut stmt = conn.prepare(
         "SELECT public_id, slug, provider_type, button_name, issuer, client_id, scopes,
-                email_claim, admin_group, new_people, require_verified_email
+                email_claim, admin_group, new_people, require_verified_email, private_network
          FROM sso_providers ORDER BY position, id",
     )?;
     let rows = stmt
@@ -1638,6 +1670,7 @@ pub fn providers(conn: &Connection) -> Result<Vec<StoredProvider>> {
                 r.get::<_, Option<String>>(8)?,
                 r.get::<_, String>(9)?,
                 r.get::<_, bool>(10)?,
+                r.get::<_, bool>(11)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1660,6 +1693,7 @@ pub fn providers(conn: &Connection) -> Result<Vec<StoredProvider>> {
                 admin_group: t.8,
                 new_people: enum_from_str(&t.9)?,
                 require_verified_email: t.10,
+                private_network: t.11,
             })
         })
         .collect()
@@ -1679,8 +1713,8 @@ pub fn upsert_provider(
     conn.execute(
         "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name, issuer,
              client_id, scopes, email_claim, admin_group, new_people, require_verified_email,
-             created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+             private_network, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?14, ?13, ?13)
          ON CONFLICT (public_id) DO UPDATE SET
              position = excluded.position, provider_type = excluded.provider_type,
              button_name = excluded.button_name, issuer = excluded.issuer,
@@ -1688,6 +1722,7 @@ pub fn upsert_provider(
              email_claim = excluded.email_claim, admin_group = excluded.admin_group,
              new_people = excluded.new_people,
              require_verified_email = excluded.require_verified_email,
+             private_network = excluded.private_network,
              updated_at = excluded.updated_at",
         params![
             p.public_id,
@@ -1702,7 +1737,8 @@ pub fn upsert_provider(
             p.admin_group,
             enum_to_str(&p.new_people)?,
             p.require_verified_email,
-            now
+            now,
+            p.private_network
         ],
     )?;
     Ok(())
@@ -1719,6 +1755,174 @@ pub fn delete_provider(conn: &Connection, public_id: &str) -> Result<()> {
         params![public_id],
     )?;
     delete_secret(conn, &sso_secret_name(public_id))
+}
+
+// ---------------------------------------------------------------------------
+// Single sign-on identities
+// ---------------------------------------------------------------------------
+
+/// `users.origin` of people created by single sign-on.
+pub const ORIGIN_SINGLE_SIGN_ON: &str = "single_sign_on";
+
+/// Which identity at which provider: the provider (public id), and the issuer,
+/// client id and subject the identity was issued under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoIdentity<'a> {
+    /// Provider public id.
+    pub provider_id: &'a str,
+    /// Issuer (`iss`).
+    pub issuer: &'a str,
+    /// Client id.
+    pub client_id: &'a str,
+    /// Subject (`sub`).
+    pub subject: &'a str,
+}
+
+/// The person linked to `id`, if any. Matched on all four parts, never on email.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_identity_user(conn: &Connection, id: &SsoIdentity<'_>) -> Result<Option<User>> {
+    let row = conn
+        .query_row(
+            &format!(
+                "SELECT {USER_COLS} FROM sso_identities i JOIN users u ON u.id = i.user_id
+                 WHERE i.provider_id = ?1 AND i.issuer = ?2 AND i.client_id = ?3 AND i.subject = ?4"
+            ),
+            params![id.provider_id, id.issuer, id.client_id, id.subject],
+            user_from_row,
+        )
+        .optional()?;
+    row.map(build_user).transpose()
+}
+
+/// Records that `id` was used to sign in.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn touch_sso_identity(conn: &Connection, id: &SsoIdentity<'_>, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE sso_identities SET last_used_at = ?5
+         WHERE provider_id = ?1 AND issuer = ?2 AND client_id = ?3 AND subject = ?4",
+        params![id.provider_id, id.issuer, id.client_id, id.subject, now],
+    )?;
+    Ok(())
+}
+
+/// Why [`create_sso_user`] did not create a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SsoCreateRefused {
+    /// A person with this email address exists. It is never linked automatically.
+    EmailTaken,
+    /// `max_created` people were already created by single sign-on.
+    Limit,
+}
+
+/// Creates a person (role `user`, no WeMailIt password, origin
+/// [`ORIGIN_SINGLE_SIGN_ON`]) linked to `id`, unless a person with that email
+/// address exists or the limit on people created this way is reached. Call
+/// inside a transaction after [`sso_identity_user`] found nobody.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn create_sso_user(
+    conn: &Connection,
+    id: &SsoIdentity<'_>,
+    new_public_id: &str,
+    email: &str,
+    name: &str,
+    max_created: u32,
+    now: i64,
+) -> Result<std::result::Result<User, SsoCreateRefused>> {
+    if user_with_password(conn, email)?.is_some() {
+        return Ok(Err(SsoCreateRefused::EmailTaken));
+    }
+    let created: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM users WHERE origin = ?1",
+        params![ORIGIN_SINGLE_SIGN_ON],
+        |r| r.get(0),
+    )?;
+    if created >= i64::from(max_created) {
+        return Ok(Err(SsoCreateRefused::Limit));
+    }
+    conn.execute(
+        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at, updated_at, origin)
+         VALUES (?1, ?2, ?3, 'user', 0, ?4, ?4, ?5)",
+        params![new_public_id, email, name, now, ORIGIN_SINGLE_SIGN_ON],
+    )?;
+    let user_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at, last_used_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![user_id, id.provider_id, id.issuer, id.client_id, id.subject, now],
+    )?;
+    user_by_id(conn, user_id)?
+        .map(Ok)
+        .ok_or_else(|| anyhow!("the person just created is missing"))
+}
+
+/// Deletes every identity link of a provider (its issuer or client id changed).
+/// The people stay. Returns how many links were deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_sso_identities(conn: &Connection, provider_id: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM sso_identities WHERE provider_id = ?1",
+        params![provider_id],
+    )?)
+}
+
+/// Whether a person was created by single sign-on or has an identity link.
+/// Such a person is never signed in by Mailbox Login (email match).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_has_sso_identity(conn: &Connection, user_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = ?1)
+             OR EXISTS (SELECT 1 FROM users WHERE id = ?1 AND origin = ?2)",
+        params![user_id, ORIGIN_SINGLE_SIGN_ON],
+        |r| r.get(0),
+    )?)
+}
+
+/// How many identity links a provider has (tests and diagnostics).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_identity_count(conn: &Connection, provider_id: &str) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sso_identities WHERE provider_id = ?1",
+        params![provider_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Ends every single sign-on session and pending sign-in of administrators
+/// (administrators may no longer use single sign-on). Returns how many sessions.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_administrator_sso_sessions(conn: &Connection) -> Result<usize> {
+    let prefix = session_method_sso("");
+    conn.execute(
+        "DELETE FROM pending_sign_ins WHERE substr(method, 1, length(?1)) = ?1
+           AND user_id IN (SELECT id FROM users WHERE role = 'administrator')",
+        params![prefix],
+    )?;
+    Ok(conn.execute(
+        "DELETE FROM sessions WHERE substr(method, 1, length(?1)) = ?1
+           AND user_id IN (SELECT id FROM users WHERE role = 'administrator')",
+        params![prefix],
+    )?)
 }
 
 // ---------------------------------------------------------------------------

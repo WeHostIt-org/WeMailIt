@@ -16,6 +16,8 @@ interface SignInCardProps {
   onSignIn?: (kind: LoginKind, email: string, password: string) => Promise<LoginResult>;
   /** Starts single sign-on. Without it, provider buttons are not operable. */
   onSso?: (providerId: string) => void;
+  /** A message for the person on arrival (for example that single sign-on did not work). */
+  notice?: string | undefined;
 }
 
 const KIND_LABEL: Record<LoginKind, string> = {
@@ -28,7 +30,7 @@ const KIND_LABEL: Record<LoginKind, string> = {
  * are on) and one "Sign In With <Provider>" button per single sign-on provider. Used by
  * the sign-in page and, as a preview, by First Time Setup.
  */
-export function SignInCard({ methods, host, mode, onSignIn, onSso }: SignInCardProps) {
+export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: SignInCardProps) {
   const live = mode === "live";
   const id = useId();
   const hasLocal = methods.local !== "off";
@@ -160,6 +162,12 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso }: SignInCardP
       </div>
       {live ? <h1>Sign In</h1> : <h3>Sign In</h3>}
       <p className="host">{host}</p>
+      {notice && (
+        <p className="signin-error" role="alert">
+          <Icon name="alert" size="sm" />
+          {notice}
+        </p>
+      )}
 
       {hasForm && (
         <form

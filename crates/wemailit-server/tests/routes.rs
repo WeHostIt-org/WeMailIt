@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use axum::http::{Method, StatusCode};
 use common::TestServer;
 use serde_json::json;
-use wemailit_server::api::{routes, Access, ApiDoc};
+use wemailit_server::api::{routes, sso_routes, Access, ApiDoc};
 
 /// The reviewed list of routes anyone may call. Adding a public route means adding
 /// it here, in review.
@@ -22,6 +22,11 @@ const PUBLIC: &[(&str, &str)] = &[
     ("POST", "/auth/login"),
     ("POST", "/auth/recovery"),
 ];
+
+/// The reviewed single sign-on routes, below `/auth/oidc`. Both are public:
+/// the browser arrives there before anyone is signed in. Each is throttled per
+/// address and marked classified like every API route.
+const SSO_PUBLIC: &[(&str, &str)] = &[("GET", "/{slug}/start"), ("GET", "/{slug}/callback")];
 
 #[tokio::test]
 async fn public_routes_are_exactly_the_allow_list() {
@@ -37,6 +42,25 @@ async fn public_routes_are_exactly_the_allow_list() {
         .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
         .collect();
     assert_eq!(public, expected);
+
+    // The single sign-on table (below `/auth/oidc`, outside the API) is
+    // public by design and holds exactly the reviewed start and callback.
+    let (_, sso) = sso_routes(&s.state);
+    let sso: BTreeSet<(String, String, bool)> = sso
+        .iter()
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                r.access == Access::Public,
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, bool)> = SSO_PUBLIC
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), true))
+        .collect();
+    assert_eq!(sso, expected);
 
     // Admin, setup and mail routes are classified by prefix as well, and the mail
     // class is used for mail routes only.
@@ -306,6 +330,16 @@ async fn every_api_response_of_the_full_app_is_classified() {
         .map(|r| common::concrete(r.path, "1"))
         .collect();
     paths.extend(["/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/admin/x/y"].map(String::from));
+    // The single sign-on routes and unknown paths below their prefix.
+    paths.extend(
+        [
+            "/auth/oidc/example-sso/start",
+            "/auth/oidc/example-sso/callback",
+            "/auth/oidc/nope",
+            "/auth/oidc/x/y/z",
+        ]
+        .map(String::from),
+    );
     for phase in ["before setup", "after setup"] {
         if phase == "after setup" {
             s.set_up().await;
@@ -341,10 +375,24 @@ async fn a_route_outside_the_table_is_refused() {
     use tower::ServiceExt;
     let rogue = axum::Router::new()
         .route("/api/v1/rogue", axum::routing::get(|| async { "secret" }))
+        .route(
+            "/auth/oidc/rogue",
+            axum::routing::get(|| async { "secret" }),
+        )
         .route("/elsewhere", axum::routing::get(|| async { "fine" }))
         .layer(axum::middleware::from_fn(
             wemailit_server::api::require_classified,
         ));
+    let res = rogue
+        .clone()
+        .oneshot(
+            Request::get("/auth/oidc/rogue")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let res = rogue
         .clone()
         .oneshot(Request::get("/api/v1/rogue").body(Body::empty()).unwrap())

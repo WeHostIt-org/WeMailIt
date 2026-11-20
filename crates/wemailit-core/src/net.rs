@@ -554,6 +554,23 @@ impl ConnectPolicy {
         )))
     }
 
+    /// Checks a connection to `ip`, one resolved address of `host`, on `port`:
+    /// the port, then the address, exactly as the engine's own dialer does before
+    /// it connects (endpoint entries first, then the general rules).
+    ///
+    /// For hosts that open their own connections under this policy (the server's
+    /// single sign-on client). They must resolve the name once, call this for
+    /// **every** address (refusing the host if any one is refused), connect to a
+    /// vetted address and never to the name again.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PolicyDenied`] when the port or the address is not allowed.
+    pub fn check_connect(&self, host: &str, port: u16, ip: IpAddr) -> Result<()> {
+        self.check_endpoint_port(host, port)?;
+        self.check_endpoint_address(host, port, ip)
+    }
+
     /// Checks one resolved address of `host`.
     pub(crate) fn check_address(&self, host: &str, ip: IpAddr) -> Result<()> {
         let class = classify(ip);

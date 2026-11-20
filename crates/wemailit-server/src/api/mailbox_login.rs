@@ -251,7 +251,14 @@ pub(super) async fn sign_in(
         );
         return fail(state, &r, &mut attempt, why, now).await;
     };
-    if user.role == Role::Administrator || user.disabled {
+    // A person single sign-on created belongs to that identity: a mailbox with
+    // the same address never takes it over.
+    let uid = user.id;
+    let sso_person = state
+        .db()
+        .call(move |c| store::user_has_sso_identity(c, uid))
+        .await?;
+    if user.role == Role::Administrator || user.disabled || sso_person {
         let why = Refusal::AccountNotUsable;
         tracing::info!(reason = why.as_str(), "mailbox sign-in refused");
         return fail(state, &r, &mut attempt, why, now).await;

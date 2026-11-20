@@ -19,6 +19,8 @@
 //! - [`throttle`]: sign-in and setup-code throttling.
 //! - [`two_step`]: two-step verification (codes, recovery codes, who must use it).
 //! - [`net`]: client IP resolution and trusted proxies.
+//! - [`oidc`]: single sign-on (`OpenID` Connect): the vetted HTTPS client, discovery,
+//!   signing keys, ID token validation and sign-ins in progress.
 //! - [`headers`]: security headers on every response.
 //! - [`serve`]: the connection loop (header timeout, connection cap).
 
@@ -29,6 +31,7 @@ pub mod crypto;
 pub mod headers;
 pub mod mail;
 pub mod net;
+pub mod oidc;
 pub mod password;
 pub mod serve;
 pub mod settings;
@@ -87,6 +90,8 @@ pub struct ServerOptions {
     pub audit_limits: AuditLimits,
     /// Mail engine limits and Mailbox Login check limits.
     pub mail: MailOptions,
+    /// Single sign-on limits.
+    pub sso: oidc::OidcOptions,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -115,6 +120,7 @@ impl ServerOptions {
             hash_limits: HashLimits::default(),
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
+            sso: oidc::OidcOptions::default(),
         }
     }
 }
@@ -140,6 +146,8 @@ struct Inner {
     sent_copies: Mutex<api::send::SentCopyRegistry>,
     /// Mailbox Login "add the mailbox automatically" waiting for the second step.
     deferred_mailboxes: api::two_step::DeferredMailboxes,
+    /// Single sign-on: sign-ins in progress, cached provider documents, client.
+    oidc: oidc::Oidc,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -196,6 +204,9 @@ impl AppState {
         engine_options.limits = options.mail.limits.clone();
         engine_options.policy = policy;
         engine_options.test_hooks = options.mail.test_hooks.clone();
+        // Test builds only: the engine's test hooks (never in a release build) may
+        // trust a test certificate; the single sign-on client uses the same.
+        let sso_tls = options.mail.test_hooks.tls_client_config();
         let engine = Engine::open(engine_options).context("cannot open the mail store")?;
 
         let state = Self {
@@ -214,6 +225,7 @@ impl AppState {
                 sending: Mutex::new(HashSet::new()),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
+                oidc: oidc::Oidc::new(options.sso, sso_tls),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -319,6 +331,11 @@ impl AppState {
         self.engine()
             .set_policy(policy)
             .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Single sign-on state.
+    pub fn oidc(&self) -> &oidc::Oidc {
+        &self.inner.oidc
     }
 
     /// Password hasher.
@@ -602,7 +619,9 @@ pub fn app(state: &AppState, web_dir: &Path) -> Router {
     );
 
     let api = api::router(state);
+    let (sso, _) = api::sso_routes(state);
     Router::new()
+        .nest(api::SSO_PREFIX, sso)
         // `nest` does not match the bare trailing slash; send it to the API's own
         // JSON 404 rather than the web client.
         .route_service("/api/v1/", api.clone().into_service())

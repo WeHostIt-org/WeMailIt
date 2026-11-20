@@ -453,8 +453,9 @@ pub struct SsoButton {
     /// Preset, for an icon.
     #[serde(rename = "type")]
     pub provider_type: SsoProviderType,
-    /// Usable now. Always `false` in this version: the `OpenID` Connect flow is not
-    /// implemented yet.
+    /// Usable now: a client secret is stored and the server knows its public URL
+    /// (`WEMAILIT_PUBLIC_URL`), from which the redirect URL is made. Start with a
+    /// browser navigation to `/auth/oidc/{slug}/start`.
     pub available: bool,
 }
 
@@ -501,7 +502,14 @@ pub async fn methods(State(state): State<AppState>) -> ApiResult<Json<AuthMethod
             Ok((
                 store::setup_completed(c)?,
                 store::sign_in(c)?,
-                store::providers(c)?,
+                store::providers(c)?
+                    .into_iter()
+                    .map(|p| {
+                        let secret =
+                            store::secret_exists(c, &store::sso_secret_name(&p.public_id))?;
+                        Ok((p, secret))
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?,
                 store::mail_server(c)?,
             ))
         })
@@ -553,11 +561,12 @@ pub async fn methods(State(state): State<AppState>) -> ApiResult<Json<AuthMethod
                 providers: if s.sso_enabled {
                     providers
                         .into_iter()
-                        .map(|p| SsoButton {
+                        .map(|(p, secret)| SsoButton {
                             slug: p.slug,
                             button_name: p.button_name,
                             provider_type: p.provider_type,
-                            available: false,
+                            // The redirect URL comes from WEMAILIT_PUBLIC_URL only.
+                            available: secret && state.public_origin().is_some(),
                         })
                         .collect()
                 } else {

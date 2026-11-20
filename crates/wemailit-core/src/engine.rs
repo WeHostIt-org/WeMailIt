@@ -368,6 +368,23 @@ impl fmt::Debug for TestHooks {
     }
 }
 
+impl TestHooks {
+    /// The TLS client configuration these hooks put in place of the platform
+    /// trust store, for a host that opens its own TLS connections (the server's
+    /// single sign-on client). Always `None` without the `test-support` feature,
+    /// that is in every release build.
+    pub fn tls_client_config(&self) -> Option<Arc<rustls::ClientConfig>> {
+        #[cfg(feature = "test-support")]
+        {
+            self.tls.clone()
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            None
+        }
+    }
+}
+
 #[cfg(feature = "test-support")]
 impl TestHooks {
     /// Trust only these DER-encoded root certificates instead of the platform

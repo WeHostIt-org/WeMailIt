@@ -5,7 +5,8 @@ it opens the mail window directly after its [first run](first-time-setup.md#desk
 Administrators: see [Sign-In](sign-in.md) for the server side, limits and settings.
 
 > **Early development.** Signing in with a WeMailIt account (Local Accounts) or with
-> your mail account (Mailbox Login) works; single sign-on is not available yet. Two-step
+> your mail account (Mailbox Login) or with single sign-on works (single sign-on does not
+> open mail yet). Two-step
 > verification with an authenticator app works; passkeys are not available yet. After
 > signing in, the mail window shows your own mail, and you can write and send messages
 > (see [The Mail Window](mail-window.md)).
@@ -35,7 +36,14 @@ page. What it offers depends on the sign-in methods the administrator turned on 
   the page says "Mail Account sign-in is not available yet." and **Sign In** does
   nothing for a Mail Account.
 - **Sign In With …**: one button for each single sign-on provider, named as the
-  administrator named it. Not available yet: the buttons are shown greyed out.
+  administrator named it. It takes you to the provider (for example your company's
+  sign-in page) and back to WeMailIt, signed in. The first time, WeMailIt creates your
+  account from the email address the provider gives, unless an account with that
+  address already exists: then single sign-on is refused, and you sign in the way you
+  did before. A button is greyed out when the server is not ready for it (the
+  administrator has not finished setting it up). People who signed in this way cannot
+  open their mail yet, and administrators cannot use it unless the administrator
+  allowed it.
 
 Your browser can fill in the email address and password: the fields are marked as a
 user name and current password.
@@ -50,6 +58,7 @@ user name and current password.
 | Too many sign-in attempts. Wait …, then try again. | After 5 wrong passwords in a row the account is locked for 30 seconds, then longer after each further failure (up to 15 minutes). **Sign In** stays disabled until the time is up. Mail Account sign-ins count the same way, and are refused before the mail server is asked. |
 | Signing in with a … is not available on this server yet. | The administrator has turned that method off; use another one. |
 | Cannot reach the server. Check your connection and try again. | Check your connection and try again. |
+| Single sign-on did not work. Try again, or ask your administrator for help. | Shown after a single sign-on that did not finish: you cancelled at the provider, took longer than 10 minutes, used an old or second tab, your account there is not allowed here (for example an account with that address already exists in WeMailIt), or the provider could not be reached. The page does not say which, so it reveals nothing about accounts; your administrator can see the reason in the audit log. |
 
 A method or provider the server lists but does not support yet is shown greyed out,
 says "Not Available Yet", and does nothing when pressed. **Forgot Password?** is not

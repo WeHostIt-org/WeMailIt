@@ -23,6 +23,7 @@
 //! | `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
 //! | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once (server-wide) |
 //! | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates (1–1000000) |
+//! | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people single sign-on creates (1–1000000) |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -78,6 +79,8 @@ pub struct Config {
     pub audit_limits: AuditLimits,
     /// Mail engine limits.
     pub mail: MailLimits,
+    /// Most people single sign-on creates.
+    pub sso_max_people: u32,
 }
 
 /// The mail engine limits an operator can change (`WEMAILIT_MAIL_*`).
@@ -303,6 +306,14 @@ impl Config {
             bail!("WEMAILIT_AUDIT_MAX_ROWS must be at least 1000");
         }
         let mail = MailLimits::from_lookup(&lookup)?;
+        let sso_max_people = parse_number(
+            "WEMAILIT_SSO_MAX_PEOPLE",
+            lookup("WEMAILIT_SSO_MAX_PEOPLE").as_deref(),
+            crate::oidc::OidcOptions::default().max_people,
+        )?;
+        if !(1..=1_000_000).contains(&sso_max_people) {
+            bail!("WEMAILIT_SSO_MAX_PEOPLE must be 1 to 1000000");
+        }
         Ok(Self {
             bind,
             web_dir,
@@ -314,6 +325,7 @@ impl Config {
             log_format,
             audit_limits,
             mail,
+            sso_max_people,
         })
     }
 }

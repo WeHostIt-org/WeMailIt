@@ -22,7 +22,7 @@ const submit = () => {
 
 describe("sign-in page", () => {
   it("offers what the server reports, with methods not available yet inert", async () => {
-    await renderSignIn({ mailboxAvailable: false });
+    await renderSignIn({ mailboxAvailable: false, ssoAvailable: false });
     expect(screen.getByRole("group", { name: "Account Type" })).toBeInTheDocument();
     // Mailbox Login is on but not available (no IMAP server), so WeMailIt Account is chosen.
     expect(screen.getByRole("button", { name: "WeMailIt Account" })).toHaveAttribute(
@@ -175,9 +175,24 @@ describe("sign-in page", () => {
       },
     });
     expect(screen.queryByRole("form", { name: "Sign In" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sign In With Company Login" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Sign In With Company Login" })).not.toHaveAttribute(
       "aria-disabled",
-      "true",
     );
+  });
+
+  it("starts single sign-on with a full-page visit to the provider's start address", async () => {
+    const fake = await renderSignIn();
+    fireEvent.click(screen.getByRole("button", { name: "Sign In With Example SSO" }));
+    expect(fake.navigations).toEqual(["/auth/oidc/example-sso/start"]);
+  });
+
+  it("says once that single sign-on did not work", async () => {
+    window.history.replaceState(null, "", "/?sso=failed");
+    await renderSignIn();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Single sign-on did not work. Try again, or ask your administrator for help.",
+    );
+    // The address no longer says so: a reload does not repeat the message.
+    expect(window.location.search).toBe("");
   });
 });

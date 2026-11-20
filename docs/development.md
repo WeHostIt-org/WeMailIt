@@ -84,6 +84,8 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
+| `api/oidc.rs` | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs) |
+| `oidc/` | The single sign-on client: `http.rs` (HTTPS over hyper and rustls with the platform verifier, every address vetted with the engine's `ConnectPolicy` including the one connected to, no redirects, 10 s, 256 KiB, 8 at once), `jwt.rs` (ID token checks with `ring`: RS*, PS256, ES256/384; never `none` or HMAC), `mod.rs` (discovery, key cache with rate-limited refresh, the in-memory single-use flows, the token request) |
 | `api/two_step.rs` | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs) |
 | `api/account.rs` | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions |
 | `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
@@ -110,7 +112,7 @@ Security rules for this code, which reviews should check:
   public routes differ from its reviewed list, if a route is missing from the OpenAPI
   document, if a non-public route answers an anonymous request, or if an administrator
   route answers a non-administrator with anything but `403`. Responses from the route
-  table carry a marker; `app()` turns any `/api/v1` response without it into a `500`,
+  table carry a marker; `app()` turns any `/api/v1` (or `/auth/oidc/`) response without it into a `500`,
   so a route mounted outside the table cannot serve anything (also tested over the
   fully built app).
 - **Secrets are write-only.** Passwords, SSO client secrets and the Mailcow API key
@@ -153,6 +155,18 @@ Security rules for this code, which reviews should check:
   stored on the session row, so it cannot move to another session.
 - **Changing where a stored secret is sent** (an SSO issuer, the Mailcow host)
   requires the secret to be sent again.
+- **Single sign-on never matches people by email.** `sso_identities` links (provider,
+  issuer, client id, subject) to a person; a link is made only when single sign-on
+  creates the person, and an address that already exists is refused. Administrators
+  are refused unless `allowAdministrators`; the provider's groups are never read.
+  Changing an issuer or client id deletes that provider's links and ends all single
+  sign-on sessions. The flow record (state, nonce, PKCE verifier) is removed before
+  anything from the callback is used. `tests/sso.rs` runs all of this against a local
+  fake identity provider (HTTPS on 127.0.0.1 with a test certificate trusted through
+  the engine's `TestHooks`, which exist only with the dev-only `test-support`
+  feature; the provider is set to `privateNetwork: true` so the real address policy
+  lets the loopback issuer through and nothing else). `tests/fixtures/sso_test_rsa_key.pk8`
+  is a throwaway RSA key used only to sign test tokens.
 - **Mail is reached only through `Access::Mail`.** Mail routes are registered with
   `Routes::mail`, whose handlers get no application state (`with_state(())`): their
   only way to the engine is the `MailAccess` extractor, which the guard
@@ -160,7 +174,7 @@ Security rules for this code, which reviews should check:
   `OwnerHandle` for `user:<public id>` of that session's user and nothing else, so no
   owner can come from a path, query or body. Recovery sessions get `403`, and so does
   any session that is neither a WeMailIt-password nor a Mailbox Login sign-in (single
-  sign-on, once it exists). A Mailbox Login session's handle is
+  sign-on). A Mailbox Login session's handle is
   `restricted_to_imap(<the IMAP server that checked its password>)` (`MailScope`), so
   it opens, syncs and **sends from** only accounts at that server. This covers every
   `Access::Mail` route, sending included: the send route finds the account, resolves a
@@ -321,7 +335,7 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   whose trust was withdrawn is refused without contacting any server; recovery and
   single sign-on sessions get `403` on every `Mail` route; plus guesses, reserved
   throttles, check and people caps and late rejections. `tests/migrations.rs` checks
-  that a `server.db` from before migration 4 upgrades cleanly.
+  that a `server.db` from before migrations 4, 5 and 6 upgrades cleanly.
 
 `tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
 the mail routes are a reviewed list (reading, sync and sending; nothing changes stored

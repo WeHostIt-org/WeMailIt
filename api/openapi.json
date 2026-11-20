@@ -5933,6 +5933,10 @@
           "enabled"
         ],
         "properties": {
+          "allowAdministrators": {
+            "type": "boolean",
+            "description": "Let administrators sign in through single sign-on. Default `false`: a\nsingle sign-on identity linked to an administrator is refused. Single\nsign-on never makes anyone an administrator. Turning it on needs a fresh\n\"Confirm It Is You\"."
+          },
           "enabled": {
             "type": "boolean",
             "description": "Whether SSO is on."
@@ -5973,9 +5977,14 @@
         "description": "Single Sign-On as returned by the API.",
         "required": [
           "enabled",
-          "providers"
+          "providers",
+          "allowAdministrators"
         ],
         "properties": {
+          "allowAdministrators": {
+            "type": "boolean",
+            "description": "Administrators may sign in through single sign-on (default `false`)."
+          },
           "enabled": {
             "type": "boolean",
             "description": "Whether SSO is on."
@@ -6001,7 +6010,7 @@
         "properties": {
           "available": {
             "type": "boolean",
-            "description": "Usable now. Always `false` in this version: the `OpenID` Connect flow is not\nimplemented yet."
+            "description": "Usable now: a client secret is stored and the server knows its public URL\n(`WEMAILIT_PUBLIC_URL`), from which the redirect URL is made. Start with a\nbrowser navigation to `/auth/oidc/{slug}/start`."
           },
           "buttonName": {
             "type": "string",
@@ -6031,7 +6040,7 @@
               "string",
               "null"
             ],
-            "description": "Members of this group (groups claim) become administrators. Optional."
+            "description": "Administrators group. Optional. Stored only: single sign-on never makes\nanyone an administrator, whatever groups the provider reports."
           },
           "buttonName": {
             "type": "string",
@@ -6078,6 +6087,10 @@
             "$ref": "#/components/schemas/NewPeoplePolicy",
             "description": "Default `create_automatically`."
           },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The administrator states that this provider is on a private network: the\nissuer's host name (on the issuer's port only) may resolve to private,\nloopback or link-local addresses, never to cloud metadata addresses.\nDefault `false`; the web client never sends it. Addresses of other hosts\nor ports named by the discovery document must always be public."
+          },
           "requireVerifiedEmail": {
             "type": "boolean",
             "description": "Refuse sign-in unless the provider marks the address verified. Default `true`."
@@ -6122,7 +6135,8 @@
           "scopes",
           "emailClaim",
           "newPeople",
-          "requireVerifiedEmail"
+          "requireVerifiedEmail",
+          "privateNetwork"
         ],
         "properties": {
           "adminGroup": {
@@ -6130,7 +6144,7 @@
               "string",
               "null"
             ],
-            "description": "Administrators group."
+            "description": "Administrators group. Stored only; never grants the administrator role."
           },
           "buttonName": {
             "type": "string",
@@ -6159,6 +6173,10 @@
           "newPeople": {
             "$ref": "#/components/schemas/NewPeoplePolicy",
             "description": "New people policy."
+          },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The issuer's host may resolve to private addresses."
           },
           "redirectPath": {
             "type": "string",

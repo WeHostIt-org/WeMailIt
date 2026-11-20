@@ -11,6 +11,12 @@ use wemailit_server::store::{Db, DB_FILE_NAME, MIGRATIONS};
 /// fixes): migrations 1 to 3.
 const SENDING_RELEASE_SCHEMA: usize = 3;
 
+/// The schema before two-step verification: migrations 1 to 4.
+const BEFORE_TWO_STEP_SCHEMA: usize = 4;
+
+/// The schema before single sign-on worked: migrations 1 to 5.
+const BEFORE_SSO_SCHEMA: usize = 5;
+
 fn user_version(conn: &Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
@@ -106,7 +112,7 @@ fn a_database_from_the_sending_release_migrates() {
 #[test]
 fn a_database_from_before_two_step_verification_migrates() {
     let dir = TempDir::new();
-    let before = MIGRATIONS.len() - 1;
+    let before = BEFORE_TWO_STEP_SCHEMA;
     {
         let mut conn = Connection::open(dir.path().join(DB_FILE_NAME)).unwrap();
         for (i, sql) in MIGRATIONS.iter().take(before).enumerate() {
@@ -163,6 +169,46 @@ fn a_database_from_before_two_step_verification_migrates() {
             required, 1,
             "the request to set it up at first sign-in is kept"
         );
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A database from before single sign-on worked (schema 5) migrates: stored
+/// providers keep their settings, are not on a private network, and nobody has a
+/// single sign-on link (people are never linked to an existing account).
+#[test]
+fn a_database_from_before_single_sign_on_migrates() {
+    let dir = TempDir::new();
+    {
+        let mut conn = Connection::open(dir.path().join(DB_FILE_NAME)).unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(BEFORE_SSO_SCHEMA).enumerate() {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.pragma_update(None, "user_version", i64::try_from(i + 1).unwrap())
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name,
+                                        issuer, client_id, scopes, email_claim, new_people,
+                                        require_verified_email, created_at, updated_at)
+               VALUES ('p1', 'example-sso', 0, 'authentik', 'Example SSO',
+                       'https://sso.example.com/', 'wemailit', '[\"openid\"]', 'email',
+                       'create_automatically', 1, 1, 1);",
+        )
+        .unwrap();
+    }
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let (slug, private): (String, i64) =
+            conn.query_row("SELECT slug, private_network FROM sso_providers", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!((slug.as_str(), private), ("example-sso", 0));
+        let links: i64 = conn.query_row("SELECT COUNT(*) FROM sso_identities", [], |r| r.get(0))?;
+        assert_eq!(links, 0);
         Ok(())
     })
     .unwrap();

@@ -3,7 +3,8 @@
 WeMailIt is an email client for Windows, Linux and the web, built for Mailcow servers.
 
 > **Early development.** Today a WeMailIt web server can be set up in the browser.
-> People sign in with a WeMailIt account or with their mail account (Mailbox Login),
+> People sign in with a WeMailIt account, with their mail account (Mailbox Login) or
+> with single sign-on (which does not open mail yet),
 > with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server when they press Sync,
 > and they can **write, reply to and forward messages**. Changing mail (moving,
@@ -39,7 +40,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Two-step verification in the web client: authenticator app codes, recovery codes, trusted browsers, Account Security, administrator policy and resets (see [Signing In](signing-in.md#two-step-verification) and [Sign-In](sign-in.md#two-step-verification)) | Available |
 | Passkeys and security keys | Planned |
 | Self-registration | Planned (settings can be saved) |
-| Single Sign-On | Planned (settings can be saved) |
+| Single Sign-On (OpenID Connect) sign-in (see [Sign-In](sign-in.md#single-sign-on)); mail for single sign-on sessions | Sign-in available; mail planned |
 | Desktop app on Windows (first run, mail window with sample data) | Builds from source |
 | Desktop app on Linux | Not yet tested |
 | Mail window: folders, threaded list, reading pane, theme, density | Available |

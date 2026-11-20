@@ -147,6 +147,8 @@ export interface HttpOptions {
   fetch?: typeof fetch;
   /** Origin used for redirect URLs shown to administrators. */
   origin?: string;
+  /** Full-page navigation (single sign-on). Defaults to `window.location.assign`. */
+  navigate?: (url: string) => void;
 }
 
 /** One connection to the server: sends requests and remembers the CSRF tokens. */
@@ -430,9 +432,20 @@ class HttpSetupClient implements SetupClient {
 
 class HttpAuthClient implements AuthClient {
   private readonly http: Transport;
+  private readonly navigate: (url: string) => void;
 
-  constructor(http: Transport) {
+  constructor(http: Transport, navigate: (url: string) => void) {
     this.http = http;
+    this.navigate = navigate;
+  }
+
+  /**
+   * Single sign-on: a full-page navigation to GET /auth/oidc/{slug}/start, which sends the
+   * browser on to the identity provider. It comes back to `/` signed in (or with a pending
+   * second step), or to `/?sso=failed`.
+   */
+  startSso(slug: string): void {
+    this.navigate(`/auth/oidc/${encodeURIComponent(slug)}/start`);
   }
 
   /** GET /auth/methods → 200 `AuthMethodsResponse`. */
@@ -1165,7 +1178,13 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
   const transport = new Transport(options.fetch ?? ((input, init) => fetch(input, init)));
   return {
     setup: new HttpSetupClient(transport, options.origin ?? window.location.origin),
-    auth: new HttpAuthClient(transport),
+    auth: new HttpAuthClient(
+      transport,
+      options.navigate ??
+        ((url) => {
+          window.location.assign(url);
+        }),
+    ),
     mail: new HttpMailClient(transport),
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),

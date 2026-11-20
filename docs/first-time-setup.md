@@ -108,21 +108,23 @@ Turn on one or more ways for people to sign in. At least one has to stay on; the
 administrator from step 2 can always sign in with their password through
 [Recovery Sign-In](sign-in.md#recovery-sign-in).
 
-- **Local Accounts**: accounts with a WeMailIt password. **This is the only method that
-  signs people in today.** **Require Two-Step Verification** chooses who must use it:
+- **Local Accounts**: accounts with a WeMailIt password. **Require Two-Step Verification** chooses who must use it:
   **Administrators Only** (default), **Everyone**, or **Optional For Everyone**. Self-registration is
   saved but not available yet.
 - **Mailbox Login**: people sign in with their email address and mailbox password,
   checked against the mail server from step 3 or another IMAP server. You can limit it
-  to listed domains. Saved now; not available for signing in yet.
+  to listed domains.
 - **Single Sign-On**: one or more OpenID Connect providers. Pick a provider type
   (Authentik, Keycloak, Microsoft Entra ID, Google or Generic OIDC) to get sensible
   defaults, then enter the button name, issuer URL, client ID and client secret from
   your provider. The scopes must include `openid`. Copy the **Redirect URL**
   (`https://<your server>/auth/oidc/<button name as a slug>/callback`) into the
-  provider's allowed redirect URLs. **Test Connection** is not available yet. Saved now;
-  not available for signing in yet: the sign-in page shows the button, but it cannot be
-  used.
+  provider's allowed redirect URLs. **Test Connection** is not available yet; the
+  provider is first contacted when someone presses its button. Signing in this way needs
+  `WEMAILIT_PUBLIC_URL` (the redirect URL is made from it). People are never linked to
+  an existing account by email address, and administrators cannot use single sign-on
+  unless allowed later in the sign-in settings. See
+  [Sign-In: Single Sign-On](sign-in.md#single-sign-on).
 
 See [Sign-In](sign-in.md) for what each setting means.
 
@@ -229,7 +231,8 @@ and the notification and start-up options are off and cannot be changed yet.
 | Local Accounts sign-in, sign-out, Recovery Sign-In | Works |
 | Two-step verification (authenticator app, recovery codes) | Works; asked at the end of setup when chosen |
 | Mailbox Login | Works (see [Sign-In](sign-in.md#mailbox-login)) |
-| Single Sign-On, self-registration | Saved during setup; not available yet |
+| Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions cannot open mail yet |
+| Self-registration | Saved during setup; not available yet |
 | Mailcow Detect Settings, single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
 | Connecting to the mail server | Not available yet; the mail window shows sample mail |
 | Desktop first run: account checks, appearance | Built; the account is not saved or connected |

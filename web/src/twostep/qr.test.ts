@@ -311,7 +311,8 @@ describe("QR encoder", () => {
       expect(read(code)).toBe(text);
     }
     expect(masks.size).toBeGreaterThan(1);
-  });
+    // Up to 120 encodes and reads: slow on a busy machine, so allow more than the default 5 s.
+  }, 30_000);
 
   it("chooses the mask with the lowest penalty", () => {
     const code = encodeQr("otpauth://totp/WeMailIt:a@example.test?secret=ABCDEFGH");

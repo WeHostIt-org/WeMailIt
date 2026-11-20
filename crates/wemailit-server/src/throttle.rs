@@ -122,6 +122,8 @@ pub struct Policies {
     /// Requests to the pending sign-in routes (`/auth/two-step/...`) per client
     /// address.
     pub two_step_ip_requests: WindowLimit,
+    /// Single sign-on starts and returns (`/auth/oidc/...`) per client address.
+    pub sso_ip_requests: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -201,6 +203,10 @@ impl Default for Policies {
                 max: 120,
                 window: 60,
             },
+            sso_ip_requests: WindowLimit {
+                max: 30,
+                window: 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -241,6 +247,8 @@ pub enum Scope {
     TwoStepCodes,
     /// Pending sign-in requests per address.
     TwoStepIpRequests,
+    /// Single sign-on starts and returns per address.
+    SsoIpRequests,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }

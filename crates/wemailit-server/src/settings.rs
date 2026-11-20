@@ -724,7 +724,8 @@ pub struct SsoProviderInput {
     /// Entra ID).
     #[serde(default)]
     pub email_claim: Option<String>,
-    /// Members of this group (groups claim) become administrators. Optional.
+    /// Administrators group. Optional. Stored only: single sign-on never makes
+    /// anyone an administrator, whatever groups the provider reports.
     #[serde(default)]
     pub admin_group: Option<String>,
     /// Default `create_automatically`.
@@ -733,6 +734,13 @@ pub struct SsoProviderInput {
     /// Refuse sign-in unless the provider marks the address verified. Default `true`.
     #[serde(default = "yes")]
     pub require_verified_email: bool,
+    /// The administrator states that this provider is on a private network: the
+    /// issuer's host name (on the issuer's port only) may resolve to private,
+    /// loopback or link-local addresses, never to cloud metadata addresses.
+    /// Default `false`; the web client never sends it. Addresses of other hosts
+    /// or ports named by the discovery document must always be public.
+    #[serde(default)]
+    pub private_network: bool,
 }
 
 /// Single Sign-On settings as sent by the client.
@@ -744,6 +752,12 @@ pub struct SingleSignOnInput {
     /// Providers, in button order. At most 10. At least one when enabled.
     #[serde(default)]
     pub providers: Vec<SsoProviderInput>,
+    /// Let administrators sign in through single sign-on. Default `false`: a
+    /// single sign-on identity linked to an administrator is refused. Single
+    /// sign-on never makes anyone an administrator. Turning it on needs a fresh
+    /// "Confirm It Is You".
+    #[serde(default)]
+    pub allow_administrators: bool,
 }
 
 /// All sign-in methods as sent by the client.
@@ -783,6 +797,8 @@ pub struct SsoProvider {
     pub new_people: NewPeoplePolicy,
     /// Require verified email.
     pub require_verified_email: bool,
+    /// The issuer's host may resolve to private addresses.
+    pub private_network: bool,
 }
 
 /// Validated sign-in configuration.
@@ -796,6 +812,8 @@ pub struct SignInConfig {
     pub sso_enabled: bool,
     /// SSO providers in order.
     pub providers: Vec<SsoProvider>,
+    /// Administrators may sign in through SSO.
+    pub sso_allow_administrators: bool,
 }
 
 /// Maximum number of SSO providers.
@@ -849,6 +867,7 @@ pub fn validate_sign_in(
         mailbox,
         sso_enabled: sso.enabled,
         providers,
+        sso_allow_administrators: sso.allow_administrators,
     }
 }
 
@@ -1104,6 +1123,7 @@ fn validate_provider(
         admin_group,
         new_people: p.new_people,
         require_verified_email: p.require_verified_email,
+        private_network: p.private_network,
     }
 }
 
@@ -1135,12 +1155,14 @@ pub struct SsoProviderView {
     pub scopes: Vec<String>,
     /// Email claim.
     pub email_claim: String,
-    /// Administrators group.
+    /// Administrators group. Stored only; never grants the administrator role.
     pub admin_group: Option<String>,
     /// New people policy.
     pub new_people: NewPeoplePolicy,
     /// Require verified email.
     pub require_verified_email: bool,
+    /// The issuer's host may resolve to private addresses.
+    pub private_network: bool,
 }
 
 /// Single Sign-On as returned by the API.
@@ -1151,6 +1173,8 @@ pub struct SingleSignOnView {
     pub enabled: bool,
     /// Providers in button order.
     pub providers: Vec<SsoProviderView>,
+    /// Administrators may sign in through single sign-on (default `false`).
+    pub allow_administrators: bool,
 }
 
 /// All sign-in methods as returned by the API.

@@ -5,12 +5,11 @@ administrator gets back in when something breaks, and where the server keeps its
 For the first start, see [First Time Setup](first-time-setup.md); for what people see on
 the sign-in page, see [Signing In](signing-in.md).
 
-> **What works today.** Local accounts with passwords, Mailbox Login, sessions, the
-> sign-in page, the recovery sign-in page, reading and sending your own mail
-> ([Sending Mail](sending.md)) and the
-> administrator settings API. There are no settings pages in the web UI yet. Single
-> Sign-On can be configured but **does not work yet**; see
-> [Not Available Yet](#not-available-yet).
+> **What works today.** Local accounts with passwords, Mailbox Login, Single Sign-On
+> (OpenID Connect), sessions, the sign-in page, the recovery sign-in page, reading and
+> sending your own mail ([Sending Mail](sending.md)) and the administrator settings
+> API. There are no settings pages in the web UI yet, and people who sign in with
+> Single Sign-On cannot open mail yet; see [Not Available Yet](#not-available-yet).
 
 ## Sign-In Methods
 
@@ -21,12 +20,13 @@ one method must stay on.
 |---|---|---|
 | **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in and [two-step verification](#two-step-verification) work. Self-registration is not available yet. |
 | **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
-| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Settings are saved; signing in this way is not available yet. |
+| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way cannot open mail yet. |
 
 For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
 fixed), the client id and client secret, the scopes (default `openid email profile`),
 the claim that holds the email address (default `email`; `preferred_username` for Entra
-ID), an optional administrator group, whether new people are created automatically or
+ID), an optional administrator group (stored only: single sign-on never makes anyone an
+administrator), whether new people are created automatically or
 must be added by an administrator first, and whether the email address must be
 verified (on by default). The provider's redirect URL is
 `https://<your server>/auth/oidc/<slug>/callback`, where the slug comes from the button
@@ -197,6 +197,140 @@ address only when the administrator stated that the mail server is on a private 
 [Install](install.md#mail-limits)). Cloud metadata addresses are always refused. The
 list is rebuilt at start and whenever the Mail Server or the sign-in settings change,
 so mail accounts stop reaching a server the administrator removed.
+
+## Single Sign-On
+
+Single Sign-On uses OpenID Connect with the authorization code flow (with PKCE). Each
+provider gets a **Sign In With …** button on the sign-in page.
+
+### Setting Up a Provider
+
+1. Set `WEMAILIT_PUBLIC_URL` to the address people use (for example
+   `https://webmail.example.com`). The redirect URL is made from it and from nothing
+   else. Without it the buttons show as not available and the start address refuses.
+2. At the identity provider, create a confidential web client (an "OAuth2/OpenID
+   provider" in Authentik, a "confidential client" in Keycloak, a "web" app
+   registration in Entra ID) and register this **redirect URI**:
+
+   ```text
+   https://webmail.example.com/auth/oidc/<slug>/callback
+   ```
+
+   First Time Setup shows the exact address for each provider. The slug comes from the
+   button name when the provider is first saved and never changes.
+3. In WeMailIt, enter the issuer URL, client id and client secret (during setup, or
+   with `PUT /api/v1/admin/settings/sign-in`). The client secret is stored encrypted
+   and never shown again; the settings only say `clientSecretSet`.
+
+WeMailIt reads `<issuer>/.well-known/openid-configuration`. The `issuer` in it must
+be the configured issuer exactly (only a `/` after a bare host name may differ), the
+provider must support the `code` response type and `S256` PKCE if it lists them, and
+every endpoint must be `https`. The client secret is sent with HTTP Basic
+authentication, or in the form when the provider lists only `client_secret_post`.
+
+### What Happens When Someone Signs In
+
+1. The button opens `/auth/oidc/<slug>/start`. The server creates a random `state`,
+   `nonce` and PKCE verifier, keeps them for 10 minutes in server memory under the
+   hash of a random token, and puts the token in its own cookie
+   (`__Host-wemailit_oidc`, `HttpOnly`, `Secure`, `SameSite=Lax`, so it comes back
+   when the provider sends the browser back). Nothing else reads that cookie.
+2. The provider sends the browser to `/auth/oidc/<slug>/callback`. The server removes
+   the stored record first, so it can be used once only, even if two requests race.
+   Then it checks the `state`, exchanges the code (with the verifier and the client
+   secret) for an ID token and checks the token:
+   - its signature, with the provider's published keys (RS256, RS384, RS512, PS256,
+     ES256 or ES384; `none` and HMAC are refused), the key chosen by `kid`;
+   - `iss` is exactly the issuer; `aud` contains the client id (with several
+     audiences, `azp` must be the client id);
+   - `exp`, `iat` and `nbf`, allowing 60 seconds of clock difference;
+   - `nonce` is the one from step 1.
+3. Only the ID token is used. Access and refresh tokens are dropped, and nothing from
+   the provider is stored except the link described below.
+4. The browser goes to `/` signed in (or to the second step, see below). Anything that
+   goes wrong sends it to `/?sso=failed`, and the sign-in page says "Single sign-on did
+   not work". The reason is never shown to the browser; it is in the audit log.
+
+### Who Gets Signed In
+
+People are found by the provider's **subject** (`sub`), together with the provider,
+its issuer and its client id. **Never by email address.**
+
+- **Known subject.** The linked person signs in.
+- **New subject.** A new person (role **user**) is created and linked, but only when
+  all of these hold:
+  - the provider is set to create new people automatically;
+  - the token has an email address in the configured claim, and, with "require
+    verified email" on (the default), `email_verified` is `true`;
+  - **no person has that email address yet**;
+  - fewer than `WEMAILIT_SSO_MAX_PEOPLE` people (default 1000) were created this way.
+
+  Microsoft Entra ID usually sends no `email_verified`, so with "require verified
+  email" on nobody new can sign in through it. Turn it off for Entra only if the
+  addresses in your tenant are managed by your organisation.
+- **The address belongs to an existing person.** The sign-in is refused. WeMailIt
+  never links a provider identity to an existing account (WeMailIt password, Mailbox
+  Login or administrator), so whoever controls the identity provider cannot take over
+  an account by giving an identity that address.
+- **"Must be added by an administrator first".** There is no way yet to link a person
+  to a provider identity by hand, so with this setting only people already linked can
+  sign in (in practice nobody new).
+- A person created by Single Sign-On cannot use Mailbox Login, so a mailbox password
+  cannot take over the person either.
+
+**Administrators.** Single sign-on never makes anyone an administrator; the
+administrator group setting is stored but not used. An identity linked to an
+administrator is refused unless **Allow Administrators** is on
+(`singleSignOn.allowAdministrators`, off by default). Turning it on needs a fresh
+"Confirm It Is You"; turning it off ends administrators' single sign-on sessions.
+
+**Second step.** After the provider, two-step verification applies as set in **Ask
+after single sign-on** (off by default; see [Two-Step Verification](#two-step-verification)).
+
+**Mail.** A single sign-on session cannot open or send mail yet (`403` on every mail
+route).
+
+### Changing a Provider
+
+- **Changing the issuer or the client id** ends every single sign-on session and
+  deletes that provider's identity links. The people stay, but they cannot sign in
+  with single sign-on any more: their address now belongs to an existing person, and
+  existing people are never linked (linking by hand is not available yet). Changing
+  the issuer back does not bring the links back. Plan such a change, and give those
+  people another way to sign in first.
+  Sign-ins that were in progress fail. A new issuer also needs the client secret again.
+- Removing a provider, or turning Single Sign-On off, ends the sessions signed in
+  through it.
+
+### Connections to the Provider
+
+The server makes three kinds of requests: the discovery document, the signing keys
+and the token request. All of them:
+
+- use `https` only, with certificates checked against the system's trust store;
+- go only to public addresses. The server resolves the name, checks every address and
+  then checks the address it actually connected to. Private, loopback and link-local
+  addresses are refused, unless the provider is set with `"privateNetwork": true`
+  (API only, default off): then only the issuer's own host and port may be private.
+  Cloud metadata addresses are always refused;
+- do not follow redirects, wait at most 10 seconds, and read at most 256 KiB;
+- run at most 8 at a time.
+
+The discovery document and the keys are kept for an hour. A token signed with an
+unknown key fetches the keys again, at most once a minute.
+
+### Limits and Audit
+
+Both addresses are limited to 30 requests per minute per client address.
+
+The audit log records `auth.signed_in` (with `method: single_sign_on`, the provider
+and whether the person was created), `auth.second_step_required`, and
+`auth.sso_refused` with the provider and a reason class: for example
+`state_invalid`, `code_refused`, `token_signature`, `token_audience`, `token_time`,
+`email_unverified`, `account_exists`, `administrator`, `people_limit` or
+`provider_address_refused`. Setting up or changing providers is recorded with the
+settings (`issuerChanged`, `clientIdChanged`, `identityLinksRemoved`). Secrets and
+tokens are never recorded.
 
 ## Passwords
 
@@ -459,7 +593,9 @@ internal address is stopped there.
 
 **Turning a sign-in method off ends its sessions.** Turning Local Accounts off ends
 every session signed in with a WeMailIt password. The same applies to Mailbox Login,
-and to Single Sign-On or one removed SSO provider. Two kinds of session are kept:
+and to Single Sign-On or one removed SSO provider. Changing an SSO provider's issuer or
+client id ends every single sign-on session and deletes that provider's identity links
+(see [Changing a Provider](#changing-a-provider)). Two kinds of session are kept:
 recovery sessions, and the session of the administrator making the change. The number
 of sessions ended is in the audit entry (`sessionsRevoked`).
 
@@ -536,6 +672,7 @@ with `WEMAILIT_INSECURE_DEV_COOKIES`); the scheme, host and port must all match.
 | `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log size limit; see [above](#administrator-settings-and-audit-log) |
 | `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log retention; `0` = no age limit |
 | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, server-wide (1–64) |
+| `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people Single Sign-On creates (1–1000000); see [Who Gets Signed In](#who-gets-signed-in) |
 | `WEMAILIT_MAIL_*` | see [Install](install.md#mail-limits) | Mail engine limits |
 | `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | **Local development only.** Drops `Secure` from cookies (and the `__Host-` prefix) and turns off HSTS so sign-in works over plain `http://` on another host name. Never set it on a server others use. |
 
@@ -570,7 +707,7 @@ The data directory contains:
 
 | File | Contents |
 |---|---|
-| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, settings, encrypted secrets (including mailbox passwords), audit log |
+| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, single sign-on identity links (provider, issuer, client id, subject), settings, encrypted secrets (including mailbox passwords), audit log |
 | `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. |
 | `secret.key` | The generated master key, if you did not configure one |
 | `.gitignore` | Created with a new data directory so it is never committed by accident |
@@ -631,12 +768,17 @@ filesystem is otherwise read-only.
 
 - Settings pages in the web UI other than Two-Step Verification and Account Security
   (use the administrator settings API).
-- Single Sign-On sign-in (its settings are saved and validated; `GET /auth/methods`
-  reports providers with `available: false`).
+- Mail for people signed in with Single Sign-On (their sessions get `403` on mail).
+- Linking an existing person to a single sign-on identity, or adding someone in advance
+  for a provider set to "must be added by an administrator first".
+- Using the administrator group from the provider (the setting is stored only).
+- "Confirm It Is You" by signing in with the provider again: a single sign-on session
+  without two-step verification cannot confirm yet.
 - Adding or removing mail accounts yourself, changing stored mail (moving, flagging,
   deleting) and downloading attachments (the mail API only reads, syncs and sends).
 - Detecting mail server settings and testing an SSO provider during setup (the server
-  answers `501 not_available_yet`).
+  answers `501 not_available_yet`). A provider is first contacted when someone presses
+  its button.
 - Passkeys and security keys for two-step verification.
 - Self-registration, and adding more users through the web
   (people who use Mailbox Login are created when they first sign in).

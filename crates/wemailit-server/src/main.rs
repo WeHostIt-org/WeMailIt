@@ -55,6 +55,7 @@ Configuration is read from environment variables:
   WEMAILIT_MAIL_MAX_MESSAGE_MB            largest message downloaded    (default 64)
   WEMAILIT_MAILBOX_LOGIN_CONCURRENCY      mailbox password checks at once (default 4)
   WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE       people Mailbox Login may create (default 1000)
+  WEMAILIT_SSO_MAX_PEOPLE                 people single sign-on may create (default 1000)
 ";
 
 fn main() -> ExitCode {
@@ -234,6 +235,7 @@ async fn serve(config: Config) -> Result<()> {
     options.public_origin = config.public_origin.clone();
     options.audit_limits = config.audit_limits;
     options.mail = config.mail.options();
+    options.sso.max_people = config.sso_max_people;
     let state = AppState::open(options, keys)?;
 
     let app = wemailit_server::app(&state, &config.web_dir);

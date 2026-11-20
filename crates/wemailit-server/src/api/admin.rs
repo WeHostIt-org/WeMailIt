@@ -67,6 +67,15 @@ pub struct ProviderChanges {
     pub secrets_replaced: Vec<String>,
     /// Ids of providers whose issuer (where the secret is sent) changed.
     pub issuer_changed: Vec<String>,
+    /// Ids of providers whose client id changed.
+    pub client_id_changed: Vec<String>,
+    /// Single sign-on identity links deleted because a provider's issuer or client
+    /// id changed (the people stay; they must be linked again by a new sign-in,
+    /// which never takes over an existing person).
+    pub identity_links_removed: usize,
+    /// Providers whose cached documents and sign-ins in progress must be dropped.
+    #[serde(skip)]
+    pub forget: Vec<String>,
 }
 
 /// Issuers compared for "did the address the secret goes to change": ignoring a
@@ -123,6 +132,7 @@ pub fn apply_sign_in(
             local: cfg.local.clone(),
             mailbox: cfg.mailbox.clone(),
             sso_enabled: cfg.sso_enabled,
+            sso_allow_administrators: cfg.sso_allow_administrators,
         },
         now,
     )?;
@@ -140,6 +150,7 @@ pub fn apply_sign_in(
         } else {
             store::delete_provider(conn, &p.public_id)?;
             changes.removed.push(p.public_id.clone());
+            changes.forget.push(p.public_id.clone());
         }
     }
     for (position, p) in cfg.providers.iter().enumerate() {
@@ -148,8 +159,21 @@ pub fn apply_sign_in(
                 .iter()
                 .find(|e| &e.public_id == id)
                 .ok_or_else(|| anyhow::anyhow!("provider {id} vanished"))?;
-            if !same_issuer(&old.issuer, &p.issuer) {
+            let issuer_changed = old.issuer != p.issuer;
+            let client_changed = old.client_id != p.client_id;
+            if issuer_changed {
                 changes.issuer_changed.push(id.clone());
+            }
+            if client_changed {
+                changes.client_id_changed.push(id.clone());
+            }
+            if issuer_changed || client_changed {
+                // Identities issued under the old issuer or client id no longer
+                // name anyone here.
+                changes.identity_links_removed += store::delete_sso_identities(conn, id)?;
+            }
+            if issuer_changed || client_changed || old.private_network != p.private_network {
+                changes.forget.push(id.clone());
             }
             (id.clone(), old.slug.clone())
         } else {
@@ -171,6 +195,7 @@ pub fn apply_sign_in(
                 admin_group: p.admin_group.clone(),
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
+                private_network: p.private_network,
             },
             i64::try_from(position)?,
             now,
@@ -239,6 +264,7 @@ fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsView> {
             auto_add_mailbox: true,
         },
         sso_enabled: false,
+        sso_allow_administrators: false,
     });
     let providers = store::providers(conn)?
         .into_iter()
@@ -260,6 +286,7 @@ fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsView> {
                 admin_group: p.admin_group,
                 new_people: p.new_people,
                 require_verified_email: p.require_verified_email,
+                private_network: p.private_network,
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -269,6 +296,7 @@ fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsView> {
         single_sign_on: SingleSignOnView {
             enabled: stored.sso_enabled,
             providers,
+            allow_administrators: stored.sso_allow_administrators,
         },
     })
 }
@@ -556,7 +584,10 @@ pub async fn put_sign_in(
             // Who must use two-step verification is a security decision: it needs a
             // fresh "Confirm It Is You" in this session.
             let policy_changed = before.local_accounts.two_step_policy != cfg.local.two_step_policy;
-            if policy_changed && current.session.confirmed_until <= now {
+            // So is letting administrators in through single sign-on.
+            let admins_allowed_now =
+                cfg.sso_allow_administrators && !before.single_sign_on.allow_administrators;
+            if (policy_changed || admins_allowed_now) && current.session.confirmed_until <= now {
                 return Ok(Err(AppError::confirm_required()));
             }
             // Mailbox Login decides whose mail a sign-in opens: from a recovery
@@ -600,6 +631,7 @@ pub async fn put_sign_in(
                     "twoStepPolicyChanged": policy_changed,
                     "mailboxLoginEnabled": after.mailbox_login.enabled,
                     "singleSignOnEnabled": after.single_sign_on.enabled,
+                    "singleSignOnAdministratorsAllowed": after.single_sign_on.allow_administrators,
                     "providers": changes,
                     "sessionsRevoked": revoked,
                     "mailTrustWithdrawn": trust,
@@ -607,10 +639,13 @@ pub async fn put_sign_in(
                 now,
             )?;
             tx.commit()?;
-            Ok(Ok(after))
+            Ok(Ok((after, changes.forget)))
         })
         .await?;
-    let result = result?;
+    let (result, forget) = result?;
+    for id in &forget {
+        state.oidc().forget_provider(id);
+    }
     // Mailbox Login's custom IMAP server is part of the mail connect policy.
     state.refresh_mail_policy().await?;
     Ok(Json(result))
@@ -636,12 +671,21 @@ fn revoke_disabled_method_sessions(
     if before.mailbox_login.enabled && !after.mailbox_login.enabled {
         n += store::delete_method_sessions(conn, store::SESSION_METHOD_MAILBOX, false, keep)?;
     }
-    if before.single_sign_on.enabled && !after.single_sign_on.enabled {
+    let identity_changed =
+        !changes.issuer_changed.is_empty() || !changes.client_id_changed.is_empty();
+    if identity_changed {
+        // An issuer or client id changed: every single sign-on session and pending
+        // sign-in ends (including the caller's, if it is one).
+        n += store::delete_method_sessions(conn, &store::session_method_sso(""), true, &[])?;
+    } else if before.single_sign_on.enabled && !after.single_sign_on.enabled {
         n += store::delete_method_sessions(conn, &store::session_method_sso(""), true, keep)?;
     } else {
         for id in &changes.removed {
             n += store::delete_method_sessions(conn, &store::session_method_sso(id), false, keep)?;
         }
+    }
+    if before.single_sign_on.allow_administrators && !after.single_sign_on.allow_administrators {
+        n += store::delete_administrator_sso_sessions(conn)?;
     }
     Ok(n)
 }

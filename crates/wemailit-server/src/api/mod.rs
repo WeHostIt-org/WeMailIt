@@ -48,6 +48,7 @@ pub mod error;
 pub mod extract;
 pub mod mail;
 pub mod mailbox_login;
+pub mod oidc;
 pub mod send;
 pub mod setup;
 pub mod two_step;
@@ -99,7 +100,7 @@ pub enum Access {
 pub struct RouteInfo {
     /// HTTP method.
     pub method: Method,
-    /// Path below `/api/v1`.
+    /// Path below `/api/v1` (or below [`SSO_PREFIX`] for [`sso_routes`]).
     pub path: &'static str,
     /// Access class.
     pub access: Access,
@@ -478,6 +479,23 @@ pub fn router(state: &AppState) -> Router {
     routes(state).0
 }
 
+/// Where the single sign-on routes are mounted: outside `/api/v1`, because the
+/// callback is the redirect URL registered at identity providers
+/// (`/auth/oidc/<slug>/callback`, as the setup page shows it).
+pub const SSO_PREFIX: &str = "/auth/oidc";
+
+/// The single sign-on route table, mounted at [`SSO_PREFIX`] (paths are below
+/// it). Built with [`Routes::add`] like the API, so every response is classified
+/// and [`require_classified`] covers [`SSO_PREFIX`] too. Both routes are public
+/// browser navigations with their own per-address throttle (see [`oidc`]).
+pub fn sso_routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
+    use Access::Public;
+    Routes::new(state.clone())
+        .add(Method::GET, "/{slug}/start", Public, oidc::start)
+        .add(Method::GET, "/{slug}/callback", Public, oidc::callback)
+        .finish()
+}
+
 fn is_unsafe(method: &Method) -> bool {
     !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
 }
@@ -499,7 +517,9 @@ async fn mark_classified(req: Request, next: Next) -> Response {
 /// the classified route table. Applied by [`crate::app`] to the whole application.
 pub async fn require_classified(req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    let api = path == "/api/v1" || path.starts_with("/api/v1/");
+    let api = path == "/api/v1"
+        || path.starts_with("/api/v1/")
+        || path.starts_with(&format!("{SSO_PREFIX}/"));
     let method = req.method().clone();
     let shown_path = path.chars().take(200).collect::<String>();
     let res = next.run(req).await;
