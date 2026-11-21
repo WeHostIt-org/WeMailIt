@@ -1,0 +1,1566 @@
+/**
+ * The setup, sign-in, two-step verification, account, administration and mail clients over
+ * HTTP, following the server's contract in `api/openapi.json`: JSON under `/api/v1`,
+ * `HttpOnly` cookie sessions, and the `X-CSRF-Token` header on every POST, PUT and DELETE
+ * with a session, setup session or pending sign-in.
+ *
+ * This is the only module that knows endpoint paths, status codes and error bodies. When
+ * the server's API changes, adapt the mapping here (and the fake); the rest of the UI only
+ * sees the interfaces in `types.ts`. `contract.test.ts` checks the requests and the fake's
+ * answers against `api/openapi.json`.
+ *
+ * CSRF tokens: the server returns one in the body of `POST /setup/session` (setup
+ * session) and of every response that signs someone in or reads the session (`csrfToken`).
+ * A pending sign-in (a `202` after the password, before the second step) has its own token,
+ * kept apart from the session's. They are kept in this object's memory only, never in
+ * storage, cookies or URLs. After a page reload `GET /auth/session` and `GET /auth/two-step`
+ * (which the app calls at start) return them again.
+ *
+ * Two-step secrets (setup keys, codes, recovery codes) pass through these calls and are
+ * returned to the caller only; nothing here keeps them.
+ *
+ * Nothing here logs, caches or stores request bodies: they can hold passwords, the client
+ * secret, the Mailcow API key or the Setup Code. Mail is fetched with `cache: "no-store"`
+ * like every request and kept only in component state; message bodies are plain text.
+ */
+
+import {
+  ApiError,
+  type AccountClient,
+  type AccountSecurity,
+  type AccountSetupConfirmResult,
+  type AdminClient,
+  type ApiClients,
+  type AuthClient,
+  type ChangePasswordResult,
+  type CheckResult,
+  type CodeProblem,
+  type ConfirmResult,
+  type PendingCodeResult,
+  type PendingResult,
+  type PendingSignIn,
+  type PendingStage,
+  type ProofResult,
+  type RecoveryCodeResult,
+  type AddPersonResult,
+  type ChangeProviderResult,
+  type RemoveProviderResult,
+  type CheckProviderResult,
+  type ProviderChange,
+  type ProviderChangeEffects,
+  type RelinkAllResult,
+  type RelinkResult,
+  type ResetTwoStepResult,
+  type SingleSignOnAdmin,
+  type SecondStep,
+  type SessionMethod,
+  type SetupConfirmResult,
+  type TwoStepAdmin,
+  type TwoStepClient,
+  type TwoStepSettings,
+  type TwoStepSetup,
+  type CompleteSetupResult,
+  type FieldProblem,
+  type LoginKind,
+  type LoginResult,
+  type ConversationPageWire,
+  type ConversationWire,
+  type MailAccountWire,
+  type MailClient,
+  type MailFolderWire,
+  type MailLimits,
+  type MessageBodyWire,
+  type MessageHtmlWire,
+  type SearchPageWire,
+  type SearchParamsWire,
+  type MethodAvailability,
+  type SendRequestWire,
+  type SendResult,
+  type SentCopyStatus,
+  type SentCopyWire,
+  type SyncResult,
+  type SessionUser,
+  type SetupClient,
+  type SetupCompleteRequest,
+  type SetupSessionResult,
+  type SetupStatus,
+  type SignInMethods,
+  type SsoTestRequest,
+} from "./types.ts";
+
+export const API_BASE = "/api/v1";
+
+const CSRF_HEADER = "X-CSRF-Token";
+
+/**
+ * Which CSRF token a request needs: the setup session's, the session's, the pending
+ * sign-in's (after the password, before the second step), or none.
+ */
+type Csrf = "setup" | "session" | "pending" | "none";
+
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+interface Reply {
+  status: number;
+  headers: Headers;
+  body: unknown;
+}
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function str(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/** `code` of the server's `ApiError` body. */
+export function errorCode(body: unknown): string | undefined {
+  return isObject(body) ? str(body.code) : undefined;
+}
+
+const HTML_STATUSES: readonly MessageHtmlWire["status"][] = [
+  "ready",
+  "too_large",
+  "too_complex",
+  "timed_out",
+  "unsafe",
+  "busy",
+];
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+/** The `html` field of `MessageBodyView`; anything unexpected is null (show the text). */
+export function parseHtmlStatus(value: unknown): MessageHtmlWire | null {
+  if (!isObject(value)) return null;
+  const status = HTML_STATUSES.find((s) => s === value.status);
+  if (status === undefined) return null;
+  return {
+    status,
+    remoteImagesBlocked: count(value.remoteImagesBlocked),
+    imagesRemoved: count(value.imagesRemoved),
+  };
+}
+
+function errorMessage(body: unknown): string {
+  return (isObject(body) ? str(body.message) : undefined) ?? "";
+}
+
+function errorFields(body: unknown): FieldProblem[] {
+  if (!isObject(body) || !Array.isArray(body.fields)) return [];
+  return body.fields.flatMap((f: unknown) => {
+    if (!isObject(f)) return [];
+    const field = str(f.field);
+    const code = str(f.code);
+    const message = str(f.message);
+    return field !== undefined && code !== undefined && message !== undefined
+      ? [{ field, code, message }]
+      : [];
+  });
+}
+
+/** Seconds to wait from a 429: `retryAfterSeconds` in the body, else `Retry-After`. */
+function retryAfter(reply: Reply): number {
+  const fromBody = isObject(reply.body) ? reply.body.retryAfterSeconds : undefined;
+  const fromHeader = Number(reply.headers.get("Retry-After") ?? Number.NaN);
+  const seconds =
+    typeof fromBody === "number" ? fromBody : Number.isFinite(fromHeader) ? fromHeader : 60;
+  return Math.max(1, Math.ceil(seconds));
+}
+
+function unexpected(reply: Reply, what: string): ApiError {
+  return new ApiError(
+    `${what} failed with HTTP ${String(reply.status)}`,
+    reply.status,
+    errorCode(reply.body),
+  );
+}
+
+export interface HttpOptions {
+  fetch?: typeof fetch;
+  /** Origin used for redirect URLs shown to administrators. */
+  origin?: string;
+  /** Full-page navigation (single sign-on). Defaults to `window.location.assign`. */
+  navigate?: (url: string) => void;
+}
+
+/** One connection to the server: sends requests and remembers the CSRF tokens. */
+class Transport {
+  private readonly tokens: Record<Exclude<Csrf, "none">, string | null> = {
+    setup: null,
+    session: null,
+    pending: null,
+  };
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(fetchImpl: typeof fetch) {
+    this.fetchImpl = fetchImpl;
+  }
+
+  /** Remembers the `csrfToken` of a successful response for `kind`. */
+  remember(kind: Exclude<Csrf, "none">, body: unknown): void {
+    const token = isObject(body) ? str(body.csrfToken) : undefined;
+    if (token) this.tokens[kind] = token;
+  }
+
+  forget(kind: Exclude<Csrf, "none">): void {
+    this.tokens[kind] = null;
+  }
+
+  /**
+   * The answer to a request that signs someone in: 200 `SessionResponse` (the session
+   * opened), or 202 `PendingSignInResponse` (a second step is needed; the server cleared
+   * the session cookie and set the pending one). Anything else: null.
+   */
+  signedIn(
+    reply: Reply,
+  ): { kind: "ok"; user: SessionUser } | { kind: "twoStep"; pending: PendingSignIn } | null {
+    if (reply.status === 200) {
+      const user = parseSession(reply.body);
+      if (!user) throw unexpected(reply, "Signing in");
+      this.forget("pending");
+      this.remember("session", reply.body);
+      return { kind: "ok", user };
+    }
+    if (reply.status === 202) {
+      const pending = parsePending(reply.body);
+      if (!pending) throw unexpected(reply, "Signing in");
+      this.forget("session");
+      this.remember("pending", reply.body);
+      return { kind: "twoStep", pending };
+    }
+    return null;
+  }
+
+  async request(method: Method, path: string, csrf: Csrf, body?: unknown): Promise<Reply> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (csrf !== "none") {
+      const token = this.tokens[csrf];
+      if (token) headers[CSRF_HEADER] = token;
+    }
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${API_BASE}${path}`, {
+        method,
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch {
+      throw new ApiError("Cannot reach the server", 0);
+    }
+    let parsed: unknown = null;
+    if (res.headers.get("Content-Type")?.includes("json")) {
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+    }
+    return { status: res.status, headers: res.headers, body: parsed };
+  }
+
+  /**
+   * A GET whose successful answer is a file (not JSON): its bytes as a `Blob` of type
+   * `application/octet-stream`, whatever the answer claims. Errors are JSON like elsewhere.
+   */
+  async download(path: string): Promise<Reply & { file: Blob | null }> {
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${API_BASE}${path}`, {
+        method: "GET",
+        headers: { Accept: "application/octet-stream, application/json" },
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+    } catch {
+      throw new ApiError("Cannot reach the server", 0);
+    }
+    const json = res.headers.get("Content-Type")?.includes("json") === true;
+    if (res.status === 200 && !json) {
+      let bytes: ArrayBuffer;
+      try {
+        bytes = await res.arrayBuffer();
+      } catch {
+        throw new ApiError("The download was interrupted. Try again.", 0);
+      }
+      const file = new Blob([bytes], { type: "application/octet-stream" });
+      return { status: res.status, headers: res.headers, body: null, file };
+    }
+    let parsed: unknown = null;
+    if (json) {
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+    }
+    return { status: res.status, headers: res.headers, body: parsed, file: null };
+  }
+}
+
+// ---------------------------------------------------------------- parsing
+
+const SESSION_METHODS: readonly SessionMethod[] = [
+  "local_accounts",
+  "mailbox_login",
+  "single_sign_on",
+  "recovery",
+];
+const SECOND_STEPS: readonly SecondStep[] = ["none", "code", "recovery_code", "trusted_browser"];
+
+function oneOf<T extends string>(values: readonly T[], value: unknown, fallback: T): T {
+  return values.find((v) => v === value) ?? fallback;
+}
+
+/** `SessionResponse` → the signed-in person. */
+export function parseSession(body: unknown): SessionUser | null {
+  if (!isObject(body) || !isObject(body.user) || !isObject(body.session)) return null;
+  const { user, session } = body;
+  const email = str(user.email);
+  if (!email) return null;
+  const recovery = session.kind === "recovery";
+  return {
+    email,
+    name: str(user.name) ?? email,
+    administrator: user.role === "administrator",
+    recovery,
+    twoStepEnabled: user.twoStepEnabled === true,
+    method: oneOf(SESSION_METHODS, session.method, recovery ? "recovery" : "local_accounts"),
+    secondStep: oneOf(SECOND_STEPS, session.secondStep, "none"),
+  };
+}
+
+const PENDING_STAGES: readonly PendingStage[] = ["code", "set_up", "codes"];
+
+/** `PendingSignInResponse` → the pending sign-in (its `csrfToken` stays in the transport). */
+export function parsePending(body: unknown): PendingSignIn | null {
+  if (!isObject(body) || !isObject(body.user)) return null;
+  const stage = PENDING_STAGES.find((s) => s === body.stage);
+  const email = str(body.user.email);
+  if (!stage || !email) return null;
+  const requiredFor = (["administrators", "everyone", "you"] as const).find(
+    (r) => r === body.requiredFor,
+  );
+  const codesReason = (["set_up", "none_left"] as const).find((r) => r === body.codesReason);
+  return {
+    stage,
+    user: { name: str(body.user.name) ?? email, email },
+    method: oneOf(SESSION_METHODS, body.method, "local_accounts"),
+    kind: body.kind === "recovery" ? "recovery" : "standard",
+    trustBrowserOffered: body.trustBrowserOffered === true && body.kind !== "recovery",
+    requiredFor: requiredFor ?? null,
+    codesReason: codesReason ?? null,
+    expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : 0,
+  };
+}
+
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((v) => typeof v === "string") ? value : null;
+}
+
+/** `TwoStepSetupResponse`; null when it is not one. */
+function parseSetup(body: unknown): TwoStepSetup | null {
+  if (!isObject(body)) return null;
+  const setupKey = str(body.setupKey);
+  const otpauthUri = str(body.otpauthUri);
+  if (!setupKey || !otpauthUri?.startsWith("otpauth://")) return null;
+  return {
+    setupKey,
+    otpauthUri,
+    account: str(body.account) ?? "",
+    issuer: str(body.issuer) ?? "",
+    algorithm: "SHA1",
+    digits: 6,
+    period: 30,
+    expiresAt: typeof body.expiresAt === "number" ? body.expiresAt : 0,
+  };
+}
+
+function availability(value: unknown): MethodAvailability {
+  if (!isObject(value) || value.enabled !== true) return "off";
+  return value.available === true ? "on" : "notAvailable";
+}
+
+/** `AuthMethodsResponse` → what the sign-in page offers. */
+export function parseSignInMethods(body: unknown): SignInMethods {
+  if (!isObject(body)) throw new ApiError("Unexpected sign-in methods from the server", 200);
+  const mailbox = body.mailboxLogin;
+  const domains =
+    isObject(mailbox) && Array.isArray(mailbox.allowedDomains) ? mailbox.allowedDomains : [];
+  const sso = body.singleSignOn;
+  const providers =
+    isObject(sso) && sso.enabled === true && Array.isArray(sso.providers) ? sso.providers : [];
+  return {
+    local: availability(body.localAccounts),
+    mailbox: availability(mailbox),
+    mailboxDomains: domains.filter((d): d is string => typeof d === "string"),
+    sso: providers.flatMap((p: unknown) => {
+      if (!isObject(p)) return [];
+      const id = str(p.slug);
+      const name = str(p.buttonName);
+      return id && name ? [{ id, name, available: p.available === true }] : [];
+    }),
+  };
+}
+
+// ---------------------------------------------------------------- clients
+
+/** 501 → not available yet; 422 → the server's message for the field. */
+function checkResult(reply: Reply, what: string): CheckResult {
+  if (reply.status === 501) return { kind: "notAvailable", message: errorMessage(reply.body) };
+  if (reply.status === 422) {
+    const field = errorFields(reply.body)[0];
+    return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+  }
+  throw unexpected(reply, what);
+}
+
+class HttpSetupClient implements SetupClient {
+  private readonly http: Transport;
+  private readonly origin: string;
+
+  constructor(http: Transport, origin: string) {
+    this.http = http;
+    this.origin = origin;
+  }
+
+  /** GET /setup/status → 200 `SetupStatus`. Anything else throws. */
+  async getStatus(): Promise<SetupStatus> {
+    const reply = await this.http.request("GET", "/setup/status", "none");
+    if (
+      reply.status === 200 &&
+      isObject(reply.body) &&
+      typeof reply.body.setupRequired === "boolean"
+    )
+      return { setupRequired: reply.body.setupRequired };
+    throw unexpected(reply, "Setup status");
+  }
+
+  /**
+   * POST /setup/session { setupCode } → 200 `SetupSessionResponse` (cookie + csrfToken);
+   * 401 `invalid_setup_code` / `setup_code_replaced`; 409 `setup_completed`; 429.
+   */
+  async startSession(setupCode: string): Promise<SetupSessionResult> {
+    const reply = await this.http.request("POST", "/setup/session", "none", { setupCode });
+    if (reply.status === 200) {
+      this.http.remember("setup", reply.body);
+      return { kind: "ok" };
+    }
+    const code = errorCode(reply.body);
+    if (reply.status === 401 && code === "setup_code_replaced") return { kind: "replaced" };
+    if (reply.status === 401) return { kind: "invalid" };
+    if (reply.status === 409) return { kind: "alreadyComplete" };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    throw unexpected(reply, "Checking the Setup Code");
+  }
+
+  /** POST /setup/mail-server/detect { host } → 501 `not_available_yet` or 422 (`host`). */
+  async detectMailServer(host: string): Promise<CheckResult> {
+    const reply = await this.http.request("POST", "/setup/mail-server/detect", "setup", { host });
+    return checkResult(reply, "Detecting the mail server");
+  }
+
+  /** POST /setup/sso/test { type, issuer? } → 501 `not_available_yet` or 422 (`issuer`). */
+  async testSso(request: SsoTestRequest): Promise<CheckResult> {
+    const reply = await this.http.request("POST", "/setup/sso/test", "setup", request);
+    return checkResult(reply, "Testing the provider");
+  }
+
+  /**
+   * POST /setup/complete `SetupCompleteRequest` → 200 `SessionResponse` (signed in);
+   * 401 `setup_session_required` / 403 `csrf_rejected` (enter the code again);
+   * 409 `setup_completed`; 422 `validation_failed` with `fields`; 400 `invalid_body`.
+   */
+  async complete(request: SetupCompleteRequest): Promise<CompleteSetupResult> {
+    const reply = await this.http.request("POST", "/setup/complete", "setup", request);
+    const signedIn = this.http.signedIn(reply);
+    if (signedIn) {
+      this.http.forget("setup");
+      return signedIn;
+    }
+    if (reply.status === 401 || reply.status === 403) {
+      this.http.forget("setup");
+      return { kind: "sessionExpired" };
+    }
+    if (reply.status === 409) return { kind: "alreadyComplete" };
+    if (reply.status === 400 || reply.status === 422)
+      return {
+        kind: "invalid",
+        message: errorMessage(reply.body),
+        fields: errorFields(reply.body),
+      };
+    throw unexpected(reply, "Saving the setup");
+  }
+
+  /** The redirect path the server reports for a provider (`redirectPath`) on this origin. */
+  ssoRedirectUrl(slug: string): string {
+    return `${this.origin}/auth/oidc/${slug}/callback`;
+  }
+}
+
+class HttpAuthClient implements AuthClient {
+  private readonly http: Transport;
+  private readonly navigate: (url: string) => void;
+
+  constructor(http: Transport, navigate: (url: string) => void) {
+    this.http = http;
+    this.navigate = navigate;
+  }
+
+  /**
+   * Single sign-on: a full-page navigation to GET /auth/oidc/{slug}/start, which sends the
+   * browser on to the identity provider. It comes back to `/` signed in (or with a pending
+   * second step), or to `/?sso=failed`.
+   */
+  startSso(slug: string): void {
+    this.navigate(`/auth/oidc/${encodeURIComponent(slug)}/start`);
+  }
+
+  /** GET /auth/methods → 200 `AuthMethodsResponse`. */
+  async getMethods(): Promise<SignInMethods> {
+    const reply = await this.http.request("GET", "/auth/methods", "none");
+    if (reply.status !== 200) throw unexpected(reply, "Loading sign-in methods");
+    return parseSignInMethods(reply.body);
+  }
+
+  /** GET /auth/session → 200 `SessionResponse` (also refreshes the CSRF token), 401 signed out. */
+  async getSession(): Promise<SessionUser | null> {
+    const reply = await this.http.request("GET", "/auth/session", "none");
+    if (reply.status === 401) {
+      this.http.forget("session");
+      return null;
+    }
+    const user = reply.status === 200 ? parseSession(reply.body) : null;
+    if (!user) throw unexpected(reply, "Checking the session");
+    this.http.remember("session", reply.body);
+    return user;
+  }
+
+  /**
+   * POST /auth/login or /auth/recovery { email, password } → 200 `SessionResponse`;
+   * 401 `invalid_credentials`; 403 `method_disabled`; 429 with `retryAfterSeconds`.
+   */
+  private async signIn(
+    path: string,
+    body: { email: string; password: string; method?: "mailbox_login" },
+  ): Promise<LoginResult> {
+    const reply = await this.http.request("POST", path, "none", body);
+    const signedIn = this.http.signedIn(reply);
+    if (signedIn) return signedIn;
+    if (reply.status === 401) return { kind: "invalid" };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    if (reply.status === 403 && errorCode(reply.body) === "method_disabled")
+      return { kind: "notAvailable" };
+    throw unexpected(reply, "Signing in");
+  }
+
+  /**
+   * Both kinds sign in through POST /auth/login. A mailbox sign-in says so with
+   * `method: "mailbox_login"`: the server checks the password with the mail server and
+   * never falls back to the WeMailIt password (nor the other way round). Every failure
+   * of a mailbox sign-in is the same 401.
+   */
+  login(kind: LoginKind, email: string, password: string): Promise<LoginResult> {
+    return kind === "mailbox"
+      ? this.signIn("/auth/login", { email, password, method: "mailbox_login" })
+      : this.signIn("/auth/login", { email, password });
+  }
+
+  recover(email: string, password: string): Promise<LoginResult> {
+    return this.signIn("/auth/recovery", { email, password });
+  }
+
+  /** POST /auth/logout → 204 (401: already signed out, also fine). */
+  async logout(): Promise<void> {
+    const reply = await this.http.request("POST", "/auth/logout", "session");
+    if (reply.status === 204 || reply.status === 401) {
+      this.http.forget("session");
+      return;
+    }
+    throw unexpected(reply, "Signing out");
+  }
+
+  /**
+   * POST /auth/password { currentPassword, newPassword } → 200 `SessionResponse` (a new
+   * session for this browser; every other session ended, trusted browsers forgotten);
+   * 422 `validation_failed` with `fields`; 429.
+   */
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<ChangePasswordResult> {
+    const reply = await this.http.request("POST", "/auth/password", "session", {
+      currentPassword,
+      newPassword,
+    });
+    if (reply.status === 200) {
+      const user = parseSession(reply.body);
+      if (!user) throw unexpected(reply, "Changing the password");
+      this.http.remember("session", reply.body);
+      return { kind: "ok", user };
+    }
+    if (reply.status === 422 || reply.status === 400)
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    throw accountFailure(reply, "Changing the password");
+  }
+}
+
+/** A failed account or administration request as an `ApiError` that can be shown. */
+function accountFailure(reply: Reply, what: string): ApiError {
+  const code = errorCode(reply.body);
+  const text = ((): string => {
+    switch (reply.status) {
+      case 401:
+        return "Your session has ended. Sign in again.";
+      case 403:
+        return code === "csrf_rejected"
+          ? "The server refused the request. Reload the page and try again."
+          : "You are not allowed to do this.";
+      case 404:
+        return "This item is no longer available. Reload the page.";
+      case 409:
+        return `${what} is not possible right now. Reload the page and try again.`;
+      case 429:
+        return "Too many requests. Wait a moment and try again.";
+      default:
+        return `${what} failed with HTTP ${String(reply.status)}.`;
+    }
+  })();
+  return new ApiError(text, reply.status, code);
+}
+
+/** 422 `invalid_code` / `code_already_used`, 429, 409 `wrong_step`, 401; else null. */
+function codeProblem(reply: Reply): CodeProblem | null {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "invalid_code") return { kind: "invalid" };
+  if (reply.status === 422 && code === "code_already_used") return { kind: "alreadyUsed" };
+  if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+  if (reply.status === 409 && code === "wrong_step") return { kind: "wrongStep" };
+  if (reply.status === 401) return { kind: "expired" };
+  return null;
+}
+
+/**
+ * The pending sign-in after the password (`/auth/two-step/*`, access class
+ * PendingSignIn): its cookie is `SameSite=Strict`, its CSRF token came with the 202 and
+ * is kept here in memory only. A 401 means it expired or was ended: sign in again.
+ */
+class HttpTwoStepClient implements TwoStepClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  private async post(path: string, body?: unknown): Promise<Reply> {
+    const reply = await this.http.request("POST", `/auth/two-step${path}`, "pending", body);
+    if (reply.status === 401) this.http.forget("pending");
+    return reply;
+  }
+
+  /** 200 `SessionResponse`: the session opened, the pending sign-in ended. */
+  private session(reply: Reply): SessionUser {
+    const user = parseSession(reply.body);
+    if (!user) throw unexpected(reply, "Signing in");
+    this.http.forget("pending");
+    this.http.remember("session", reply.body);
+    return user;
+  }
+
+  private stageProblem(reply: Reply, what: string): { kind: "wrongStep" } | { kind: "expired" } {
+    const problem = codeProblem(reply);
+    if (problem?.kind === "wrongStep" || problem?.kind === "expired") return problem;
+    throw unexpected(reply, what);
+  }
+
+  /** GET /auth/two-step → 200 `PendingSignInResponse` (refreshes the token); 401 none. */
+  async getPending(): Promise<PendingSignIn | null> {
+    const reply = await this.http.request("GET", "/auth/two-step", "none");
+    if (reply.status === 401) {
+      this.http.forget("pending");
+      return null;
+    }
+    const pending = reply.status === 200 ? parsePending(reply.body) : null;
+    if (!pending) throw unexpected(reply, "Checking the sign-in");
+    this.http.remember("pending", reply.body);
+    return pending;
+  }
+
+  /** POST /auth/two-step/code { code, trustBrowser? } → 200 `SessionResponse`. */
+  async submitCode(code: string, trustBrowser: boolean): Promise<PendingCodeResult> {
+    const reply = await this.post("/code", trustBrowser ? { code, trustBrowser } : { code });
+    if (reply.status === 200) return { kind: "ok", user: this.session(reply) };
+    const problem = codeProblem(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the code");
+  }
+
+  /**
+   * POST /auth/two-step/recovery-code { code } → 200 `RecoveryCodeSignInResponse`. A null
+   * session means that was the last code: the pending sign-in is now at stage `codes`.
+   */
+  async submitRecoveryCode(code: string): Promise<RecoveryCodeResult> {
+    const reply = await this.post("/recovery-code", { code });
+    if (reply.status === 200 && isObject(reply.body)) {
+      const left = reply.body.recoveryCodesLeft;
+      const recoveryCodesLeft = typeof left === "number" ? left : 0;
+      const user =
+        reply.body.session === null ? null : this.session({ ...reply, body: reply.body.session });
+      return { kind: "ok", recoveryCodesLeft, user };
+    }
+    const problem = codeProblem(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the recovery code");
+  }
+
+  /** POST /auth/two-step/setup {} → 200 `TwoStepSetupResponse` (stage `set_up` only). */
+  async startSetup(): Promise<PendingResult<{ setup: TwoStepSetup }>> {
+    const reply = await this.post("/setup", {});
+    const setup = reply.status === 200 ? parseSetup(reply.body) : null;
+    if (setup) return { kind: "ok", setup };
+    return this.stageProblem(reply, "Starting the set-up");
+  }
+
+  /** POST /auth/two-step/setup/confirm { code } → 200 `RecoveryCodesResponse`. */
+  async confirmSetup(code: string): Promise<SetupConfirmResult> {
+    const reply = await this.post("/setup/confirm", { code });
+    const codes =
+      reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
+    if (codes) return { kind: "ok", recoveryCodes: codes };
+    const problem = codeProblem(reply);
+    if (problem) return problem;
+    throw unexpected(reply, "Checking the code");
+  }
+
+  /** POST /auth/two-step/recovery-codes {} → 200 `RecoveryCodesResponse` (stage `codes`). */
+  async newRecoveryCodes(): Promise<PendingResult<{ codes: string[] }>> {
+    const reply = await this.post("/recovery-codes", {});
+    const codes =
+      reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
+    if (codes) return { kind: "ok", codes };
+    return this.stageProblem(reply, "Making recovery codes");
+  }
+
+  /** POST /auth/two-step/finish { savedCodes: true } → 200 `SessionResponse`. */
+  async finish(): Promise<PendingResult<{ user: SessionUser }>> {
+    const reply = await this.post("/finish", { savedCodes: true });
+    if (reply.status === 200) return { kind: "ok", user: this.session(reply) };
+    return this.stageProblem(reply, "Finishing the sign-in");
+  }
+
+  /** POST /auth/two-step/cancel → 204 (401: already ended, also fine). */
+  async cancel(): Promise<void> {
+    const reply = await this.post("/cancel");
+    this.http.forget("pending");
+    if (reply.status !== 204 && reply.status !== 401) throw unexpected(reply, "Signing out");
+  }
+}
+
+function parseSecurity(body: unknown): AccountSecurity {
+  if (
+    !isObject(body) ||
+    !isObject(body.user) ||
+    !isObject(body.twoStep) ||
+    !isObject(body.password) ||
+    !isObject(body.confirm) ||
+    !Array.isArray(body.sessions) ||
+    !Array.isArray(body.twoStep.trustedBrowsers)
+  )
+    throw new ApiError("Unexpected account security from the server", 200);
+  return body as unknown as AccountSecurity;
+}
+
+/** The signed-in person's security settings (`/account/*`, access class SignedIn). */
+class HttpAccountClient implements AccountClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  /** 403 `confirm_required`: a fresh "Confirm It Is You" is needed first. */
+  private needsProof(reply: Reply): boolean {
+    return reply.status === 403 && errorCode(reply.body) === "confirm_required";
+  }
+
+  /** GET /account/security → 200 `AccountSecurityResponse`. */
+  async security(): Promise<AccountSecurity> {
+    const reply = await this.http.request("GET", "/account/security", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading Account Security");
+    return parseSecurity(reply.body);
+  }
+
+  /**
+   * POST /account/confirm { password } or { code } → 200 { confirmedUntil }; 422
+   * `validation_failed` (wrong password) / `invalid_code` / `code_already_used`; 429; 409.
+   */
+  async confirm(proof: { password: string } | { code: string }): Promise<ConfirmResult> {
+    const reply = await this.http.request("POST", "/account/confirm", "session", proof);
+    if (
+      reply.status === 200 &&
+      isObject(reply.body) &&
+      typeof reply.body.confirmedUntil === "number"
+    )
+      return { kind: "ok", confirmedUntil: reply.body.confirmedUntil };
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      return { kind: "incorrect" };
+    if (reply.status === 409 && errorCode(reply.body) === "conflict")
+      return { kind: "unavailable" };
+    const problem = codeProblem(reply);
+    if (problem && problem.kind !== "wrongStep" && problem.kind !== "expired") return problem;
+    throw accountFailure(reply, "Confirming it is you");
+  }
+
+  /** POST /account/two-step/setup {} → 200 `TwoStepSetupResponse` [needs proof]. */
+  async startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>> {
+    const reply = await this.http.request("POST", "/account/two-step/setup", "session", {});
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const setup = reply.status === 200 ? parseSetup(reply.body) : null;
+    if (!setup) throw accountFailure(reply, "Starting the set-up");
+    return { kind: "ok", setup };
+  }
+
+  /** POST /account/two-step/setup/confirm { code } → 200 { recoveryCodes: string[] | null }. */
+  async confirmSetup(code: string): Promise<AccountSetupConfirmResult> {
+    const reply = await this.http.request("POST", "/account/two-step/setup/confirm", "session", {
+      code,
+    });
+    if (reply.status === 200 && isObject(reply.body)) {
+      const codes = reply.body.recoveryCodes;
+      if (codes === null) return { kind: "ok", recoveryCodes: null };
+      const list = stringList(codes);
+      if (list) return { kind: "ok", recoveryCodes: list };
+    }
+    const problem = codeProblem(reply);
+    if (problem && problem.kind !== "expired") return problem;
+    throw accountFailure(reply, "Checking the code");
+  }
+
+  /** POST /account/two-step/recovery-codes {} → 200 `RecoveryCodesResponse` [needs proof]. */
+  async newRecoveryCodes(): Promise<ProofResult<{ codes: string[] }>> {
+    const reply = await this.http.request(
+      "POST",
+      "/account/two-step/recovery-codes",
+      "session",
+      {},
+    );
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    const codes =
+      reply.status === 200 && isObject(reply.body) ? stringList(reply.body.codes) : null;
+    if (!codes) throw accountFailure(reply, "Making new recovery codes");
+    return { kind: "ok", codes };
+  }
+
+  /** POST /account/two-step/disable {} → 204 [needs proof]; 403 `two_step_required`. */
+  async disable(): Promise<ProofResult<object> | { kind: "required" }> {
+    const reply = await this.http.request("POST", "/account/two-step/disable", "session", {});
+    if (reply.status === 204) return { kind: "ok" };
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    if (reply.status === 403 && errorCode(reply.body) === "two_step_required")
+      return { kind: "required" };
+    throw accountFailure(reply, "Turning off two-step verification");
+  }
+
+  /** DELETE /account/trusted-browsers/{id} → 204. */
+  async forgetTrustedBrowser(id: string): Promise<void> {
+    const reply = await this.http.request(
+      "DELETE",
+      `/account/trusted-browsers/${encodeURIComponent(id)}`,
+      "session",
+    );
+    if (reply.status !== 204) throw accountFailure(reply, "Forgetting the browser");
+  }
+
+  /** DELETE /account/trusted-browsers → 200 { forgotten }. */
+  async forgetTrustedBrowsers(): Promise<number> {
+    const reply = await this.http.request("DELETE", "/account/trusted-browsers", "session");
+    if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.forgotten !== "number")
+      throw accountFailure(reply, "Forgetting trusted browsers");
+    return reply.body.forgotten;
+  }
+
+  /**
+   * DELETE /account/sessions/{id} → 204; 409 for the current session [needs proof in a
+   * Mailbox Login session of someone with a WeMailIt password].
+   */
+  async signOutSession(id: string): Promise<ProofResult<object>> {
+    const reply = await this.http.request(
+      "DELETE",
+      `/account/sessions/${encodeURIComponent(id)}`,
+      "session",
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    throw accountFailure(reply, "Signing out that session");
+  }
+
+  /**
+   * DELETE /account/sessions → 200 { signedOut } (every session but this one) [proof: as
+   * `signOutSession`].
+   */
+  async signOutOtherSessions(): Promise<ProofResult<{ signedOut: number }>> {
+    const reply = await this.http.request("DELETE", "/account/sessions", "session");
+    if (this.needsProof(reply)) return { kind: "confirmRequired" };
+    if (reply.status !== 200 || !isObject(reply.body) || typeof reply.body.signedOut !== "number")
+      throw accountFailure(reply, "Signing out the other sessions");
+    return { kind: "ok", signedOut: reply.body.signedOut };
+  }
+}
+
+function parseAdmin(body: unknown): TwoStepAdmin {
+  if (!isObject(body) || typeof body.policy !== "string" || objects(body.people) === null)
+    throw new ApiError("Unexpected two-step settings from the server", 200);
+  return body as unknown as TwoStepAdmin;
+}
+
+/** Administration of two-step verification (`/admin/two-step*`, administrators only). */
+class HttpAdminClient implements AdminClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  /** GET /admin/two-step → 200 `TwoStepAdminResponse`. */
+  async twoStep(): Promise<TwoStepAdmin> {
+    const reply = await this.http.request("GET", "/admin/two-step", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading the two-step settings");
+    return parseAdmin(reply.body);
+  }
+
+  /** PUT /admin/two-step `TwoStepSettings` → 200 `TwoStepAdminResponse` [needs proof]. */
+  async saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>> {
+    const body: TwoStepSettings = {
+      policy: settings.policy,
+      askAfterMailboxLogin: settings.askAfterMailboxLogin,
+      askAfterSingleSignOn: settings.askAfterSingleSignOn,
+      allowTrustedBrowsers: settings.allowTrustedBrowsers,
+    };
+    const reply = await this.http.request("PUT", "/admin/two-step", "session", body);
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status !== 200) throw accountFailure(reply, "Saving the two-step settings");
+    return { kind: "ok", admin: parseAdmin(reply.body) };
+  }
+
+  /** POST /admin/two-step/people/{id}/reset { reason } → 204 [needs proof]; 409 self; 404. */
+  async resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/two-step/people/${encodeURIComponent(userId)}/reset`,
+      "session",
+      { reason },
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "self" };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Resetting two-step verification");
+  }
+
+  /** GET /admin/single-sign-on → 200 `SingleSignOnAdminResponse` (never a client secret). */
+  async singleSignOn(): Promise<SingleSignOnAdmin> {
+    const reply = await this.http.request("GET", "/admin/single-sign-on", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading single sign-on");
+    return parseSingleSignOn(reply.body);
+  }
+
+  /**
+   * POST /admin/single-sign-on/providers/{p}/people/{u}/allow-relink → 200 the page [needs
+   * proof]; 409 refused (the message says why); 404.
+   */
+  async allowRelink(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.relink(providerId, userId, "allow-relink", "Allowing the re-link");
+  }
+
+  /** POST …/people/{u}/cancel-relink → 200 the page; 409 nothing to cancel; 404. */
+  async cancelRelink(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.relink(providerId, userId, "cancel-relink", "Cancelling the re-link");
+  }
+
+  private async relink(
+    providerId: string,
+    userId: string,
+    action: "allow-relink" | "cancel-relink",
+    what: string,
+  ): Promise<RelinkResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/people/${encodeURIComponent(userId)}/${action}`,
+      "session",
+    );
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, what);
+  }
+
+  /** POST /admin/single-sign-on/providers/{p}/allow-relink-all → 200 counts and the page [needs proof]. */
+  async allowRelinkAll(providerId: string): Promise<RelinkAllResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/allow-relink-all`,
+      "session",
+    );
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 404) return { kind: "notFound" };
+    if (
+      reply.status !== 200 ||
+      !isObject(reply.body) ||
+      typeof reply.body.allowed !== "number" ||
+      typeof reply.body.leftOut !== "number"
+    )
+      throw accountFailure(reply, "Allowing the re-links");
+    return {
+      kind: "ok",
+      allowed: reply.body.allowed,
+      leftOut: reply.body.leftOut,
+      page: parseSingleSignOn(reply.body.singleSignOn),
+    };
+  }
+
+  /**
+   * PUT /admin/single-sign-on/providers/{p} `ProviderChangeInput` → 200 the page [proof
+   * for identity and who-gets-in changes]; 409 links would be removed; 422 fields; 404.
+   */
+  async changeProvider(providerId: string, change: ProviderChange): Promise<ChangeProviderResult> {
+    const reply = await this.http.request(
+      "PUT",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}`,
+      "session",
+      providerBody(change, true),
+    );
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409)
+      return linksAtRisk(reply.body)
+        ? { kind: "linksAtRisk" }
+        : { kind: "stale", message: errorMessage(reply.body) };
+    if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Saving the provider");
+  }
+
+  /** POST …/providers/{p}/check `ProviderChangeInput` (no secret) → 200 effects; 422; 404. */
+  async checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/check`,
+      "session",
+      providerBody(change, false),
+    );
+    if (reply.status === 200) {
+      if (!isObject(reply.body) || typeof reply.body.linksRemoved !== "number")
+        throw new ApiError("Unexpected provider check from the server", 200);
+      return { kind: "ok", effects: reply.body as unknown as ProviderChangeEffects };
+    }
+    if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Checking the provider");
+  }
+
+  /**
+   * POST …/providers/{p}/remove { removeIdentityLinks, expectedLinkedPeople? } → 200 the
+   * page [needs proof]; 409 `links_at_risk` it has links and they were not agreed to, or
+   * the people linked now are not exactly `expectedLinkedPeople`; other 409 refused; 404.
+   */
+  async removeProvider(
+    providerId: string,
+    removeIdentityLinks: boolean,
+    expectedLinkedPeople?: string[],
+  ): Promise<RemoveProviderResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/remove`,
+      "session",
+      expectedLinkedPeople === undefined
+        ? { removeIdentityLinks }
+        : { removeIdentityLinks, expectedLinkedPeople },
+    );
+    if (reply.status === 409 && linksAtRisk(reply.body)) return { kind: "linksAtRisk" };
+    return this.pageResult(reply, "Removing the provider");
+  }
+
+  /** POST …/people/{u}/remove-link → 200 the page [needs proof]; 409 not linked; 404. */
+  async removeLink(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.pageAction(
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/people/${encodeURIComponent(userId)}/remove-link`,
+      undefined,
+      "Removing the link",
+    );
+  }
+
+  /** POST …/providers/{p}/invitations { name, email } → 200 the page [needs proof]; 422; 409. */
+  async addPerson(providerId: string, name: string, email: string): Promise<AddPersonResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/invitations`,
+      "session",
+      { name, email },
+    );
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Adding the person");
+  }
+
+  /** POST …/invitations/{i}/cancel → 200 the page; 409 nothing to cancel; 404. */
+  async cancelPerson(providerId: string, invitationId: string): Promise<RelinkResult> {
+    return this.pageAction(
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/invitations/${encodeURIComponent(invitationId)}/cancel`,
+      undefined,
+      "Cancelling",
+    );
+  }
+
+  private async pageAction(path: string, body: unknown, what: string): Promise<RelinkResult> {
+    return this.pageResult(await this.http.request("POST", path, "session", body), what);
+  }
+
+  private pageResult(reply: Reply, what: string): RelinkResult {
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, what);
+  }
+}
+
+/** The wire body of a provider change; the secret only when saving. */
+function providerBody(change: ProviderChange, withSecret: boolean): ProviderChange {
+  const body: ProviderChange = {
+    type: change.type,
+    buttonName: change.buttonName,
+    issuer: change.issuer,
+    clientId: change.clientId,
+    scopes: change.scopes,
+    emailClaim: change.emailClaim,
+    newPeople: change.newPeople,
+    requireVerifiedEmail: change.requireVerifiedEmail,
+    privateNetwork: change.privateNetwork,
+    allowAdministrators: change.allowAdministrators,
+  };
+  if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
+  if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
+  if (withSecret && change.version !== undefined) body.version = change.version;
+  return body;
+}
+
+/** A `409` that says identity links would be removed (`fields[].code` `links_at_risk`). */
+function linksAtRisk(body: unknown): boolean {
+  return errorFields(body).some((f) => f.code === "links_at_risk");
+}
+
+function parseSingleSignOn(body: unknown): SingleSignOnAdmin {
+  if (
+    !isObject(body) ||
+    typeof body.enabled !== "boolean" ||
+    typeof body.relinkDays !== "number" ||
+    objects(body.providers) === null ||
+    !(body.providers as Json[]).every((p) => objects(p.people) !== null)
+  )
+    throw new ApiError("Unexpected single sign-on page from the server", 200);
+  return body as unknown as SingleSignOnAdmin;
+}
+
+/**
+ * A failed mail request as an `ApiError` with a message that can be shown as it is. The
+ * server's own texts are not shown: they are fixed, but the client keeps its wording in
+ * one place.
+ */
+function mailFailure(reply: Reply, what: string): ApiError {
+  const code = errorCode(reply.body);
+  const text = ((): string => {
+    switch (reply.status) {
+      case 401:
+        return "Your session has ended. Sign in again.";
+      case 403:
+        return "The recovery sign-in cannot open mail. Sign out and sign in normally to read your mail.";
+      case 404:
+        return "This item is no longer available. Sync to bring the list up to date.";
+      case 413:
+        return "This message is too large to show.";
+      case 422:
+        return code === "mail_authentication_failed"
+          ? "The mail server no longer accepts the saved password. Sign out and sign in with your Mail Account again."
+          : `${what} failed: the server refused the request.`;
+      case 429:
+        return "Too many requests. Wait a moment and try again.";
+      case 502:
+        return "The mail server cannot be reached right now. Try again later.";
+      case 504:
+        return "The mail server did not answer in time. Try again later.";
+      default:
+        return `${what} failed with HTTP ${String(reply.status)}.`;
+    }
+  })();
+  return new ApiError(text, reply.status, code);
+}
+
+/** `body` when it is an array of objects (their fields are the contract's), else null. */
+function objects(body: unknown): Json[] | null {
+  return Array.isArray(body) && body.every(isObject) ? body : null;
+}
+
+const SENT_COPY_STATUSES: readonly SentCopyStatus[] = [
+  "saved",
+  "no_sent_folder",
+  "failed",
+  "pending",
+  "unknown",
+];
+
+function sentCopyOf(body: unknown): SentCopyWire | null {
+  if (!isObject(body)) return null;
+  const status = SENT_COPY_STATUSES.find((s) => s === body.status);
+  if (!status) return null;
+  return { status, folderId: str(body.folderId) ?? null, messageId: str(body.messageId) ?? null };
+}
+
+/** The answer to a send request, by status and error code (see `send`). */
+function sendResult(reply: Reply): SendResult {
+  const code = errorCode(reply.body);
+  const body = isObject(reply.body) ? reply.body : null;
+  if (reply.status === 200 && body) {
+    const sentCopy = sentCopyOf(body.sentCopy);
+    const accepted = Array.isArray(body.accepted)
+      ? body.accepted.filter((a): a is string => typeof a === "string")
+      : [];
+    const rejected = (objects(body.rejected) ?? []).flatMap((r) => {
+      const address = str(r.address);
+      return address !== undefined && typeof r.code === "number"
+        ? [{ address, code: r.code, reason: str(r.reason) ?? "" }]
+        : [];
+    });
+    return {
+      kind: "sent",
+      messageId: str(body.messageId) ?? "",
+      accepted,
+      rejected,
+      sentCopy: sentCopy ?? { status: "unknown", folderId: null, messageId: null },
+      replayed: body.replayed === true,
+    };
+  }
+  switch (reply.status) {
+    case 400:
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    case 401:
+      return {
+        kind: "failed",
+        message: "Your session has ended. Sign in again. Nothing was sent.",
+      };
+    case 403:
+      return {
+        kind: "failed",
+        message: "The server refused the request. Reload the page and try again. Nothing was sent.",
+      };
+    case 404:
+      return {
+        kind: "failed",
+        message: "This account is no longer available. Nothing was sent.",
+      };
+    case 413:
+      if (code === "payload_too_large" || code === "message_too_large") return { kind: "tooLarge" };
+      return { kind: "ambiguous" };
+    case 422:
+      if (code === "recipients_refused")
+        return {
+          kind: "refused",
+          recipients: errorFields(reply.body).map((f) => ({
+            field: f.field,
+            code: f.code,
+            reason: f.message,
+          })),
+        };
+      if (code === "send_sign_in_rejected") return { kind: "signInRejected" };
+      if (code === "mail_authentication_failed")
+        return {
+          kind: "failed",
+          message:
+            "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
+        };
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    case 429:
+      return code === "mail_busy"
+        ? { kind: "busy", retryAfterSeconds: retryAfter(reply) }
+        : code === "rate_limited"
+          ? { kind: "throttled", retryAfterSeconds: retryAfter(reply) }
+          : { kind: "ambiguous" };
+    case 502:
+      if (code === "send_outcome_unknown") return { kind: "unknown" };
+      if (code === "mail_server_unavailable")
+        return { kind: "unavailable", message: mailFailure(reply, "Sending").message };
+      return { kind: "ambiguous" };
+    case 504:
+      if (code === "mail_server_timeout")
+        return { kind: "unavailable", message: mailFailure(reply, "Sending").message };
+      return { kind: "ambiguous" };
+    default:
+      // 408, other 5xx and proxy pages: the request may have been carried out.
+      if (reply.status === 408 || reply.status >= 500) return { kind: "ambiguous" };
+      return {
+        kind: "failed",
+        message: `Sending failed with HTTP ${String(reply.status)}. Nothing was sent.`,
+      };
+  }
+}
+
+class HttpMailClient implements MailClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  private async get(path: string, what: string): Promise<unknown> {
+    const reply = await this.http.request("GET", path, "none");
+    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, what);
+    return reply.body;
+  }
+
+  /** GET /mail/accounts → 200 `MailAccountView[]`. */
+  async accounts(): Promise<MailAccountWire[]> {
+    const list = objects(await this.get("/mail/accounts", "Loading accounts")) as
+      MailAccountWire[] | null;
+    if (!list) throw new ApiError("Unexpected accounts from the server", 200);
+    return list;
+  }
+
+  /** GET /mail/accounts/{id}/folders → 200 `MailFolderView[]`; 404 not yours or gone. */
+  async folders(accountId: string): Promise<MailFolderWire[]> {
+    const body = await this.get(
+      `/mail/accounts/${encodeURIComponent(accountId)}/folders`,
+      "Loading folders",
+    );
+    const list = objects(body) as MailFolderWire[] | null;
+    if (!list) throw new ApiError("Unexpected folders from the server", 200);
+    return list;
+  }
+
+  /** GET /mail/folders/{id}/conversations?offset&limit → 200 `ConversationPageView`. */
+  async conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+  ): Promise<ConversationPageWire> {
+    const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
+    const body = await this.get(
+      `/mail/folders/${encodeURIComponent(folderId)}/conversations?${query}`,
+      "Loading conversations",
+    );
+    if (!isObject(body) || objects(body.items) === null)
+      throw new ApiError("Unexpected conversations from the server", 200);
+    return body as unknown as ConversationPageWire;
+  }
+
+  /**
+   * POST /mail/search `SearchRequest` → 200 `SearchPageView`. The words travel in the
+   * body, never the URL, so they stay out of proxy logs and browser history.
+   */
+  async search(params: SearchParamsWire): Promise<SearchPageWire> {
+    const request: SearchParamsWire = { q: params.q, offset: params.offset, limit: params.limit };
+    if (params.accountId !== undefined) request.accountId = params.accountId;
+    if (params.folderId !== undefined) request.folderId = params.folderId;
+    const reply = await this.http.request("POST", "/mail/search", "session", request);
+    if (reply.status === 422) {
+      const code = errorFields(reply.body)[0]?.code;
+      const text =
+        code === "too_long"
+          ? "Use at most 200 characters and 10 words."
+          : code === "too_broad"
+            ? "This search takes too long. Add more words, or longer ones."
+            : code === "required"
+              ? "Enter something to search for."
+              : "Searching failed: the server refused the request.";
+      throw new ApiError(text, 422, errorCode(reply.body));
+    }
+    // Busy is either this person's own searches or the whole server's; the server
+    // says which.
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        /^The server is running many searches/.test(errorMessage(reply.body))
+          ? "The server is running many searches right now. Wait a moment and try again."
+          : "Other searches of yours are still running. Wait a moment and try again.",
+        429,
+        "mail_busy",
+      );
+    if (reply.status === 404)
+      throw new ApiError(
+        "This folder is no longer available. Sync to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, "Searching");
+    const body = reply.body;
+    if (!isObject(body) || objects(body.items) === null || typeof body.total !== "number")
+      throw new ApiError("Unexpected search results from the server", 200);
+    return body as unknown as SearchPageWire;
+  }
+
+  /** GET /mail/conversations/{id} → 200 `ConversationView`. */
+  async conversation(conversationId: string): Promise<ConversationWire> {
+    const body = await this.get(
+      `/mail/conversations/${encodeURIComponent(conversationId)}`,
+      "Loading the conversation",
+    );
+    if (!isObject(body) || objects(body.messages) === null)
+      throw new ApiError("Unexpected conversation from the server", 200);
+    return body as unknown as ConversationWire;
+  }
+
+  /**
+   * GET /mail/messages/{id}/body → 200 `MessageBodyView` (text and the HTML status, never
+   * HTML). An `html` field that is not as described is dropped, so the text is shown.
+   */
+  async body(messageId: string): Promise<MessageBodyWire> {
+    const body = await this.get(
+      `/mail/messages/${encodeURIComponent(messageId)}/body`,
+      "Loading the message",
+    );
+    if (!isObject(body) || typeof body.hasHtml !== "boolean")
+      throw new ApiError("Unexpected message from the server", 200);
+    return { ...(body as unknown as MessageBodyWire), html: parseHtmlStatus(body.html) };
+  }
+
+  /** GET /mail/messages/{id}/html: the frame document, loaded only by the sandboxed frame. */
+  htmlUrl(messageId: string): string {
+    return `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html`;
+  }
+
+  /**
+   * GET /mail/messages/{id}/attachments/{index} → 200 the bytes (always a download of
+   * type `application/octet-stream`); 413 larger than the server downloads; 429 too many
+   * downloads at once; 404 gone or not yours.
+   */
+  async attachment(messageId: string, index: number): Promise<Blob> {
+    const reply = await this.http.download(
+      `/mail/messages/${encodeURIComponent(messageId)}/attachments/${String(index)}`,
+    );
+    if (reply.file) return reply.file;
+    if (reply.status === 413)
+      throw new ApiError(
+        "This attachment is larger than the server allows for downloads.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        "Other downloads are still running. Wait for them to finish and try again.",
+        429,
+        "mail_busy",
+      );
+    throw mailFailure(reply, "Downloading the attachment");
+  }
+
+  /** GET /mail/limits → 200 `MailLimitsView`. */
+  async limits(): Promise<MailLimits> {
+    const body = await this.get("/mail/limits", "Loading the message limits");
+    const keys = [
+      "maxMessageBytes",
+      "maxAttachmentBytes",
+      "maxAttachments",
+      "maxRecipients",
+      "maxRequestBytes",
+    ] as const;
+    if (!isObject(body) || !keys.every((k) => typeof body[k] === "number"))
+      throw new ApiError("Unexpected limits from the server", 200);
+    return body as unknown as MailLimits;
+  }
+
+  /**
+   * POST /mail/accounts/{id}/send `SendMessageRequest` → 200 `SendResultView`.
+   * 502 `send_outcome_unknown` may have been sent; every other error means nothing was
+   * sent. An answer that may not come from the server at all (no connection, a proxy's
+   * error page, 408, a 5xx without a WeMailIt error code) is `ambiguous`: the caller may
+   * retry with the same idempotency key, which never sends twice.
+   */
+  async send(accountId: string, request: SendRequestWire): Promise<SendResult> {
+    let reply: Reply;
+    try {
+      reply = await this.http.request(
+        "POST",
+        `/mail/accounts/${encodeURIComponent(accountId)}/send`,
+        "session",
+        request,
+      );
+    } catch {
+      return { kind: "ambiguous" };
+    }
+    return sendResult(reply);
+  }
+
+  /** GET /mail/accounts/{id}/sent-copies/{key} → 200 `SentCopyView`; 404 unknown. */
+  async sentCopy(accountId: string, idempotencyKey: string): Promise<SentCopyWire | null> {
+    const reply = await this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/sent-copies/${encodeURIComponent(idempotencyKey)}`,
+      "none",
+    );
+    if (reply.status === 404) return null;
+    const copy = reply.status === 200 ? sentCopyOf(reply.body) : null;
+    if (!copy) throw mailFailure(reply, "Checking the Sent copy");
+    return copy;
+  }
+
+  /**
+   * POST /mail/accounts/{id}/sync → 200 `SyncResultView` (completed) or 202 (still
+   * running); 409 `sync_in_progress`; 429; 422/502/504 the mail server's answer.
+   */
+  async syncAccount(accountId: string): Promise<SyncResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/sync`,
+      "session",
+    );
+    const body = isObject(reply.body) ? reply.body : {};
+    if (reply.status === 202 || (reply.status === 200 && body.status === "running"))
+      return { kind: "running" };
+    if (reply.status === 200)
+      return {
+        kind: "completed",
+        newMessages: typeof body.newMessages === "number" ? body.newMessages : 0,
+        failedFolders: typeof body.failedFolders === "number" ? body.failedFolders : 0,
+        partial: body.partial === true,
+      };
+    if (reply.status === 409 && errorCode(reply.body) === "sync_in_progress")
+      return { kind: "busy" };
+    if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
+    if ([422, 502, 504].includes(reply.status))
+      return { kind: "failed", message: mailFailure(reply, "Syncing").message };
+    throw mailFailure(reply, "Syncing");
+  }
+}
+
+export function createHttpClients(options: HttpOptions = {}): ApiClients {
+  const transport = new Transport(options.fetch ?? ((input, init) => fetch(input, init)));
+  return {
+    setup: new HttpSetupClient(transport, options.origin ?? window.location.origin),
+    auth: new HttpAuthClient(
+      transport,
+      options.navigate ??
+        ((url) => {
+          window.location.assign(url);
+        }),
+    ),
+    mail: new HttpMailClient(transport),
+    twoStep: new HttpTwoStepClient(transport),
+    account: new HttpAccountClient(transport),
+    admin: new HttpAdminClient(transport),
+  };
+}

@@ -1,0 +1,1019 @@
+//! Multi-user tests: owner isolation (every public operation, every id type),
+//! the fairness limits, and the connect policy applied by the engine.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::compose::{Draft, DraftLink};
+use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
+use crate::engine::{Engine, EngineLimits, IdempotencyKey, Operation, OwnerHandle, Scope};
+use crate::error::{Error, ErrorCode, MailError};
+use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
+use crate::imap::session::Connector;
+use crate::model::{
+    Account, AccountId, ConversationId, EmailAddress, FolderId, FolderRole, MessageId, Paging,
+    SearchQuery, SentCopy,
+};
+use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
+use crate::owner::OwnerId;
+use crate::secret::{Secret, SecretKey, SecretKind};
+use crate::smtp::client::SmtpConnector;
+use crate::smtp::fake::{FakeSmtpConfig, FakeSmtpServer};
+use crate::tls::TlsSource;
+
+fn alice_id() -> OwnerId {
+    OwnerId::new("user:alice").unwrap()
+}
+
+fn bob_id() -> OwnerId {
+    OwnerId::new("user:bob").unwrap()
+}
+
+/// One user's mail servers and account.
+struct User {
+    imap: FakeServer,
+    smtp: FakeSmtpServer,
+    handle: OwnerHandle,
+    account: Account,
+    password: String,
+}
+
+fn config_for(email: &str, imap_port: u16, smtp_port: u16) -> AccountConfig {
+    let mut config = AccountConfig::mailcow("User", email, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", imap_port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", smtp_port, TransportSecurity::None);
+    config
+}
+
+/// An engine for tests (desktop policy, plaintext allowed for the fakes).
+fn engine(limits: EngineLimits) -> Scope {
+    Engine::with_limits(
+        Connector::for_tests(TlsSource::Platform, true),
+        SmtpConnector::for_tests(TlsSource::Platform, true),
+        limits,
+    )
+}
+
+async fn user(engine: &Engine, owner: OwnerId, email: &str) -> User {
+    let password = format!("{email}-Pa55");
+    let imap = FakeServer::start(FakeConfig {
+        user: email.into(),
+        password: password.clone(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let smtp = FakeSmtpServer::start(FakeSmtpConfig {
+        user: email.into(),
+        password: password.clone(),
+        ..FakeSmtpConfig::default()
+    })
+    .await;
+    let handle = engine.for_owner(owner);
+    let account = handle
+        .add_account(
+            config_for(email, imap.port, smtp.port),
+            Secret::from(password.as_str()),
+        )
+        .await
+        .unwrap();
+    User {
+        imap,
+        smtp,
+        handle,
+        account,
+        password,
+    }
+}
+
+fn draft(link: Option<DraftLink>) -> Draft {
+    Draft {
+        to: vec![EmailAddress {
+            name: None,
+            address: "carol@example.org".into(),
+        }],
+        subject: "Hi".into(),
+        text: "Hello".into(),
+        link,
+        ..Draft::default()
+    }
+}
+
+/// The ids an operation is given: either another owner's or ones that do not
+/// exist.
+#[derive(Debug, Clone, Copy)]
+struct Ids {
+    account: AccountId,
+    folder: FolderId,
+    conversation: ConversationId,
+    /// A message whose body is cached.
+    cached: MessageId,
+    /// A message whose body is not cached.
+    message: MessageId,
+}
+
+/// Runs `op` through `handle` with `ids`, returning every outcome that must be
+/// "not found". `own` is the caller's own account (for a reply to `ids.message`).
+///
+/// The match is exhaustive on purpose: adding an operation to `OwnerHandle`
+/// fails to compile here until it is covered.
+async fn attempt(
+    handle: &OwnerHandle,
+    own: AccountId,
+    op: Operation,
+    ids: Ids,
+) -> Vec<Result<(), MailError>> {
+    let key = || Some(IdempotencyKey::new("cross-owner-key").unwrap());
+    match op {
+        // No id: covered by checking the listing below.
+        Operation::Accounts | Operation::AddAccount => Vec::new(),
+        Operation::RemoveAccount => vec![handle.remove_account(ids.account).await],
+        Operation::SetPassword => vec![
+            handle
+                .set_password(ids.account, Secret::from("hijack"))
+                .await,
+        ],
+        Operation::SetSmtpPassword => vec![
+            handle
+                .set_smtp_password(ids.account, Some(Secret::from("hijack")))
+                .await,
+            handle.set_smtp_password(ids.account, None).await,
+        ],
+        Operation::ListFolders => vec![handle.list_folders(ids.account).await.map(drop)],
+        Operation::SyncAccount => vec![handle.sync_account(ids.account).await.map(drop)],
+        Operation::SyncFolder => vec![handle.sync_folder(ids.folder).await.map(drop)],
+        Operation::ListConversations => vec![handle
+            .list_conversations(ids.folder, Paging::first(10))
+            .await
+            .map(drop)],
+        Operation::Search => vec![
+            handle
+                .search(SearchQuery {
+                    account: Some(ids.account),
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            handle
+                .search(SearchQuery {
+                    folder: Some(ids.folder),
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            // A folder of another account than the one given.
+            handle
+                .search(SearchQuery {
+                    account: Some(own),
+                    folder: Some(ids.folder),
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+        ],
+        Operation::Conversation => vec![handle.conversation(ids.conversation).await.map(drop)],
+        Operation::Message => vec![
+            handle.message(ids.message).await.map(drop),
+            handle.message(ids.cached).await.map(drop),
+        ],
+        Operation::FetchBody => vec![
+            // The cached body (store only) and one that would be downloaded.
+            handle.fetch_body(ids.cached).await.map(drop),
+            handle.fetch_body(ids.message).await.map(drop),
+        ],
+        Operation::FetchAttachment => vec![
+            // From the cached body (store only) and from one that would be downloaded.
+            handle.fetch_attachment(ids.cached, 0).await.map(drop),
+            handle.fetch_attachment(ids.message, 0).await.map(drop),
+        ],
+        Operation::HtmlStatus => vec![
+            handle.html_status(ids.cached).await.map(drop),
+            handle.html_status(ids.message).await.map(drop),
+        ],
+        Operation::RenderHtml => vec![
+            // From the cached body (store only) and from one that would be downloaded.
+            handle.render_html(ids.cached).await.map(drop),
+            handle.render_html(ids.message).await.map(drop),
+        ],
+        Operation::SendMessage => vec![
+            handle
+                .send_message(ids.account, draft(None), None)
+                .await
+                .map(drop),
+            handle
+                .send_message(ids.account, draft(None), key())
+                .await
+                .map(drop),
+            // Threading: a reply from the caller's own account to the message.
+            handle
+                .send_message(own, draft(Some(DraftLink::Reply(ids.message))), None)
+                .await
+                .map(drop),
+            handle
+                .send_message(own, draft(Some(DraftLink::Forward(ids.cached))), key())
+                .await
+                .map(drop),
+        ],
+    }
+}
+
+/// Every public operation, for every id type, refuses another owner's ids exactly
+/// like ids that do not exist, and does nothing to the other owner's data,
+/// secrets or servers.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn cross_owner_access_is_refused_for_every_operation() {
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+
+    alice
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    alice
+        .imap
+        .add("INBOX", &Spec::new("a2@example.org", "Other"));
+    alice.handle.sync_account(alice.account.id).await.unwrap();
+    let inbox = alice
+        .handle
+        .list_folders(alice.account.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Inbox))
+        .unwrap();
+    let page = alice
+        .handle
+        .list_conversations(inbox.id, Paging::first(10))
+        .await
+        .unwrap();
+    let conversation = page.items[0].id;
+    let messages: Vec<MessageId> = {
+        let mut ids = Vec::new();
+        for c in &page.items {
+            ids.extend(
+                alice
+                    .handle
+                    .conversation(c.id)
+                    .await
+                    .unwrap()
+                    .messages
+                    .iter()
+                    .map(|m| m.id),
+            );
+        }
+        ids
+    };
+    // One body is cached.
+    alice.handle.fetch_body(messages[0]).await.unwrap();
+    let foreign = Ids {
+        account: alice.account.id,
+        folder: inbox.id,
+        conversation,
+        cached: messages[0],
+        message: messages[1],
+    };
+    let missing = Ids {
+        account: AccountId(9_000),
+        folder: FolderId(9_000),
+        conversation: ConversationId(9_000),
+        cached: MessageId(9_000),
+        message: MessageId(9_001),
+    };
+
+    let snapshot = |u: &User| {
+        let handle = u.handle.clone();
+        let account = u.account.id;
+        async move {
+            let folders = handle.list_folders(account).await.unwrap();
+            let mut conversations = Vec::new();
+            for f in &folders {
+                conversations.push(
+                    handle
+                        .list_conversations(f.id, Paging::first(100))
+                        .await
+                        .unwrap(),
+                );
+            }
+            (handle.accounts().await.unwrap(), folders, conversations)
+        }
+    };
+    let before = snapshot(&alice).await;
+    let alice_imap_commands = alice.imap.with(|s| s.commands.len());
+    let alice_logins = alice.imap.with(|s| s.logins);
+    let bob_smtp_commands = bob.smtp.commands().len();
+
+    let mut covered = Vec::new();
+    for &op in Operation::ALL {
+        let from_foreign = attempt(&bob.handle, bob.account.id, op, foreign).await;
+        let from_missing = attempt(&bob.handle, bob.account.id, op, missing).await;
+        assert_eq!(from_foreign.len(), from_missing.len());
+        for (i, (f, m)) in from_foreign.iter().zip(&from_missing).enumerate() {
+            let f = f.as_ref().expect_err("another owner's id was accepted");
+            let m = m.as_ref().expect_err("a missing id was accepted");
+            assert_eq!(f.code, ErrorCode::NotFound, "{}[{i}]: {f:?}", op.name());
+            assert_eq!(f, m, "{}[{i}]: foreign and missing differ", op.name());
+        }
+        covered.push(op.name());
+    }
+    assert_eq!(covered.len(), Operation::ALL.len());
+
+    // Searching everything finds only one's own mail: Alice's "Plan" is hers.
+    let found = |page: crate::SearchPage| page.items.len();
+    assert_eq!(
+        found(alice.handle.search(SearchQuery::new("Plan")).await.unwrap()),
+        1
+    );
+    assert_eq!(
+        found(bob.handle.search(SearchQuery::new("Plan")).await.unwrap()),
+        0
+    );
+    assert_eq!(
+        found(bob.handle.search(SearchQuery::new("a1")).await.unwrap()),
+        0
+    );
+
+    // Nothing of Alice's was touched: data, secrets, servers, locks.
+    assert_eq!(snapshot(&alice).await, before);
+    assert_eq!(alice.imap.with(|s| s.commands.len()), alice_imap_commands);
+    assert_eq!(alice.imap.with(|s| s.logins), alice_logins);
+    assert!(
+        alice.smtp.commands().is_empty(),
+        "Alice's SMTP server contacted"
+    );
+    assert_eq!(
+        bob.smtp.commands().len(),
+        bob_smtp_commands,
+        "nothing was sent for Bob either"
+    );
+    let secrets = engine.secrets_for_tests();
+    let key = |kind| SecretKey::new(alice_id(), alice.account.id, kind);
+    assert_eq!(
+        secrets
+            .get(&key(SecretKind::ImapPassword))
+            .unwrap()
+            .unwrap()
+            .expose(),
+        alice.password
+    );
+    assert!(secrets
+        .get(&key(SecretKind::SmtpPassword))
+        .unwrap()
+        .is_none());
+    // Not stored under Bob's name either.
+    assert!(secrets
+        .get(&SecretKey::new(
+            bob_id(),
+            alice.account.id,
+            SecretKind::SmtpPassword
+        ))
+        .unwrap()
+        .is_none());
+    assert_eq!(engine.gate_count_for_tests(), 0);
+
+    // Listings are per owner.
+    assert_eq!(
+        bob.handle.accounts().await.unwrap(),
+        std::slice::from_ref(&bob.account)
+    );
+    assert_eq!(
+        alice.handle.accounts().await.unwrap(),
+        std::slice::from_ref(&alice.account)
+    );
+    // Alice still works.
+    alice.handle.sync_account(alice.account.id).await.unwrap();
+    alice.handle.fetch_body(messages[1]).await.unwrap();
+}
+
+/// A handle restricted to one IMAP server sees nothing of the owner's accounts at
+/// other servers — not even cached bodies — exactly as if they did not exist, and
+/// cannot add an account at another server.
+#[tokio::test]
+async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
+    let engine = engine(EngineLimits::default());
+    // Two accounts of the same owner, at different IMAP servers.
+    let other = user(&engine, alice_id(), "alice@example.org").await;
+    let checked = user(&engine, alice_id(), "alice@example.com").await;
+    other
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    other
+        .imap
+        .add("INBOX", &Spec::new("a2@example.org", "Other"));
+    other.handle.sync_account(other.account.id).await.unwrap();
+    let inbox = other
+        .handle
+        .list_folders(other.account.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Inbox))
+        .unwrap();
+    let page = other
+        .handle
+        .list_conversations(inbox.id, Paging::first(10))
+        .await
+        .unwrap();
+    let mut messages = Vec::new();
+    for c in &page.items {
+        let conversation = other.handle.conversation(c.id).await.unwrap();
+        messages.extend(conversation.messages.iter().map(|m| m.id));
+    }
+    other.handle.fetch_body(messages[0]).await.unwrap();
+    let hidden = Ids {
+        account: other.account.id,
+        folder: inbox.id,
+        conversation: page.items[0].id,
+        cached: messages[0],
+        message: messages[1],
+    };
+    let missing = Ids {
+        account: AccountId(9_000),
+        folder: FolderId(9_000),
+        conversation: ConversationId(9_000),
+        cached: MessageId(9_000),
+        message: MessageId(9_001),
+    };
+
+    let restricted = engine
+        .for_owner(alice_id())
+        .restricted_to_imap(&checked.account.config.imap.fingerprint());
+    let logins = other.imap.with(|s| s.logins);
+    for &op in Operation::ALL {
+        let from_hidden = attempt(&restricted, checked.account.id, op, hidden).await;
+        let from_missing = attempt(&restricted, checked.account.id, op, missing).await;
+        for (i, (h, m)) in from_hidden.iter().zip(&from_missing).enumerate() {
+            let h = h.as_ref().expect_err("a hidden account's id was accepted");
+            assert_eq!(h.code, ErrorCode::NotFound, "{}[{i}]: {h:?}", op.name());
+            assert_eq!(Some(h), m.as_ref().err(), "{}[{i}]", op.name());
+        }
+    }
+    assert_eq!(other.imap.with(|s| s.logins), logins, "hidden server used");
+    // Searching everything skips the hidden account's mail.
+    assert_eq!(
+        restricted
+            .search(SearchQuery::new("Plan"))
+            .await
+            .unwrap()
+            .items,
+        []
+    );
+    assert_eq!(
+        engine
+            .for_owner(alice_id())
+            .search(SearchQuery::new("Plan"))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        restricted.accounts().await.unwrap(),
+        std::slice::from_ref(&checked.account)
+    );
+    let refused = restricted
+        .add_account(
+            other.account.config.clone(),
+            Secret::from(other.password.as_str()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput);
+    // The unrestricted handle still sees both.
+    assert_eq!(
+        engine.for_owner(alice_id()).accounts().await.unwrap().len(),
+        2
+    );
+    restricted.list_folders(checked.account.id).await.unwrap();
+}
+
+/// The same holds for ids passed to the internal scope directly, and the error
+/// is exactly the one for a missing id (internal detail included).
+#[tokio::test]
+async fn internal_not_found_is_identical_for_foreign_and_missing_ids() {
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = engine.scope(bob_id());
+    let foreign = bob.list_folders(alice.account.id).await.unwrap_err();
+    let missing = bob
+        .list_folders(AccountId(alice.account.id.0 + 1))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        foreign,
+        Error::NotFound {
+            what: "account",
+            ..
+        }
+    ));
+    assert!(matches!(
+        missing,
+        Error::NotFound {
+            what: "account",
+            ..
+        }
+    ));
+}
+
+/// Bob's Sent copy goes to Bob's Sent folder on Bob's server; a removal attempt
+/// by Bob does not cancel Alice's running sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sent_copies_and_removal_stay_with_their_owner() {
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+
+    let outcome = bob
+        .handle
+        .send_message(bob.account.id, draft(None), None)
+        .await
+        .unwrap();
+    let SentCopy::Saved { folder_id, .. } = outcome.sent_copy.outcome().await else {
+        panic!("not saved")
+    };
+    let bob_folders = bob.handle.list_folders(bob.account.id).await.unwrap();
+    assert!(bob_folders
+        .iter()
+        .any(|f| f.id == folder_id && f.role == Some(FolderRole::Sent)));
+    assert!(bob
+        .imap
+        .with(|s| s.commands.iter().any(|c| c == "APPEND Sent")));
+    assert!(!alice
+        .imap
+        .with(|s| s.commands.iter().any(|c| c.starts_with("APPEND"))));
+    assert_eq!(bob.smtp.messages().len(), 1);
+    assert_eq!(alice.smtp.messages(), []);
+
+    // Alice's sync is stalled; Bob tries to remove her account.
+    alice
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    let hold = Hold::new("SELECT");
+    alice.imap.with(|s| s.hold = Some(hold.clone()));
+    let sync = tokio::spawn({
+        let handle = alice.handle.clone();
+        let id = alice.account.id;
+        async move { handle.sync_account(id).await }
+    });
+    hold.reached.notified().await;
+    let err = bob
+        .handle
+        .remove_account(alice.account.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    alice.imap.with(|s| s.hold = None);
+    hold.release.notify_one();
+    let report = tokio::time::timeout(Duration::from_secs(30), sync)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report.folders.iter().map(|f| f.new_messages).sum::<u32>(),
+        1,
+        "Alice's sync was not cancelled"
+    );
+    assert_eq!(alice.handle.accounts().await.unwrap().len(), 1);
+}
+
+// --------------------------------------------------------------------- limits
+
+#[tokio::test]
+async fn accounts_per_owner_are_limited() {
+    let engine = engine(EngineLimits {
+        max_accounts_per_owner: 1,
+        ..EngineLimits::default()
+    });
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let logins = alice.imap.with(|s| s.logins);
+    let err = alice
+        .handle
+        .add_account(
+            config_for("alice@example.org", alice.imap.port, alice.smtp.port),
+            Secret::from(alice.password.as_str()),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
+    assert_eq!(alice.imap.with(|s| s.logins), logins, "no login at the cap");
+    // Other owners are not affected.
+    user(&engine, bob_id(), "bob@example.org").await;
+}
+
+#[tokio::test]
+async fn credential_checks_are_rate_limited_per_owner() {
+    let engine = engine(EngineLimits {
+        account_checks_per_owner: 2,
+        account_check_interval: Duration::from_hours(1),
+        ..EngineLimits::default()
+    });
+    let server = FakeServer::start(FakeConfig::default()).await;
+    let config = config_for("ada@example.org", server.port, 587);
+    let handle = engine.for_owner(alice_id());
+    for _ in 0..2 {
+        let err = handle
+            .add_account(config.clone(), Secret::from("wrong"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::AuthenticationFailed);
+    }
+    let commands = server.with(|s| s.commands.len());
+    let err = handle
+        .add_account(config.clone(), Secret::from("wrong"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
+    assert_eq!(
+        server.with(|s| s.commands.len()),
+        commands,
+        "the server is not contacted"
+    );
+    // Another owner still may.
+    let err = engine
+        .for_owner(bob_id())
+        .add_account(config, Secret::from("wrong"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::AuthenticationFailed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_sync_is_refused_while_one_runs() {
+    let engine = engine(EngineLimits::default());
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let hold = Hold::new("SELECT");
+    alice.imap.with(|s| s.hold = Some(hold.clone()));
+    let first = tokio::spawn({
+        let handle = alice.handle.clone();
+        let id = alice.account.id;
+        async move { handle.sync_account(id).await }
+    });
+    hold.reached.notified().await;
+    let err = alice
+        .handle
+        .sync_account(alice.account.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy);
+    assert!(err.message.contains("already running"), "{err:?}");
+    let inbox = alice.handle.list_folders(alice.account.id).await.unwrap()[0].id;
+    let err = alice.handle.sync_folder(inbox).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy);
+    alice.imap.with(|s| s.hold = None);
+    hold.release.notify_one();
+    first.await.unwrap().unwrap();
+    alice.handle.sync_account(alice.account.id).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connections_are_limited_per_owner_and_engine_wide() {
+    let engine = engine(EngineLimits {
+        max_connections: 2,
+        max_connections_per_owner: 1,
+        connection_wait: Duration::from_millis(200),
+        ..EngineLimits::default()
+    });
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    let bob = user(&engine, bob_id(), "bob@example.org").await;
+    let carol = user(
+        &engine,
+        OwnerId::new("user:carol").unwrap(),
+        "carol@example.org",
+    )
+    .await;
+    alice
+        .imap
+        .add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    alice.handle.sync_account(alice.account.id).await.unwrap();
+    let inbox = alice.handle.list_folders(alice.account.id).await.unwrap()[0].id;
+    let page = alice
+        .handle
+        .list_conversations(inbox, Paging::first(10))
+        .await
+        .unwrap();
+    let message = alice
+        .handle
+        .conversation(page.items[0].id)
+        .await
+        .unwrap()
+        .messages[0]
+        .id;
+
+    // Alice's stalled sync holds her only connection.
+    let hold = Hold::new("SELECT");
+    alice.imap.with(|s| s.hold = Some(hold.clone()));
+    let sync = tokio::spawn({
+        let handle = alice.handle.clone();
+        let id = alice.account.id;
+        async move { handle.sync_account(id).await }
+    });
+    hold.reached.notified().await;
+    let err = alice.handle.fetch_body(message).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
+    let err = alice
+        .handle
+        .send_message(alice.account.id, draft(None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
+    assert_eq!(alice.smtp.messages(), []);
+
+    // Bob's stalled sync takes the engine's second connection; Carol waits and
+    // gives up.
+    let bob_hold = Hold::new("SELECT");
+    bob.imap.with(|s| s.hold = Some(bob_hold.clone()));
+    let bob_sync = tokio::spawn({
+        let handle = bob.handle.clone();
+        let id = bob.account.id;
+        async move { handle.sync_account(id).await }
+    });
+    bob_hold.reached.notified().await;
+    let err = carol
+        .handle
+        .sync_account(carol.account.id)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
+
+    for (server, hold) in [(&alice.imap, &hold), (&bob.imap, &bob_hold)] {
+        server.with(|s| s.hold = None);
+        hold.release.notify_one();
+    }
+    sync.await.unwrap().unwrap();
+    bob_sync.await.unwrap().unwrap();
+    carol.handle.sync_account(carol.account.id).await.unwrap();
+    alice.handle.fetch_body(message).await.unwrap();
+    assert_eq!(engine.tracked_owners_for_tests().0, 0);
+}
+
+#[tokio::test]
+async fn stored_messages_per_account_are_capped() {
+    let engine = engine(EngineLimits {
+        max_messages_per_account: 3,
+        ..EngineLimits::default()
+    });
+    let alice = user(&engine, alice_id(), "alice@example.org").await;
+    for i in 1..=5 {
+        alice.imap.add(
+            "INBOX",
+            &Spec::new(&format!("m{i}@example.org"), &format!("M{i}")),
+        );
+    }
+    let uids = |engine: &Scope, folder: FolderId| {
+        let engine = engine.clone();
+        async move {
+            engine
+                .db_for_tests()
+                .call(move |s| s.uids(folder))
+                .await
+                .unwrap()
+        }
+    };
+    let report = alice.handle.sync_account(alice.account.id).await.unwrap();
+    let inbox = report.folders.iter().find(|f| f.new_messages > 0).unwrap();
+    assert!(inbox.quota_reached && inbox.partial, "{inbox:?}");
+    assert_eq!(inbox.new_messages, 3);
+    let folder = inbox.folder_id;
+    assert_eq!(uids(&engine, folder).await, [1, 2, 3], "oldest first");
+
+    // Still full: nothing more is stored.
+    let report = alice.handle.sync_account(alice.account.id).await.unwrap();
+    let again = report
+        .folders
+        .iter()
+        .find(|f| f.folder_id == folder)
+        .unwrap();
+    assert!(again.quota_reached);
+    assert_eq!(uids(&engine, folder).await, [1, 2, 3]);
+
+    // Room again after messages are removed on the server. With QRESYNC the
+    // removals arrive after the new-message step, so the room is used from the
+    // following sync on.
+    alice.imap.expunge("INBOX", 1);
+    alice.imap.expunge("INBOX", 2);
+    let report = alice.handle.sync_account(alice.account.id).await.unwrap();
+    let removed = report
+        .folders
+        .iter()
+        .find(|f| f.folder_id == folder)
+        .unwrap();
+    assert_eq!(removed.removed, 2, "{removed:?}");
+    assert_eq!(uids(&engine, folder).await, [3]);
+    let report = alice.handle.sync_account(alice.account.id).await.unwrap();
+    let after = report
+        .folders
+        .iter()
+        .find(|f| f.folder_id == folder)
+        .unwrap();
+    assert!(!after.quota_reached && !after.partial, "{after:?}");
+    assert_eq!(uids(&engine, folder).await, [3, 4, 5]);
+}
+
+// ---------------------------------------------------------------- the policy
+
+/// An engine under the `server` policy whose "public" names resolve through a
+/// test resolver to the fake servers on 127.0.0.1, allowed by name.
+fn policy_engine(dns: &Arc<FixedDns>, ports: &[u16]) -> Scope {
+    let mut policy = ConnectPolicy::server()
+        .allow_host("imap.alice.test")
+        .unwrap()
+        .allow_host("smtp.alice.test")
+        .unwrap();
+    for port in ports {
+        policy = policy.allow_port(*port).unwrap();
+    }
+    let dialer = Dialer::with_resolver(policy, Resolver::Fixed(dns.clone()));
+    Engine::with_limits(
+        Connector::for_tests(TlsSource::Platform, true).with_dialer(dialer.clone()),
+        SmtpConnector::for_tests(TlsSource::Platform, true).with_dialer(dialer),
+        EngineLimits {
+            account_checks_per_owner: 100,
+            ..EngineLimits::default()
+        },
+    )
+}
+
+fn local() -> IpAddr {
+    IpAddr::from([127, 0, 0, 1])
+}
+
+fn metadata() -> IpAddr {
+    IpAddr::from([169, 254, 169, 254])
+}
+
+/// The policy is applied on every connect: after the IMAP name is rebound to a
+/// metadata address, sync, body download and the Sent copy are refused; after
+/// the SMTP name is, sending is. The client sees one generic message.
+#[tokio::test]
+async fn the_policy_is_applied_on_every_connect() {
+    let password = "alice-Pa55";
+    let imap = FakeServer::start(FakeConfig {
+        user: "alice@example.org".into(),
+        password: password.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let smtp = FakeSmtpServer::start(FakeSmtpConfig {
+        user: "alice@example.org".into(),
+        password: password.into(),
+        ..FakeSmtpConfig::default()
+    })
+    .await;
+    let dns = FixedDns::new();
+    dns.set("imap.alice.test", &[local()]);
+    dns.set("smtp.alice.test", &[local()]);
+    let engine = policy_engine(&dns, &[imap.port, smtp.port]);
+    assert!(engine.policy().is_server());
+    let handle = engine.for_owner(alice_id());
+    let scope = engine.scope(alice_id());
+    let mut config = AccountConfig::mailcow("Alice", "alice@example.org", "imap.alice.test");
+    config.imap = ServerEndpoint::new("imap.alice.test", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("smtp.alice.test", smtp.port, TransportSecurity::None);
+    let account = handle
+        .add_account(config.clone(), Secret::from(password))
+        .await
+        .unwrap();
+    imap.add("INBOX", &Spec::new("a1@example.org", "Plan"));
+    handle.sync_account(account.id).await.unwrap();
+    let inbox = handle.list_folders(account.id).await.unwrap()[0].id;
+    let page = handle
+        .list_conversations(inbox, Paging::first(10))
+        .await
+        .unwrap();
+    let message = handle
+        .conversation(page.items[0].id)
+        .await
+        .unwrap()
+        .messages[0]
+        .id;
+
+    let denied = |err: &Error| matches!(err.cause(), Error::PolicyDenied(_));
+    let generic = MailError::new(
+        ErrorCode::ConnectionFailed,
+        "Could not connect to the mail server.",
+    );
+
+    // IMAP rebound: sync, body download, Sent copy.
+    dns.set("imap.alice.test", &[metadata()]);
+    let logins = imap.with(|s| s.logins);
+    let err = scope.sync_account(account.id).await.unwrap_err();
+    assert!(denied(&err), "{err:?}");
+    assert_eq!(handle.sync_account(account.id).await.unwrap_err(), generic);
+    let err = scope.sync_folder(inbox).await.unwrap_err();
+    assert!(denied(&err), "{err:?}");
+    let err = scope.fetch_body(message).await.unwrap_err();
+    assert!(denied(&err), "{err:?}");
+    assert_eq!(handle.fetch_body(message).await.unwrap_err(), generic);
+    let outcome = handle
+        .send_message(account.id, draft(None), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.sent_copy.outcome().await,
+        SentCopy::Failed {
+            error: generic.clone()
+        }
+    );
+    assert_eq!(imap.with(|s| s.logins), logins, "IMAP never reached");
+    assert_eq!(smtp.messages().len(), 1);
+
+    // SMTP rebound (beside its allowed address): sending. A name on the
+    // allow-list still never reaches a metadata address.
+    dns.set("imap.alice.test", &[local()]);
+    dns.set("smtp.alice.test", &[local(), metadata()]);
+    let err = scope
+        .send_message(account.id, draft(None), None)
+        .await
+        .unwrap_err();
+    assert!(denied(&err), "{err:?}");
+    assert_eq!(
+        handle
+            .send_message(account.id, draft(None), None)
+            .await
+            .unwrap_err(),
+        generic
+    );
+    assert_eq!(smtp.messages().len(), 1, "nothing more was sent");
+
+    // Adding an account vets the SMTP server too, without contacting it.
+    let err = scope
+        .add_account(config, Secret::from(password))
+        .await
+        .unwrap_err();
+    assert!(denied(&err), "{err:?}");
+}
+
+/// Under the `server` policy a client cannot tell why a connection failed:
+/// refused by policy, refused by the host, or a server that is not a mail server.
+#[tokio::test]
+async fn server_policy_connection_failures_look_alike() {
+    // A closed port.
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    // Something that is not an IMAP server.
+    let garbage = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let garbage_port = garbage.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        while let Ok((mut tcp, _)) = garbage.accept().await {
+            let _ = tcp.write_all(b"SSH-2.0-OpenSSH_9.6\r\nxyz\r\n").await;
+        }
+    });
+    let dns = FixedDns::new();
+    dns.set("imap.alice.test", &[local()]);
+    dns.set("smtp.alice.test", &[local()]);
+    dns.set("internal.example", &[IpAddr::from([10, 1, 2, 3])]);
+    let engine = policy_engine(&dns, &[closed, garbage_port]);
+    let handle = engine.for_owner(alice_id());
+    let attempt = |host: &str, port: u16| {
+        let mut config = AccountConfig::mailcow("Alice", "alice@example.org", host);
+        config.imap = ServerEndpoint::new(host, port, TransportSecurity::None);
+        config.smtp = ServerEndpoint::new("smtp.alice.test", 587, TransportSecurity::None);
+        let handle = handle.clone();
+        async move {
+            handle
+                .add_account(config, Secret::from("pw"))
+                .await
+                .unwrap_err()
+        }
+    };
+    let errors = [
+        attempt("internal.example", 993).await,   // private address
+        attempt("169.254.169.254", 993).await,    // metadata literal
+        attempt("imap.alice.test", 6379).await,   // port not allowed
+        attempt("imap.alice.test", closed).await, // refused
+        attempt("imap.alice.test", garbage_port).await, // bad greeting
+        attempt("nowhere.alice.test", 993).await, // does not resolve
+    ];
+    for err in &errors {
+        assert_eq!(
+            err,
+            &MailError::new(
+                ErrorCode::ConnectionFailed,
+                "Could not connect to the mail server."
+            )
+        );
+    }
+}
+
+/// Under the desktop policy the message hints at the cause.
+#[tokio::test]
+async fn desktop_policy_explains_connection_failures() {
+    let closed = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let engine = engine(EngineLimits::default());
+    let err = engine
+        .for_owner(alice_id())
+        .add_account(config_for("a@example.org", closed, 587), Secret::from("pw"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ConnectionFailed);
+    assert!(err.message.contains("could not be reached"), "{err:?}");
+    assert!(!err.message.contains("127.0.0.1"), "{err:?}");
+}

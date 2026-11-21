@@ -1,0 +1,2981 @@
+/**
+ * In-memory WeMailIt server, for tests and for UI development without a server (see
+ * "Running the UI Without a Server" in docs/development.md).
+ *
+ * It answers HTTP like the real `wemailit-server` does: the same paths, status codes,
+ * JSON bodies (`api/openapi.json`), error bodies (`ApiError` with `code`, `fields` and
+ * `retryAfterSeconds`), cookie sessions, and the `X-CSRF-Token` check on POSTs with a
+ * session or setup session. The UI talks to it through the real HTTP client
+ * (`createHttpClients` with this object's `fetch`), so every UI test also exercises
+ * `http.ts`. `contract.test.ts` validates the recorded traffic against `api/openapi.json`.
+ *
+ * Every value here is fictional test data. It never talks to the network and is not part
+ * of a production build: `main.tsx` only imports it in Vite dev mode.
+ */
+
+import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
+import { charCount } from "../setup/web/model.ts";
+import { slugify } from "../setup/web/presets.ts";
+import { createHttpClients } from "./http.ts";
+import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
+import type {
+  AccountClient,
+  AdminClient,
+  ApiClients,
+  AuthClient,
+  FieldProblem,
+  MailClient,
+  MailLimits,
+  NewPeoplePolicy,
+  SecondStep,
+  SessionMethod,
+  SetupClient,
+  SetupCompleteRequest,
+  SignsInWith,
+  SsoProviderType,
+  SsoTestRequest,
+  TwoStepClient,
+  TwoStepPolicy,
+} from "./types.ts";
+
+/** Test values of the fake server (not real accounts). */
+export const FAKE_SETUP_CODE = "ABCD-EFGH-JKLM";
+export const FAKE_ADMIN = {
+  name: "Test Administrator",
+  email: "admin@example.test",
+  password: "fake-admin-password",
+} as const;
+export const FAKE_USER = {
+  name: "Test Person",
+  email: "person@example.test",
+  password: "fake-person-password",
+} as const;
+
+/** A person who signs in with single sign-on, for the people list. */
+export const FAKE_SSO_PERSON = {
+  name: "Single Sign-On Person",
+  email: "sso@example.test",
+  password: "",
+} as const;
+
+/** A mailbox the fake "mail server" accepts for Mailbox Login. */
+export const FAKE_MAILBOX = {
+  name: "Mailbox Person",
+  email: "mailbox@example.test",
+  password: "fake-mailbox-password",
+} as const;
+
+export type FakeStart = "setupRequired" | "signedOut" | "signedIn" | "unreachable";
+
+/** See `FakeServer.nextSends`. */
+export type FakeSendTrouble =
+  | "lost"
+  | "busy"
+  | "throttled"
+  | "unavailable"
+  | "signInRejected"
+  | "tooLarge"
+  | "proxyError"
+  | "noStoredPassword";
+
+const MIB = 1024 * 1024;
+
+/** The real server's default draft limits (wemailit-core `EngineLimits`). */
+export const FAKE_LIMITS: MailLimits = {
+  maxMessageBytes: 25 * MIB,
+  maxAttachmentBytes: 20 * MIB,
+  maxAttachments: 50,
+  maxRecipients: 100,
+  maxRequestBytes: 51 * MIB,
+};
+
+/** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
+export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
+
+/** See `FakeServer.nextDownloads`. */
+export type FakeDownloadTrouble = "busy" | "unavailable";
+
+/**
+ * Recipient addresses with special effects in the fake "mail server", for tests and for
+ * trying the composer in development: an address starting with `refuse` is refused
+ * (`550`); `unknown@example.test` makes the connection drop after the message was handed
+ * over (`502 send_outcome_unknown`).
+ */
+export const FAKE_REFUSED_PREFIX = "refuse";
+export const FAKE_UNKNOWN_OUTCOME = "unknown@example.test";
+
+/** The sign-in settings the fake starts with when it is already set up. */
+export interface FakeSignIn {
+  local: boolean;
+  mailbox: boolean;
+  mailboxDomains: string[];
+  sso: { slug: string; buttonName: string }[];
+}
+
+export interface FakeOptions {
+  start?: FakeStart;
+  /** Delay of every request, so busy states are visible in development. */
+  latencyMs?: number;
+  signIn?: FakeSignIn;
+  /** Answer `POST /setup/complete` with these field errors (422) instead of saving. */
+  rejectComplete?: FieldProblem[];
+  /** Forget the setup session before `POST /setup/complete`, as if it expired. */
+  expireSetupSession?: boolean;
+  /**
+   * false: Mailbox Login is on but this server cannot do it (no IMAP server is set), so it
+   * reports `available: false`. Defaults to true.
+   */
+  mailboxAvailable?: boolean;
+  /**
+   * false: single sign-on providers are on but cannot be used (no public URL or client
+   * secret on the server), so they report `available: false`. Defaults to true.
+   */
+  ssoAvailable?: boolean;
+  /** Two-step verification; by default optional and off for everyone (as test fixtures). */
+  twoStep?: FakeTwoStep;
+  /** The people of the Single Sign-On page (Administration); by default one, linked. */
+  singleSignOn?: FakeSingleSignOn;
+  /**
+   * The clock in Unix seconds. Defaults to a fixed fake time that tests move forward;
+   * development passes the real clock so codes from a real authenticator app work.
+   */
+  clock?: () => number;
+  /**
+   * true: `mail.htmlUrl` gives the real server's address of the frame document, as
+   * the HTTP client does (tests check the frame; nothing loads it). By default null: no
+   * server serves frame documents to the fake, so the reading pane shows the text.
+   */
+  htmlFrames?: boolean;
+}
+
+export interface FakeTwoStep {
+  policy?: TwoStepPolicy;
+  askAfterMailboxLogin?: boolean;
+  askAfterSingleSignOn?: boolean;
+  allowTrustedBrowsers?: boolean;
+  /** Emails with two-step verification already on (their keys: `FakeServer.codeFor`). */
+  enabledFor?: string[];
+  /** How many unused recovery codes those people have (default 10). */
+  recoveryCodesLeft?: number;
+}
+
+export interface FakeSingleSignOn {
+  /**
+   * `linked`: everyone who signs in with single sign-on is linked (one person). `mixed`:
+   * the issuer changed a while ago; two people were re-linked, one may re-link, three are
+   * not linked (one an administrator). `after`: the issuer changed just now; nobody is
+   * linked. `everyone`: the six extra people, all linked. The extra people are fictional
+   * (example.test).
+   */
+  people?: "linked" | "mixed" | "after" | "everyone";
+  /** The server setting "Allow Administrators" (default off). */
+  allowAdministrators?: boolean;
+  /** Who gets in at the first provider (default `create_automatically`). */
+  newPeople?: NewPeoplePolicy;
+  /** How many fictional people were added and have not signed in yet (default 0). */
+  invitations?: number;
+}
+
+/** The first provider's settings that Change Provider edits. */
+interface FakeSsoProvider {
+  type: SsoProviderType;
+  issuer: string;
+  clientId: string;
+  scopes: string[];
+  emailClaim: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
+}
+
+/** A person added for the first provider who has not signed in yet. */
+interface FakeSsoInvitation {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: number;
+  createdBy: string;
+  expiresAt: number;
+}
+
+/** Fictional people who were added and have not signed in yet. */
+const FAKE_SSO_INVITED: { name: string; email: string }[] = [
+  { name: "Robin Patel", email: "robin.patel@example.test" },
+  { name: "Sam Okafor", email: "sam.okafor@example.test" },
+];
+
+/** A person's link to the fake's single sign-on provider. */
+interface FakeSsoLink {
+  status: "linked" | "not_linked" | "relink_allowed";
+  linkedAt: number | null;
+  relinked: boolean;
+  unlinkedAt: number | null;
+  relinkCancelledAt: number | null;
+  relinkCancelledBy: string | null;
+  relinkAllowedAt: number | null;
+  relinkAllowedBy: string | null;
+  relinkExpiresAt: number | null;
+  lastSignInAt: number | null;
+}
+
+/** Fictional people for the Single Sign-On page states (`FakeSingleSignOn.people`). */
+const FAKE_SSO_PEOPLE: { id: string; name: string; email: string; admin?: boolean }[] = [
+  { id: "u-lc", name: "Lee Chen", email: "lee.chen@example.test" },
+  { id: "u-mh", name: "Morgan Hale", email: "morgan.hale@example.test" },
+  { id: "u-pn", name: "Priya Nair", email: "priya.nair@example.test" },
+  { id: "u-jr", name: "Jamie Ross", email: "jamie.ross@example.test" },
+  { id: "u-am", name: "Alex Moreno", email: "alex.moreno@example.test" },
+  { id: "u-cf", name: "Casey Ford", email: "casey.ford@example.test", admin: true },
+];
+
+const RELINK_DAYS = 7;
+const DAY = 86_400;
+export const FAKE_SSO_PROVIDER_ID = "p-example-sso";
+
+const DEFAULT_SIGN_IN: FakeSignIn = {
+  local: true,
+  mailbox: true,
+  mailboxDomains: ["example.test"],
+  sso: [{ slug: "example-sso", buttonName: "Example SSO" }],
+};
+
+/** The real server's numbers (src/throttle.rs). */
+const MAX_CODE_FAILURES = 5;
+const SETUP_ATTEMPTS_PER_WINDOW = 10;
+/** Seconds without code checks after a replacement (src/api/setup.rs). */
+const CODE_REPLACED_PAUSE = 60;
+const LOGIN = { free: 5, base: 30, max: 900 };
+const RECOVERY = { free: 3, base: 60, max: 900 };
+/** Wrong codes and recovery codes together, per account (the contract's rules). */
+const CODES = { free: 5, base: 30, max: 900 };
+const STANDARD_LIFETIME = 7 * 24 * 3600;
+const RECOVERY_LIFETIME = 3600;
+const PENDING_LIFETIME = 300;
+const SET_UP_LIFETIME = 900;
+const PROOF_LIFETIME = 300;
+const TRUSTED_LIFETIME = 30 * 24 * 3600;
+const RECOVERY_CODE_COUNT = 10;
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+interface TwoStepState {
+  /** The active setup key (base32); null while off. */
+  secret: string | null;
+  /** A key handed out by a set-up that is not confirmed yet. */
+  setupSecret: string | null;
+  enabledAt: number | null;
+  lastUsedAt: number | null;
+  /** The last accepted time step: a code of this step or older is "already used". */
+  lastStep: number;
+  /** Unused recovery codes, normalised (10 characters, no dash). */
+  recoveryCodes: string[];
+  resetAt: number | null;
+  resetBy: string | null;
+}
+
+interface Account {
+  id: string;
+  name: string;
+  email: string;
+  password: string;
+  role: "administrator" | "user";
+  signsInWith: SignsInWith;
+  /** Chose "Set Up Two-Step Verification At First Sign-In" during setup. */
+  twoStepAtFirstSignIn: boolean;
+  passwordChangedAt: number | null;
+  twoStep: TwoStepState;
+}
+
+interface Session {
+  /** Public id (the cookie value is the map key, never shown). */
+  id: string;
+  email: string;
+  kind: "standard" | "recovery";
+  method: SessionMethod;
+  secondStep: SecondStep;
+  label: string;
+  clientIp: string | null;
+  createdAt: number;
+  lastSeenAt: number;
+  /** "Confirm It Is You" proof, bound to this session. */
+  confirmedUntil: number;
+}
+
+interface Pending {
+  email: string;
+  method: SessionMethod;
+  kind: "standard" | "recovery";
+  stage: "code" | "set_up" | "codes";
+  requiredFor: "administrators" | "everyone" | "you" | null;
+  codesReason: "set_up" | "none_left" | null;
+  expiresAt: number;
+}
+
+interface Trusted {
+  id: string;
+  email: string;
+  label: string;
+  createdAt: number;
+  expiresAt: number;
+  lastUsedAt: number | null;
+}
+
+const THIS_BROWSER = "Firefox On Windows";
+const THIS_IP = "203.0.113.24";
+
+function freshTwoStep(): TwoStepState {
+  return {
+    secret: null,
+    setupSecret: null,
+    enabledAt: null,
+    lastUsedAt: null,
+    lastStep: -1,
+    recoveryCodes: [],
+    resetAt: null,
+    resetBy: null,
+  };
+}
+
+/** "abcde12345" → "ABCDE-12345"; anything else unchanged. */
+export function formatRecoveryCode(normalised: string): string {
+  return normalised.length === 10 ? `${normalised.slice(0, 5)}-${normalised.slice(5)}` : normalised;
+}
+
+const normaliseRecoveryCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
+
+/** One request and its answer, as seen on the wire. */
+export interface Exchange {
+  method: string;
+  /** Path below /api/v1. */
+  path: string;
+  request: unknown;
+  status: number;
+  response: unknown;
+}
+
+/** `file`: a binary answer (a download) instead of a JSON `body`. */
+type Answer = {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+  file?: Uint8Array<ArrayBuffer>;
+};
+
+const err = (
+  status: number,
+  code: string,
+  message: string,
+  extra: { fields?: FieldProblem[]; retryAfterSeconds?: number } = {},
+): Answer => ({
+  status,
+  body: { code, message, ...extra },
+  ...(extra.retryAfterSeconds === undefined
+    ? {}
+    : { headers: { "Retry-After": String(extra.retryAfterSeconds) } }),
+});
+
+const ok = (body: unknown): Answer => ({ status: 200, body });
+
+const normaliseCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
+/** Twelve characters from the setup code alphabet (src/setup_code.rs). */
+const isWellFormedCode = (code: string) => /^[A-HJ-NP-Z2-9]{12}$/.test(normaliseCode(code));
+const normaliseEmail = (email: string) => email.trim().toLowerCase();
+const isEmail = (email: string) => /^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(email.trim());
+const isHost = (host: string) => /^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(host.trim());
+const isHttps = (url: string) => /^https:\/\/[^/\s?#]+/i.test(url.trim());
+
+/** The field of the server's `409` that says identity links would be removed. */
+function linksAtRiskField(field: string, n: number): FieldProblem {
+  return {
+    field,
+    code: "links_at_risk",
+    message: `${String(n)} identity link${n === 1 ? "" : "s"} would be removed.`,
+  };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+class Lockout {
+  private readonly failures = new Map<string, { count: number; until: number }>();
+  constructor(private readonly policy: { free: number; base: number; max: number }) {}
+
+  retryAfter(key: string, now: number): number | null {
+    const entry = this.failures.get(key);
+    return entry && entry.until > now ? entry.until - now : null;
+  }
+  fail(key: string, now: number): void {
+    const entry = this.failures.get(key) ?? { count: 0, until: 0 };
+    entry.count += 1;
+    if (entry.count >= this.policy.free)
+      entry.until =
+        now + Math.min(this.policy.max, this.policy.base * 2 ** (entry.count - this.policy.free));
+    this.failures.set(key, entry);
+  }
+  succeed(key: string): void {
+    this.failures.delete(key);
+  }
+}
+
+export class FakeServer implements ApiClients {
+  readonly setup: SetupClient;
+  readonly auth: AuthClient;
+  readonly mail: MailClient;
+  readonly twoStep: TwoStepClient;
+  readonly account: AccountClient;
+  readonly admin: AdminClient;
+
+  /** Every request and answer, for tests (secrets included: this never leaves the test). */
+  readonly exchanges: Exchange[] = [];
+  /** Full-page navigations the web client asked for (single sign-on starts). */
+  readonly navigations: string[] = [];
+
+  unreachable: boolean;
+  setupRequired: boolean;
+  signIn: FakeSignIn;
+  /** "Allow Administrators" of single sign-on (a server setting). */
+  ssoAllowAdministrators: boolean;
+  /** Two-step verification settings (`/admin/two-step`). */
+  twoStepPolicy: TwoStepPolicy;
+  askAfterMailboxLogin: boolean;
+  askAfterSingleSignOn: boolean;
+  allowTrustedBrowsers: boolean;
+
+  private fixedNow = 1_800_000_000;
+  private clockShift = 0;
+
+  private readonly options: FakeOptions;
+  private readonly accounts: Account[];
+  private readonly sessions = new Map<string, Session>();
+  private readonly setupSessions = new Set<string>();
+  private readonly pendings = new Map<string, Pending>();
+  private readonly trusted = new Map<string, Trusted>();
+  /** Links to the single sign-on provider, by account id (people who sign in with it). */
+  private readonly ssoLinks = new Map<string, FakeSsoLink>();
+  private ssoIssuerChangedAt: number | null = null;
+  private ssoClientIdChangedAt: number | null = null;
+  /** The first provider's editable settings (created on first use). */
+  private ssoProvider: FakeSsoProvider | null = null;
+  /** False once the first provider was removed. */
+  private ssoFirstPresent = true;
+  private readonly ssoInvitations: FakeSsoInvitation[] = [];
+  private nextInvitation = 1;
+  /** The browser's cookie jar for this origin. */
+  private readonly jar: {
+    session: string | null;
+    setup: string | null;
+    pending: string | null;
+    trusted: string | null;
+  } = {
+    session: null,
+    setup: null,
+    pending: null,
+    trusted: null,
+  };
+  /**
+   * What the next send requests meet, one entry per request (tests and development):
+   * `lost` sends the message but loses the answer (a network failure for the browser),
+   * `busy` is `429 mail_busy`, `throttled` `429 rate_limited`, `unavailable` `502`,
+   * `signInRejected` `422 send_sign_in_rejected`, `tooLarge` the mail server's `413`,
+   * `proxyError` a `502` page without a WeMailIt body (nothing sent), `noStoredPassword`
+   * `422 mail_authentication_failed` (no mailbox password stored for the account, for
+   * example after the administrator changed the mail server).
+   */
+  readonly nextSends: FakeSendTrouble[] = [];
+  /**
+   * What the next attachment downloads meet, one entry per request: `busy` is
+   * `429 mail_busy` (too many downloads at once), `unavailable` `502`.
+   */
+  readonly nextDownloads: FakeDownloadTrouble[] = [];
+  /** Tests: message body requests wait for this before they are answered (null: at once). */
+  bodyHold: Promise<void> | null = null;
+  /** Tests: conversation (message list) requests wait for this before they are answered. */
+  conversationHold: Promise<void> | null = null;
+  /** Tests: every search answers `429 mail_busy` (the error state of the search results). */
+  failingSearch = false;
+  /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
+  readonly failingBodies = new Set<string>();
+  /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
+  readonly failingConversations = new Set<string>();
+  /** Tests: conversation ids whose message lists come back empty. */
+  readonly emptyConversations = new Set<string>();
+  /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
+  sentCopyMode: "saved" | "pending" | "no_sent_folder" | "failed" = "saved";
+  pendingPolls = 2;
+  /** The draft limits (`GET /mail/limits`). */
+  limits: MailLimits = { ...FAKE_LIMITS };
+  /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
+  readonly transmitted: {
+    from: string;
+    recipients: string[];
+    subject: string;
+    text: string;
+    html: string | null;
+  }[] = [];
+  private loseResponse = false;
+  private codeFailures = 0;
+  private codePausedUntil = 0;
+  private setupAttempts = 0;
+  private readonly loginLockout = new Lockout(LOGIN);
+  private readonly recoveryLockout = new Lockout(RECOVERY);
+  private readonly codeLockout = new Lockout(CODES);
+  private nextToken = 1;
+  private nextSecret = 1;
+
+  constructor(options: FakeOptions = {}) {
+    this.options = options;
+    const start = options.start ?? "signedOut";
+    this.unreachable = start === "unreachable";
+    this.setupRequired = start === "setupRequired";
+    this.signIn = options.signIn ?? DEFAULT_SIGN_IN;
+    const two = options.twoStep ?? {};
+    this.twoStepPolicy = two.policy ?? "optional";
+    this.askAfterMailboxLogin = two.askAfterMailboxLogin ?? true;
+    this.askAfterSingleSignOn = two.askAfterSingleSignOn ?? false;
+    this.allowTrustedBrowsers = two.allowTrustedBrowsers ?? true;
+    const person = (
+      id: string,
+      role: Account["role"],
+      who: { name: string; email: string; password: string },
+      signsInWith: SignsInWith = "local_accounts",
+    ): Account => ({
+      id,
+      role,
+      ...who,
+      signsInWith,
+      twoStepAtFirstSignIn: false,
+      passwordChangedAt: signsInWith === "local_accounts" ? this.now - 30 * 86_400 : null,
+      twoStep: freshTwoStep(),
+    });
+    this.accounts = this.setupRequired
+      ? []
+      : [
+          person("u1", "administrator", FAKE_ADMIN),
+          person("u2", "user", FAKE_USER),
+          person("u3", "user", FAKE_SSO_PERSON, "single_sign_on"),
+        ];
+    const sso = options.singleSignOn ?? {};
+    this.ssoAllowAdministrators = sso.allowAdministrators ?? false;
+    if (!this.setupRequired) {
+      this.seedSingleSignOn(sso.people ?? "linked", person);
+      if (sso.newPeople !== undefined) this.ssoSettings().newPeople = sso.newPeople;
+      FAKE_SSO_INVITED.slice(0, sso.invitations ?? 0).forEach((p, i) => {
+        this.ssoInvitations.push({
+          id: `i-${String(this.nextInvitation++)}`,
+          name: p.name,
+          email: p.email,
+          createdAt: this.now - (i + 1) * DAY,
+          createdBy: FAKE_ADMIN.email,
+          expiresAt: this.now - (i + 1) * DAY + RELINK_DAYS * DAY,
+        });
+      });
+    }
+    for (const email of two.enabledFor ?? []) {
+      const account = this.accounts.find((a) => a.email === email);
+      if (!account) continue;
+      account.twoStep.secret = this.keyFor(email, 0);
+      account.twoStep.enabledAt = this.now - 60 * 86_400;
+      account.twoStep.lastUsedAt = this.now - 86_400;
+      account.twoStep.recoveryCodes = this.makeRecoveryCodes(email).slice(
+        0,
+        two.recoveryCodesLeft ?? RECOVERY_CODE_COUNT,
+      );
+    }
+    if (!this.setupRequired) this.seedOtherSessions();
+    if (start === "signedIn")
+      this.jar.session = this.newSession(FAKE_ADMIN.email, "standard", "local_accounts", "none");
+    const clients = createHttpClients({
+      fetch: this.fetch,
+      origin: "https://webmail.example.test",
+      navigate: (url) => {
+        this.navigations.push(url);
+      },
+    });
+    this.setup = clients.setup;
+    this.auth = clients.auth;
+    const mail = clients.mail;
+    this.mail = options.htmlFrames
+      ? mail
+      : Object.assign(Object.create(mail) as MailClient, { htmlUrl: () => null });
+    this.twoStep = clients.twoStep;
+    this.account = clients.account;
+    this.admin = clients.admin;
+  }
+
+  /** The clock in Unix seconds; tests may move it forward. */
+  get now(): number {
+    return this.options.clock ? Math.floor(this.options.clock()) + this.clockShift : this.fixedNow;
+  }
+
+  set now(value: number) {
+    if (this.options.clock) this.clockShift += value - this.now;
+    else this.fixedNow = value;
+  }
+
+  /** Who the browser is signed in as, or null. */
+  get session(): Session | null {
+    return this.jar.session ? (this.sessions.get(this.jar.session) ?? null) : null;
+  }
+
+  /** Whether the browser holds a pending sign-in (after the password, before the code). */
+  get pendingSignIn(): boolean {
+    return this.jar.pending !== null && this.pendings.has(this.jar.pending);
+  }
+
+  /**
+   * The code an authenticator app shows now for `email` (tests and development): of the
+   * active key, or with `setup` of the key from a set-up not confirmed yet. `offset`
+   * moves by time steps (-1: the previous code).
+   */
+  codeFor(email: string, { setup = false, offset = 0 } = {}): string {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    const key = setup ? account?.twoStep.setupSecret : account?.twoStep.secret;
+    if (!key) throw new Error(`No ${setup ? "set-up" : "active"} key for ${email}`);
+    return totpAt(key, totpStep(this.now) + offset);
+  }
+
+  /** The unused recovery codes of `email`, as shown to the person (tests). */
+  recoveryCodesOf(email: string): string[] {
+    const account = this.accounts.find((a) => a.email === normaliseEmail(email));
+    return (account?.twoStep.recoveryCodes ?? []).map(formatRecoveryCode);
+  }
+
+  /** A deterministic base32 key (32 characters): fictional, like every value here. */
+  private keyFor(email: string, n: number): string {
+    return base32Encode(sha1(new TextEncoder().encode(`fake-key:${email}:${String(n)}`)));
+  }
+
+  private makeRecoveryCodes(email: string): string[] {
+    const batch = this.nextSecret;
+    this.nextSecret += 1;
+    return Array.from({ length: RECOVERY_CODE_COUNT }, (_, i) => {
+      const bytes = sha1(
+        new TextEncoder().encode(`fake-codes:${email}:${String(batch)}:${String(i)}`),
+      );
+      return Array.from(bytes.slice(0, 10), (b) => CROCKFORD[b & 31] ?? "0").join("");
+    });
+  }
+
+  /** Two other sessions of the administrator, for "Where You Are Signed In". */
+  private seedOtherSessions(): void {
+    const at = this.now;
+    const seed = (label: string, ip: string, ago: number, secondStep: SecondStep) => {
+      const token = this.token();
+      this.sessions.set(token, {
+        id: `s-${token}`,
+        email: FAKE_ADMIN.email,
+        kind: "standard",
+        method: "local_accounts",
+        secondStep,
+        label,
+        clientIp: ip,
+        createdAt: at - ago - 3600,
+        lastSeenAt: at - ago,
+        confirmedUntil: 0,
+      });
+    };
+    seed("Firefox On Android", "198.51.100.7", 7200, "none");
+    seed("Safari On iPhone", "192.0.2.15", 3 * 86_400, "none");
+  }
+
+  /** Request bodies sent to `path`, for tests. */
+  /** Tests: the open sessions count as signed in with the first provider. */
+  sessionsFromSingleSignOn(): void {
+    for (const s of this.sessions.values()) s.method = "single_sign_on";
+  }
+
+  /** Tests: a person (by name) links to the first provider, as after a sign-in. */
+  linkSsoPerson(name: string): void {
+    const a = this.accounts.find((x) => x.name === name);
+    const link = a ? this.ssoLinks.get(a.id) : undefined;
+    if (!link) throw new Error(`no single sign-on person ${name}`);
+    Object.assign(link, { status: "linked", linkedAt: this.now, relinked: true });
+  }
+
+  sent(path: string): unknown[] {
+    return this.exchanges.filter((e) => e.path === path).map((e) => e.request);
+  }
+
+  /** Whether the last request's answer is to be lost on the way back. */
+  private responseLost(): boolean {
+    return this.loseResponse;
+  }
+
+  /** A `fetch` that answers like `wemailit-server` under /api/v1. */
+  readonly fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const ms = this.options.latencyMs ?? 0;
+    if (ms > 0)
+      await new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      });
+    if (this.unreachable) throw new TypeError("Failed to fetch");
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^.*?\/api\/v1/, "");
+    if (this.bodyHold && /^\/mail\/messages\/[^/]+\/body$/.test(path)) await this.bodyHold;
+    if (this.conversationHold && /^\/mail\/conversations\/[^/]+$/.test(path))
+      await this.conversationHold;
+    const method = (init.method ?? "GET").toUpperCase();
+    const headers = new Headers(init.headers);
+    let request: unknown = undefined;
+    let answer: Answer;
+    if (typeof init.body === "string") {
+      try {
+        request = JSON.parse(init.body);
+      } catch {
+        request = init.body;
+      }
+    }
+    this.loseResponse = false;
+    if (init.body !== undefined && headers.get("Content-Type") !== "application/json") {
+      answer = err(415, "unsupported_media_type", "Send the body as application/json.");
+    } else {
+      answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);
+    }
+    this.exchanges.push({ method, path, request, status: answer.status, response: answer.body });
+    // The request was carried out, but the answer never reaches the browser.
+    if (this.responseLost()) throw new TypeError("Failed to fetch");
+    if (answer.file)
+      return new Response(answer.file, { status: answer.status, headers: answer.headers ?? {} });
+    return new Response(answer.body === undefined ? null : JSON.stringify(answer.body), {
+      status: answer.status,
+      headers: {
+        ...(answer.body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...answer.headers,
+      },
+    });
+  };
+
+  // ------------------------------------------------------------ routing
+
+  private handle(method: string, path: string, csrf: string | null, body: unknown): Answer {
+    const route = `${method} ${path}`;
+    switch (route) {
+      case "GET /setup/status":
+        return ok({ setupRequired: this.setupRequired });
+      case "POST /setup/session":
+        return this.startSetup(body);
+      case "GET /setup/session":
+        return this.withSetup(csrf, false, (token) =>
+          ok({ csrfToken: this.csrfFor("setup", token), expiresAt: this.now + 3600 }),
+        );
+      case "POST /setup/mail-server/detect":
+        return this.withSetup(csrf, true, () => this.detect(body));
+      case "POST /setup/sso/test":
+        return this.withSetup(csrf, true, () => this.testSso(body));
+      case "POST /setup/complete":
+        if (this.options.expireSetupSession) this.setupSessions.clear();
+        return this.withSetup(csrf, true, () => this.complete(body));
+      case "GET /auth/methods":
+        return ok(this.methods());
+      case "POST /auth/login":
+        return this.signInWith(body, "standard");
+      case "POST /auth/recovery":
+        return this.signInWith(body, "recovery");
+      case "GET /auth/session":
+        return this.withSession(csrf, false, (token, s) => ok(this.sessionBody(token, s)));
+      case "POST /auth/logout":
+        return this.withSession(csrf, true, (token) => {
+          this.sessions.delete(token);
+          this.jar.session = null;
+          return { status: 204 };
+        });
+      case "POST /auth/password":
+        return this.withSession(csrf, true, (_token, s) => this.changePassword(s, body));
+      default:
+        if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
+          return this.pendingRoute(method, path, csrf, body);
+        if (path.startsWith("/account/"))
+          return this.withSession(csrf, method !== "GET", (token, session) =>
+            this.accountRoute(method, path, token, session, body),
+          );
+        if (path === "/admin/two-step" || path.startsWith("/admin/two-step/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.adminRoute(method, path, session, body),
+          );
+        if (path === "/admin/single-sign-on" || path.startsWith("/admin/single-sign-on/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.ssoAdminRoute(method, path, session, body),
+          );
+        if (path.startsWith("/mail/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.mailRoute(method, path, session, body),
+          );
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  private token(): string {
+    const token = `token-${String(this.nextToken)}`;
+    this.nextToken += 1;
+    return token;
+  }
+
+  private csrfFor(purpose: "setup" | "session" | "pending", token: string): string {
+    return `csrf-${purpose}-${token}`;
+  }
+
+  private withSetup(csrf: string | null, unsafe: boolean, then: (token: string) => Answer): Answer {
+    if (!this.setupRequired) return err(409, "setup_completed", "This server is already set up.");
+    const token = this.jar.setup;
+    if (!token || !this.setupSessions.has(token)) {
+      this.jar.setup = null;
+      return err(401, "setup_session_required", "Enter the setup code to continue.");
+    }
+    if (unsafe && csrf !== this.csrfFor("setup", token)) return this.csrfRejected();
+    return then(token);
+  }
+
+  private withSession(
+    csrf: string | null,
+    unsafe: boolean,
+    then: (token: string, session: Session) => Answer,
+  ): Answer {
+    const token = this.jar.session;
+    const session = token ? this.sessions.get(token) : undefined;
+    if (!token || !session) {
+      this.jar.session = null;
+      return err(401, "unauthenticated", "Sign in to continue.");
+    }
+    if (unsafe && csrf !== this.csrfFor("session", token)) return this.csrfRejected();
+    return then(token, session);
+  }
+
+  private csrfRejected(): Answer {
+    return err(
+      403,
+      "csrf_rejected",
+      "The request was refused because it did not come from this site. Reload the page and try again.",
+    );
+  }
+
+  // ------------------------------------------------------------ setup
+
+  private startSetup(body: unknown): Answer {
+    if (!isObject(body) || typeof body.setupCode !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    // Once set up, attempts are refused without being counted.
+    if (!this.setupRequired) return err(409, "setup_completed", "This server is already set up.");
+    this.setupAttempts += 1;
+    if (this.setupAttempts > SETUP_ATTEMPTS_PER_WINDOW)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: 900,
+      });
+    if (this.codePausedUntil > this.now)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: this.codePausedUntil - this.now,
+      });
+    // Input that cannot be a code is refused without counting towards replacement.
+    if (!isWellFormedCode(body.setupCode))
+      return err(401, "invalid_setup_code", "That setup code is not correct.");
+    if (normaliseCode(body.setupCode) !== normaliseCode(FAKE_SETUP_CODE)) {
+      this.codeFailures += 1;
+      if (this.codeFailures >= MAX_CODE_FAILURES) {
+        // The real server prints a new code; the fake keeps the same one. Open setup
+        // sessions end and codes are not checked for a minute.
+        this.codeFailures = 0;
+        this.setupSessions.clear();
+        this.codePausedUntil = this.now + CODE_REPLACED_PAUSE;
+        return err(
+          401,
+          "setup_code_replaced",
+          "Too many wrong setup codes. A new setup code has been printed in the server log.",
+        );
+      }
+      return err(401, "invalid_setup_code", "That setup code is not correct.");
+    }
+    this.codeFailures = 0;
+    const token = this.token();
+    this.setupSessions.add(token);
+    this.jar.setup = token;
+    return ok({ csrfToken: this.csrfFor("setup", token), expiresAt: this.now + 3600 });
+  }
+
+  private detect(body: unknown): Answer {
+    const host = isObject(body) && typeof body.host === "string" ? body.host : "";
+    if (!isHost(host))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "host",
+            code: "invalid",
+            message: "Enter a host name such as mail.example.com, without https:// or a path.",
+          },
+        ],
+      });
+    return err(
+      501,
+      "not_available_yet",
+      "Detecting mail server settings is not available yet in this version of WeMailIt. Your settings can still be saved.",
+    );
+  }
+
+  private testSso(body: unknown): Answer {
+    const request = body as Partial<SsoTestRequest>;
+    if (request.type !== "google" && !isHttps(request.issuer ?? ""))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "issuer",
+            code: "invalid",
+            message: "Enter the issuer's full https:// address.",
+          },
+        ],
+      });
+    return err(
+      501,
+      "not_available_yet",
+      "Testing the identity provider connection is not available yet in this version of WeMailIt. Your settings can still be saved.",
+    );
+  }
+
+  /** A subset of the server's validation, with the same field paths and codes. */
+  private validate(request: SetupCompleteRequest): FieldProblem[] {
+    const problems: FieldProblem[] = [];
+    const add = (field: string, code: string, message: string) => {
+      problems.push({ field, code, message });
+    };
+    const { administrator: admin, mailServer, signInMethods: methods } = request;
+    if (!admin.name.trim()) add("administrator.name", "required", "Enter a value.");
+    if (!isEmail(admin.email))
+      add("administrator.email", "invalid", "Enter a valid email address.");
+    const length = charCount(admin.password);
+    if (length < 12) add("administrator.password", "policy", "Use at least 12 characters.");
+    else if (length > 256) add("administrator.password", "policy", "Use at most 256 characters.");
+    else if (admin.password.trim().toLowerCase() === admin.email.trim().toLowerCase())
+      add("administrator.password", "policy", "The password cannot be your email address.");
+    if (mailServer?.kind === "mailcow" && !isHost(mailServer.host))
+      add("mailServer.host", "invalid", "Enter a host name.");
+    const { localAccounts, mailboxLogin, singleSignOn } = methods;
+    if (mailboxLogin.enabled && mailboxLogin.server === "mail_server" && !mailServer)
+      add(
+        "signInMethods.mailboxLogin.server",
+        "mail_server_required",
+        "Mailbox Login needs a mail server. Set one on the Mail Server step, or choose a different server.",
+      );
+    if (mailboxLogin.server === "custom" && !mailboxLogin.customImap)
+      add(
+        "signInMethods.mailboxLogin.customImap",
+        "required",
+        "Enter the IMAP server Mailbox Login should use.",
+      );
+    if (singleSignOn.enabled && singleSignOn.providers.length === 0)
+      add(
+        "signInMethods.singleSignOn.providers",
+        "required",
+        "Add at least one provider, or turn Single Sign-On off.",
+      );
+    singleSignOn.providers.forEach((p, i) => {
+      const pf = `signInMethods.singleSignOn.providers[${String(i)}]`;
+      if (!p.buttonName.trim()) add(`${pf}.buttonName`, "required", "Enter a value.");
+      if (p.type !== "google" && !isHttps(p.issuer ?? ""))
+        add(`${pf}.issuer`, "invalid", "Enter a full https:// address.");
+      if (!p.clientId.trim()) add(`${pf}.clientId`, "required", "Enter the client id.");
+      if (!p.clientSecret.trim())
+        add(`${pf}.clientSecret`, "required", "Paste the client secret from your provider.");
+      if (!p.scopes.includes("openid"))
+        add(`${pf}.scopes`, "openid_required", "The scopes must include openid.");
+    });
+    if (!localAccounts.enabled && !mailboxLogin.enabled && !singleSignOn.enabled)
+      add("signInMethods", "no_method_enabled", "At least one sign-in method must stay on.");
+    return problems;
+  }
+
+  private complete(body: unknown): Answer {
+    const request = body as SetupCompleteRequest;
+    const problems = this.options.rejectComplete ?? this.validate(request);
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const { administrator: admin, signInMethods: methods } = request;
+    this.setupRequired = false;
+    this.setupSessions.clear();
+    this.jar.setup = null;
+    this.twoStepPolicy = methods.localAccounts.twoStepPolicy;
+    this.accounts.push({
+      id: "u-admin",
+      role: "administrator",
+      name: admin.name.trim(),
+      email: normaliseEmail(admin.email),
+      password: admin.password,
+      signsInWith: "local_accounts",
+      twoStepAtFirstSignIn: admin.twoStepAtFirstSignIn,
+      passwordChangedAt: this.now,
+      twoStep: freshTwoStep(),
+    });
+    this.signIn = {
+      local: methods.localAccounts.enabled,
+      mailbox: methods.mailboxLogin.enabled,
+      mailboxDomains: methods.mailboxLogin.allowedDomains,
+      sso: methods.singleSignOn.providers.map((p) => ({
+        slug: slugify(p.buttonName),
+        buttonName: p.buttonName.trim(),
+      })),
+    };
+    if (!methods.singleSignOn.enabled) this.signIn.sso = [];
+    return this.afterPassword(normaliseEmail(admin.email), "standard", "local_accounts");
+  }
+
+  // ------------------------------------------------------------ sign-in
+
+  private methods(): unknown {
+    const s = this.signIn;
+    const set = !this.setupRequired;
+    return {
+      setupRequired: this.setupRequired,
+      localAccounts: {
+        enabled: set && s.local,
+        available: set && s.local,
+        selfRegistration: { enabled: false, available: false },
+      },
+      mailboxLogin: {
+        enabled: set && s.mailbox,
+        available: set && s.mailbox && this.options.mailboxAvailable !== false,
+        allowedDomains: set && s.mailbox ? s.mailboxDomains : [],
+      },
+      singleSignOn: {
+        enabled: set && s.sso.length > 0,
+        providers: set
+          ? s.sso.map((p) => ({
+              slug: p.slug,
+              buttonName: p.buttonName,
+              type: "generic",
+              available: this.options.ssoAvailable !== false,
+            }))
+          : [],
+      },
+    };
+  }
+
+  private newSession(
+    email: string,
+    kind: Session["kind"],
+    method: SessionMethod,
+    secondStep: SecondStep,
+  ): string {
+    const token = this.token();
+    this.sessions.set(token, {
+      id: `s-${token}`,
+      email: normaliseEmail(email),
+      kind,
+      method,
+      secondStep,
+      label: THIS_BROWSER,
+      clientIp: THIS_IP,
+      createdAt: this.now,
+      lastSeenAt: this.now,
+      confirmedUntil: 0,
+    });
+    return token;
+  }
+
+  private sessionBody(token: string, session: Session): unknown {
+    const account = this.accounts.find((a) => a.email === session.email);
+    const lifetime = session.kind === "recovery" ? RECOVERY_LIFETIME : STANDARD_LIFETIME;
+    return {
+      user: {
+        id: account?.id ?? "u0",
+        name: account?.name ?? session.email,
+        email: session.email,
+        role: account?.role ?? "user",
+        twoStepEnabled: account?.twoStep.secret != null,
+      },
+      session: {
+        kind: session.kind,
+        expiresAt: this.now + lifetime,
+        idleExpiresAt: this.now + (session.kind === "recovery" ? 900 : 12 * 3600),
+        method: session.method,
+        secondStep: session.secondStep,
+      },
+      csrfToken: this.csrfFor("session", token),
+    };
+  }
+
+  // ------------------------------------------------------------ two-step: sign-in
+
+  /** Whether the server asks for a code after this first factor. */
+  private asksAfter(method: SessionMethod): boolean {
+    if (method === "mailbox_login") return this.askAfterMailboxLogin;
+    if (method === "single_sign_on") return this.askAfterSingleSignOn;
+    return true;
+  }
+
+  /** Why the policy requires two-step verification for this person, or null. */
+  private requiredFor(account: Account): "administrators" | "everyone" | null {
+    if (this.twoStepPolicy === "optional") return null;
+    if (account.role === "administrator") return "administrators";
+    if (this.twoStepPolicy !== "everyone") return null;
+    const method: SessionMethod = account.signsInWith;
+    return this.asksAfter(method) ? "everyone" : null;
+  }
+
+  /**
+   * After a right password: 200 with a session when no second step is needed (or this
+   * browser is trusted), else 202 with a pending sign-in.
+   */
+  private afterPassword(email: string, kind: Session["kind"], method: SessionMethod): Answer {
+    const account = this.accounts.find((a) => a.email === email);
+    if (!account) return err(500, "internal", "Lost account.");
+    const firstFactor: SessionMethod = kind === "recovery" ? "recovery" : method;
+    const asks = kind === "recovery" || this.asksAfter(method);
+    if (account.twoStep.secret && asks) {
+      const trusted = this.trustedFor(email);
+      if (kind === "standard" && trusted) {
+        trusted.lastUsedAt = this.now;
+        return this.openSession(email, kind, firstFactor, "trusted_browser");
+      }
+      return this.startPending(email, kind, firstFactor, "code", null);
+    }
+    const required = this.requiredFor(account) ?? (account.twoStepAtFirstSignIn ? "you" : null);
+    if (!account.twoStep.secret && required && asks)
+      return this.startPending(email, kind, firstFactor, "set_up", required);
+    return this.openSession(email, kind, firstFactor, "none");
+  }
+
+  /** The valid trusted-browser record of this browser for `email`, or null. */
+  private trustedFor(email: string): Trusted | null {
+    if (!this.allowTrustedBrowsers || !this.jar.trusted) return null;
+    const record = this.trusted.get(this.jar.trusted);
+    return record && record.email === email && record.expiresAt > this.now ? record : null;
+  }
+
+  private startPending(
+    email: string,
+    kind: Pending["kind"],
+    method: SessionMethod,
+    stage: Pending["stage"],
+    requiredFor: Pending["requiredFor"],
+  ): Answer {
+    // As the server: a session already open in this browser stays until the new sign-in
+    // has finished (opening its session ends the old one).
+    if (this.jar.pending) this.pendings.delete(this.jar.pending);
+    const token = this.token();
+    this.pendings.set(token, {
+      email,
+      kind,
+      method,
+      stage,
+      requiredFor,
+      codesReason: null,
+      expiresAt: this.now + (stage === "set_up" ? SET_UP_LIFETIME : PENDING_LIFETIME),
+    });
+    this.jar.pending = token;
+    return { status: 202, body: this.pendingBody(token) };
+  }
+
+  private pendingBody(token: string): unknown {
+    const p = this.pendings.get(token);
+    const account = this.accounts.find((a) => a.email === p?.email);
+    if (!p || !account) return null;
+    return {
+      stage: p.stage,
+      user: { name: account.name, email: account.email },
+      method: p.method,
+      kind: p.kind,
+      trustBrowserOffered: this.allowTrustedBrowsers && p.kind === "standard",
+      requiredFor: p.stage === "set_up" ? p.requiredFor : null,
+      codesReason: p.stage === "codes" ? p.codesReason : null,
+      expiresAt: p.expiresAt,
+      csrfToken: this.csrfFor("pending", token),
+    };
+  }
+
+  private endPending(): void {
+    if (this.jar.pending) this.pendings.delete(this.jar.pending);
+    this.jar.pending = null;
+  }
+
+  /**
+   * Checks a 6-digit code against `key`: the current time step ±1; a step at or before the
+   * last accepted one is "already used". Wrong codes count towards the account's lock.
+   */
+  private checkCode(account: Account, key: string, code: unknown): Answer | null {
+    const wait = this.codeLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const value = typeof code === "string" ? code : "";
+    const now = totpStep(this.now);
+    const step = /^\d{6}$/.test(value)
+      ? [now - 1, now, now + 1].find((s) => totpAt(key, s) === value)
+      : undefined;
+    if (step === undefined) {
+      this.codeLockout.fail(account.email, this.now);
+      return err(422, "invalid_code", "That code is not right.");
+    }
+    if (step <= account.twoStep.lastStep)
+      return err(422, "code_already_used", "That code was already used.");
+    this.codeLockout.succeed(account.email);
+    account.twoStep.lastStep = step;
+    account.twoStep.lastUsedAt = this.now;
+    return null;
+  }
+
+  private wrongStep(): Answer {
+    return err(409, "wrong_step", "This step does not fit the sign-in.");
+  }
+
+  private setupBody(account: Account, key: string, expiresAt: number): unknown {
+    const host = "webmail.example.test";
+    const issuer = `WeMailIt (${host})`;
+    const label = encodeURIComponent(`${issuer}:${account.email}`);
+    return {
+      setupKey: key,
+      otpauthUri: `otpauth://totp/${label}?secret=${key}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`,
+      account: account.email,
+      issuer,
+      algorithm: "SHA1",
+      digits: 6,
+      period: 30,
+      expiresAt,
+    };
+  }
+
+  /** `/auth/two-step*`: the pending sign-in (access class PendingSignIn). */
+  private pendingRoute(method: string, path: string, csrf: string | null, body: unknown): Answer {
+    const token = this.jar.pending;
+    const p = token ? this.pendings.get(token) : undefined;
+    if (!token || !p || p.expiresAt <= this.now) {
+      this.endPending();
+      return err(401, "unauthenticated", "Sign in to continue.");
+    }
+    if (method !== "GET" && csrf !== this.csrfFor("pending", token)) return this.csrfRejected();
+    const account = this.accounts.find((a) => a.email === p.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    const input = isObject(body) ? body : {};
+    switch (`${method} ${path}`) {
+      case "GET /auth/two-step":
+        return ok(this.pendingBody(token));
+      case "POST /auth/two-step/code": {
+        if (p.stage !== "code" || !account.twoStep.secret) return this.wrongStep();
+        const problem = this.checkCode(account, account.twoStep.secret, input.code);
+        if (problem) return problem;
+        this.endPending();
+        if (input.trustBrowser === true && this.allowTrustedBrowsers && p.kind === "standard") {
+          const id = this.token();
+          this.trusted.set(id, {
+            id: `b-${id}`,
+            email: account.email,
+            label: THIS_BROWSER,
+            createdAt: this.now,
+            expiresAt: this.now + TRUSTED_LIFETIME,
+            lastUsedAt: null,
+          });
+          this.jar.trusted = id;
+        }
+        return this.openSession(account.email, p.kind, p.method, "code");
+      }
+      case "POST /auth/two-step/recovery-code": {
+        if (p.stage !== "code" || !account.twoStep.secret) return this.wrongStep();
+        const wait = this.codeLockout.retryAfter(account.email, this.now);
+        if (wait !== null)
+          return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+            retryAfterSeconds: wait,
+          });
+        const code = normaliseRecoveryCode(typeof input.code === "string" ? input.code : "");
+        const index = account.twoStep.recoveryCodes.indexOf(code);
+        if (index < 0) {
+          this.codeLockout.fail(account.email, this.now);
+          return err(422, "invalid_code", "That recovery code is not right.");
+        }
+        this.codeLockout.succeed(account.email);
+        account.twoStep.recoveryCodes.splice(index, 1);
+        const left = account.twoStep.recoveryCodes.length;
+        if (left === 0) {
+          p.stage = "codes";
+          p.codesReason = "none_left";
+          p.expiresAt = this.now + SET_UP_LIFETIME;
+          return ok({ recoveryCodesLeft: 0, session: null });
+        }
+        this.endPending();
+        const answer = this.openSession(account.email, p.kind, p.method, "recovery_code");
+        return ok({ recoveryCodesLeft: left, session: answer.body });
+      }
+      case "POST /auth/two-step/setup": {
+        if (p.stage !== "set_up") return this.wrongStep();
+        account.twoStep.setupSecret = this.keyFor(account.email, this.nextSecret++);
+        return ok(this.setupBody(account, account.twoStep.setupSecret, p.expiresAt));
+      }
+      case "POST /auth/two-step/setup/confirm": {
+        const key = account.twoStep.setupSecret;
+        if (p.stage !== "set_up" || !key) return this.wrongStep();
+        const problem = this.checkCode(account, key, input.code);
+        if (problem) return problem;
+        this.turnOn(account, key);
+        p.stage = "codes";
+        p.codesReason = "set_up";
+        p.expiresAt = this.now + SET_UP_LIFETIME;
+        return ok({ codes: this.recoveryCodesOf(account.email) });
+      }
+      case "POST /auth/two-step/recovery-codes": {
+        if (p.stage !== "codes") return this.wrongStep();
+        account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+        return ok({ codes: this.recoveryCodesOf(account.email) });
+      }
+      case "POST /auth/two-step/finish": {
+        if (p.stage !== "codes") return this.wrongStep();
+        if (input.savedCodes !== true)
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              {
+                field: "savedCodes",
+                code: "required",
+                message: "Confirm that you saved the codes.",
+              },
+            ],
+          });
+        // After the last recovery code, new codes must be made first.
+        if (p.codesReason === "none_left" && account.twoStep.recoveryCodes.length === 0)
+          return this.wrongStep();
+        this.endPending();
+        const second: SecondStep = p.codesReason === "none_left" ? "recovery_code" : "code";
+        return this.openSession(account.email, p.kind, p.method, second);
+      }
+      case "POST /auth/two-step/cancel":
+        this.endPending();
+        return { status: 204 };
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  private turnOn(account: Account, key: string): void {
+    const wasOn = account.twoStep.secret !== null;
+    account.twoStep.secret = key;
+    account.twoStep.setupSecret = null;
+    account.twoStep.enabledAt = wasOn ? account.twoStep.enabledAt : this.now;
+    account.twoStepAtFirstSignIn = false;
+    if (!wasOn) account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+  }
+
+  private signInWith(body: unknown, kind: Session["kind"]): Answer {
+    if (!isObject(body) || typeof body.email !== "string" || typeof body.password !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (this.setupRequired)
+      return err(409, "setup_required", "This server has not been set up yet.");
+    if (kind === "standard" && body.method === "mailbox_login")
+      return this.mailboxSignIn(body.email, body.password);
+    if (kind === "standard" && !this.signIn.local)
+      return err(
+        403,
+        "method_disabled",
+        "Signing in with a WeMailIt password is turned off on this server.",
+      );
+    const email = normaliseEmail(body.email);
+    const lockout = kind === "recovery" ? this.recoveryLockout : this.loginLockout;
+    const wait = lockout.retryAfter(email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const account = this.accounts.find(
+      (a) =>
+        a.email === email &&
+        a.password !== "" &&
+        a.password === body.password &&
+        (kind === "standard" || a.role === "administrator"),
+    );
+    if (!account) {
+      lockout.fail(email, this.now);
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
+    }
+    lockout.succeed(email);
+    return this.afterPassword(email, kind, "local_accounts");
+  }
+
+  private openSession(
+    email: string,
+    kind: Session["kind"],
+    method: SessionMethod,
+    secondStep: SecondStep,
+  ): Answer {
+    if (this.jar.session) this.sessions.delete(this.jar.session);
+    this.endPending();
+    const token = this.newSession(email, kind, method, secondStep);
+    this.jar.session = token;
+    const session = this.sessions.get(token);
+    return session ? ok(this.sessionBody(token, session)) : err(500, "internal", "Lost session.");
+  }
+
+  /**
+   * Mailbox Login like the server's: refused when off; throttled before the "mail server"
+   * is asked; every other failure (wrong domain, wrong password, administrator) is the same
+   * 401. On success the person is created (never an administrator) and the mailbox added.
+   */
+  private mailboxSignIn(rawEmail: string, password: string): Answer {
+    if (!this.signIn.mailbox)
+      return err(403, "method_disabled", "Mailbox Login is turned off on this server.");
+    const email = normaliseEmail(rawEmail);
+    const wait = this.loginLockout.retryAfter(email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    const domain = email.split("@")[1] ?? "";
+    const domainOk =
+      this.signIn.mailboxDomains.length === 0 || this.signIn.mailboxDomains.includes(domain);
+    const existing = this.accounts.find((a) => a.email === email);
+    if (
+      this.options.mailboxAvailable === false ||
+      !domainOk ||
+      email !== FAKE_MAILBOX.email ||
+      password !== FAKE_MAILBOX.password ||
+      existing?.role === "administrator"
+    ) {
+      this.loginLockout.fail(email, this.now);
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
+    }
+    this.loginLockout.succeed(email);
+    if (!existing)
+      this.accounts.push({
+        id: `u${String(this.accounts.length + 1)}`,
+        role: "user",
+        name: FAKE_MAILBOX.name,
+        email,
+        password: "",
+        signsInWith: "mailbox_login",
+        twoStepAtFirstSignIn: false,
+        passwordChangedAt: null,
+        twoStep: freshTwoStep(),
+      });
+    if (!this.mailboxes.has(email)) this.mailboxes.set(email, fakeMailbox(email));
+    return this.afterPassword(email, "standard", "mailbox_login");
+  }
+
+  /** `POST /auth/password` (WeMailIt passwords only): signs out every other session. */
+  private changePassword(session: Session, body: unknown): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account || !isObject(body) || typeof body.currentPassword !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const next = typeof body.newPassword === "string" ? body.newPassword : "";
+    const fields: FieldProblem[] = [];
+    if (account.signsInWith !== "local_accounts" || body.currentPassword !== account.password)
+      fields.push({
+        field: "currentPassword",
+        code: "incorrect",
+        message: "The current password is not right.",
+      });
+    else if (charCount(next) < 12)
+      fields.push({ field: "newPassword", code: "policy", message: "Use at least 12 characters." });
+    else if (next.trim().toLowerCase() === account.email)
+      fields.push({
+        field: "newPassword",
+        code: "policy",
+        message: "The password cannot be your email address.",
+      });
+    if (fields.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields });
+    account.password = next;
+    account.passwordChangedAt = this.now;
+    for (const [t, s] of this.sessions) if (s.email === account.email) this.sessions.delete(t);
+    for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+    const fresh = this.newSession(account.email, session.kind, session.method, session.secondStep);
+    this.jar.session = fresh;
+    const s = this.sessions.get(fresh);
+    return s ? ok(this.sessionBody(fresh, s)) : err(500, "internal", "Lost session.");
+  }
+
+  // ------------------------------------------------------------ account security
+
+  private proofOk(session: Session): boolean {
+    return session.confirmedUntil > this.now;
+  }
+
+  private confirmRequired(): Answer {
+    return err(403, "confirm_required", "Confirm it is you first.");
+  }
+
+  /**
+   * As the server: with two-step verification on, a code (or a recovery code) whatever the
+   * session; else the WeMailIt password when the person has one; else the mailbox password
+   * in a Mailbox Login session; else (single sign-on) none.
+   */
+  private confirmKind(
+    account: Account,
+    session: Session,
+  ): "password" | "code" | "mailbox_password" | "unavailable" {
+    if (account.twoStep.secret) return "code";
+    if (session.method === "local_accounts" || session.kind === "recovery") return "password";
+    if (session.method === "mailbox_login")
+      return account.password ? "password" : "mailbox_password";
+    return "unavailable";
+  }
+
+  /** A Mailbox Login session of someone who also has a WeMailIt password. */
+  private needsPasswordProof(account: Account, session: Session): boolean {
+    return session.method === "mailbox_login" && account.password !== "";
+  }
+
+  private sessionsOf(email: string, currentToken: string): unknown[] {
+    return [...this.sessions.entries()]
+      .filter(([, s]) => s.email === email)
+      .sort(([ta, a], [tb, b]) =>
+        ta === currentToken ? -1 : tb === currentToken ? 1 : b.createdAt - a.createdAt,
+      )
+      .map(([t, s]) => ({
+        id: s.id,
+        label: s.label,
+        current: t === currentToken,
+        kind: s.kind,
+        method: s.method,
+        secondStep: s.secondStep,
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt,
+        clientIp: s.clientIp,
+      }));
+  }
+
+  private securityBody(account: Account, token: string, session: Session): unknown {
+    const two = account.twoStep;
+    const browsers = [...this.trusted.entries()]
+      .filter(([, b]) => b.email === account.email && b.expiresAt > this.now)
+      .map(([t, b]) => ({
+        id: b.id,
+        label: b.label,
+        createdAt: b.createdAt,
+        expiresAt: b.expiresAt,
+        lastUsedAt: b.lastUsedAt,
+        thisBrowser: t === this.jar.trusted,
+      }));
+    return {
+      user: { name: account.name, email: account.email, role: account.role },
+      session: { method: session.method, kind: session.kind },
+      policy: this.twoStepPolicy,
+      twoStep: {
+        enabled: two.secret !== null,
+        enabledAt: two.enabledAt,
+        lastUsedAt: two.lastUsedAt,
+        required: this.requiredFor(account) !== null,
+        askedAfterThisSignIn: session.kind === "recovery" || this.asksAfter(session.method),
+        recoveryCodesLeft: two.secret ? two.recoveryCodes.length : null,
+        trustedBrowsersAllowed: this.allowTrustedBrowsers,
+        trustedBrowsers: browsers,
+      },
+      password: {
+        kind:
+          account.signsInWith === "local_accounts"
+            ? "wemailit"
+            : account.signsInWith === "mailbox_login"
+              ? "mailbox"
+              : "single_sign_on",
+        changedAt: account.passwordChangedAt,
+      },
+      sessions: this.sessionsOf(account.email, token),
+      confirm: {
+        kind: this.confirmKind(account, session),
+        confirmedUntil: this.proofOk(session) ? session.confirmedUntil : null,
+      },
+    };
+  }
+
+  /** `/account/*` (access class SignedIn). */
+  private accountRoute(
+    method: string,
+    path: string,
+    token: string,
+    session: Session,
+    body: unknown,
+  ): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    const input = isObject(body) ? body : {};
+    const parts = path.split("/").slice(2); // ["two-step", "setup"] or ["sessions", "s-1"]
+    const id = parts[1] === undefined ? "" : decodeURIComponent(parts[1]);
+    if (method === "DELETE" && parts[0] === "trusted-browsers" && parts.length === 2) {
+      const entry = [...this.trusted.entries()].find(
+        ([, b]) => b.id === id && b.email === account.email,
+      );
+      if (!entry) return err(404, "not_found", "Not found.");
+      this.trusted.delete(entry[0]);
+      return { status: 204 };
+    }
+    if (method === "DELETE" && parts[0] === "sessions" && parts.length === 2) {
+      const entry = [...this.sessions.entries()].find(
+        ([, s]) => s.id === id && s.email === account.email,
+      );
+      if (!entry) return err(404, "not_found", "Not found.");
+      if (entry[0] === token) return err(409, "conflict", "Use Sign Out for this session.");
+      if (this.needsPasswordProof(account, session) && !this.proofOk(session))
+        return this.confirmRequired();
+      this.sessions.delete(entry[0]);
+      return { status: 204 };
+    }
+    switch (`${method} ${path}`) {
+      case "GET /account/security":
+        return ok(this.securityBody(account, token, session));
+      case "POST /account/confirm": {
+        const kind = this.confirmKind(account, session);
+        if (kind === "unavailable")
+          return err(409, "conflict", "Confirming is not available for this account.");
+        if (kind === "code" && typeof input.code !== "string")
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [{ field: "code", code: "required", message: "Enter a code." }],
+          });
+        if (typeof input.code === "string") {
+          if (!account.twoStep.secret) return this.wrongStep();
+          const recovery = normaliseRecoveryCode(input.code);
+          const index = account.twoStep.recoveryCodes.indexOf(recovery);
+          if (recovery.length === 10 && index >= 0) {
+            // A recovery code confirms too (and is used up).
+            account.twoStep.recoveryCodes.splice(index, 1);
+          } else {
+            const problem = this.checkCode(account, account.twoStep.secret, input.code);
+            if (problem) return problem;
+          }
+        } else {
+          const wait = this.loginLockout.retryAfter(account.email, this.now);
+          if (wait !== null)
+            return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+              retryAfterSeconds: wait,
+            });
+          const expected = kind === "mailbox_password" ? FAKE_MAILBOX.password : account.password;
+          if (typeof input.password !== "string" || input.password !== expected) {
+            this.loginLockout.fail(account.email, this.now);
+            return err(422, "validation_failed", "Some values need attention.", {
+              fields: [
+                { field: "password", code: "incorrect", message: "The password is not right." },
+              ],
+            });
+          }
+          this.loginLockout.succeed(account.email);
+        }
+        session.confirmedUntil = this.now + PROOF_LIFETIME;
+        return ok({ confirmedUntil: session.confirmedUntil });
+      }
+      case "POST /account/two-step/setup": {
+        if (!this.proofOk(session)) return this.confirmRequired();
+        account.twoStep.setupSecret = this.keyFor(account.email, this.nextSecret++);
+        return ok(this.setupBody(account, account.twoStep.setupSecret, this.now + SET_UP_LIFETIME));
+      }
+      case "POST /account/two-step/setup/confirm": {
+        const key = account.twoStep.setupSecret;
+        if (!key) return this.wrongStep();
+        const problem = this.checkCode(account, key, input.code);
+        if (problem) return problem;
+        const turningOn = account.twoStep.secret === null;
+        this.turnOn(account, key);
+        // A new app makes trusted browsers ask again and ends the other sessions.
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        for (const [t, s] of this.sessions)
+          if (s.email === account.email && t !== token) this.sessions.delete(t);
+        return ok({ recoveryCodes: turningOn ? this.recoveryCodesOf(account.email) : null });
+      }
+      case "POST /account/two-step/recovery-codes": {
+        if (!account.twoStep.secret) return this.wrongStep();
+        if (!this.proofOk(session)) return this.confirmRequired();
+        account.twoStep.recoveryCodes = this.makeRecoveryCodes(account.email);
+        return ok({ codes: this.recoveryCodesOf(account.email) });
+      }
+      case "POST /account/two-step/disable": {
+        if (!this.proofOk(session)) return this.confirmRequired();
+        if (this.requiredFor(account))
+          return err(403, "two_step_required", "This server requires two-step verification.");
+        account.twoStep = { ...freshTwoStep(), lastStep: account.twoStep.lastStep };
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        return { status: 204 };
+      }
+      case "DELETE /account/trusted-browsers": {
+        let forgotten = 0;
+        for (const [t, b] of this.trusted)
+          if (b.email === account.email) {
+            this.trusted.delete(t);
+            forgotten += 1;
+          }
+        return ok({ forgotten });
+      }
+      case "DELETE /account/sessions": {
+        if (this.needsPasswordProof(account, session) && !this.proofOk(session))
+          return this.confirmRequired();
+        let signedOut = 0;
+        for (const [t, s] of this.sessions)
+          if (s.email === account.email && t !== token) {
+            this.sessions.delete(t);
+            signedOut += 1;
+          }
+        return ok({ signedOut });
+      }
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  // ------------------------------------------------------------ administration
+
+  private adminBody(you: Account): unknown {
+    return {
+      policy: this.twoStepPolicy,
+      askAfterMailboxLogin: this.askAfterMailboxLogin,
+      askAfterSingleSignOn: this.askAfterSingleSignOn,
+      allowTrustedBrowsers: this.allowTrustedBrowsers,
+      people: this.accounts.map((a) => ({
+        id: a.id,
+        name: a.name,
+        email: a.email,
+        role: a.role,
+        signsInWith: a.signsInWith,
+        enabled: a.twoStep.secret !== null,
+        enabledAt: a.twoStep.enabledAt,
+        required: this.requiredFor(a) !== null,
+        resetAt: a.twoStep.resetAt,
+        resetBy: a.twoStep.resetBy,
+        you: a.id === you.id,
+      })),
+    };
+  }
+
+  /** `/admin/two-step*` (administrators only; changes need a fresh proof). */
+  private adminRoute(method: string, path: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    const parts = path.split("/").slice(3); // ["people", "u2", "reset"]
+    if (method === "POST" && parts[0] === "people" && parts[2] === "reset" && parts.length === 3) {
+      const input = isObject(body) ? body : {};
+      const reason = input.reason;
+      if (
+        reason !== undefined &&
+        reason !== null &&
+        (typeof reason !== "string" || reason.length > 200)
+      )
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [{ field: "reason", code: "too_long", message: "Use at most 200 characters." }],
+        });
+      if (!this.proofOk(session)) return this.confirmRequired();
+      const target = this.accounts.find((a) => a.id === decodeURIComponent(parts[1] ?? ""));
+      if (!target) return err(404, "not_found", "Not found.");
+      if (target.id === you.id)
+        return err(409, "conflict", "Use Account Security for your own account.");
+      target.twoStep = {
+        ...freshTwoStep(),
+        lastStep: target.twoStep.lastStep,
+        resetAt: this.now,
+        resetBy: you.name,
+      };
+      for (const [t, s] of this.sessions) if (s.email === target.email) this.sessions.delete(t);
+      for (const [t, b] of this.trusted) if (b.email === target.email) this.trusted.delete(t);
+      return { status: 204 };
+    }
+    switch (`${method} ${path}`) {
+      case "GET /admin/two-step":
+        return ok(this.adminBody(you));
+      case "PUT /admin/two-step": {
+        const input = isObject(body) ? body : {};
+        const policies: unknown[] = ["administrators_only", "everyone", "optional"];
+        const flags = ["askAfterMailboxLogin", "askAfterSingleSignOn", "allowTrustedBrowsers"];
+        if (!policies.includes(input.policy) || flags.some((f) => typeof input[f] !== "boolean"))
+          return err(
+            400,
+            "invalid_body",
+            "The request body is not valid JSON or is missing fields.",
+          );
+        if (!this.proofOk(session)) return this.confirmRequired();
+        this.twoStepPolicy = input.policy as TwoStepPolicy;
+        this.askAfterMailboxLogin = input.askAfterMailboxLogin === true;
+        this.askAfterSingleSignOn = input.askAfterSingleSignOn === true;
+        this.allowTrustedBrowsers = input.allowTrustedBrowsers === true;
+        return ok(this.adminBody(you));
+      }
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+
+  // ------------------------------------------------------------ single sign-on page
+
+  private seedSingleSignOn(
+    people: NonNullable<FakeSingleSignOn["people"]>,
+    person: (
+      id: string,
+      role: Account["role"],
+      who: { name: string; email: string; password: string },
+      signsInWith?: SignsInWith,
+    ) => Account,
+  ): void {
+    const now = this.now;
+    const link = (patch: Partial<FakeSsoLink>): FakeSsoLink => ({
+      status: "linked",
+      linkedAt: now - 200 * DAY,
+      relinked: false,
+      unlinkedAt: null,
+      relinkCancelledAt: null,
+      relinkCancelledBy: null,
+      relinkAllowedAt: null,
+      relinkAllowedBy: null,
+      relinkExpiresAt: null,
+      lastSignInAt: now - 2 * DAY,
+      ...patch,
+    });
+    for (const a of this.accounts)
+      if (a.signsInWith === "single_sign_on") this.ssoLinks.set(a.id, link({}));
+    if (people === "linked") return;
+    for (const p of FAKE_SSO_PEOPLE)
+      this.accounts.push(
+        person(
+          p.id,
+          p.admin ? "administrator" : "user",
+          { name: p.name, email: p.email, password: "" },
+          "single_sign_on",
+        ),
+      );
+    if (people === "everyone") {
+      const ago = [600, DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
+      FAKE_SSO_PEOPLE.forEach((p, i) => {
+        this.ssoLinks.set(p.id, link({ lastSignInAt: now - (ago[i] ?? DAY) }));
+      });
+      return;
+    }
+    if (people === "after") {
+      this.ssoIssuerChangedAt = now - 600;
+      const ago = [600, DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
+      FAKE_SSO_PEOPLE.forEach((p, i) => {
+        this.ssoLinks.set(
+          p.id,
+          link({
+            status: "not_linked",
+            linkedAt: null,
+            unlinkedAt: now - 600,
+            lastSignInAt: now - (ago[i] ?? DAY),
+          }),
+        );
+      });
+      for (const a of this.accounts)
+        if (a.id === "u3") this.ssoLinks.set(a.id, link({ status: "not_linked", linkedAt: null }));
+      return;
+    }
+    // Mixed: the issuer changed two days ago.
+    const changed = now - 2 * DAY;
+    this.ssoIssuerChangedAt = changed;
+    const removed = { status: "not_linked" as const, linkedAt: null, unlinkedAt: changed };
+    const states: FakeSsoLink[] = [
+      link({ linkedAt: now - DAY, relinked: true, unlinkedAt: changed, lastSignInAt: now - 3600 }),
+      link({ linkedAt: now - DAY, relinked: true, unlinkedAt: changed, lastSignInAt: now - DAY }),
+      link({
+        ...removed,
+        status: "relink_allowed",
+        relinkAllowedAt: now - DAY,
+        relinkAllowedBy: FAKE_ADMIN.email,
+        relinkExpiresAt: now - DAY + RELINK_DAYS * DAY,
+        lastSignInAt: changed - DAY,
+      }),
+      link({ ...removed, lastSignInAt: changed - DAY }),
+      link({ ...removed, lastSignInAt: changed - 6 * DAY }),
+      link({ ...removed, lastSignInAt: changed - 47 * DAY }),
+    ];
+    FAKE_SSO_PEOPLE.forEach((p, i) => {
+      const state = states[i];
+      if (state) this.ssoLinks.set(p.id, state);
+    });
+  }
+
+  /** The first provider's editable settings. */
+  private ssoSettings(): FakeSsoProvider {
+    this.ssoProvider ??= {
+      type: "authentik",
+      issuer:
+        this.ssoIssuerChangedAt !== null
+          ? "https://login.example.test/realms/example"
+          : "https://sso.example.test/application/o/wemailit/",
+      clientId: "wemailit",
+      scopes: ["openid", "email", "profile"],
+      emailClaim: "email",
+      newPeople: "create_automatically",
+      requireVerifiedEmail: true,
+      privateNetwork: false,
+    };
+    return this.ssoProvider;
+  }
+
+  /** The first provider's settings as an opaque `version` (like the server's digest). */
+  private ssoVersion(): string {
+    const p = this.signIn.sso[0];
+    return `v${String(
+      Array.from(
+        JSON.stringify([this.ssoSettings(), p?.buttonName, this.ssoAllowAdministrators]),
+      ).reduce((h, ch) => (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0, 7),
+    )}`;
+  }
+
+  /** The page; `session`: who looks (for `yourSession`). */
+  private ssoBody(session?: Session): unknown {
+    this.ssoInvitations.splice(
+      0,
+      this.ssoInvitations.length,
+      ...this.ssoInvitations.filter((i) => i.expiresAt > this.now),
+    );
+    const providers = this.signIn.sso.map((p, i) => {
+      const first = i === 0 && this.ssoFirstPresent;
+      const settings: FakeSsoProvider = first
+        ? this.ssoSettings()
+        : {
+            type: "authentik",
+            issuer: "https://sso.example.test/application/o/wemailit/",
+            clientId: "wemailit",
+            scopes: ["openid", "email", "profile"],
+            emailClaim: "email",
+            newPeople: "create_automatically",
+            requireVerifiedEmail: true,
+            privateNetwork: false,
+          };
+      return {
+        id: first ? FAKE_SSO_PROVIDER_ID : `p-${p.slug}`,
+        slug: p.slug,
+        type: settings.type,
+        buttonName: p.buttonName,
+        issuer: settings.issuer,
+        clientId: settings.clientId,
+        clientSecretSet: true,
+        redirectUri: `https://webmail.example.test/auth/oidc/${p.slug}/callback`,
+        redirectPath: `/auth/oidc/${p.slug}/callback`,
+        scopes: settings.scopes,
+        emailClaim: settings.emailClaim,
+        newPeople: settings.newPeople,
+        requireVerifiedEmail: settings.requireVerifiedEmail,
+        privateNetwork: settings.privateNetwork,
+        issuerChangedAt: first ? this.ssoIssuerChangedAt : null,
+        clientIdChangedAt: first ? this.ssoClientIdChangedAt : null,
+        people: first
+          ? this.accounts
+              .filter((a) => this.ssoLinks.has(a.id))
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map((a) => this.ssoPerson(a))
+          : [],
+        invitations: first
+          ? [...this.ssoInvitations].sort((a, b) => a.name.localeCompare(b.name))
+          : [],
+        version: first ? this.ssoVersion() : `v-${p.slug}`,
+        yourSession: first && session?.method === "single_sign_on",
+      };
+    });
+    return {
+      enabled: this.signIn.sso.length > 0,
+      allowAdministrators: this.ssoAllowAdministrators,
+      relinkDays: RELINK_DAYS,
+      providers,
+    };
+  }
+
+  private ssoPerson(a: Account): unknown {
+    const link = this.ssoLinks.get(a.id);
+    if (link?.status === "relink_allowed" && (link.relinkExpiresAt ?? 0) <= this.now)
+      Object.assign(link, {
+        status: "not_linked",
+        relinkAllowedAt: null,
+        relinkAllowedBy: null,
+        relinkExpiresAt: null,
+      });
+    const status = link?.status ?? "linked";
+    return {
+      id: a.id,
+      name: a.name,
+      email: a.email,
+      role: a.role,
+      status,
+      linkedAt: link?.linkedAt ?? null,
+      relinked: link?.relinked ?? false,
+      relinkedRecently:
+        status === "linked" &&
+        (link?.relinked ?? false) &&
+        (link?.linkedAt ?? 0) > this.now - RELINK_DAYS * DAY,
+      unlinkedAt: link?.unlinkedAt ?? null,
+      relinkCancelledAt: link?.relinkCancelledAt ?? null,
+      relinkCancelledBy: link?.relinkCancelledBy ?? null,
+      relinkAllowedAt: link?.relinkAllowedAt ?? null,
+      relinkAllowedBy: link?.relinkAllowedBy ?? null,
+      relinkExpiresAt: link?.relinkExpiresAt ?? null,
+      lastSignInAt: link?.lastSignInAt ?? null,
+      relinkBlocked:
+        status !== "linked" && a.role === "administrator" && !this.ssoAllowAdministrators
+          ? "administrator"
+          : null,
+    };
+  }
+
+  /** Whether `a` may be allowed to re-link now (the server's rule, as far as the fake knows). */
+  private relinkRefusal(a: Account | undefined): string | null {
+    const link = a ? this.ssoLinks.get(a.id) : undefined;
+    if (!a || !link) return "Only people created by single sign-on can be allowed to re-link.";
+    if (link.status === "linked") return "This person is already linked to this provider.";
+    if (a.role === "administrator" && !this.ssoAllowAdministrators)
+      return 'Administrators can be re-linked only while "Allow Administrators" is on.';
+    return null;
+  }
+
+  private allowRelinkFor(a: Account, by: Account): void {
+    const link = this.ssoLinks.get(a.id);
+    if (!link) return;
+    Object.assign(link, {
+      status: "relink_allowed",
+      relinkAllowedAt: this.now,
+      relinkAllowedBy: by.email,
+      relinkExpiresAt: this.now + RELINK_DAYS * DAY,
+    });
+  }
+
+  /** `/admin/single-sign-on*` (administrators only; most changes need a fresh proof). */
+  private ssoAdminRoute(method: string, path: string, session: Session, body: unknown): Answer {
+    const you = this.accounts.find((a) => a.email === session.email);
+    if (!you || you.role !== "administrator")
+      return err(403, "forbidden", "Only administrators can do this.");
+    if (method === "GET" && path === "/admin/single-sign-on") return ok(this.ssoBody(session));
+    // ["providers", "{p}"], ["providers", "{p}", action], ["providers", "{p}", "people",
+    // "{u}", action] or ["providers", "{p}", "invitations", "{i}", "cancel"]
+    const parts = path.split("/").slice(3).map(decodeURIComponent);
+    if (parts[0] !== "providers") return err(404, "not_found", "No such API endpoint");
+    const known = this.ssoFirstPresent && parts[1] === FAKE_SSO_PROVIDER_ID;
+    if (method === "PUT" && parts.length === 2) {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoChangeProvider(session, body, false);
+    }
+    if (method !== "POST") return err(404, "not_found", "No such API endpoint");
+    if (parts.length === 3 && parts[2] === "check") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoChangeProvider(session, body, true);
+    }
+    if (parts.length === 3 && parts[2] === "remove") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoRemoveProvider(session, body);
+    }
+    if (parts.length === 3 && parts[2] === "invitations") {
+      if (session.kind === "recovery")
+        return err(403, "forbidden", "The recovery sign-in cannot change who may sign in.");
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoAddPerson(you, body);
+    }
+    if (parts.length === 5 && parts[2] === "invitations" && parts[4] === "cancel") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      const at = this.ssoInvitations.findIndex((i) => i.id === parts[3] && i.expiresAt > this.now);
+      if (at < 0)
+        return err(
+          409,
+          "conflict",
+          "This person is not waiting to sign in: they signed in, or it expired or was cancelled.",
+        );
+      this.ssoInvitations.splice(at, 1);
+      return ok(this.ssoBody());
+    }
+    const action = parts.length === 5 && parts[2] === "people" ? parts[4] : parts[2];
+    if (!(
+      (parts.length === 5 &&
+        (action === "allow-relink" || action === "cancel-relink" || action === "remove-link")) ||
+      (parts.length === 3 && action === "allow-relink-all")
+    ))
+      return err(404, "not_found", "No such API endpoint");
+    if (action !== "cancel-relink" && !this.proofOk(session)) return this.confirmRequired();
+    if (!known) return err(404, "not_found", "No such provider.");
+    if (action === "remove-link") {
+      const target = this.accounts.find((a) => a.id === parts[3]);
+      if (!target) return err(404, "not_found", "No such person.");
+      const link = this.ssoLinks.get(target.id);
+      if (link?.status !== "linked")
+        return err(409, "conflict", "This person is not linked to this provider.");
+      Object.assign(link, {
+        status: "not_linked",
+        linkedAt: null,
+        relinked: false,
+        unlinkedAt: this.now,
+        relinkCancelledAt: null,
+        relinkCancelledBy: null,
+      });
+      return ok(this.ssoBody());
+    }
+    if (action === "allow-relink-all") {
+      let allowed = 0;
+      let leftOut = 0;
+      for (const a of this.accounts) {
+        if (this.ssoLinks.get(a.id)?.status !== "not_linked") continue;
+        if (this.relinkRefusal(a) !== null) {
+          leftOut += 1;
+          continue;
+        }
+        this.allowRelinkFor(a, you);
+        allowed += 1;
+      }
+      return ok({ allowed, leftOut, singleSignOn: this.ssoBody() });
+    }
+    const target = this.accounts.find((a) => a.id === parts[3]);
+    if (!target) return err(404, "not_found", "No such person.");
+    const link = this.ssoLinks.get(target.id);
+    if (action === "cancel-relink") {
+      if (link?.status !== "relink_allowed" || (link.relinkExpiresAt ?? 0) <= this.now)
+        return err(
+          409,
+          "conflict",
+          "This person has no permission to re-link: it was used, expired or cancelled.",
+        );
+      Object.assign(link, {
+        status: "not_linked",
+        relinkAllowedAt: null,
+        relinkAllowedBy: null,
+        relinkExpiresAt: null,
+        relinkCancelledAt: this.now,
+        relinkCancelledBy: you.email,
+      });
+      return ok(this.ssoBody());
+    }
+    const refusal = this.relinkRefusal(target);
+    if (refusal !== null) return err(409, "conflict", refusal);
+    this.allowRelinkFor(target, you);
+    return ok(this.ssoBody());
+  }
+
+  /** The people linked to the first provider, by name. */
+  private ssoLinked(): Account[] {
+    return this.accounts
+      .filter((a) => this.ssoLinks.get(a.id)?.status === "linked")
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** `PUT …/providers/{p}` and `POST …/check`, with the server's checks in its order. */
+  private ssoChangeProvider(session: Session, body: unknown, dryRun: boolean): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The body is not valid JSON.");
+    if (!dryRun && typeof body.version === "string" && body.version !== this.ssoVersion())
+      return err(
+        409,
+        "conflict",
+        "This provider was changed by someone else after you opened the form, so nothing was saved. Close the form and open Change Provider again to see the current settings.",
+      );
+    const str = (k: string) => (typeof body[k] === "string" ? body[k] : "");
+    const fields: FieldProblem[] = [];
+    const field = (f: string, code: string, message: string) =>
+      fields.push({ field: f, code, message });
+    const old = this.ssoSettings();
+    const type = (typeof body.type === "string" ? body.type : old.type) as SsoProviderType;
+    const buttonName = str("buttonName").trim();
+    if (buttonName === "") field("buttonName", "required", "Enter a value.");
+    const clientId = str("clientId").trim();
+    if (clientId === "") field("clientId", "required", "Enter the client id.");
+    let issuer = str("issuer").trim();
+    if (type === "google") issuer = "https://accounts.google.com";
+    else if (issuer === "") field("issuer", "required", "Enter an https:// address.");
+    else if (!isHttps(issuer)) field("issuer", "insecure", "The address must start with https://.");
+    issuer = issuer.replace(/\/\.well-known\/openid-configuration$/, "");
+    const scopes = Array.isArray(body.scopes)
+      ? body.scopes.filter((s): s is string => typeof s === "string").map((s) => s.trim())
+      : [];
+    if (!scopes.includes("openid"))
+      field("scopes", "openid_required", "The scopes must include openid.");
+    const emailClaim = str("emailClaim").trim() || "email";
+    const secret = typeof body.clientSecret === "string" ? body.clientSecret.trim() : "";
+    const trim = (s: string) => s.replace(/\/+$/, "");
+    const issuerChanged =
+      fields.every((f) => f.field !== "issuer") && trim(issuer) !== trim(old.issuer);
+    if (issuerChanged && secret === "" && !dryRun)
+      field(
+        "clientSecret",
+        "resend_required",
+        "The issuer changed. Enter the client secret again; the stored one is not sent to a new address.",
+      );
+    if (fields.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields });
+    const next: FakeSsoProvider = {
+      type,
+      issuer,
+      clientId,
+      scopes,
+      emailClaim,
+      newPeople:
+        body.newPeople === "administrator_added_only"
+          ? "administrator_added_only"
+          : "create_automatically",
+      requireVerifiedEmail: body.requireVerifiedEmail !== false,
+      privateNetwork: body.privateNetwork === true,
+    };
+    const allowAdministrators = body.allowAdministrators === true;
+    const clientIdChanged = clientId !== old.clientId;
+    const identityChanged = issuerChanged || clientIdChanged;
+    const rulesChanged =
+      next.emailClaim !== old.emailClaim ||
+      next.requireVerifiedEmail !== old.requireVerifiedEmail ||
+      next.newPeople !== old.newPeople;
+    const needsProof =
+      identityChanged ||
+      rulesChanged ||
+      (allowAdministrators && !this.ssoAllowAdministrators) ||
+      (next.privateNetwork && !old.privateNetwork);
+    const linked = identityChanged ? this.ssoLinked() : [];
+    const storedChanged =
+      issuer !== old.issuer || clientIdChanged || next.emailClaim !== old.emailClaim;
+    const relinking = this.accounts.filter(
+      (a) => this.ssoLinks.get(a.id)?.status === "relink_allowed",
+    );
+    const invitationsGo = storedChanged || next.newPeople !== old.newPeople;
+    if (dryRun)
+      return ok({
+        issuerChanged,
+        issuerSpellingOnly: !issuerChanged && issuer !== old.issuer,
+        clientIdChanged,
+        emailClaimChanged: next.emailClaim !== old.emailClaim,
+        linksRemoved: linked.length,
+        people: linked.map((a) => ({ name: a.name, email: a.email })),
+        relinksCancelled: storedChanged ? relinking.map((a) => a.name).sort() : [],
+        invitationsCancelled: invitationsGo ? this.ssoInvitations.map((i) => i.name).sort() : [],
+        clientSecretNeeded: issuerChanged,
+        confirmRequired: needsProof && !this.proofOk(session),
+      });
+    if (linked.length > 0 && body.removeIdentityLinks !== true)
+      return err(
+        409,
+        "conflict",
+        `This change of a provider's issuer or client id, or removal of a provider, removes ${String(linked.length)} single sign-on identity link${linked.length === 1 ? "" : "s"}.`,
+        { fields: [linksAtRiskField("removeIdentityLinks", linked.length)] },
+      );
+    if (needsProof && !this.proofOk(session)) return this.confirmRequired();
+    for (const a of linked)
+      Object.assign(this.ssoLinks.get(a.id) ?? {}, {
+        status: "not_linked",
+        linkedAt: null,
+        relinked: false,
+        unlinkedAt: this.now,
+      });
+    if (storedChanged)
+      for (const a of relinking)
+        Object.assign(this.ssoLinks.get(a.id) ?? {}, {
+          status: "not_linked",
+          relinkAllowedAt: null,
+          relinkAllowedBy: null,
+          relinkExpiresAt: null,
+        });
+    if (invitationsGo) this.ssoInvitations.splice(0);
+    if (issuerChanged) this.ssoIssuerChangedAt = this.now;
+    if (clientIdChanged) this.ssoClientIdChangedAt = this.now;
+    this.ssoProvider = next;
+    this.ssoAllowAdministrators = allowAdministrators;
+    this.signIn = {
+      ...this.signIn,
+      sso: this.signIn.sso.map((p, i) => (i === 0 ? { ...p, buttonName } : p)),
+    };
+    return ok(this.ssoBody());
+  }
+
+  /** `POST …/providers/{p}/remove`. */
+  private ssoRemoveProvider(session: Session, body: unknown): Answer {
+    const linked = this.ssoLinked();
+    if (this.signIn.sso.length === 1 && !this.signIn.local && !this.signIn.mailbox)
+      return err(
+        409,
+        "conflict",
+        "Single sign-on is the only way to sign in that is on. Turn on another sign-in method before removing this provider.",
+      );
+    if (linked.length > 0 && !(isObject(body) && body.removeIdentityLinks === true))
+      return err(
+        409,
+        "conflict",
+        `This removal removes ${String(linked.length)} single sign-on identity links.`,
+        { fields: [linksAtRiskField("removeIdentityLinks", linked.length)] },
+      );
+    // Exactly the people the administrator agreed to, as they are now.
+    const expected = isObject(body) ? body.expectedLinkedPeople : undefined;
+    if (expected !== undefined && expected !== null) {
+      const ids = Array.isArray(expected) ? expected : [];
+      const same =
+        Array.isArray(expected) &&
+        new Set(ids).size === linked.length &&
+        linked.every((a) => ids.includes(a.id));
+      if (!same)
+        return err(
+          409,
+          "conflict",
+          "The people linked to this provider changed after you looked. Check who loses their link now, then try again.",
+          { fields: [linksAtRiskField("expectedLinkedPeople", linked.length)] },
+        );
+    }
+    if (!this.proofOk(session)) return this.confirmRequired();
+    this.ssoLinks.clear();
+    this.ssoInvitations.splice(0);
+    this.ssoFirstPresent = false;
+    this.signIn = { ...this.signIn, sso: this.signIn.sso.slice(1) };
+    // The remover's own session from this provider ends too.
+    if (session.method === "single_sign_on")
+      for (const [token, s] of this.sessions) if (s === session) this.sessions.delete(token);
+    return ok(this.ssoBody());
+  }
+
+  /** `POST …/providers/{p}/invitations` (proof and recovery checked by the caller). */
+  private ssoAddPerson(you: Account, body: unknown): Answer {
+    if (this.ssoSettings().newPeople !== "administrator_added_only")
+      return err(
+        409,
+        "conflict",
+        "This provider creates accounts automatically; nobody needs to be added.",
+      );
+    const name = isObject(body) && typeof body.name === "string" ? body.name.trim() : "";
+    const raw = isObject(body) && typeof body.email === "string" ? body.email.trim() : "";
+    const fields: FieldProblem[] = [];
+    if (name === "") fields.push({ field: "name", code: "required", message: "Enter a name." });
+    const email = normaliseEmail(raw);
+    if (raw === "")
+      fields.push({ field: "email", code: "required", message: "Enter an email address." });
+    else if (!/^[\x20-\x7e]*$/.test(raw))
+      fields.push({
+        field: "email",
+        code: "not_ascii",
+        message:
+          "Use an address without accented letters. Single sign-on accepts plain addresses only.",
+      });
+    else if (!isEmail(raw))
+      fields.push({
+        field: "email",
+        code: "invalid",
+        message: "Enter an email address like name@example.com.",
+      });
+    else if (this.accounts.some((a) => a.email === email))
+      fields.push({
+        field: "email",
+        code: "taken",
+        message:
+          "Someone already has this address. If their link was removed, use Allow Re-Link instead.",
+      });
+    else if (this.ssoInvitations.some((i) => i.email === email && i.expiresAt > this.now))
+      fields.push({
+        field: "email",
+        code: "already_added",
+        message: "This address was already added and has not signed in yet.",
+      });
+    if (fields.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields });
+    this.ssoInvitations.push({
+      id: `i-${String(this.nextInvitation++)}`,
+      name,
+      email,
+      createdAt: this.now,
+      createdBy: you.email,
+      expiresAt: this.now + RELINK_DAYS * DAY,
+    });
+    return ok(this.ssoBody());
+  }
+
+  // ------------------------------------------------------------ mail
+
+  /** Mail stored per person (by email), like the server's per-owner engine data. */
+  private readonly mailboxes = new Map<string, FakeMailbox>();
+
+  /** The signed-in person's mail routes; another person's id is the same 404 as none. */
+  /**
+   * `POST /mail/accounts/{id}/send` like the server's: the same validation order, field
+   * paths and codes (a subset of the checks), idempotency by key (a repeat replays the
+   * first answer and never transmits again), and the special recipients above.
+   */
+  private sendMessage(box: FakeMailbox, body: unknown): Answer {
+    if (!isObject(body) || typeof body.idempotencyKey !== "string" || typeof body.text !== "string")
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (JSON.stringify(body).length > this.limits.maxRequestBytes)
+      return err(413, "payload_too_large", "The request body is too large.");
+    const key = body.idempotencyKey;
+    const earlier = box.sends.get(key);
+    if (earlier) {
+      if (earlier.kind === "unknown") return sendOutcomeUnknown();
+      return ok({ ...earlier.result, sentCopy: earlier.copy, replayed: true });
+    }
+    const trouble = this.nextSends.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "Another message is being sent. Wait a moment.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "throttled")
+      return err(429, "rate_limited", "Too many messages in a short time.", {
+        retryAfterSeconds: 120,
+      });
+    if (trouble === "proxyError") return { status: 502 };
+    if (trouble === "noStoredPassword")
+      return err(422, "mail_authentication_failed", "No mailbox password is stored.");
+    const problems: FieldProblem[] = [];
+    const add = (field: string, code: string, message: string) => {
+      problems.push({ field, code, message });
+    };
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key))
+      add("idempotencyKey", "invalid", "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+    const from = isObject(body.from) ? body.from : null;
+    if (from && normaliseEmail(String(from.address)) !== box.account.email)
+      add("from.address", "not_allowed", "You can only send from this account's own address.");
+    const lists = { to: body.to, cc: body.cc, bcc: body.bcc };
+    const recipients: { field: string; address: string }[] = [];
+    for (const [name, list] of Object.entries(lists)) {
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) return err(400, "invalid_body", "The request body is not valid.");
+      list.forEach((r: unknown, i) => {
+        const address = isObject(r) && typeof r.address === "string" ? r.address : "";
+        if (!/^[^@\s"(),:;<>[\]\\]+@[A-Za-z0-9.-]+$/.test(address))
+          add(`${name}[${String(i)}].address`, "invalid", "Enter a complete email address.");
+        recipients.push({ field: `${name}[${String(i)}]`, address: address.toLowerCase() });
+      });
+    }
+    if (recipients.length === 0) add("to", "required", "Add at least one recipient.");
+    if (recipients.length > this.limits.maxRecipients)
+      add("recipients", "too_many", "Too many recipients.");
+    const subject = typeof body.subject === "string" ? body.subject : "";
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(subject))
+      add("subject", "invalid", "The subject cannot contain line breaks or control characters.");
+    const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+    if (attachments.length > this.limits.maxAttachments)
+      add("attachments", "too_many", "Too many attachments.");
+    let size = new TextEncoder().encode(
+      subject + body.text + (typeof body.html === "string" ? body.html : ""),
+    ).length;
+    let tooLarge = false;
+    for (const [i, a] of (attachments as unknown[]).entries()) {
+      const b64 = isObject(a) && typeof a.contentBase64 === "string" ? a.contentBase64 : "";
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) {
+        add(`attachments[${String(i)}].contentBase64`, "invalid", "This is not valid base64.");
+        continue;
+      }
+      const bytes = (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+      if (bytes > this.limits.maxAttachmentBytes) tooLarge = true;
+      size += bytes;
+      const type = isObject(a) && typeof a.contentType === "string" ? a.contentType : "";
+      if (!/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(type))
+        add(
+          `attachments[${String(i)}].contentType`,
+          "invalid",
+          "Use a MIME type such as application/pdf.",
+        );
+    }
+    const link = isObject(body.link) ? body.link : null;
+    if (
+      link &&
+      !box.conversations.some((c) => c.messages.some((m) => m.meta.id === link.messageId))
+    )
+      add(
+        "link.messageId",
+        "not_found",
+        "The message you are replying to or forwarding was not found.",
+      );
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    if (tooLarge || size > this.limits.maxMessageBytes)
+      return err(413, "message_too_large", "The message is too large.");
+    if (trouble === "signInRejected")
+      return err(422, "send_sign_in_rejected", "The mail server did not accept the sign-in.");
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    if (trouble === "tooLarge")
+      return err(413, "message_too_large", "The mail server refused the message's size.");
+    const refused = recipients.filter((r) => r.address.startsWith(FAKE_REFUSED_PREFIX));
+    if (refused.length === recipients.length)
+      return err(422, "recipients_refused", "The mail server refused every recipient.", {
+        fields: refused.map((r) => ({ field: r.field, code: "550", message: "No such user here" })),
+      });
+    const accepted = recipients.filter((r) => !r.address.startsWith(FAKE_REFUSED_PREFIX));
+    this.transmitted.push({
+      from: box.account.email,
+      recipients: accepted.map((r) => r.address),
+      subject,
+      text: body.text,
+      html: typeof body.html === "string" ? body.html : null,
+    });
+    if (accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME)) {
+      box.sends.set(key, { kind: "unknown" });
+      return sendOutcomeUnknown();
+    }
+    const messageId = `fake-${String(this.transmitted.length)}@example.test`;
+    const stored = `m-sent-${String(this.transmitted.length)}`;
+    const copy =
+      this.sentCopyMode === "saved"
+        ? { status: "saved", folderId: "f2", messageId: stored }
+        : this.sentCopyMode === "pending"
+          ? { status: "pending", folderId: null, messageId: stored }
+          : { status: this.sentCopyMode, folderId: null, messageId: null };
+    if (this.sentCopyMode === "saved" || this.sentCopyMode === "pending")
+      this.storeSentCopy(
+        box,
+        stored,
+        subject,
+        body.text,
+        accepted.map((r) => r.address),
+      );
+    const result = {
+      messageId,
+      accepted: accepted.map((r) => r.address),
+      rejected: refused.map((r) => ({
+        address: r.address,
+        code: 550,
+        reason: "No such user here",
+      })),
+    };
+    box.sends.set(key, { kind: "sent", result, copy, polls: 0 });
+    if (trouble === "lost") this.loseResponse = true;
+    return ok({ ...result, sentCopy: copy, replayed: false });
+  }
+
+  /** Puts the sent message into the Sent folder as its own conversation. */
+  private storeSentCopy(
+    box: FakeMailbox,
+    id: string,
+    subject: string,
+    text: string,
+    to: string[],
+  ): void {
+    const me = { name: box.account.displayName, address: box.account.email };
+    const recipients = to.map((address) => ({ name: null, address }));
+    const snippet = text.slice(0, 80);
+    box.conversations.unshift({
+      folderId: "f2",
+      summary: {
+        id: `c-${id}`,
+        subject,
+        participants: [me, ...recipients],
+        messageCount: 1,
+        unreadCount: 0,
+        flagged: false,
+        hasAttachments: false,
+        latestDate: this.now,
+        snippet,
+      },
+      messages: [
+        {
+          meta: {
+            id,
+            folderId: "f2",
+            date: this.now,
+            subject,
+            from: [me],
+            to: recipients,
+            cc: [],
+            flags: { seen: true, answered: false, flagged: false, draft: false },
+            hasAttachments: false,
+            snippet,
+            size: text.length,
+          },
+          body: { messageId: id, text, hasHtml: false, attachments: [] },
+        },
+      ],
+    });
+    const sent = box.folders.find((f) => f.id === "f2");
+    if (sent) sent.totalCount += 1;
+  }
+
+  /**
+   * GET /mail/messages/{id}/attachments/{index}: the bytes with the server's download
+   * headers (the recorded `response` is undefined: the answer is not JSON). The same 404
+   * for a missing message, a foreign one and a missing attachment, as on the server.
+   */
+  private download(box: FakeMailbox, messageId: string, index: string): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    if (!/^\d{1,10}$/.test(index)) return notFound;
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    const body = message?.body as { attachments?: { index: number; size: number }[] } | undefined;
+    const meta = body?.attachments?.find((a) => a.index === Number(index));
+    if (!meta) return notFound;
+    const trouble = this.nextDownloads.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    if (meta.size > FAKE_MAX_DOWNLOAD_BYTES)
+      return err(413, "message_too_large", "This attachment is larger than this server downloads.");
+    const file = box.files.get(`${messageId}/${index}`) ?? new Uint8Array(meta.size);
+    return {
+      status: 200,
+      file,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": `attachment; filename="attachment"`,
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-origin",
+      },
+    };
+  }
+
+  /**
+   * POST /mail/search like the server's: a JSON body with no unknown fields, the
+   * same validation, ids that are not the person's are `404`, Junk and Trash only when
+   * asked for by folder, newest match first. Searches subject, people, snippets and
+   * bodies of synced mail.
+   */
+  private searchMail(box: FakeMailbox | undefined, body: unknown): Answer {
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    if (!isObject(body)) return invalid;
+    const known = ["q", "accountId", "folderId", "offset", "limit"];
+    if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
+    const text = (v: unknown) =>
+      v === undefined || v === null ? null : typeof v === "string" ? v : undefined;
+    const whole = (v: unknown, fallback: number) =>
+      v === undefined || v === null
+        ? fallback
+        : typeof v === "number" && Number.isInteger(v) && v >= 0
+          ? v
+          : undefined;
+    const q = text(body.q) ?? "";
+    const accountId = text(body.accountId);
+    const folderId = text(body.folderId);
+    const offset = whole(body.offset, 0);
+    const limit = whole(body.limit, 50);
+    if (
+      text(body.q) === undefined ||
+      accountId === undefined ||
+      folderId === undefined ||
+      offset === undefined ||
+      limit === undefined
+    )
+      return invalid;
+    if (this.failingSearch)
+      return err(429, "mail_busy", "Other searches of yours are still running.");
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    if (limit < 1 || limit > 100)
+      return problem("limit", "invalid", "Use a whole number (limit: 1 to 100).");
+    if (q.trim() === "") return problem("q", "required", "Enter something to search for.");
+    const notFound = err(404, "not_found", "Not found.");
+    if (accountId !== null && accountId !== box?.account.id) return notFound;
+    const folder = folderId === null ? undefined : box?.folders.find((f) => f.id === folderId);
+    if (folderId !== null && !folder) return notFound;
+    const tooLong = searchProblem(q);
+    if (tooLong) return problem("q", "too_long", tooLong);
+    const terms = parseSearch(q);
+    const role = (id: string) => box?.folders.find((f) => f.id === id)?.role ?? null;
+    const found = (box?.synced ? box.conversations : [])
+      .filter((c) =>
+        folder
+          ? c.folderId === folder.id
+          : role(c.folderId) !== "junk" && role(c.folderId) !== "trash",
+      )
+      .filter((c) =>
+        c.messages.some((m) => {
+          const meta = m.meta as unknown as {
+            subject?: string | null;
+            snippet?: string | null;
+            from: { name?: string | null; address: string }[];
+            to: { name?: string | null; address: string }[];
+            cc: { name?: string | null; address: string }[];
+          };
+          const body = m.body as { text?: string | null };
+          return matches(
+            [
+              meta.subject ?? "",
+              ...[...meta.from, ...meta.to, ...meta.cc].flatMap((p) => [p.name ?? "", p.address]),
+              meta.snippet ?? "",
+              body.text ?? "",
+            ],
+            terms,
+          );
+        }),
+      )
+      .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
+    return ok({
+      items: found.slice(offset, offset + limit).map((c) => ({
+        ...c.summary,
+        accountId: box?.account.id ?? "",
+        folderId: c.folderId,
+      })),
+      total: found.length,
+      offset,
+      limit,
+    });
+  }
+
+  private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
+    if (session.kind === "recovery")
+      return err(
+        403,
+        "forbidden",
+        "The recovery sign-in cannot open mail. Sign in normally to read your mail.",
+      );
+    const box = this.mailboxes.get(session.email);
+    const notFound = err(404, "not_found", "Not found.");
+    const [path = "", query = ""] = fullPath.split("?");
+    const parts = path.split("/").slice(2); // ["accounts", "a1", "folders"]
+    const route = `${method} ${parts[0] ?? ""}/${parts.length > 1 ? "{id}" : ""}${parts.length > 2 ? `/${parts[2] ?? ""}` : ""}`;
+    const id = parts[1] ?? "";
+    if (route === "GET accounts/") return ok(box ? [box.account] : []);
+    if (route === "GET limits/") return ok(this.limits);
+    if (route === "POST search/") return this.searchMail(box, body);
+    if (!box) return notFound;
+    if (
+      method === "GET" &&
+      parts.length === 4 &&
+      parts[0] === "accounts" &&
+      parts[2] === "sent-copies"
+    ) {
+      const record =
+        id === box.account.id ? box.sends.get(decodeURIComponent(parts[3] ?? "")) : undefined;
+      if (!record || record.kind !== "sent") return notFound;
+      if (record.copy.status === "pending") {
+        record.polls += 1;
+        if (record.polls >= this.pendingPolls)
+          record.copy = { status: "saved", folderId: "f2", messageId: record.copy.messageId };
+      }
+      return ok(record.copy);
+    }
+    if (route === "POST accounts/{id}/send")
+      return id === box.account.id ? this.sendMessage(box, body) : notFound;
+    if (
+      method === "GET" &&
+      parts.length === 4 &&
+      parts[0] === "messages" &&
+      parts[2] === "attachments"
+    )
+      return this.download(box, id, parts[3] ?? "");
+    const folder = box.folders.find((f) => f.id === id);
+    switch (route) {
+      case "GET accounts/{id}/folders":
+        return id === box.account.id ? ok(box.folders) : notFound;
+      case "POST accounts/{id}/sync": {
+        if (id !== box.account.id) return notFound;
+        const fresh = box.synced ? 0 : box.conversations.reduce((n, c) => n + c.messages.length, 0);
+        box.synced = true;
+        for (const f of box.folders) {
+          const messages = box.conversations
+            .filter((c) => c.folderId === f.id)
+            .flatMap((c) => c.messages);
+          f.totalCount = messages.length;
+          f.unreadCount = messages.filter((m) => !(m.meta.flags as { seen: boolean }).seen).length;
+          f.lastSyncedAt = this.now;
+        }
+        return ok({ status: "completed", newMessages: fresh, failedFolders: 0, partial: false });
+      }
+      case "GET folders/{id}/conversations": {
+        if (!folder) return notFound;
+        const params = new URLSearchParams(query);
+        const offset = Number(params.get("offset") ?? "0");
+        const limit = Number(params.get("limit") ?? "50");
+        if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1)
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              { field: "limit", code: "invalid", message: "Use a whole number (limit: 1 to 500)." },
+            ],
+          });
+        const all = box.synced ? box.conversations.filter((c) => c.folderId === folder.id) : [];
+        return ok({
+          items: all.slice(offset, offset + limit).map((c) => c.summary),
+          total: all.length,
+          offset,
+          limit,
+        });
+      }
+      case "GET conversations/{id}": {
+        const conv = box.synced ? box.conversations.find((c) => c.summary.id === id) : undefined;
+        if (!conv) return notFound;
+        if (this.failingConversations.has(id))
+          return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+        return ok({
+          id: conv.summary.id,
+          accountId: box.account.id,
+          messages: this.emptyConversations.has(id) ? [] : conv.messages.map((m) => m.meta),
+        });
+      }
+      case "GET messages/{id}/body": {
+        if (this.failingBodies.has(id))
+          return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+        const message = box.synced
+          ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === id)
+          : undefined;
+        // The server sends `html: null` for a message without HTML.
+        return message ? ok({ html: null, ...(message.body as object) }) : notFound;
+      }
+      default:
+        return err(404, "not_found", "No such API endpoint");
+    }
+  }
+}
+
+interface FakeMailbox {
+  account: { id: string; email: string; displayName: string };
+  folders: {
+    id: string;
+    accountId: string;
+    name: string;
+    delimiter: string;
+    role: string | null;
+    selectable: boolean;
+    totalCount: number;
+    unreadCount: number;
+    lastSyncedAt: number | null;
+  }[];
+  conversations: {
+    folderId: string;
+    summary: Record<string, unknown> & { id: string };
+    messages: { meta: Record<string, unknown> & { id: string }; body: unknown }[];
+  }[];
+  /** Nothing is listed until the first sync, as on the server. */
+  synced: boolean;
+  /** Attachment bytes by `messageId/index` (missing: zero bytes of the listed size). */
+  files: Map<string, Uint8Array<ArrayBuffer>>;
+  /** Sends by idempotency key (the engine keeps them per account). */
+  sends: Map<
+    string,
+    | { kind: "unknown" }
+    | {
+        kind: "sent";
+        result: { messageId: string; accepted: string[]; rejected: unknown[] };
+        copy: { status: string; folderId: string | null; messageId: string | null };
+        polls: number;
+      }
+  >;
+}
+
+function sendOutcomeUnknown(): Answer {
+  return err(
+    502,
+    "send_outcome_unknown",
+    "The connection to the mail server broke after the message was handed over, so it may have been sent.",
+  );
+}
+
+/** Fictional mail for `FAKE_MAILBOX`. Bodies are text; one message is HTML only. */
+function fakeMailbox(email: string): FakeMailbox {
+  const sender = { name: "Test Sender", address: "sender@example.test" };
+  const me = { name: FAKE_MAILBOX.name, address: email };
+  const flags = (seen: boolean, flagged = false) => ({
+    seen,
+    answered: false,
+    flagged,
+    draft: false,
+  });
+  const at = 1_799_990_000;
+  const folder = (id: string, name: string, role: string | null) => ({
+    id,
+    accountId: "a1",
+    name,
+    delimiter: "/",
+    role,
+    selectable: true,
+    totalCount: 0,
+    unreadCount: 0,
+    lastSyncedAt: null,
+  });
+  const csv = new TextEncoder().encode("Quarter,Revenue\nQ1,120\nQ2,135\nQ3,150\nQ4,170\n");
+  return {
+    account: { id: "a1", email, displayName: FAKE_MAILBOX.name },
+    folders: [folder("f1", "INBOX", "inbox"), folder("f2", "Sent", "sent")],
+    synced: false,
+    sends: new Map(),
+    files: new Map([["m3/0", csv]]),
+    conversations: [
+      {
+        folderId: "f1",
+        summary: {
+          id: "c1",
+          subject: "Welcome to the Test Mailbox",
+          participants: [sender, me],
+          messageCount: 2,
+          unreadCount: 1,
+          flagged: false,
+          hasAttachments: false,
+          latestDate: at + 600,
+          snippet: "A formatted follow-up.",
+        },
+        messages: [
+          {
+            meta: {
+              id: "m1",
+              folderId: "f1",
+              date: at,
+              subject: "Welcome to the Test Mailbox",
+              from: [sender],
+              to: [me],
+              cc: [],
+              flags: flags(true),
+              hasAttachments: false,
+              snippet: "Hello, this is fictional test mail.",
+              size: 512,
+            },
+            body: {
+              messageId: "m1",
+              text: "Hello, this is fictional test mail.\n\n- It is plain text\n- <b>Tags stay text</b>",
+              hasHtml: false,
+              attachments: [],
+            },
+          },
+          {
+            meta: {
+              id: "m2",
+              folderId: "f1",
+              date: at + 600,
+              subject: "Re: Welcome to the Test Mailbox",
+              from: [sender],
+              to: [me],
+              cc: [],
+              flags: flags(false),
+              hasAttachments: false,
+              snippet: "A formatted follow-up.",
+              size: 900,
+            },
+            body: {
+              messageId: "m2",
+              text: null,
+              hasHtml: true,
+              html: { status: "ready", remoteImagesBlocked: 3, imagesRemoved: 1 },
+              attachments: [],
+            },
+          },
+        ],
+      },
+      {
+        folderId: "f1",
+        summary: {
+          id: "c2",
+          subject: "Quarterly Numbers",
+          participants: [sender, me],
+          messageCount: 1,
+          unreadCount: 0,
+          flagged: true,
+          hasAttachments: true,
+          latestDate: at - 86_400,
+          snippet: "The numbers are attached.",
+        },
+        messages: [
+          {
+            meta: {
+              id: "m3",
+              folderId: "f1",
+              date: at - 86_400,
+              subject: "Quarterly Numbers",
+              from: [sender],
+              to: [me],
+              cc: [],
+              flags: flags(true, true),
+              hasAttachments: true,
+              snippet: "The numbers are attached.",
+              size: 20_480,
+            },
+            body: {
+              messageId: "m3",
+              text: "The numbers are attached.",
+              hasHtml: true,
+              // Shown as text with a notice.
+              html: { status: "too_complex", remoteImagesBlocked: 0, imagesRemoved: 0 },
+              attachments: [
+                {
+                  index: 0,
+                  filename: "numbers.csv",
+                  contentType: "text/csv",
+                  size: csv.length,
+                  inline: false,
+                },
+                // Above the download limit: the server answers 413.
+                {
+                  index: 1,
+                  filename: "all-quarters.zip",
+                  contentType: "application/zip",
+                  size: 60 * MIB,
+                  inline: false,
+                },
+                // A name disguised with a right-to-left override (it would show as
+                // "invoiceexe.pdf"): shown, labelled and saved as "invoice_fdp.exe".
+                {
+                  index: 2,
+                  filename: "invoice‮fdp.exe",
+                  contentType: "application/octet-stream",
+                  size: 3,
+                  inline: false,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+}

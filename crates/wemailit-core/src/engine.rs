@@ -1,0 +1,3957 @@
+//! The engine handle that front-ends (desktop shell, HTTP server) hold on to, and
+//! the owner-scoped [`OwnerHandle`] through which all mail operations run.
+//!
+//! ## Owners
+//!
+//! Every account belongs to one [`OwnerId`]. [`Engine::for_owner`] returns an
+//! [`OwnerHandle`], the **only** public way to reach accounts, folders,
+//! conversations, messages, bodies, sync and sending. Every store lookup made
+//! through it is constrained to its owner in the SQL itself (accounts are joined
+//! on `owner`), so an id of another owner behaves exactly like an id that does not
+//! exist: the same [`ErrorCode::NotFound`], returned by the same single lookup
+//! before any lock, gate, secret or connection is touched.
+//!
+//! Operations return [`MailError`], the client-safe error; the detailed internal
+//! [`Error`] is logged with the owner and the operation.
+//!
+//! ## Account lifecycle
+//!
+//! Every operation that uses an account's credentials or writes its data goes
+//! through the account's *gate*:
+//!
+//! - It holds the gate's lifecycle lock **shared**, and re-reads the account from
+//!   the store after taking it, so it never acts on a stale snapshot. Syncs and the
+//!   Sent-folder save also hold the gate's sync lock (one at a time per account; a
+//!   second sync request is refused as busy instead of queuing).
+//! - [`OwnerHandle::remove_account`] first signals removal, which ends every
+//!   interruptible operation of the account at its next await point (queued ones
+//!   included), then takes the lifecycle lock **exclusively**, deletes the
+//!   account's secrets, then its data, and drops the gate.
+//! - Ids are never reused (the store uses `AUTOINCREMENT`), so nothing that still
+//!   holds an old id can reach a newer account, and a write that lands after a
+//!   removal fails on the store's foreign keys.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{oneshot, watch, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock, Semaphore};
+use tokio::time::Instant;
+
+use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
+use crate::config::AccountConfig;
+use crate::error::{Error, ErrorCode, MailError, Result};
+use crate::html::{HtmlLimits, HtmlProblem};
+use crate::html_cache::{HtmlCache, Remembered};
+use crate::html_worker::HtmlWorker;
+use crate::imap::conn::MAX_RESPONSE;
+use crate::imap::session::{too_many_folders, Connector, Session};
+use crate::mime::{
+    extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
+};
+use crate::model::{
+    Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
+    ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
+    HtmlOutcome, HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, Paging,
+    SearchPage, SearchQuery, SendReport, SentCopy,
+};
+use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
+use crate::owner::OwnerId;
+use crate::search;
+use crate::secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
+use crate::smtp::client::SmtpConnector;
+use crate::store::{MessageLocation, RemoteFolder, SendKeyState, Store, StoreSearch, MAX_FOLDERS};
+use crate::sync::{sync_folder, SyncBudget};
+use crate::thread::ThreadScope;
+
+/// The internal owner [`Engine::verify_login`] counts its connections under. Hosts
+/// must not use it for a real owner (the server's owners are `user:…`).
+const VERIFY_OWNER: &str = "engine:verify-login";
+
+/// Static information about the running engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EngineInfo {
+    /// Product name, e.g. `WeMailIt`.
+    pub name: &'static str,
+    /// Engine version (the `wemailit-core` crate version).
+    pub version: &'static str,
+}
+
+/// How far a failed [`Engine::verify_login_within`] got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum VerifyFailureKind {
+    /// Failed before the password was sent: invalid input, no free connection,
+    /// name resolution, connecting, TLS or the greeting. The password was not
+    /// tried.
+    BeforeCredentials,
+    /// The server rejected the login or password.
+    Rejected,
+    /// The server answered that it cannot check passwords right now (for example
+    /// `NO [UNAVAILABLE]`): the password was not tried.
+    Unavailable,
+    /// The password was sent but no clear answer came (timeout, broken
+    /// connection, unexpected reply): the server may have checked it.
+    NoAnswer,
+}
+
+impl VerifyFailureKind {
+    /// A short name for logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BeforeCredentials => "before_credentials",
+            Self::Rejected => "rejected",
+            Self::Unavailable => "unavailable",
+            Self::NoAnswer => "no_answer",
+        }
+    }
+
+    /// Whether the password may have been checked by the server, so the attempt
+    /// counts as a guess.
+    pub fn may_have_been_checked(self) -> bool {
+        matches!(self, Self::Rejected | Self::NoAnswer)
+    }
+}
+
+/// A failed [`Engine::verify_login_within`].
+#[derive(Debug, Clone)]
+pub struct VerifyFailure {
+    /// The client-safe error.
+    pub error: MailError,
+    /// How far the check got.
+    pub kind: VerifyFailureKind,
+}
+
+/// Where the local mail store lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreLocation {
+    /// A SQLite database file (created if missing).
+    File(PathBuf),
+    /// A private in-memory database, lost when the engine is dropped.
+    InMemory,
+}
+
+/// Resource and fairness limits of an engine. The defaults suit a server shared by
+/// many users; the desktop app may raise them. Start from
+/// [`EngineLimits::default`] and change fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct EngineLimits {
+    /// Largest message [`OwnerHandle::fetch_body`] downloads, in bytes (at most
+    /// 256 MiB). Default: 64 MiB.
+    pub max_body_size: usize,
+    /// Body downloads running at once in the whole engine. Default: 16.
+    pub max_body_fetches: usize,
+    /// Body downloads running at once per account. Default: 2.
+    pub max_body_fetches_per_account: usize,
+    /// Bytes of downloaded bodies cached per account; the least recently used are
+    /// evicted beyond it. Default: 512 MiB.
+    pub body_cache_per_account: u64,
+    /// Largest attachment [`OwnerHandle::fetch_attachment`] hands out, decoded, in
+    /// bytes (at most 256 MiB). The whole message must also be within
+    /// `max_body_size`, transfer encoding included (base64 adds a third), so the
+    /// default fits a base64 attachment of this size into the default message
+    /// limit. Default: 40 MiB.
+    pub max_attachment_download_size: usize,
+    /// Soft time budget of one sync: when it is used up, the sync stops between
+    /// fetch batches and folders and reports the rest as partial or deferred; the
+    /// next sync continues. Default: 10 minutes.
+    pub sync_budget: Duration,
+    /// Hard limit for one sync (or Sent-folder save), after which it is aborted;
+    /// at least `sync_budget`. Default: 20 minutes.
+    pub sync_timeout: Duration,
+    /// Largest draft: text, HTML and attachment data together, in bytes.
+    /// Default: 25 MiB.
+    pub max_draft_size: usize,
+    /// Most recipients (To, Cc and Bcc together) per message. Default: 100.
+    pub max_recipients: usize,
+    /// Most attachments per message. Default: 50.
+    pub max_attachments: usize,
+    /// Largest single attachment, in bytes. Default: 20 MiB.
+    pub max_attachment_size: usize,
+    /// Most accounts one owner may add. Default: 20.
+    pub max_accounts_per_owner: u32,
+    /// Most messages stored per account (all folders together). Sync stores the
+    /// oldest messages first (by UID within each folder) and stops at the cap;
+    /// it reports [`FolderSyncReport::quota_reached`]. Default: 250 000.
+    pub max_messages_per_account: u64,
+    /// Mail-server connections (IMAP and SMTP) open at once in the whole engine.
+    /// Default: 64.
+    pub max_connections: usize,
+    /// Mail-server connections open at once per owner; at most
+    /// `max_connections`. Default: 4.
+    pub max_connections_per_owner: usize,
+    /// Connections open at once for password checks ([`Engine::verify_login`]),
+    /// counted apart from `max_connections`: checks never take connections from
+    /// syncs, and syncs never from checks. Default: 8.
+    pub max_verify_connections: usize,
+    /// How long an operation waits for a free connection slot before failing as
+    /// busy. Default: 10 seconds.
+    pub connection_wait: Duration,
+    /// Credential checks ([`OwnerHandle::add_account`]) an owner may make in a
+    /// burst. Default: 5.
+    pub account_checks_per_owner: u32,
+    /// One more credential check becomes available per owner after each such
+    /// interval, up to the burst. Default: 1 minute.
+    pub account_check_interval: Duration,
+    /// How long a [`OwnerHandle::send_message`] idempotency key is remembered.
+    /// Default: 24 hours.
+    pub send_key_retention: Duration,
+    /// Most idempotency keys remembered per account (the oldest completed ones are
+    /// forgotten first). Default: 1000.
+    pub max_send_keys_per_account: u32,
+    /// Longest search text [`OwnerHandle::search`] accepts, in characters; longer
+    /// text is refused. Default: 200.
+    pub max_search_chars: usize,
+    /// Most words in one search; more are refused. Default: 10.
+    pub max_search_words: usize,
+    /// Most conversations on one page of search results (at most
+    /// [`Paging::MAX_LIMIT`]). Default: 100.
+    pub max_search_results: u32,
+    /// Longest time one search may use the store; past it, it is stopped and fails
+    /// with [`ErrorCode::Timeout`]. Default: 3 seconds.
+    pub search_timeout: Duration,
+    /// Largest HTML part [`OwnerHandle::render_html`] sanitises, in bytes after
+    /// decoding (1 B to 16 MiB); a larger one is not shown
+    /// ([`HtmlProblem::TooLarge`]). Default: 2 MiB.
+    pub max_html_size: usize,
+    /// Most elements in sanitised HTML (1 to 1 000 000); more is not shown
+    /// ([`HtmlProblem::TooComplex`]). Default: 50 000.
+    pub max_html_elements: usize,
+    /// Deepest nesting of elements in sanitised HTML (1 to 512); deeper is not
+    /// shown ([`HtmlProblem::TooComplex`]). Default: 256.
+    pub max_html_depth: usize,
+    /// Largest image embedded in sanitised HTML (an inline `cid:` part or a
+    /// `data:` URL), decoded; larger ones are removed. Default: 2 MiB.
+    pub max_html_image_size: usize,
+    /// Most image bytes embedded in the sanitised HTML of one message, all
+    /// images together (at least `max_html_image_size`, at most 64 MiB); the
+    /// images past it are removed. Default: 5 MiB.
+    pub max_html_images_total: usize,
+    /// Most attributes on all elements the HTML tree builder creates in one
+    /// sanitising pass, copies of recreated formatting elements included (1 to
+    /// 8 000 000); more is not shown ([`HtmlProblem::TooComplex`]).
+    /// Default: 400 000 (four per node at the default node bound).
+    pub max_html_attributes: usize,
+    /// Most attributes on one element seen by the tree builder (1 to 10 000);
+    /// more is not shown ([`HtmlProblem::TooComplex`]). Default: 256.
+    pub max_html_element_attributes: usize,
+    /// Most bytes of attribute names and values on all elements the tree
+    /// builder creates in one pass, as a multiple of the pass's input length
+    /// (1 to 16), plus 1 MiB; more is not shown ([`HtmlProblem::TooComplex`]).
+    /// Default: 2.
+    pub html_attribute_bytes_ratio: usize,
+    /// Most steps the sanitiser's document may take over lists of children
+    /// and attributes in one pass (1 to 1 000 000 000): finding the sibling
+    /// to insert before, removing a child, moving children. Foster parenting
+    /// (content misplaced in a table) does this for every misplaced token, so
+    /// a wide document can make it quadratic; more is not shown
+    /// ([`HtmlProblem::TooComplex`]). Default: 50 000 000 (about 15 ms).
+    pub max_html_tree_steps: usize,
+    /// Most parse errors in one sanitising pass (1 to 10 000 000; the
+    /// sanitiser's document keeps them all); more is not shown
+    /// ([`HtmlProblem::TooComplex`]). Default: 100 000.
+    pub max_html_parse_errors: usize,
+    /// Time budget of one [`OwnerHandle::render_html`] (parsing the message and
+    /// sanitising); past it, the HTML is not shown ([`HtmlProblem::TimedOut`]).
+    /// The sanitiser checks the deadline itself while it runs and stops; the
+    /// call stops waiting a second after the budget at the latest.
+    /// Default: 2 seconds.
+    pub html_time_budget: Duration,
+    /// [`OwnerHandle::render_html`] calls sanitising at once in the whole
+    /// engine; a call waits for a slot at most one second (or
+    /// `connection_wait` when shorter), then fails as busy. Default: 4.
+    pub max_html_renders: usize,
+    /// Sanitisations at once for one owner (at most half of
+    /// `max_html_renders`, or 1 when that is 1); one more fails as busy at
+    /// once. Results already remembered need none. Default: 2.
+    pub max_html_renders_per_owner: usize,
+    /// Sanitisations an owner may start in a burst (1 to 10 000); then one
+    /// more per `html_render_interval`, and a call past that fails as busy.
+    /// Results already remembered need none. Default: 60.
+    pub html_render_burst: u32,
+    /// How often an owner gets back one sanitisation of the burst. Default:
+    /// 1 second.
+    pub html_render_interval: Duration,
+    /// Memory limit of one HTML worker process, in bytes, with
+    /// [`HtmlWorker::Process`] (at least
+    /// [`EngineLimits::min_html_worker_memory`], 250 MiB at the default HTML
+    /// limits, and at most 64 GiB); a worker that needs more is stopped and the
+    /// message is not shown ([`HtmlProblem::TooComplex`]). The largest
+    /// measured sanitisations at the default limits peak at about 60 to 70 MB;
+    /// the estimated bound is about 120 MB. Up to `max_html_renders` workers
+    /// run at once. Default: 256 MiB.
+    pub html_worker_memory: u64,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            max_body_size: 64 * 1024 * 1024,
+            max_body_fetches: 16,
+            max_body_fetches_per_account: 2,
+            body_cache_per_account: 512 * 1024 * 1024,
+            max_attachment_download_size: 40 * 1024 * 1024,
+            sync_budget: Duration::from_mins(10),
+            sync_timeout: Duration::from_mins(20),
+            max_draft_size: 25 * 1024 * 1024,
+            max_recipients: 100,
+            max_attachments: 50,
+            max_attachment_size: 20 * 1024 * 1024,
+            max_accounts_per_owner: 20,
+            max_messages_per_account: 250_000,
+            max_connections: 64,
+            max_connections_per_owner: 4,
+            max_verify_connections: 8,
+            connection_wait: Duration::from_secs(10),
+            account_checks_per_owner: 5,
+            account_check_interval: Duration::from_mins(1),
+            send_key_retention: Duration::from_hours(24),
+            max_send_keys_per_account: 1000,
+            max_search_chars: 200,
+            max_search_words: 10,
+            max_search_results: 100,
+            search_timeout: Duration::from_secs(3),
+            max_html_size: 2 * 1024 * 1024,
+            max_html_elements: 50_000,
+            max_html_depth: 256,
+            max_html_image_size: 2 * 1024 * 1024,
+            max_html_images_total: 5 * 1024 * 1024,
+            max_html_attributes: 400_000,
+            max_html_element_attributes: 256,
+            html_attribute_bytes_ratio: 2,
+            max_html_tree_steps: 50_000_000,
+            max_html_parse_errors: 100_000,
+            html_time_budget: Duration::from_secs(2),
+            max_html_renders: 4,
+            max_html_renders_per_owner: 2,
+            html_render_burst: 60,
+            html_render_interval: Duration::from_secs(1),
+            html_worker_memory: 256 * 1024 * 1024,
+        }
+    }
+}
+
+impl EngineLimits {
+    /// Most concurrent body downloads or connections that can be configured.
+    const MAX_CONCURRENCY: usize = 10_000;
+
+    fn validate(&self) -> Result<()> {
+        if self.max_body_size == 0 || self.max_body_size > MAX_RESPONSE {
+            return Err(Error::invalid_config(
+                "limits.max_body_size",
+                format!("must be between 1 and {MAX_RESPONSE} bytes"),
+            ));
+        }
+        if self.max_attachment_download_size == 0
+            || self.max_attachment_download_size > MAX_RESPONSE
+        {
+            return Err(Error::invalid_config(
+                "limits.max_attachment_download_size",
+                format!("must be between 1 and {MAX_RESPONSE} bytes"),
+            ));
+        }
+        for (field, value) in [
+            ("limits.max_body_fetches", self.max_body_fetches),
+            (
+                "limits.max_body_fetches_per_account",
+                self.max_body_fetches_per_account,
+            ),
+            ("limits.max_connections", self.max_connections),
+            (
+                "limits.max_connections_per_owner",
+                self.max_connections_per_owner,
+            ),
+            ("limits.max_verify_connections", self.max_verify_connections),
+        ] {
+            if value == 0 || value > Self::MAX_CONCURRENCY {
+                return Err(Error::invalid_config(
+                    field,
+                    format!("must be between 1 and {}", Self::MAX_CONCURRENCY),
+                ));
+            }
+        }
+        if self.max_connections_per_owner > self.max_connections {
+            return Err(Error::invalid_config(
+                "limits.max_connections_per_owner",
+                "must not exceed limits.max_connections",
+            ));
+        }
+        if self.sync_timeout.is_zero() || self.sync_timeout < self.sync_budget {
+            return Err(Error::invalid_config(
+                "limits.sync_timeout",
+                "must be positive and at least limits.sync_budget",
+            ));
+        }
+        for (field, value) in [
+            ("limits.max_draft_size", self.max_draft_size),
+            ("limits.max_recipients", self.max_recipients),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
+        }
+        for (field, value) in [
+            ("limits.max_accounts_per_owner", self.max_accounts_per_owner),
+            (
+                "limits.account_checks_per_owner",
+                self.account_checks_per_owner,
+            ),
+            (
+                "limits.max_send_keys_per_account",
+                self.max_send_keys_per_account,
+            ),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
+        }
+        if self.max_messages_per_account == 0 {
+            return Err(Error::invalid_config(
+                "limits.max_messages_per_account",
+                "must not be 0",
+            ));
+        }
+        for (field, value) in [
+            ("limits.connection_wait", self.connection_wait),
+            ("limits.account_check_interval", self.account_check_interval),
+        ] {
+            if value.is_zero() {
+                return Err(Error::invalid_config(field, "must be positive"));
+            }
+        }
+        self.validate_search()?;
+        self.validate_html()?;
+        if self.send_key_retention < Duration::from_secs(1) {
+            return Err(Error::invalid_config(
+                "limits.send_key_retention",
+                "must be at least one second",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The sanitiser's limits.
+    pub(crate) fn html_limits(&self) -> HtmlLimits {
+        HtmlLimits {
+            max_html_bytes: self.max_html_size,
+            max_elements: self.max_html_elements,
+            max_depth: self.max_html_depth,
+            max_image_bytes: self.max_html_image_size,
+            max_images_total: self.max_html_images_total,
+            max_attributes: self.max_html_attributes,
+            max_element_attributes: self.max_html_element_attributes,
+            attribute_bytes_ratio: self.html_attribute_bytes_ratio,
+            max_tree_steps: self.max_html_tree_steps,
+            max_parse_errors: self.max_html_parse_errors,
+        }
+    }
+
+    fn validate_html(&self) -> Result<()> {
+        const MIB: usize = 1024 * 1024;
+        for (field, value, max) in [
+            ("limits.max_html_size", self.max_html_size, 16 * MIB),
+            (
+                "limits.max_html_elements",
+                self.max_html_elements,
+                1_000_000,
+            ),
+            ("limits.max_html_depth", self.max_html_depth, 512),
+            (
+                "limits.max_html_image_size",
+                self.max_html_image_size,
+                64 * MIB,
+            ),
+            (
+                "limits.max_html_images_total",
+                self.max_html_images_total,
+                64 * MIB,
+            ),
+            (
+                "limits.max_html_renders",
+                self.max_html_renders,
+                Self::MAX_CONCURRENCY,
+            ),
+            (
+                "limits.max_html_attributes",
+                self.max_html_attributes,
+                8_000_000,
+            ),
+            (
+                "limits.max_html_element_attributes",
+                self.max_html_element_attributes,
+                10_000,
+            ),
+            (
+                "limits.html_attribute_bytes_ratio",
+                self.html_attribute_bytes_ratio,
+                16,
+            ),
+            (
+                "limits.max_html_tree_steps",
+                self.max_html_tree_steps,
+                1_000_000_000,
+            ),
+            (
+                "limits.max_html_parse_errors",
+                self.max_html_parse_errors,
+                10_000_000,
+            ),
+        ] {
+            if value == 0 || value > max {
+                return Err(Error::invalid_config(
+                    field,
+                    format!("must be between 1 and {max}"),
+                ));
+            }
+        }
+        if self.max_html_images_total < self.max_html_image_size {
+            return Err(Error::invalid_config(
+                "limits.max_html_images_total",
+                "must be at least limits.max_html_image_size",
+            ));
+        }
+        if self.html_time_budget.is_zero() {
+            return Err(Error::invalid_config(
+                "limits.html_time_budget",
+                "must be positive",
+            ));
+        }
+        // At most half of the engine's slots, so one person cannot hold them
+        // all (with a single slot, that one).
+        if self.max_html_renders_per_owner == 0
+            || self.max_html_renders_per_owner > (self.max_html_renders / 2).max(1)
+        {
+            return Err(Error::invalid_config(
+                "limits.max_html_renders_per_owner",
+                "must be between 1 and half of limits.max_html_renders",
+            ));
+        }
+        if self.html_render_burst == 0 || self.html_render_burst > 10_000 {
+            return Err(Error::invalid_config(
+                "limits.html_render_burst",
+                "must be between 1 and 10000",
+            ));
+        }
+        if self.html_render_interval.is_zero() {
+            return Err(Error::invalid_config(
+                "limits.html_render_interval",
+                "must be positive",
+            ));
+        }
+        self.validate_html_worker()
+    }
+
+    fn validate_html_worker(&self) -> Result<()> {
+        let least = self.min_html_worker_memory();
+        if self.html_worker_memory < least || self.html_worker_memory > Self::MAX_HTML_WORKER_MEMORY
+        {
+            return Err(Error::invalid_config(
+                "limits.html_worker_memory",
+                format!(
+                    "must be between {least} bytes ({} MiB: 128 MiB plus 36 times \
+                     limits.max_html_size plus 10 times limits.max_html_images_total, what \
+                     the largest messages the HTML limits let through need) and {} bytes \
+                     (64 GiB)",
+                    least.div_ceil(1024 * 1024),
+                    Self::MAX_HTML_WORKER_MEMORY
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Smallest [`EngineLimits::html_worker_memory`] for these HTML limits:
+    /// [`EngineLimits::MIN_HTML_WORKER_MEMORY`] plus 36 times
+    /// `max_html_size` plus 10 times `max_html_images_total` (250 MiB at the
+    /// defaults). Below it, messages the HTML limits let through could be
+    /// refused for memory.
+    ///
+    /// Measured (debug build on Windows through the worker's capped
+    /// allocator, so the Rust heap only, the worker's copies of the request
+    /// included; the smallest limit at which each message still shows, by
+    /// bisection, 1 MiB steps): a table followed by 2 MiB of line feeds,
+    /// 57 MiB, about 28.5 bytes per HTML byte, the worst shown shape per byte;
+    /// 2 MB of ordinary newsletter HTML, 17 MiB (9 per byte); 4.8 MiB of
+    /// inline PNGs with almost no HTML, 40 MiB (8.3 per image byte: the
+    /// request and its decoded copy, the base64 `data:` URL, and that URL
+    /// again in every pass's document and output); the two together, 60 MiB;
+    /// 98 000 nodes, 19 MiB. So 36 per HTML byte and 10 per image byte (the
+    /// measured worst with about a quarter more for shapes not measured), and
+    /// a base of 128 MiB for what the sanitiser's other bounds allow whatever
+    /// the size (about 45 MB of copied attributes, rewritten values, kept
+    /// parse errors and text nodes in the estimated bound), the sanitising
+    /// thread's 8 MiB stack, the executable's data, and on Linux the C
+    /// library's arenas, which `RLIMIT_DATA` also counts. Messages that would
+    /// be refused anyway (too complex, timed out) may be refused for memory
+    /// instead; the outcome is the same.
+    pub fn min_html_worker_memory(&self) -> u64 {
+        Self::MIN_HTML_WORKER_MEMORY
+            .saturating_add((self.max_html_size as u64).saturating_mul(36))
+            .saturating_add((self.max_html_images_total as u64).saturating_mul(10))
+    }
+
+    /// The base of [`EngineLimits::min_html_worker_memory`] (what any
+    /// sanitisation may need whatever the message's size).
+    pub const MIN_HTML_WORKER_MEMORY: u64 = 128 * 1024 * 1024;
+
+    /// Largest [`EngineLimits::html_worker_memory`].
+    pub const MAX_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024 * 1024;
+
+    fn validate_search(&self) -> Result<()> {
+        for (field, value) in [
+            ("limits.max_search_chars", self.max_search_chars),
+            ("limits.max_search_words", self.max_search_words),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
+        }
+        if self.max_search_results == 0 || self.max_search_results > Paging::MAX_LIMIT {
+            return Err(Error::invalid_config(
+                "limits.max_search_results",
+                format!("must be between 1 and {}", Paging::MAX_LIMIT),
+            ));
+        }
+        if self.search_timeout.is_zero() {
+            return Err(Error::invalid_config(
+                "limits.search_timeout",
+                "must be positive",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Options for [`Engine::open`]. Build with [`EngineOptions::new`] and change
+/// [`EngineOptions::limits`] or [`EngineOptions::policy`] if needed.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct EngineOptions {
+    /// Location of the local mail store.
+    pub store: StoreLocation,
+    /// Where account passwords are kept. Never the mail store.
+    pub secrets: Arc<dyn SecretStore>,
+    /// Resource and fairness limits.
+    pub limits: EngineLimits,
+    /// Which mail servers the engine may connect to. Default:
+    /// [`ConnectPolicy::server`]; the desktop app passes
+    /// [`ConnectPolicy::desktop`].
+    pub policy: ConnectPolicy,
+    /// How HTML mail is sanitised ([`OwnerHandle::render_html`]). Default:
+    /// [`HtmlWorker::InProcess`]; the server passes [`HtmlWorker::Process`]
+    /// (see `html_worker.rs`).
+    pub html_worker: HtmlWorker,
+    /// Test hooks. Without the `test-support` feature (every production build)
+    /// this is an empty value with nothing to set, so it changes nothing.
+    pub test_hooks: TestHooks,
+}
+
+impl EngineOptions {
+    /// Options with the default [`EngineLimits`], the `server`
+    /// [`ConnectPolicy`] and in-process HTML sanitising.
+    pub fn new(store: StoreLocation, secrets: Arc<dyn SecretStore>) -> Self {
+        Self {
+            store,
+            secrets,
+            limits: EngineLimits::default(),
+            policy: ConnectPolicy::server(),
+            html_worker: HtmlWorker::InProcess,
+            test_hooks: TestHooks::default(),
+        }
+    }
+}
+
+/// Hooks other crates' tests use to point an engine at a fake mail server.
+///
+/// Without the `test-support` cargo feature this type is empty and has no
+/// methods: it exists so a host can carry it through its own options without any
+/// `cfg` of its own, and it cannot change anything. With the feature (enabled only
+/// from `[dev-dependencies]`, and refused in release builds),
+/// [`TestHooks::trust_roots`] replaces the platform trust store with given test
+/// roots. Certificates and host names are still verified, plaintext stays refused
+/// and the [`ConnectPolicy`] still applies.
+#[derive(Clone, Default)]
+pub struct TestHooks {
+    #[cfg(feature = "test-support")]
+    tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+impl fmt::Debug for TestHooks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(feature = "test-support")]
+        if self.tls.is_some() {
+            return f.write_str("TestHooks(test roots)");
+        }
+        f.write_str("TestHooks(none)")
+    }
+}
+
+impl TestHooks {
+    /// The TLS client configuration these hooks put in place of the platform
+    /// trust store, for a host that opens its own TLS connections (the server's
+    /// single sign-on client). Always `None` without the `test-support` feature,
+    /// that is in every release build.
+    pub fn tls_client_config(&self) -> Option<Arc<rustls::ClientConfig>> {
+        #[cfg(feature = "test-support")]
+        {
+            self.tls.clone()
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            None
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl TestHooks {
+    /// Trust only these DER-encoded root certificates instead of the platform
+    /// trust store.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Tls`] if a certificate cannot be used as a root.
+    pub fn trust_roots(roots: &[Vec<u8>]) -> Result<Self> {
+        let roots = roots
+            .iter()
+            .map(|der| rustls::pki_types::CertificateDer::from(der.clone()))
+            .collect();
+        Ok(Self {
+            tls: Some(crate::tls::config_with_roots(roots)?),
+        })
+    }
+}
+
+/// A caller-chosen key that makes [`OwnerHandle::send_message`] idempotent: a
+/// second send with the same key on the same account, within
+/// [`EngineLimits::send_key_retention`], does not send again but returns the first
+/// send's outcome.
+///
+/// 1 to 128 ASCII letters, digits and `.`, `_`, `:` or `-` (for example a UUID
+/// the client generated when the user pressed Send).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct IdempotencyKey(String);
+
+impl IdempotencyKey {
+    /// Longest key, in bytes.
+    pub const MAX_LEN: usize = 128;
+
+    /// Builds a key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] (field `idempotency_key`) if the value is empty,
+    /// too long or contains other characters.
+    pub fn new(value: impl Into<String>) -> Result<Self> {
+        let value = value.into();
+        if value.is_empty()
+            || value.len() > Self::MAX_LEN
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err(Error::invalid_config(
+                "idempotency_key",
+                format!(
+                    "must be 1 to {} ASCII letters, digits, '.', '_', ':' or '-'",
+                    Self::MAX_LEN
+                ),
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    /// The key as a string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for IdempotencyKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "IdempotencyKey({})", self.0)
+    }
+}
+
+/// The result of [`OwnerHandle::send_message`]: the message **was sent**.
+#[derive(Debug)]
+pub struct SendOutcome {
+    /// What the SMTP server accepted and refused.
+    pub report: SendReport,
+    /// The copy for the Sent folder, which is saved in the background.
+    pub sent_copy: SentCopyHandle,
+    /// The message was sent by an earlier call with the same idempotency key; this
+    /// call sent nothing.
+    pub replayed: bool,
+}
+
+/// The pending outcome of saving a sent message to the Sent folder. The save runs
+/// in the background whether or not this handle is awaited or kept; dropping it
+/// does not cancel the save.
+#[derive(Debug)]
+pub struct SentCopyHandle {
+    rx: oneshot::Receiver<SentCopy>,
+}
+
+impl SentCopyHandle {
+    fn ready(copy: SentCopy) -> Self {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(copy);
+        Self { rx }
+    }
+
+    /// Waits for the save to finish. Never an error: a failure is
+    /// [`SentCopy::Failed`] (the message was sent all the same; do not resend).
+    pub async fn outcome(self) -> SentCopy {
+        self.rx.await.unwrap_or_else(|_| SentCopy::Failed {
+            error: MailError::new(
+                ErrorCode::Internal,
+                "WeMailIt stopped before the Sent copy was saved.",
+            ),
+        })
+    }
+}
+
+/// The Sent-copy outcome as remembered with an idempotency key.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum StoredSentCopy {
+    Saved {
+        folder_id: i64,
+        message_id: Option<i64>,
+    },
+    NoSentFolder,
+    Failed {
+        code: ErrorCode,
+        message: String,
+    },
+}
+
+impl StoredSentCopy {
+    fn from_copy(copy: &SentCopy) -> Option<Self> {
+        match copy {
+            SentCopy::Saved {
+                folder_id,
+                message_id,
+            } => Some(Self::Saved {
+                folder_id: folder_id.0,
+                message_id: message_id.map(|m| m.0),
+            }),
+            SentCopy::NoSentFolder => Some(Self::NoSentFolder),
+            SentCopy::Failed { error } => Some(Self::Failed {
+                code: error.code,
+                message: error.message.clone(),
+            }),
+            SentCopy::Unknown => None,
+        }
+    }
+
+    fn into_copy(self) -> SentCopy {
+        match self {
+            Self::Saved {
+                folder_id,
+                message_id,
+            } => SentCopy::Saved {
+                folder_id: FolderId(folder_id),
+                message_id: message_id.map(MessageId),
+            },
+            Self::NoSentFolder => SentCopy::NoSentFolder,
+            Self::Failed { code, message } => SentCopy::Failed {
+                error: MailError::new(code, message),
+            },
+        }
+    }
+}
+
+/// Tests only: pauses the store work of one owner's searches, so a test can act
+/// while a search holds a store connection.
+#[cfg(test)]
+pub(crate) mod search_gate {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::{Arc, Mutex};
+
+    use crate::owner::OwnerId;
+
+    type Gate = (String, Sender<()>, Arc<Mutex<Receiver<()>>>);
+
+    static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+    /// Pauses `owner`'s searches when their store work starts: the first
+    /// receiver gets a message then, and the work goes on when the sender sends.
+    pub(crate) fn install(owner: &OwnerId) -> (Receiver<()>, Sender<()>) {
+        let (started_tx, started_rx) = channel();
+        let (resume_tx, resume_rx) = channel();
+        GATES.lock().unwrap().push((
+            owner.as_str().to_owned(),
+            started_tx,
+            Arc::new(Mutex::new(resume_rx)),
+        ));
+        (started_rx, resume_tx)
+    }
+
+    pub(super) fn pass(owner: &OwnerId) {
+        let gate = GATES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|g| g.0 == owner.as_str())
+            .map(|g| (g.1.clone(), g.2.clone()));
+        if let Some((started, resume)) = gate {
+            let _ = started.send(());
+            let _ = resume.lock().unwrap().recv();
+        }
+    }
+}
+
+/// Runs CPU-heavy or blocking work on Tokio's blocking pool.
+pub(crate) async fn blocking<T, F>(f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Internal(format!("background task failed: {e}")))?
+}
+
+// ------------------------------------------------------------------- the store
+
+/// Read-only connections of a file database used beside the writer.
+#[derive(Debug)]
+struct Readers {
+    path: PathBuf,
+    /// Bounds the open reader connections.
+    slots: Arc<Semaphore>,
+    idle: Mutex<Vec<Store>>,
+}
+
+/// Most read-only connections per engine.
+const MAX_READERS: usize = 4;
+
+/// Lazily opened store, shared by all clones of an [`Engine`]. SQLite work runs on
+/// Tokio's blocking pool.
+///
+/// A file database has one writer connection behind a mutex and up to
+/// [`MAX_READERS`] read-only connections (WAL mode: reads do not wait for the
+/// writer). An in-memory database has the writer only.
+#[derive(Clone)]
+pub(crate) struct Db {
+    location: Arc<StoreLocation>,
+    store: Arc<Mutex<Option<Store>>>,
+    readers: Option<Arc<Readers>>,
+}
+
+impl fmt::Debug for Db {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Db")
+            .field("location", &self.location)
+            .finish_non_exhaustive()
+    }
+}
+
+fn poisoned<T>(_: T) -> Error {
+    Error::Internal("store lock poisoned".into())
+}
+
+impl Db {
+    fn new(location: StoreLocation) -> Self {
+        let readers = match &location {
+            StoreLocation::File(path) => Some(Arc::new(Readers {
+                path: path.clone(),
+                slots: Arc::new(Semaphore::new(MAX_READERS)),
+                idle: Mutex::new(Vec::new()),
+            })),
+            StoreLocation::InMemory => None,
+        };
+        Self {
+            location: Arc::new(location),
+            store: Arc::new(Mutex::new(None)),
+            readers,
+        }
+    }
+
+    fn open_now(&self) -> Result<()> {
+        let mut guard = self.store.lock().map_err(poisoned)?;
+        if guard.is_none() {
+            *guard = Some(open_store(&self.location)?);
+        }
+        Ok(())
+    }
+
+    /// Runs `f` with the writer connection on the blocking thread pool.
+    pub(crate) async fn call<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    {
+        let db = self.clone();
+        blocking(move || {
+            let mut guard = db.store.lock().map_err(poisoned)?;
+            if guard.is_none() {
+                *guard = Some(open_store(&db.location)?);
+            }
+            match guard.as_mut() {
+                Some(store) => f(store),
+                None => Err(Error::Internal("store not open".into())),
+            }
+        })
+        .await
+    }
+
+    /// Runs `f` in one read transaction (one consistent snapshot) on a read-only
+    /// connection, or on the writer for an in-memory database.
+    pub(crate) async fn read<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Store) -> Result<T> + Send + 'static,
+    {
+        let Some(readers) = self.readers.clone() else {
+            return self.call(move |s| s.read(f)).await;
+        };
+        // Make sure the writer has created and migrated the file.
+        self.call(|_| Ok(())).await?;
+        let permit = readers
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| Error::Internal("reader pool closed".into()))?;
+        blocking(move || {
+            let reused = readers.idle.lock().map_err(poisoned)?.pop();
+            let store = match reused {
+                Some(store) => store,
+                None => Store::open_reader(&readers.path)?,
+            };
+            let result = store.read(f);
+            // At most MAX_READERS exist (the permits), so the idle list is bounded.
+            readers.idle.lock().map_err(poisoned)?.push(store);
+            drop(permit);
+            result
+        })
+        .await
+    }
+
+    /// Whether reads use separate read-only connections (tests).
+    #[cfg(test)]
+    pub(crate) fn has_readers(&self) -> bool {
+        self.readers.is_some()
+    }
+}
+
+fn open_store(location: &StoreLocation) -> Result<Store> {
+    match location {
+        StoreLocation::File(path) => Store::open(path),
+        StoreLocation::InMemory => Store::open_in_memory(),
+    }
+}
+
+// ----------------------------------------------------------- account gates
+
+/// Per-account coordination (see the module docs).
+#[derive(Debug)]
+struct Gate {
+    /// Shared by operations on the account; exclusive for its removal.
+    life: Arc<RwLock<()>>,
+    /// One sync (or Sent-folder save) at a time.
+    sync: Arc<tokio::sync::Mutex<()>>,
+    /// Body downloads of this account.
+    bodies: Arc<Semaphore>,
+    /// Set when the account is being removed.
+    removing: watch::Sender<bool>,
+}
+
+/// Longest wait for an engine-wide display slot ([`EngineLimits::max_html_renders`]).
+const HTML_SLOT_WAIT: Duration = Duration::from_secs(1);
+
+/// How long past [`EngineLimits::html_time_budget`] a display call waits for
+/// the sanitiser, which checks the deadline itself and stops.
+const HTML_WAIT_GRACE: Duration = Duration::from_secs(1);
+
+/// What a sanitisation that timed out costs of the owner's display budget
+/// ([`EngineLimits::html_render_burst`]), the one taken to start it included.
+/// It held a display slot for the whole budget (and with a worker process the
+/// kill grace), about three seconds, where an ordinary message holds one for a
+/// few milliseconds: at the default refill of one per second, someone opening
+/// only messages that time out holds one slot about a third of the time, not
+/// all of the time, so two people cannot keep all four slots taken.
+pub(crate) const TIMED_OUT_RENDER_COST: u32 = 10;
+
+/// What a finished sanitisation does with its outcome: remembers it, and if
+/// it timed out (it held its slot for the whole budget) charges the owner
+/// [`TIMED_OUT_RENDER_COST`] starts of the display budget in all (one was
+/// taken to start it).
+fn remember_html_outcome(
+    cache: Arc<HtmlCache>,
+    starts: Arc<Mutex<RateLimiter>>,
+    owner: OwnerId,
+    id: MessageId,
+    version: crate::html_cache::Version,
+    epoch: u64,
+) -> impl FnOnce(&HtmlOutcome) + Send + 'static {
+    move |outcome| {
+        if matches!(outcome, HtmlOutcome::NotShown(HtmlProblem::TimedOut)) {
+            starts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .charge(&owner, TIMED_OUT_RENDER_COST - 1, Instant::now());
+        }
+        cache.put(&owner, id, version, epoch, outcome);
+    }
+}
+
+/// One running sanitisation of an owner; the count goes down when dropped.
+struct HtmlRunning {
+    map: Arc<Mutex<HashMap<OwnerId, usize>>>,
+    owner: OwnerId,
+}
+
+impl HtmlRunning {
+    /// Counts one more sanitisation of `owner`, unless `max` are running.
+    fn claim(
+        map: &Arc<Mutex<HashMap<OwnerId, usize>>>,
+        owner: &OwnerId,
+        max: usize,
+    ) -> Option<Self> {
+        let mut running = map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = running.entry(owner.clone()).or_insert(0);
+        if *n >= max {
+            if *n == 0 {
+                running.remove(owner);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(Self {
+            map: map.clone(),
+            owner: owner.clone(),
+        })
+    }
+}
+
+impl Drop for HtmlRunning {
+    fn drop(&mut self) {
+        let mut running = self
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = running.get_mut(&self.owner) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                running.remove(&self.owner);
+            }
+        }
+    }
+}
+
+/// Per-owner token buckets for credential checks.
+#[derive(Debug)]
+struct RateLimiter {
+    burst: u32,
+    interval: Duration,
+    buckets: HashMap<OwnerId, Bucket>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Bucket {
+    tokens: u32,
+    /// When `tokens` was last brought up to date.
+    at: Instant,
+}
+
+impl RateLimiter {
+    fn new(burst: u32, interval: Duration) -> Self {
+        Self {
+            burst,
+            interval,
+            buckets: HashMap::new(),
+        }
+    }
+
+    fn refill(burst: u32, interval: Duration, bucket: Bucket, now: Instant) -> Bucket {
+        let elapsed = now.saturating_duration_since(bucket.at);
+        let steps = elapsed.as_nanos() / interval.as_nanos().max(1);
+        if steps == 0 {
+            return bucket;
+        }
+        let tokens = u128::from(bucket.tokens)
+            .saturating_add(steps)
+            .min(u128::from(burst));
+        let tokens = u32::try_from(tokens).unwrap_or(burst);
+        let at = if tokens >= burst {
+            now
+        } else {
+            u32::try_from(steps)
+                .ok()
+                .and_then(|s| interval.checked_mul(s))
+                .and_then(|d| bucket.at.checked_add(d))
+                .unwrap_or(now)
+        };
+        Bucket { tokens, at }
+    }
+
+    /// Takes one check of `owner` if one is available.
+    fn try_take(&mut self, owner: &OwnerId, now: Instant) -> bool {
+        let (burst, interval) = (self.burst, self.interval);
+        // Owners whose bucket is full again are as good as new: forget them, so
+        // the map only holds owners that checked recently.
+        self.buckets
+            .retain(|_, b| Self::refill(burst, interval, *b, now).tokens < burst);
+        let bucket = self.buckets.get(owner).map_or(
+            Bucket {
+                tokens: burst,
+                at: now,
+            },
+            |b| Self::refill(burst, interval, *b, now),
+        );
+        if bucket.tokens == 0 {
+            self.buckets.insert(owner.clone(), bucket);
+            return false;
+        }
+        self.buckets.insert(
+            owner.clone(),
+            Bucket {
+                tokens: bucket.tokens - 1,
+                ..bucket
+            },
+        );
+        true
+    }
+
+    /// Takes up to `n` more of `owner`'s tokens (down to none): a cost found
+    /// out after the call that [`RateLimiter::try_take`] already admitted.
+    fn charge(&mut self, owner: &OwnerId, n: u32, now: Instant) {
+        let (burst, interval) = (self.burst, self.interval);
+        let bucket = self.buckets.get(owner).map_or(
+            Bucket {
+                tokens: burst,
+                at: now,
+            },
+            |b| Self::refill(burst, interval, *b, now),
+        );
+        self.buckets.insert(
+            owner.clone(),
+            Bucket {
+                tokens: bucket.tokens.saturating_sub(n),
+                ..bucket
+            },
+        );
+    }
+
+    #[cfg(test)]
+    fn tracked(&self) -> usize {
+        self.buckets.len()
+    }
+}
+
+#[derive(Debug)]
+struct Inner {
+    db: Db,
+    secrets: Arc<dyn SecretStore>,
+    connector: Connector,
+    smtp: SmtpConnector,
+    limits: EngineLimits,
+    /// Whether client errors may say why a connection failed (desktop policy).
+    detailed_connect_errors: bool,
+    /// Gates of accounts with operations in progress; dropped when unused.
+    gates: Mutex<HashMap<AccountId, Arc<Gate>>>,
+    /// Body downloads of the whole engine.
+    body_fetches: Arc<Semaphore>,
+    /// HTML sanitising of the whole engine ([`OwnerHandle::render_html`]).
+    html_renders: Arc<Semaphore>,
+    /// Sanitisations running per owner ([`EngineLimits::max_html_renders_per_owner`]).
+    html_running: Arc<Mutex<HashMap<OwnerId, usize>>>,
+    /// Sanitisations started per owner ([`EngineLimits::html_render_burst`]);
+    /// shared with the work so that a time-out is charged when it is known.
+    html_starts: Arc<Mutex<RateLimiter>>,
+    /// Outcomes of recent sanitisations ([`HtmlCache`]).
+    html_cache: Arc<HtmlCache>,
+    /// Where sanitising runs ([`EngineOptions::html_worker`]).
+    html_worker: HtmlWorker,
+    /// Mail-server connections, engine-wide and per owner.
+    connections: Arc<ConnectionLimiter>,
+    /// Connections of password checks ([`Engine::verify_login`]), apart from
+    /// `connections`.
+    verify_connections: Arc<ConnectionLimiter>,
+    /// Credential checks per owner.
+    checks: Mutex<RateLimiter>,
+    /// Idempotency keys whose send runs in this process.
+    sends_in_flight: Mutex<HashSet<(AccountId, String)>>,
+}
+
+/// A counted reference to an account's gate. The gate is dropped from the map when
+/// its last user is gone, so the map only holds accounts in use.
+struct GateRef {
+    inner: Arc<Inner>,
+    id: AccountId,
+    gate: Arc<Gate>,
+}
+
+impl Drop for GateRef {
+    fn drop(&mut self) {
+        if let Ok(mut gates) = self.inner.gates.lock() {
+            // Clones are only made under this lock, so 2 (the map and us) is exact.
+            if gates
+                .get(&self.id)
+                .is_some_and(|g| Arc::ptr_eq(g, &self.gate) && Arc::strong_count(g) == 2)
+            {
+                gates.remove(&self.id);
+            }
+        }
+    }
+}
+
+/// How an operation takes part in an account's lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Shared with other operations; ends when the account is removed.
+    Shared,
+    /// Like `Shared`, and exclusive among syncs and Sent-folder saves; refused as
+    /// busy if one is running.
+    Sync,
+    /// Like `Sync`, but waits for the running one (the Sent-folder save).
+    SyncWait,
+    /// Shared, and never cut short: SMTP submission, where stopping half-way would
+    /// leave the outcome unknown. Removal waits for it.
+    Uninterruptible,
+}
+
+/// An account, read under its gate, and the locks that keep it valid. Field order
+/// matters: the locks are released before the gate reference is dropped.
+struct AccountAccess {
+    account: Account,
+    removing: watch::Receiver<bool>,
+    _sync: Option<OwnedMutexGuard<()>>,
+    _life: OwnedRwLockReadGuard<()>,
+    gate: GateRef,
+}
+
+impl AccountAccess {
+    /// Runs `work`, ending it with [`Error::NotFound`] as soon as the account is
+    /// being removed.
+    async fn interruptible<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        cancel_on_removal(self.removing.clone(), self.account.id, work).await
+    }
+}
+
+/// Marks an idempotency key as being sent in this process; unmarks it on drop.
+struct InFlight {
+    inner: Arc<Inner>,
+    entry: (AccountId, String),
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Ok(mut set) = self.inner.sends_in_flight.lock() {
+            set.remove(&self.entry);
+        }
+    }
+}
+
+enum KeyClaim {
+    /// First use of the key: send, holding the claim.
+    New(InFlight),
+    /// Already sent: the earlier outcome.
+    Replay(SendOutcome),
+}
+
+/// Whether a scope restricted to the IMAP fingerprint `only` (if any) sees
+/// `account`.
+fn visible(only: Option<&str>, account: &Account) -> bool {
+    only.is_none_or(|only| account.config.imap.fingerprint() == only)
+}
+
+fn account_not_found(id: AccountId) -> Error {
+    Error::NotFound {
+        what: "account",
+        id: id.0,
+    }
+}
+
+fn folder_not_found(id: FolderId) -> Error {
+    Error::NotFound {
+        what: "folder",
+        id: id.0,
+    }
+}
+
+fn message_not_found(id: MessageId) -> Error {
+    Error::NotFound {
+        what: "message",
+        id: id.0,
+    }
+}
+
+/// A complete message, from the body cache or just downloaded (then also parsed).
+enum Loaded {
+    Cached(Vec<u8>),
+    Downloaded(Vec<u8>, ParsedMessage),
+}
+
+/// Completes when the account is marked as being removed.
+async fn removal(mut removing: watch::Receiver<bool>) {
+    loop {
+        if *removing.borrow_and_update() {
+            return;
+        }
+        if removing.changed().await.is_err() {
+            // The gate is gone; it cannot signal anything any more.
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+async fn cancel_on_removal<T>(
+    removing: watch::Receiver<bool>,
+    id: AccountId,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        () = removal(removing) => Err(account_not_found(id)),
+        result = work => result,
+    }
+}
+
+/// Refuses a folder list that cannot be complete: without INBOX (an empty or cut
+/// off `LIST` that still ended with OK) or with too many folders. Replacing the
+/// local list with it would delete local folders, messages and cached bodies.
+fn check_folder_list(remote: &[RemoteFolder]) -> Result<()> {
+    if remote.len() > MAX_FOLDERS {
+        return Err(too_many_folders());
+    }
+    if !remote.iter().any(|f| f.role == Some(FolderRole::Inbox)) {
+        return Err(Error::protocol(
+            "the server's folder list has no INBOX; the local folders were kept",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a draft against the per-message limits before anything is contacted.
+fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
+    let recipients = draft.to.len() + draft.cc.len() + draft.bcc.len();
+    if recipients > limits.max_recipients {
+        return Err(Error::InvalidDraft {
+            field: "recipients",
+            reason: format!(
+                "{recipients} recipients; at most {} are allowed",
+                limits.max_recipients
+            ),
+        });
+    }
+    if draft.attachments.len() > limits.max_attachments {
+        return Err(Error::InvalidDraft {
+            field: "attachments",
+            reason: format!(
+                "{} attachments; at most {} are allowed",
+                draft.attachments.len(),
+                limits.max_attachments
+            ),
+        });
+    }
+    if let Some(a) = draft
+        .attachments
+        .iter()
+        .find(|a| a.data.len() > limits.max_attachment_size)
+    {
+        return Err(Error::InvalidDraft {
+            field: "attachments.data",
+            reason: format!(
+                "an attachment of {} bytes exceeds the limit of {} bytes",
+                a.data.len(),
+                limits.max_attachment_size
+            ),
+        });
+    }
+    let size = draft
+        .attachments
+        .iter()
+        .fold(draft.text.len() + draft.subject.len(), |n, a| {
+            n.saturating_add(a.data.len())
+        })
+        .saturating_add(draft.html.as_ref().map_or(0, String::len));
+    if size > limits.max_draft_size {
+        return Err(Error::InvalidDraft {
+            field: "draft",
+            reason: format!(
+                "the message is {size} bytes; at most {} are allowed",
+                limits.max_draft_size
+            ),
+        });
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ the engine
+
+/// Handle to the mail engine. Cheap to clone; clones share state.
+///
+/// The engine itself only offers start-up and information calls; mail operations
+/// run through an [`OwnerHandle`] from [`Engine::for_owner`].
+#[derive(Debug, Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    /// Creates an **ephemeral** engine: an in-memory mail store and an in-memory
+    /// secret store, with the default [`EngineLimits`] and the `server`
+    /// [`ConnectPolicy`]. Nothing survives the process. Use [`Engine::open`] for a
+    /// persistent store or another policy.
+    pub fn new() -> Self {
+        Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            Connector::default(),
+            SmtpConnector::default(),
+            EngineLimits::default(),
+            HtmlWorker::InProcess,
+        )
+    }
+
+    /// Opens an engine with the given store, secret store, limits and connect
+    /// policy. The store is opened and migrated immediately.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] for invalid limits, [`Error::Store`] if the
+    /// database cannot be opened or migrated.
+    pub fn open(options: EngineOptions) -> Result<Self> {
+        options.limits.validate()?;
+        let db = Db::new(options.store);
+        db.open_now()?;
+        // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
+        let dialer = Dialer::new(options.policy);
+        let connector = Connector::default().with_dialer(dialer.clone());
+        let smtp = SmtpConnector::default().with_dialer(dialer);
+        #[cfg(feature = "test-support")]
+        let (connector, smtp) = match options.test_hooks.tls {
+            Some(tls) => (
+                connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
+                smtp.with_tls(crate::tls::TlsSource::Fixed(tls)),
+            ),
+            None => (connector, smtp),
+        };
+        #[cfg(not(feature = "test-support"))]
+        let TestHooks {} = options.test_hooks;
+        Ok(Self::build(
+            db,
+            options.secrets,
+            connector,
+            smtp,
+            options.limits,
+            options.html_worker,
+        ))
+    }
+
+    fn build(
+        db: Db,
+        secrets: Arc<dyn SecretStore>,
+        connector: Connector,
+        smtp: SmtpConnector,
+        limits: EngineLimits,
+        html_worker: HtmlWorker,
+    ) -> Self {
+        let body_fetches = Arc::new(Semaphore::new(
+            limits
+                .max_body_fetches
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+        ));
+        let html_renders = Arc::new(Semaphore::new(
+            limits
+                .max_html_renders
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+        ));
+        let connections = Arc::new(ConnectionLimiter::new(
+            limits
+                .max_connections
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+            limits
+                .max_connections_per_owner
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+            limits.connection_wait,
+        ));
+        let verify_slots = limits
+            .max_verify_connections
+            .clamp(1, EngineLimits::MAX_CONCURRENCY);
+        let verify_connections = Arc::new(ConnectionLimiter::new(
+            verify_slots,
+            verify_slots,
+            limits.connection_wait,
+        ));
+        let (limits_html_burst, limits_html_interval) =
+            (limits.html_render_burst.max(1), limits.html_render_interval);
+        let checks = Mutex::new(RateLimiter::new(
+            limits.account_checks_per_owner.max(1),
+            limits.account_check_interval,
+        ));
+        let detailed_connect_errors = !connector.policy().is_server();
+        Self {
+            inner: Arc::new(Inner {
+                db,
+                secrets,
+                connector,
+                smtp,
+                limits,
+                detailed_connect_errors,
+                gates: Mutex::new(HashMap::new()),
+                body_fetches,
+                html_renders,
+                html_running: Arc::new(Mutex::new(HashMap::new())),
+                html_starts: Arc::new(Mutex::new(RateLimiter::new(
+                    limits_html_burst,
+                    limits_html_interval,
+                ))),
+                html_cache: Arc::new(HtmlCache::default()),
+                html_worker,
+                connections,
+                verify_connections,
+                checks,
+                sends_in_flight: Mutex::new(HashSet::new()),
+            }),
+        }
+    }
+
+    /// The handle for `owner`'s accounts and mail. Cheap; make one per request.
+    ///
+    /// The engine trusts `owner`: the host must pass the id of the authenticated
+    /// user (see [`OwnerId`]).
+    pub fn for_owner(&self, owner: OwnerId) -> OwnerHandle {
+        OwnerHandle {
+            scope: self.scope(owner),
+        }
+    }
+
+    pub(crate) fn scope(&self, owner: OwnerId) -> Scope {
+        Scope {
+            engine: self.clone(),
+            owner,
+            imap_only: None,
+        }
+    }
+
+    /// The engine version (the `wemailit-core` crate version).
+    pub fn version(&self) -> &'static str {
+        crate::VERSION
+    }
+
+    /// Name and version of the engine.
+    pub fn info(&self) -> EngineInfo {
+        EngineInfo {
+            name: crate::PRODUCT_NAME,
+            version: self.version(),
+        }
+    }
+
+    /// The engine's resource limits.
+    pub fn limits(&self) -> &EngineLimits {
+        &self.inner.limits
+    }
+
+    /// The engine's current connect policy.
+    pub fn policy(&self) -> Arc<ConnectPolicy> {
+        self.inner.connector.policy()
+    }
+
+    /// Replaces the connect policy for connections started from now on (IMAP and
+    /// SMTP). Connections already open are not affected. A host calls this when
+    /// the mail servers its administrator configured change, so the allow-list
+    /// always matches the configuration.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] if the new policy is of the other kind (`server`
+    /// versus `desktop`): an engine keeps the kind it was opened with, because the
+    /// detail of its client errors depends on it.
+    pub fn set_policy(&self, policy: ConnectPolicy) -> Result<()> {
+        if policy.is_server() != self.inner.connector.policy().is_server() {
+            return Err(Error::invalid_config(
+                "policy",
+                "cannot switch between the server and desktop policies",
+            ));
+        }
+        self.inner.connector.dialer().set_policy(policy);
+        Ok(())
+    }
+
+    /// Checks a mailbox password by logging in to `imap` and logging out again.
+    /// Nothing is stored and no account is created. For hosts that let people sign
+    /// in with their mailbox (the server's Mailbox Login): the host must pass the
+    /// IMAP server **its administrator configured**, never one derived from the
+    /// request.
+    ///
+    /// The connection is made under the [`ConnectPolicy`] and its own connection
+    /// limit, [`EngineLimits::max_verify_connections`] (further checks wait up to
+    /// [`EngineLimits::connection_wait`], then fail as busy). The returned error is
+    /// client-safe; the code is logged, and the server's own words only at debug
+    /// level, shortened.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::AuthenticationFailed`] for a wrong login or password,
+    /// [`ErrorCode::InvalidInput`] for an unencrypted transport or an empty
+    /// password, [`ErrorCode::ConnectionFailed`], [`ErrorCode::ServerRejected`]
+    /// (also when the server cannot check passwords right now),
+    /// [`ErrorCode::Timeout`], [`ErrorCode::Busy`].
+    pub async fn verify_login(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+    ) -> Result<(), MailError> {
+        self.verify_login_within(imap, login, password, None)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    /// [`Engine::verify_login`], given up after `limit` (if any), saying how far
+    /// the check got when it failed: a host that limits password guesses must
+    /// count every attempt whose password reached the server and was not
+    /// explicitly left unchecked — including one that timed out waiting for the
+    /// answer, which the server may well have checked.
+    ///
+    /// # Errors
+    ///
+    /// A [`VerifyFailure`] with the client-safe error and its
+    /// [`VerifyFailureKind`].
+    pub async fn verify_login_within(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+        limit: Option<Duration>,
+    ) -> Result<(), VerifyFailure> {
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let check = self.verify_login_inner(imap, login, password, &sent);
+        let result = match limit {
+            Some(limit) => tokio::time::timeout(limit, check)
+                .await
+                .unwrap_or(Err(Error::Timeout("checking the mailbox password"))),
+            None => check.await,
+        };
+        let Err(err) = result else {
+            return Ok(());
+        };
+        let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
+        let kind = match &err {
+            Error::AuthenticationFailed(_) => VerifyFailureKind::Rejected,
+            _ if !sent => VerifyFailureKind::BeforeCredentials,
+            Error::AuthUnavailable(_) => VerifyFailureKind::Unavailable,
+            _ => VerifyFailureKind::NoAnswer,
+        };
+        let error = MailError::from_internal(&err, self.inner.detailed_connect_errors);
+        tracing::info!(
+            operation = "verify_login",
+            code = error.code.as_str(),
+            stage = kind.as_str(),
+            "mailbox password check failed"
+        );
+        // The error text may quote the mail server, which an attacker can make say
+        // anything: shortened, without control characters, and only at debug.
+        tracing::debug!(
+            operation = "verify_login",
+            detail = %crate::error::server_text(&err.to_string()),
+            "mailbox password check failure detail"
+        );
+        Err(VerifyFailure { error, kind })
+    }
+
+    async fn verify_login_inner(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+        sent: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        self.inner.connector.check_transport(imap)?;
+        if password.is_empty() || login.is_empty() {
+            return Err(Error::invalid_config("password", "must not be empty"));
+        }
+        let owner = OwnerId::new(VERIFY_OWNER)?;
+        let permit = self.inner.verify_connections.acquire(&owner).await?;
+        let mut session = self
+            .inner
+            .connector
+            .connect(imap)
+            .await
+            .map_err(Error::connect("IMAP"))?;
+        session.hold(permit);
+        // From here the password may reach the server.
+        sent.store(true, std::sync::atomic::Ordering::SeqCst);
+        session.login(login, password).await?;
+        session.logout().await;
+        Ok(())
+    }
+
+    fn db(&self) -> &Db {
+        &self.inner.db
+    }
+
+    fn gate(&self, id: AccountId) -> Result<GateRef> {
+        let mut gates = self
+            .inner
+            .gates
+            .lock()
+            .map_err(|_| Error::Internal("account gate map poisoned".into()))?;
+        let per_account = self
+            .inner
+            .limits
+            .max_body_fetches_per_account
+            .clamp(1, EngineLimits::MAX_CONCURRENCY);
+        let gate = gates
+            .entry(id)
+            .or_insert_with(|| {
+                Arc::new(Gate {
+                    life: Arc::new(RwLock::new(())),
+                    sync: Arc::new(tokio::sync::Mutex::new(())),
+                    bodies: Arc::new(Semaphore::new(per_account)),
+                    removing: watch::Sender::new(false),
+                })
+            })
+            .clone();
+        Ok(GateRef {
+            inner: self.inner.clone(),
+            id,
+            gate,
+        })
+    }
+
+    /// Bounds a sync (or Sent-folder save) by [`EngineLimits::sync_timeout`], so the
+    /// account's sync lock cannot be held indefinitely.
+    async fn time_limited<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::time::timeout(self.inner.limits.sync_timeout, work)
+            .await
+            .map_err(|_| Error::Timeout("synchronising the account (time limit reached)"))?
+    }
+}
+
+/// Test-only constructors and accessors.
+#[cfg(test)]
+impl Engine {
+    /// An ephemeral engine with a custom IMAP connector, for the local owner.
+    pub(crate) fn with_connector(connector: Connector) -> Scope {
+        Self::with_connectors(
+            connector,
+            SmtpConnector::for_tests(crate::tls::TlsSource::Platform, false),
+        )
+    }
+
+    /// An ephemeral engine with custom IMAP and SMTP connectors, for the local
+    /// owner.
+    pub(crate) fn with_connectors(connector: Connector, smtp: SmtpConnector) -> Scope {
+        Self::with_limits(connector, smtp, EngineLimits::default())
+    }
+
+    /// An ephemeral engine with custom connectors and limits, for the local owner.
+    pub(crate) fn with_limits(
+        connector: Connector,
+        smtp: SmtpConnector,
+        limits: EngineLimits,
+    ) -> Scope {
+        assert!(limits.validate().is_ok(), "invalid test limits");
+        Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            smtp,
+            limits,
+            HtmlWorker::InProcess,
+        )
+        .scope(OwnerId::local())
+    }
+
+    pub(crate) fn db_for_tests(&self) -> &Db {
+        &self.inner.db
+    }
+
+    pub(crate) fn secrets_for_tests(&self) -> &Arc<dyn SecretStore> {
+        &self.inner.secrets
+    }
+
+    /// Number of accounts with a gate (tests check that gates are cleaned up).
+    pub(crate) fn gate_count_for_tests(&self) -> usize {
+        self.inner.gates.lock().map_or(usize::MAX, |g| g.len())
+    }
+
+    /// Owners tracked by the connection limiter and the rate limiter.
+    pub(crate) fn tracked_owners_for_tests(&self) -> (usize, usize) {
+        (
+            self.inner.connections.tracked_owners(),
+            self.inner.checks.lock().map_or(usize::MAX, |c| c.tracked()),
+        )
+    }
+}
+
+// ------------------------------------------------------------------- the scope
+
+/// An engine restricted to one owner: the implementation behind
+/// [`OwnerHandle`], returning the detailed internal [`Error`].
+#[derive(Debug, Clone)]
+pub(crate) struct Scope {
+    engine: Engine,
+    owner: OwnerId,
+    /// When set, only the owner's accounts whose IMAP endpoint has this
+    /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
+    /// exist for this scope (see [`OwnerHandle::restricted_to_imap`]).
+    imap_only: Option<Arc<str>>,
+}
+
+/// Tests reach the engine's test accessors through a scope.
+#[cfg(test)]
+impl std::ops::Deref for Scope {
+    type Target = Engine;
+
+    fn deref(&self) -> &Engine {
+        &self.engine
+    }
+}
+
+impl Scope {
+    fn inner(&self) -> &Inner {
+        &self.engine.inner
+    }
+
+    fn db(&self) -> &Db {
+        self.engine.db()
+    }
+
+    pub(crate) fn owner(&self) -> &OwnerId {
+        &self.owner
+    }
+
+    /// Whether this scope may see `account` (see `imap_only`).
+    fn sees(&self, account: &Account) -> bool {
+        visible(self.imap_only.as_deref(), account)
+    }
+
+    /// The client-safe form of `err` under this engine's policy.
+    pub(crate) fn client_error(&self, err: &Error) -> MailError {
+        MailError::from_internal(err, self.inner().detailed_connect_errors)
+    }
+
+    fn key(&self, account: AccountId, kind: SecretKind) -> SecretKey {
+        SecretKey::new(self.owner.clone(), account, kind)
+    }
+
+    async fn secret_get(&self, account: AccountId, kind: SecretKind) -> Result<Option<Secret>> {
+        let store = self.inner().secrets.clone();
+        let key = self.key(account, kind);
+        blocking(move || store.get(&key)).await
+    }
+
+    async fn secret_set(&self, account: AccountId, kind: SecretKind, secret: Secret) -> Result<()> {
+        let store = self.inner().secrets.clone();
+        let key = self.key(account, kind);
+        blocking(move || store.set(&key, secret)).await
+    }
+
+    async fn secret_delete(&self, account: AccountId, kind: SecretKind) -> Result<()> {
+        let store = self.inner().secrets.clone();
+        let key = self.key(account, kind);
+        blocking(move || store.delete(&key)).await
+    }
+
+    async fn secrets_delete_account(&self, account: AccountId) -> Result<()> {
+        let store = self.inner().secrets.clone();
+        let owner = self.owner.clone();
+        blocking(move || store.delete_account(&owner, account)).await
+    }
+
+    /// The account `id` of this owner. The single lookup that decides "not found"
+    /// for another owner's account and a missing one alike.
+    async fn account(&self, id: AccountId) -> Result<Account> {
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.account(&owner, id))
+            .await?
+            .filter(|a| self.sees(a))
+            .ok_or_else(|| account_not_found(id))
+    }
+
+    /// Enters the account's gate and reads the account under it.
+    async fn access(&self, id: AccountId, kind: Access) -> Result<AccountAccess> {
+        // Another owner's account is refused here, before its gate or locks are
+        // touched: it behaves exactly like an id that does not exist.
+        self.account(id).await?;
+        let gate = self.engine.gate(id)?;
+        let removing = gate.gate.removing.subscribe();
+        let life = gate.gate.life.clone();
+        let sync = gate.gate.sync.clone();
+        let acquire = async move {
+            let life = life.read_owned().await;
+            let sync = match kind {
+                Access::Sync => Some(sync.try_lock_owned().map_err(|_| {
+                    Error::Busy("a sync of this account is already running".into())
+                })?),
+                Access::SyncWait => Some(sync.lock_owned().await),
+                Access::Shared | Access::Uninterruptible => None,
+            };
+            Ok((life, sync))
+        };
+        let (life, sync) = match kind {
+            Access::Uninterruptible => acquire.await?,
+            Access::Shared | Access::Sync | Access::SyncWait => {
+                cancel_on_removal(removing.clone(), id, acquire).await?
+            }
+        };
+        // Under the lock: the account may have been removed while this waited.
+        let account = self.account(id).await?;
+        Ok(AccountAccess {
+            account,
+            removing,
+            _sync: sync,
+            _life: life,
+            gate,
+        })
+    }
+
+    /// Connects to the account's IMAP server under the connection limits and logs
+    /// in with its stored password. Only called with an account read under its
+    /// gate.
+    async fn login(&self, account: &Account) -> Result<Session> {
+        let password = self
+            .secret_get(account.id, SecretKind::ImapPassword)
+            .await?
+            .ok_or(Error::MissingSecret(account.id.0))?;
+        let mut session = self.connect_imap(account).await?;
+        session
+            .login(account.config.login_name(), &password)
+            .await?;
+        Ok(session)
+    }
+
+    async fn connect_imap(&self, account: &Account) -> Result<Session> {
+        let permit = self.inner().connections.acquire(&self.owner).await?;
+        let mut session = self
+            .inner()
+            .connector
+            .connect(&account.config.imap)
+            .await
+            .map_err(Error::connect("IMAP"))?;
+        session.hold(permit);
+        Ok(session)
+    }
+
+    /// Takes one credential check of this owner, or fails as busy.
+    fn take_check(&self) -> Result<()> {
+        let allowed = self
+            .inner()
+            .checks
+            .lock()
+            .map_err(|_| Error::Internal("rate limiter poisoned".into()))?
+            .try_take(&self.owner, Instant::now());
+        if allowed {
+            Ok(())
+        } else {
+            Err(Error::Busy(
+                "too many account checks; wait a minute and try again".into(),
+            ))
+        }
+    }
+
+    // ---------------------------------------------------------------- accounts
+
+    /// Logs in to the IMAP server of a new account and returns its folder list.
+    async fn check_login(
+        &self,
+        config: &AccountConfig,
+        password: &Secret,
+    ) -> Result<Vec<RemoteFolder>> {
+        let probe = Account {
+            id: AccountId(0),
+            config: config.clone(),
+        };
+        let mut session = self.connect_imap(&probe).await?;
+        session.login(config.login_name(), password).await?;
+        let folders = session.list().await?;
+        session.logout().await;
+        check_folder_list(&folders)?;
+        Ok(folders)
+    }
+
+    pub(crate) async fn add_account(
+        &self,
+        config: AccountConfig,
+        password: Secret,
+    ) -> Result<Account> {
+        config.validate()?;
+        if self
+            .imap_only
+            .as_deref()
+            .is_some_and(|only| config.imap.fingerprint() != only)
+        {
+            return Err(Error::invalid_config(
+                "imap",
+                "must be the mail server this sign-in was checked against",
+            ));
+        }
+        self.inner().connector.check_transport(&config.imap)?;
+        self.inner().smtp.check_transport(&config.smtp)?;
+        if password.is_empty() {
+            return Err(Error::invalid_config("password", "must not be empty"));
+        }
+        let max = self.inner().limits.max_accounts_per_owner;
+        let too_many = || {
+            Error::Busy(format!(
+                "the most accounts allowed per user ({max}) are already set up"
+            ))
+        };
+        let owner = self.owner.clone();
+        if self.db().read(move |s| s.accounts(&owner)).await?.len()
+            >= usize::try_from(max).unwrap_or(usize::MAX)
+        {
+            return Err(too_many());
+        }
+        self.take_check()?;
+        // The SMTP server is not contacted, but must pass the connect policy.
+        self.inner()
+            .smtp
+            .vet(&config.smtp)
+            .await
+            .map_err(Error::connect("SMTP"))?;
+        let folders = Box::pin(self.check_login(&config, &password)).await?;
+
+        let stored = config.clone();
+        let owner = self.owner.clone();
+        let id = self
+            .db()
+            .call(move |s| {
+                let Some(id) = s.insert_account(&owner, &stored, max)? else {
+                    return Ok(None);
+                };
+                s.replace_folders(id, &folders)?;
+                Ok(Some(id))
+            })
+            .await?
+            .ok_or_else(too_many)?;
+        // Under the gate, so a concurrent removal of the new id cannot leave the
+        // password behind.
+        let saved = match self.access(id, Access::Uninterruptible).await {
+            Ok(_access) => {
+                // Never inherit secrets stored under this id before (a secret store
+                // can outlive the database).
+                match self.secrets_delete_account(id).await {
+                    Ok(()) => {
+                        self.secret_set(id, SecretKind::ImapPassword, password)
+                            .await
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = saved {
+            // Do not leave an account without credentials behind.
+            let _ = self.secrets_delete_account(id).await;
+            let owner = self.owner.clone();
+            let _ = self.db().call(move |s| s.delete_account(&owner, id)).await;
+            return Err(err);
+        }
+        tracing::info!(owner = %self.owner, account = %id, "account added");
+        Ok(Account { id, config })
+    }
+
+    pub(crate) async fn accounts(&self) -> Result<Vec<Account>> {
+        let owner = self.owner.clone();
+        let mut accounts = self.db().read(move |s| s.accounts(&owner)).await?;
+        accounts.retain(|a| self.sees(a));
+        Ok(accounts)
+    }
+
+    pub(crate) async fn set_password(&self, account: AccountId, password: Secret) -> Result<()> {
+        if password.is_empty() {
+            return Err(Error::invalid_config("password", "must not be empty"));
+        }
+        let access = self.access(account, Access::Shared).await?;
+        access
+            .interruptible(self.secret_set(account, SecretKind::ImapPassword, password))
+            .await
+    }
+
+    pub(crate) async fn set_smtp_password(
+        &self,
+        account: AccountId,
+        password: Option<Secret>,
+    ) -> Result<()> {
+        if password.as_ref().is_some_and(Secret::is_empty) {
+            return Err(Error::invalid_config("smtp_password", "must not be empty"));
+        }
+        let access = self.access(account, Access::Shared).await?;
+        access
+            .interruptible(async {
+                match password {
+                    Some(p) => self.secret_set(account, SecretKind::SmtpPassword, p).await,
+                    None => self.secret_delete(account, SecretKind::SmtpPassword).await,
+                }
+            })
+            .await
+    }
+
+    pub(crate) async fn remove_account(&self, account: AccountId) -> Result<()> {
+        // Ownership first: another owner's account is never signalled or locked.
+        self.account(account).await?;
+        let gate = self.engine.gate(account)?;
+        gate.gate.removing.send_replace(true);
+        let result = {
+            let _exclusive = gate.gate.life.write().await;
+            self.remove_account_locked(account).await
+        };
+        if result.is_ok() {
+            if let Ok(mut gates) = self.inner().gates.lock() {
+                if gates
+                    .get(&account)
+                    .is_some_and(|g| Arc::ptr_eq(g, &gate.gate))
+                {
+                    gates.remove(&account);
+                }
+            }
+        } else {
+            gate.gate.removing.send_replace(false);
+        }
+        result
+    }
+
+    async fn remove_account_locked(&self, id: AccountId) -> Result<()> {
+        self.account(id).await?;
+        // Secrets first: once they are gone nothing can log in as this account,
+        // even if deleting the data fails.
+        self.secrets_delete_account(id).await?;
+        let owner = self.owner.clone();
+        if !self
+            .db()
+            .call(move |s| s.delete_account(&owner, id))
+            .await?
+        {
+            return Err(account_not_found(id));
+        }
+        self.inner().html_cache.forget_owner(&self.owner);
+        tracing::info!(owner = %self.owner, account = %id, "account removed");
+        Ok(())
+    }
+
+    // ----------------------------------------------------------------- folders
+
+    pub(crate) async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
+        let owner = self.owner.clone();
+        let only = self.imap_only.clone();
+        self.db()
+            .read(move |s| {
+                if !s
+                    .account(&owner, account)?
+                    .is_some_and(|a| visible(only.as_deref(), &a))
+                {
+                    return Err(account_not_found(account));
+                }
+                s.folders(&owner, account)
+            })
+            .await
+    }
+
+    /// Fails with `not_found` unless this scope sees the account `account` (a
+    /// no-op without a restriction).
+    async fn check_visible(&self, account: AccountId, not_found: Error) -> Result<()> {
+        if self.imap_only.is_none() {
+            return Ok(());
+        }
+        self.account(account).await.map(drop).map_err(|_| not_found)
+    }
+
+    // -------------------------------------------------------------------- sync
+
+    pub(crate) async fn sync_account(&self, account_id: AccountId) -> Result<AccountSyncReport> {
+        let access = self.access(account_id, Access::Sync).await?;
+        let result = access
+            .interruptible(
+                self.engine
+                    .time_limited(Box::pin(self.sync_account_locked(&access.account))),
+            )
+            .await;
+        // Messages may have gone: drop the remembered display outcomes.
+        if result.as_ref().map_or(true, |r| {
+            r.removed_folders > 0
+                || !r.failed.is_empty()
+                || r.folders
+                    .iter()
+                    .any(|f| f.removed > 0 || f.uidvalidity_reset)
+        }) {
+            self.inner().html_cache.forget_owner(&self.owner);
+        }
+        result
+    }
+
+    async fn folder_path(&self, folder: FolderId) -> Result<String> {
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.folder_path(&owner, folder))
+            .await?
+            .ok_or_else(|| folder_not_found(folder))
+    }
+
+    async fn sync_account_locked(&self, account: &Account) -> Result<AccountSyncReport> {
+        let account_id = account.id;
+        let limits = &self.inner().limits;
+        let budget = SyncBudget::new(limits.sync_budget);
+        let mut session = self.login(account).await?;
+        session.enable_qresync().await?;
+        let remote = session.list().await?;
+        check_folder_list(&remote)?;
+        let removed_folders = self
+            .db()
+            .call(move |s| s.replace_folders(account_id, &remote))
+            .await?;
+        let owner = self.owner.clone();
+        let folders = self
+            .db()
+            .read(move |s| s.folders(&owner, account_id))
+            .await?;
+
+        let mut report = AccountSyncReport {
+            account_id,
+            folders: Vec::new(),
+            failed: Vec::new(),
+            deferred: Vec::new(),
+            removed_folders,
+        };
+        for (index, folder) in folders.into_iter().filter(|f| f.selectable).enumerate() {
+            if index > 0 && budget.exhausted() {
+                report.deferred.push(folder.id);
+                continue;
+            }
+            let path = self.folder_path(folder.id).await?;
+            match sync_folder(
+                &mut session,
+                self.db(),
+                folder.id,
+                &path,
+                budget,
+                limits.max_messages_per_account,
+            )
+            .await
+            {
+                Ok(r) => report.folders.push(r),
+                // A broken connection fails all remaining folders; stop early.
+                Err(err) if err.breaks_connection() => return Err(err),
+                Err(err) => {
+                    tracing::warn!(
+                        owner = %self.owner,
+                        folder = %folder.id,
+                        error = %err,
+                        "folder sync failed"
+                    );
+                    report.failed.push(FolderFailure {
+                        folder_id: folder.id,
+                        error: self.client_error(&err),
+                    });
+                }
+            }
+        }
+        if !report.deferred.is_empty() {
+            tracing::info!(
+                owner = %self.owner,
+                account = %account_id,
+                deferred = report.deferred.len(),
+                "sync time budget used up; remaining folders deferred"
+            );
+        }
+        session.logout().await;
+        Ok(report)
+    }
+
+    pub(crate) async fn sync_folder(&self, folder: FolderId) -> Result<FolderSyncReport> {
+        let owner = self.owner.clone();
+        let (info, path) = self
+            .db()
+            .read(move |s| Ok((s.folder(&owner, folder)?, s.folder_path(&owner, folder)?)))
+            .await?;
+        let (Some(info), Some(path)) = (info, path) else {
+            return Err(folder_not_found(folder));
+        };
+        self.check_visible(info.account_id, folder_not_found(folder))
+            .await?;
+        if !info.selectable {
+            return Err(Error::CommandFailed {
+                command: "SELECT",
+                reason: "the folder cannot hold messages".into(),
+            });
+        }
+        let access = self.access(info.account_id, Access::Sync).await?;
+        let work = async {
+            let mut session = self.login(&access.account).await?;
+            session.enable_qresync().await?;
+            let limits = &self.inner().limits;
+            let budget = SyncBudget::new(limits.sync_budget);
+            let report = sync_folder(
+                &mut session,
+                self.db(),
+                folder,
+                &path,
+                budget,
+                limits.max_messages_per_account,
+            )
+            .await?;
+            session.logout().await;
+            Ok(report)
+        };
+        let result = access
+            .interruptible(self.engine.time_limited(Box::pin(work)))
+            .await;
+        // Messages may have gone: drop the remembered display outcomes.
+        if result
+            .as_ref()
+            .map_or(true, |r| r.removed > 0 || r.uidvalidity_reset)
+        {
+            self.inner().html_cache.forget_owner(&self.owner);
+        }
+        result
+    }
+
+    // ----------------------------------------------------------- conversations
+
+    pub(crate) async fn list_conversations(
+        &self,
+        folder: FolderId,
+        paging: Paging,
+    ) -> Result<ConversationPage> {
+        if self.imap_only.is_some() {
+            let owner = self.owner.clone();
+            let info = self
+                .db()
+                .read(move |s| s.folder(&owner, folder))
+                .await?
+                .ok_or_else(|| folder_not_found(folder))?;
+            self.check_visible(info.account_id, folder_not_found(folder))
+                .await?;
+        }
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.conversations_in_folder(&owner, folder, paging))
+            .await?
+            .ok_or_else(|| folder_not_found(folder))
+    }
+
+    pub(crate) async fn search(&self, query: SearchQuery) -> Result<SearchPage> {
+        let limits = &self.inner().limits;
+        let fts = search::fts_query(
+            &query.text,
+            limits.max_search_chars,
+            limits.max_search_words,
+        )?;
+        let paging = Paging {
+            offset: query.paging.offset,
+            limit: query.paging.limit.clamp(1, limits.max_search_results),
+        };
+        // The accounts searched: the one asked for, or all of the owner's that
+        // this scope sees. One lookup decides "not found" for another owner's
+        // account and a missing one alike.
+        let accounts: Vec<AccountId> = match query.account {
+            Some(id) => vec![self.account(id).await?.id],
+            None => self.accounts().await?.into_iter().map(|a| a.id).collect(),
+        };
+        let owner = self.owner.clone();
+        let timeout = limits.search_timeout;
+        let cancel = query.control.flag();
+        // Whatever the caller holds for this search lives as long as its store
+        // work: it moves into the blocking task, which runs to the end even if
+        // the caller stops waiting (and is dropped with the closure if the work
+        // never starts).
+        let held = query.control.take_held();
+        self.db()
+            .read(move |s| {
+                let _held = held;
+                #[cfg(test)]
+                search_gate::pass(&owner);
+                let (folder, scope) = match query.folder {
+                    Some(id) => {
+                        let folder = s
+                            .folder(&owner, id)?
+                            .filter(|f| accounts.contains(&f.account_id))
+                            .ok_or_else(|| folder_not_found(id))?;
+                        (Some(id), ThreadScope::of(folder.role))
+                    }
+                    None => (None, ThreadScope::Regular),
+                };
+                let Some(fts) = fts else {
+                    return Ok(SearchPage {
+                        items: Vec::new(),
+                        total: 0,
+                        paging,
+                    });
+                };
+                s.search(
+                    &owner,
+                    &StoreSearch {
+                        fts: &fts,
+                        accounts: &accounts,
+                        folder,
+                        scope,
+                        paging,
+                        timeout,
+                        cancel: Some(cancel),
+                    },
+                )
+            })
+            .await
+    }
+
+    pub(crate) async fn conversation(&self, id: ConversationId) -> Result<Conversation> {
+        let owner = self.owner.clone();
+        let not_found = || Error::NotFound {
+            what: "conversation",
+            id: id.0,
+        };
+        let conversation = self
+            .db()
+            .read(move |s| s.conversation(&owner, id))
+            .await?
+            .ok_or_else(not_found)?;
+        self.check_visible(conversation.account_id, not_found())
+            .await?;
+        Ok(conversation)
+    }
+
+    pub(crate) async fn message(&self, id: MessageId) -> Result<MessageSummary> {
+        let owner = self.owner.clone();
+        let message = self
+            .db()
+            .read(move |s| s.message(&owner, id))
+            .await?
+            .ok_or_else(|| message_not_found(id))?;
+        self.check_visible(message.account_id, message_not_found(id))
+            .await?;
+        Ok(message)
+    }
+
+    pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
+        match self.load_message(id).await? {
+            Loaded::Cached(raw) => {
+                let body = blocking(move || parse_message(id, &raw)).await?.body;
+                // A body cached before the search index existed has no search
+                // text yet: record it now (a no-op otherwise).
+                let text = search::body_text(&body);
+                self.db()
+                    .call(move |s| s.fill_search_text(id, &text))
+                    .await?;
+                Ok(body)
+            }
+            Loaded::Downloaded(_, parsed) => Ok(parsed.body),
+        }
+    }
+
+    pub(crate) async fn fetch_attachment(
+        &self,
+        id: MessageId,
+        index: u32,
+    ) -> Result<AttachmentContent> {
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        let limit = self.inner().limits.max_attachment_download_size;
+        blocking(move || extract_attachment(&raw, index, limit))
+            .await?
+            .ok_or(Error::NotFound {
+                what: "attachment",
+                id: i64::from(index),
+            })
+    }
+
+    pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
+        let outcome = match self.html_outcome(id, true).await? {
+            Remembered::Outcome(outcome) => outcome,
+            // Only asked for when the HTML is not needed.
+            Remembered::ShownNotKept { .. } => {
+                return Err(Error::Internal("sanitised HTML was not kept".into()))
+            }
+        };
+        Ok(MessageHtml {
+            message_id: id,
+            outcome,
+        })
+    }
+
+    pub(crate) async fn html_status(&self, id: MessageId) -> Result<HtmlStatus> {
+        Ok(match self.html_outcome(id, false).await? {
+            Remembered::Outcome(HtmlOutcome::NoHtml) => HtmlStatus::NoHtml,
+            Remembered::Outcome(HtmlOutcome::NotShown(problem)) => HtmlStatus::NotShown(problem),
+            Remembered::Outcome(HtmlOutcome::Shown(safe)) => HtmlStatus::Shown {
+                remote_images_blocked: safe.remote_images_blocked,
+                images_removed: safe.images_removed,
+            },
+            Remembered::ShownNotKept {
+                remote_images_blocked,
+                images_removed,
+            } => HtmlStatus::Shown {
+                remote_images_blocked,
+                images_removed,
+            },
+        })
+    }
+
+    /// The outcome of sanitising message `id`: remembered ([`HtmlCache`]), or
+    /// sanitised now within the owner's and the engine's display limits. With
+    /// `need_html`, never [`Remembered::ShownNotKept`].
+    async fn html_outcome(&self, id: MessageId, need_html: bool) -> Result<Remembered> {
+        // Taken before the message is loaded: if entries are flushed after
+        // this (an account removed), the outcome is not remembered.
+        let epoch = self.inner().html_cache.epoch();
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        let inner = self.inner();
+        let cache = inner.html_cache.clone();
+        let (raw, version) = blocking(move || {
+            let version = cache.version(&raw);
+            Ok((raw, version))
+        })
+        .await?;
+        if let Some(found) = inner.html_cache.get(&self.owner, id, version) {
+            if !(need_html && matches!(found, Remembered::ShownNotKept { .. })) {
+                return Ok(found);
+            }
+        }
+        let busy = |what: &str| Error::Busy(what.into());
+        let running = HtmlRunning::claim(
+            &inner.html_running,
+            &self.owner,
+            inner.limits.max_html_renders_per_owner,
+        )
+        .ok_or_else(|| busy("other messages of yours are being prepared for display"))?;
+        let started = inner
+            .html_starts
+            .lock()
+            .map_err(|_| Error::Internal("display limiter poisoned".into()))?
+            .try_take(&self.owner, Instant::now());
+        if !started {
+            return Err(busy(
+                "you opened many messages in a short time; their formatting is shown again \
+                 in a moment",
+            ));
+        }
+        let permit = tokio::time::timeout(
+            inner.limits.connection_wait.min(HTML_SLOT_WAIT),
+            inner.html_renders.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| busy("too many messages are being prepared for display"))?
+        .map_err(|_| Error::Internal("display limiter closed".into()))?;
+        let limits = inner.limits.html_limits();
+        let budget = inner.limits.html_time_budget;
+        let remember = remember_html_outcome(
+            inner.html_cache.clone(),
+            inner.html_starts.clone(),
+            self.owner.clone(),
+            id,
+            version,
+            epoch,
+        );
+        // The work keeps its slots until it has really ended (with a worker
+        // process: until the worker has been reaped), and remembers its
+        // outcome itself, also when this call stops waiting for it.
+        let (work, wait) = match inner.html_worker.clone() {
+            HtmlWorker::InProcess => (
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let _running = running;
+                    let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
+                    remember(&outcome);
+                    Ok::<_, Error>(outcome)
+                }),
+                budget + HTML_WAIT_GRACE,
+            ),
+            HtmlWorker::Process(command) => {
+                let memory = inner.limits.html_worker_memory;
+                (
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _running = running;
+                        let deadline = std::time::Instant::now() + budget;
+                        let prepared =
+                            blocking(move || prepare_html(&raw, limits, deadline)).await?;
+                        let outcome = match prepared {
+                            HtmlPrepared::Done(outcome) => outcome,
+                            HtmlPrepared::Sanitise(input) => {
+                                // Not started: not remembered, so the next
+                                // display tries again.
+                                match crate::html_worker::run(
+                                    &command, &input, limits, memory, deadline,
+                                )
+                                .await
+                                .map_err(|_| crate::html_worker::unavailable())?
+                                {
+                                    Ok(safe) => HtmlOutcome::Shown(safe),
+                                    Err(problem) => HtmlOutcome::NotShown(problem),
+                                }
+                            }
+                        };
+                        remember(&outcome);
+                        Ok::<_, Error>(outcome)
+                    }),
+                    // The worker is killed at the deadline plus its grace; one
+                    // more for killing and reaping it.
+                    budget + crate::html_worker::KILL_GRACE + HTML_WAIT_GRACE,
+                )
+            }
+        };
+        let outcome = match tokio::time::timeout(wait, work).await {
+            Ok(Ok(result)) => result?,
+            Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
+            Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),
+        };
+        Ok(Remembered::Outcome(outcome))
+    }
+
+    /// The complete message: from the body cache, or downloaded (and cached)
+    /// like [`OwnerHandle::fetch_body`] does.
+    async fn load_message(&self, id: MessageId) -> Result<Loaded> {
+        if self.imap_only.is_some() {
+            // Before the cache: a cached body of an account this scope does not
+            // see is not found, like any other part of that account.
+            self.message(id).await?;
+        }
+        let owner = self.owner.clone();
+        if let Some(raw) = self.db().call(move |s| s.raw_body(&owner, id)).await? {
+            return Ok(Loaded::Cached(raw));
+        }
+        let owner = self.owner.clone();
+        let location = self
+            .db()
+            .read(move |s| s.message_location(&owner, id))
+            .await?
+            .ok_or_else(|| message_not_found(id))?;
+        let limit = self.inner().limits.max_body_size;
+        if usize::try_from(location.size).unwrap_or(usize::MAX) > limit {
+            return Err(Error::BodyTooLarge {
+                size: u64::from(location.size),
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+            });
+        }
+        let access = self.access(location.account_id, Access::Shared).await?;
+        let account_slots = access.gate.gate.bodies.clone();
+        let engine_slots = self.inner().body_fetches.clone();
+        access
+            .interruptible(async {
+                let closed = |_| Error::Internal("download limiter closed".into());
+                let _account_slot = account_slots.acquire_owned().await.map_err(closed)?;
+                let _engine_slot = engine_slots.acquire_owned().await.map_err(closed)?;
+                Box::pin(self.download_body(&access.account, id, location)).await
+            })
+            .await
+    }
+
+    async fn download_body(
+        &self,
+        account: &Account,
+        id: MessageId,
+        location: MessageLocation,
+    ) -> Result<Loaded> {
+        let mut session = self.login(account).await?;
+        let selected = session.examine(&location.folder_path).await?;
+        if selected.uidvalidity != location.uidvalidity {
+            session.logout().await;
+            return Err(Error::CommandFailed {
+                command: "EXAMINE",
+                reason: "the folder changed on the server; sync it first".into(),
+            });
+        }
+        let raw = session
+            .fetch_full_body(location.uid, self.inner().limits.max_body_size)
+            .await?;
+        session.logout().await;
+        let raw = raw.ok_or_else(|| message_not_found(id))?;
+        let (parsed, raw) = blocking(move || {
+            let parsed = parse_message(id, &raw)?;
+            Ok((parsed, raw))
+        })
+        .await?;
+        let has_attachments = parsed.has_attachments;
+        let snippet = parsed.snippet.clone();
+        let text = search::body_text(&parsed.body);
+        let quota = self.inner().limits.body_cache_per_account;
+        let (stored, raw) = self
+            .db()
+            .call(move |s| {
+                let stored = s.store_body(
+                    id,
+                    &location,
+                    &raw,
+                    has_attachments,
+                    snippet.as_deref(),
+                    &text,
+                    quota,
+                )?;
+                Ok((stored, raw))
+            })
+            .await?;
+        if !stored {
+            return Err(message_not_found(id));
+        }
+        Ok(Loaded::Downloaded(raw, parsed))
+    }
+
+    // ----------------------------------------------------------------- sending
+
+    pub(crate) async fn send_message(
+        &self,
+        account: AccountId,
+        draft: Draft,
+        key: Option<IdempotencyKey>,
+    ) -> Result<SendOutcome> {
+        check_draft(&draft, &self.inner().limits)?;
+        let access = self.access(account, Access::Uninterruptible).await?;
+        self.inner()
+            .smtp
+            .check_transport(&access.account.config.smtp)?;
+        // Everything from here runs in its own task: if the caller goes away, a
+        // message handed to the SMTP server is neither cut off nor its outcome
+        // (recorded under the idempotency key) lost.
+        let (tx, rx) = oneshot::channel();
+        let scope = self.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(scope.send_detached(access, draft, key).await);
+        });
+        rx.await
+            .map_err(|_| Error::Internal("the send task stopped".into()))?
+    }
+
+    async fn send_detached(
+        self,
+        access: AccountAccess,
+        draft: Draft,
+        key: Option<IdempotencyKey>,
+    ) -> Result<SendOutcome> {
+        let account_id = access.account.id;
+        let claim = match &key {
+            Some(key) => match self.claim_key(account_id, key).await? {
+                KeyClaim::Replay(outcome) => return Ok(outcome),
+                KeyClaim::New(claim) => Some(claim),
+            },
+            None => None,
+        };
+        let result = Box::pin(self.submit(access, draft)).await;
+        if let Some(key) = &key {
+            self.record_send(account_id, key, &result).await;
+        }
+        // A retry with the key now finds the recorded outcome.
+        drop(claim);
+        let (report, composed) = result?;
+
+        // The Sent copy waits for the sync lock: do it in the background, so the
+        // caller learns at once that the message went out.
+        let (tx, rx) = oneshot::channel();
+        let scope = self.clone();
+        tokio::spawn(async move {
+            let copy = match Box::pin(scope.save_to_sent(account_id, &composed)).await {
+                Ok(copy) => copy,
+                Err(err) => {
+                    tracing::warn!(
+                        owner = %scope.owner,
+                        account = %account_id,
+                        error = %err,
+                        "saving to Sent failed"
+                    );
+                    SentCopy::Failed {
+                        error: scope.client_error(&err),
+                    }
+                }
+            };
+            if let (Some(key), Some(stored)) = (key, StoredSentCopy::from_copy(&copy)) {
+                scope.record_sent_copy(account_id, key, &stored).await;
+            }
+            let _ = tx.send(copy);
+        });
+        Ok(SendOutcome {
+            report,
+            sent_copy: SentCopyHandle { rx },
+            replayed: false,
+        })
+    }
+
+    /// Claims `key` for a send, or returns what is known about an earlier send
+    /// with it.
+    async fn claim_key(&self, account: AccountId, key: &IdempotencyKey) -> Result<KeyClaim> {
+        let entry = (account, key.as_str().to_owned());
+        {
+            let mut set = self
+                .inner()
+                .sends_in_flight
+                .lock()
+                .map_err(|_| Error::Internal("send key set poisoned".into()))?;
+            if !set.insert(entry.clone()) {
+                return Err(Error::Busy(
+                    "a send with this idempotency key is in progress".into(),
+                ));
+            }
+        }
+        let claim = InFlight {
+            inner: self.engine.inner.clone(),
+            entry,
+        };
+        let limits = &self.inner().limits;
+        let retention = i64::try_from(limits.send_key_retention.as_secs()).unwrap_or(i64::MAX);
+        let max_keys = limits.max_send_keys_per_account;
+        let k = key.as_str().to_owned();
+        let state = self
+            .db()
+            .call(move |s| s.send_key_begin(account, &k, retention, max_keys))
+            .await?;
+        match state {
+            SendKeyState::New => Ok(KeyClaim::New(claim)),
+            SendKeyState::Sent {
+                report_json,
+                sent_copy_json,
+            } => {
+                let report: SendReport = serde_json::from_str(&report_json)
+                    .map_err(|e| Error::Internal(format!("stored send report: {e}")))?;
+                let copy = sent_copy_json
+                    .and_then(|j| serde_json::from_str::<StoredSentCopy>(&j).ok())
+                    .map_or(SentCopy::Unknown, StoredSentCopy::into_copy);
+                Ok(KeyClaim::Replay(SendOutcome {
+                    report,
+                    sent_copy: SentCopyHandle::ready(copy),
+                    replayed: true,
+                }))
+            }
+            // Pending in the store but not running here: an earlier process was
+            // stopped in the middle of the send.
+            SendKeyState::Pending => Err(Error::SendOutcomeUnknown(
+                "an earlier send with this idempotency key was interrupted".into(),
+            )),
+            SendKeyState::Unknown => Err(Error::SendOutcomeUnknown(
+                "an earlier send with this idempotency key may or may not have gone out".into(),
+            )),
+        }
+    }
+
+    /// Records a send's outcome under its key: sent (with the report), unknown, or
+    /// forgotten when nothing was sent (so a retry may send).
+    async fn record_send(
+        &self,
+        account: AccountId,
+        key: &IdempotencyKey,
+        result: &Result<(SendReport, Composed)>,
+    ) {
+        let k = key.as_str().to_owned();
+        let outcome = match result {
+            Ok((report, _)) => match serde_json::to_string(report) {
+                Ok(json) => {
+                    self.db()
+                        .call(move |s| s.send_key_finish(account, &k, Some(&json)))
+                        .await
+                }
+                Err(e) => Err(Error::Internal(format!("encoding the send report: {e}"))),
+            },
+            Err(Error::SendOutcomeUnknown(_)) => {
+                self.db()
+                    .call(move |s| s.send_key_finish(account, &k, None))
+                    .await
+            }
+            Err(_) => {
+                self.db()
+                    .call(move |s| s.send_key_forget(account, &k))
+                    .await
+            }
+        };
+        if let Err(err) = outcome {
+            // The key stays pending: a retry reports the outcome as unknown, never
+            // sends twice.
+            tracing::error!(
+                owner = %self.owner,
+                account = %account,
+                error = %err,
+                "recording a send outcome failed"
+            );
+        }
+    }
+
+    async fn record_sent_copy(
+        &self,
+        account: AccountId,
+        key: IdempotencyKey,
+        copy: &StoredSentCopy,
+    ) {
+        let json = match serde_json::to_string(copy) {
+            Ok(json) => json,
+            Err(e) => {
+                tracing::error!(error = %e, "encoding the Sent copy outcome failed");
+                return;
+            }
+        };
+        if let Err(err) = self
+            .db()
+            .call(move |s| s.send_key_sent_copy(account, key.as_str(), &json))
+            .await
+        {
+            tracing::warn!(
+                owner = %self.owner,
+                account = %account,
+                error = %err,
+                "recording the Sent copy outcome failed"
+            );
+        }
+    }
+
+    /// Composes and submits the message. Consumes the account access, which keeps
+    /// the account from being removed until the SMTP session ends.
+    async fn submit(&self, access: AccountAccess, draft: Draft) -> Result<(SendReport, Composed)> {
+        let account = &access.account;
+        let account_id = account.id;
+        let threading = self.threading_for(account_id, draft.link).await?;
+        let identity = EmailAddress {
+            name: Some(account.config.display_name.clone()),
+            address: account.config.email.clone(),
+        };
+        let env = ComposeEnv::now()?;
+        let composed = blocking(move || compose(&draft, &identity, &threading, &env)).await?;
+        let password = match self
+            .secret_get(account_id, SecretKind::SmtpPassword)
+            .await?
+        {
+            Some(p) => p,
+            None => self
+                .secret_get(account_id, SecretKind::ImapPassword)
+                .await?
+                .ok_or(Error::MissingSecret(account_id.0))?,
+        };
+
+        let permit = self.inner().connections.acquire(&self.owner).await?;
+        let mut session = self
+            .inner()
+            .smtp
+            .connect(&account.config.smtp)
+            .await
+            .map_err(Error::connect("SMTP"))?;
+        session.hold(permit);
+        session
+            .authenticate(account.config.login_name(), &password)
+            .await?;
+        drop(password);
+        let delivery = match session.send(&composed).await {
+            Ok(d) => d,
+            Err(err) => {
+                session.quit().await;
+                return Err(err);
+            }
+        };
+        session.quit().await;
+        drop(access);
+        tracing::info!(
+            owner = %self.owner,
+            account = %account_id,
+            accepted = delivery.accepted.len(),
+            rejected = delivery.rejected.len(),
+            "message sent"
+        );
+        let report = SendReport {
+            message_id: composed.message_id.clone(),
+            accepted: delivery.accepted,
+            rejected: delivery.rejected,
+        };
+        Ok((report, composed))
+    }
+
+    /// Threading headers for a draft's reply/forward link. The linked message must
+    /// be one of this owner's, in the sending account.
+    async fn threading_for(
+        &self,
+        account: AccountId,
+        link: Option<DraftLink>,
+    ) -> Result<Threading> {
+        let Some(link) = link else {
+            return Ok(Threading::default());
+        };
+        let id = match link {
+            DraftLink::Reply(id) | DraftLink::Forward(id) => id,
+        };
+        let parent = self.message(id).await?;
+        if parent.account_id != account {
+            return Err(message_not_found(id));
+        }
+        let own = parent.message_id_header.as_deref();
+        Ok(match link {
+            DraftLink::Reply(_) => Threading::reply(own, &parent.references),
+            DraftLink::Forward(_) => Threading::forward(own),
+        })
+    }
+
+    /// Appends the sent message to the Sent folder and refreshes that folder, under
+    /// the account's sync lock.
+    async fn save_to_sent(&self, account_id: AccountId, composed: &Composed) -> Result<SentCopy> {
+        let access = self.access(account_id, Access::SyncWait).await?;
+        access
+            .interruptible(self.engine.time_limited(Box::pin(
+                self.save_to_sent_locked(&access.account, composed),
+            )))
+            .await
+    }
+
+    async fn sent_folder(&self, account: AccountId) -> Result<Option<Folder>> {
+        let owner = self.owner.clone();
+        Ok(self
+            .db()
+            .read(move |s| s.folders(&owner, account))
+            .await?
+            .into_iter()
+            .find(|f| f.role == Some(FolderRole::Sent) && f.selectable))
+    }
+
+    async fn save_to_sent_locked(
+        &self,
+        account: &Account,
+        composed: &Composed,
+    ) -> Result<SentCopy> {
+        let account_id = account.id;
+        let mut session = self.login(account).await?;
+
+        let mut sent = self.sent_folder(account_id).await?;
+        if sent.is_none() {
+            // The folder list may be stale: refresh it once.
+            let remote = session.list().await?;
+            check_folder_list(&remote)?;
+            self.db()
+                .call(move |s| s.replace_folders(account_id, &remote))
+                .await?;
+            sent = self.sent_folder(account_id).await?;
+        }
+        let Some(folder) = sent else {
+            session.logout().await;
+            return Ok(SentCopy::NoSentFolder);
+        };
+        let folder_id = folder.id;
+        let path = self.folder_path(folder_id).await?;
+        session.append(&path, "\\Seen", &composed.sent_copy).await?;
+
+        // The copy is on the server now. Problems updating the local store are
+        // logged, not reported as a failed save: the next sync picks it up.
+        let message_id = match self
+            .refresh_sent(&mut session, folder_id, &path, composed)
+            .await
+        {
+            Ok(id) => id,
+            Err(err) => {
+                tracing::warn!(
+                    owner = %self.owner,
+                    folder = %folder_id,
+                    error = %err,
+                    "syncing Sent after append failed"
+                );
+                None
+            }
+        };
+        session.logout().await;
+        Ok(SentCopy::Saved {
+            folder_id,
+            message_id,
+        })
+    }
+
+    /// Syncs the Sent folder and caches the sent copy's body locally.
+    async fn refresh_sent(
+        &self,
+        session: &mut Session,
+        folder: FolderId,
+        path: &str,
+        composed: &Composed,
+    ) -> Result<Option<MessageId>> {
+        session.enable_qresync().await?;
+        let limits = &self.inner().limits;
+        let budget = SyncBudget::new(limits.sync_budget);
+        sync_folder(
+            session,
+            self.db(),
+            folder,
+            path,
+            budget,
+            limits.max_messages_per_account,
+        )
+        .await?;
+        let header = composed.message_id.clone();
+        let Some(id) = self
+            .db()
+            .read(move |s| s.message_by_header(folder, &header))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let owner = self.owner.clone();
+        let Some(location) = self
+            .db()
+            .read(move |s| s.message_location(&owner, id))
+            .await?
+        else {
+            return Ok(None);
+        };
+        let raw = composed.sent_copy.clone();
+        let (parsed, raw) = blocking(move || {
+            let parsed = parse_message(id, &raw)?;
+            Ok((parsed, raw))
+        })
+        .await?;
+        let has_attachments = parsed.has_attachments;
+        let text = search::body_text(&parsed.body);
+        let snippet = parsed.snippet;
+        let quota = limits.body_cache_per_account;
+        let stored = self
+            .db()
+            .call(move |s| {
+                s.store_body(
+                    id,
+                    &location,
+                    &raw,
+                    has_attachments,
+                    snippet.as_deref(),
+                    &text,
+                    quota,
+                )
+            })
+            .await?;
+        Ok(stored.then_some(id))
+    }
+}
+
+// --------------------------------------------------------------- owner handle
+
+/// The mail operations of one owner. Get one with [`Engine::for_owner`]; it is
+/// cheap to make and to clone.
+///
+/// Every id passed in (account, folder, conversation, message, the message a
+/// draft replies to) is looked up **within this owner only**: an id of another
+/// owner fails with [`ErrorCode::NotFound`] exactly like one that does not exist,
+/// before anything else is done.
+///
+/// Errors are [`MailError`]s, safe to show to the end user; the detailed error is
+/// logged.
+#[derive(Debug, Clone)]
+pub struct OwnerHandle {
+    scope: Scope,
+}
+
+impl OwnerHandle {
+    /// The owner this handle acts for.
+    pub fn owner(&self) -> &OwnerId {
+        self.scope.owner()
+    }
+
+    /// This handle restricted to the owner's accounts whose IMAP endpoint has the
+    /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
+    /// `imap`: every other account, and its folders, conversations, messages and
+    /// cached bodies, behaves exactly like one that does not exist
+    /// ([`ErrorCode::NotFound`]), and [`OwnerHandle::add_account`] refuses an
+    /// account at another IMAP server. For a host whose sign-in was checked
+    /// against one mail server (the server's Mailbox Login): that check proves
+    /// control of that server's mailbox only, so it must open nothing else.
+    #[must_use]
+    pub fn restricted_to_imap(mut self, imap: &str) -> Self {
+        self.scope.imap_only = Some(Arc::from(imap));
+        self
+    }
+
+    /// Maps an internal error to the client-safe one and logs the detail.
+    fn finish<T>(&self, op: Operation, result: Result<T>) -> Result<T, MailError> {
+        result.map_err(|err| {
+            let mail = self.scope.client_error(&err);
+            let owner = self.scope.owner();
+            match mail.code {
+                ErrorCode::NotFound | ErrorCode::InvalidInput | ErrorCode::Busy => {
+                    tracing::debug!(
+                        owner = %owner,
+                        operation = op.name(),
+                        code = mail.code.as_str(),
+                        error = %err,
+                        "operation refused"
+                    );
+                }
+                _ => tracing::warn!(
+                    owner = %owner,
+                    operation = op.name(),
+                    code = mail.code.as_str(),
+                    error = %err,
+                    "operation failed"
+                ),
+            }
+            mail
+        })
+    }
+}
+
+/// Declares the public operations of [`OwnerHandle`] once, generating both the
+/// methods (which delegate to [`Scope`] and map errors) and the [`Operation`]
+/// list the cross-owner test matches on exhaustively: a new operation cannot be
+/// added without the test failing to compile until it covers it.
+macro_rules! owner_operations {
+    ($(
+        $(#[$doc:meta])*
+        $variant:ident => fn $name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;
+    )*) => {
+        /// Every public operation of an [`OwnerHandle`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Operation {
+            $($variant,)*
+        }
+
+        impl Operation {
+            /// All operations, in declaration order.
+            #[cfg(test)]
+            pub(crate) const ALL: &'static [Operation] = &[$(Operation::$variant,)*];
+
+            /// The method name.
+            pub(crate) fn name(self) -> &'static str {
+                match self {
+                    $(Operation::$variant => stringify!($name),)*
+                }
+            }
+        }
+
+        impl OwnerHandle {
+            $(
+                $(#[$doc])*
+                pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, MailError> {
+                    let result = self.scope.$name($($arg),*).await;
+                    self.finish(Operation::$variant, result)
+                }
+            )*
+        }
+    };
+}
+
+owner_operations! {
+    /// The owner's accounts.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    Accounts => fn accounts() -> Vec<Account>;
+
+    /// Adds an account: validates the settings, checks both servers against the
+    /// [`ConnectPolicy`], logs in to the IMAP server to check the credentials,
+    /// stores the account and its folder list, and keeps the password in the
+    /// secret store. No mail is downloaded; call [`OwnerHandle::sync_account`]
+    /// next. The IMAP login is [`AccountConfig::login_name`].
+    ///
+    /// Limited per owner by [`EngineLimits::max_accounts_per_owner`] and the
+    /// credential-check rate ([`EngineLimits::account_checks_per_owner`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for invalid settings or an unencrypted
+    /// transport, [`ErrorCode::Busy`] at a limit, [`ErrorCode::ConnectionFailed`],
+    /// [`ErrorCode::AuthenticationFailed`], [`ErrorCode::ServerRejected`] (also
+    /// for a folder list without INBOX), [`ErrorCode::Timeout`].
+    AddAccount => fn add_account(config: AccountConfig, password: Secret) -> Account;
+
+    /// Removes an account, its passwords and its locally stored mail. Nothing is
+    /// deleted on the server. Operations of the account that are in progress or
+    /// queued end with [`ErrorCode::NotFound`] (a send that is already talking to
+    /// the SMTP server is waited for). The secrets are deleted before the data.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the store or secret store fails.
+    RemoveAccount => fn remove_account(account: AccountId) -> ();
+
+    /// Replaces the stored IMAP password of an account. Does not contact the
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::InvalidInput`] for an empty password, [`ErrorCode::Internal`]
+    /// if the secret store fails.
+    SetPassword => fn set_password(account: AccountId, password: Secret) -> ();
+
+    /// Sets a separate SMTP password, or with `None` removes it so the IMAP
+    /// password is used for sending too (the usual case, e.g. on Mailcow). Does not
+    /// contact the server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::InvalidInput`] for an empty password, [`ErrorCode::Internal`]
+    /// if the secret store fails.
+    SetSmtpPassword => fn set_smtp_password(account: AccountId, password: Option<Secret>) -> ();
+
+    /// Folders of an account as stored locally (refreshed by
+    /// [`OwnerHandle::sync_account`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the store fails.
+    ListFolders => fn list_folders(account: AccountId) -> Vec<Folder>;
+
+    /// Refreshes the folder list and synchronises every selectable folder over one
+    /// connection. A failing folder does not stop the others; it is reported in
+    /// [`AccountSyncReport::failed`]. When the time budget
+    /// ([`EngineLimits::sync_budget`]) runs out, the remaining folders are listed in
+    /// [`AccountSyncReport::deferred`] and the next sync continues. Stops storing
+    /// new messages at [`EngineLimits::max_messages_per_account`].
+    ///
+    /// Only one sync per account runs at a time.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Busy`] if a sync of the account (or a Sent-folder save) is
+    /// already running or the connection limits are reached, connection,
+    /// authentication and server errors (also a folder list without INBOX, which
+    /// leaves the local folders untouched), [`ErrorCode::Timeout`] after
+    /// [`EngineLimits::sync_timeout`], [`ErrorCode::NotFound`] for an unknown
+    /// account or one removed meanwhile.
+    SyncAccount => fn sync_account(account: AccountId) -> AccountSyncReport;
+
+    /// Synchronises one folder.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::sync_account`]; [`ErrorCode::NotFound`] for an unknown
+    /// folder.
+    SyncFolder => fn sync_folder(folder: FolderId) -> FolderSyncReport;
+
+    /// One page of conversations with at least one message in `folder`, newest
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown folder, [`ErrorCode::Internal`] if
+    /// the store fails.
+    ListConversations => fn list_conversations(folder: FolderId, paging: Paging) -> ConversationPage;
+
+    /// Searches the owner's stored mail (nothing is asked of the mail server):
+    /// conversations with a message whose subject, sender or recipient names and
+    /// addresses, preview text or cached body text contain every word of
+    /// [`SearchQuery::text`] (see there), newest matching message first.
+    ///
+    /// Searches every account of the owner, or [`SearchQuery::account`]; every
+    /// folder except Junk and Trash, or only [`SearchQuery::folder`] (which may
+    /// be Junk or Trash). Results are conversations as a folder listing shows
+    /// them, at most [`EngineLimits::max_search_results`] per page. Text without
+    /// any word that can match finds nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account or folder (or a folder of
+    /// another account than the one given), [`ErrorCode::InvalidInput`] for text
+    /// longer than [`EngineLimits::max_search_chars`] or with more than
+    /// [`EngineLimits::max_search_words`] words, [`ErrorCode::Timeout`] when the
+    /// search takes longer than [`EngineLimits::search_timeout`],
+    /// [`ErrorCode::Internal`] if the store fails.
+    Search => fn search(query: SearchQuery) -> SearchPage;
+
+    /// A conversation with all its messages (across folders), oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown conversation,
+    /// [`ErrorCode::Internal`] if the store fails.
+    Conversation => fn conversation(id: ConversationId) -> Conversation;
+
+    /// Metadata of one message.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown message, [`ErrorCode::Internal`] if
+    /// the store fails.
+    Message => fn message(id: MessageId) -> MessageSummary;
+
+    /// The decoded body and attachment list of a message. Downloaded from the server
+    /// on first use (without setting `\Seen`) and cached in the store, within the
+    /// account's cache quota ([`EngineLimits::body_cache_per_account`]).
+    ///
+    /// Downloads are limited per account and engine-wide
+    /// ([`EngineLimits::max_body_fetches_per_account`],
+    /// [`EngineLimits::max_body_fetches`]); further calls wait.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] if the message is unknown, no longer on the server,
+    /// or was removed or replaced locally while it downloaded (also when its
+    /// account is removed), [`ErrorCode::TooLarge`] above
+    /// [`EngineLimits::max_body_size`], connection and server errors.
+    FetchBody => fn fetch_body(id: MessageId) -> MessageBody;
+
+    /// The decoded content of attachment `index` ([`Attachment::index`]) of a
+    /// message. Takes the complete message from the body cache, or downloads and
+    /// caches it exactly like [`OwnerHandle::fetch_body`] (without setting `\Seen`,
+    /// within the same download limits); nothing else is cached. The content is
+    /// held in memory, at most [`EngineLimits::max_attachment_download_size`] bytes.
+    ///
+    /// The file name and content type are the sender's: untrusted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as for [`OwnerHandle::fetch_body`], and for an
+    /// index the message has no attachment at; [`ErrorCode::TooLarge`] above
+    /// [`EngineLimits::max_attachment_download_size`] (or a message above
+    /// [`EngineLimits::max_body_size`]); connection and server errors.
+    ///
+    /// [`Attachment::index`]: crate::Attachment::index
+    FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
+
+    /// The message's HTML part, sanitised for display (see `html.rs` and
+    /// `docs/development.md`, "HTML Mail"): only inert formatting, links to
+    /// `http`, `https` and `mailto` only, inline (`cid:`) and `data:` images
+    /// embedded as `data:` URLs when they are PNG, JPEG, GIF or WebP, remote
+    /// images removed and counted, inline styles reduced to an allow-list. Takes
+    /// the complete message like [`OwnerHandle::fetch_attachment`] (from the body
+    /// cache, or downloaded and cached, without setting `\Seen`).
+    ///
+    /// [`HtmlOutcome::NoHtml`] when the message has no HTML part;
+    /// [`HtmlOutcome::NotShown`] when it is over a limit
+    /// ([`EngineLimits::max_html_size`], [`EngineLimits::max_html_elements`],
+    /// [`EngineLimits::max_html_depth`], [`EngineLimits::html_time_budget`]) or
+    /// the result is not stable: show the plain text then, never the raw HTML.
+    ///
+    /// The outcome is remembered for a while (keyed by owner, message and the
+    /// body's content; see `html_cache.rs`), so opening the message again, or
+    /// [`OwnerHandle::html_status`] for it, does not sanitise again.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::fetch_body`]; [`ErrorCode::Busy`] when the owner has
+    /// [`EngineLimits::max_html_renders_per_owner`] sanitisations running or
+    /// has used up [`EngineLimits::html_render_burst`], or when all
+    /// [`EngineLimits::max_html_renders`] stay taken for a second.
+    RenderHtml => fn render_html(id: MessageId) -> MessageHtml;
+
+    /// What [`OwnerHandle::render_html`] would show, without the HTML: whether
+    /// the message has HTML, whether it can be shown (and how many images were
+    /// removed) or why not. Shares the remembered outcomes with
+    /// [`OwnerHandle::render_html`], so asking for the status and then the
+    /// HTML sanitises once.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::render_html`].
+    HtmlStatus => fn html_status(id: MessageId) -> HtmlStatus;
+
+    /// Composes `draft` and sends it over the account's SMTP submission server.
+    ///
+    /// Returns as soon as the SMTP server has accepted the message: the
+    /// [`SendOutcome::report`] lists accepted and refused recipients. The copy for
+    /// the Sent folder (IMAP `APPEND` with `\Seen`, then a sync of that folder) is
+    /// saved **afterwards in the background**; [`SendOutcome::sent_copy`] resolves
+    /// to its outcome. A failed Sent copy is never an error: the message went out
+    /// and must not be resent.
+    ///
+    /// With an idempotency `key`, a repeated call within
+    /// [`EngineLimits::send_key_retention`] does not send again: it returns the
+    /// first call's report with [`SendOutcome::replayed`] set (or
+    /// [`ErrorCode::Busy`] while the first call is still sending). The send runs
+    /// in its own task: dropping the returned future does not cancel a submission
+    /// in progress, and its outcome is still recorded under the key.
+    ///
+    /// The draft is checked against [`EngineLimits`] (size, recipients,
+    /// attachments) before anything is contacted. The sender is the account's
+    /// display name and address. The SMTP login is [`AccountConfig::login_name`];
+    /// the password is the account's SMTP password if one was set with
+    /// [`OwnerHandle::set_smtp_password`], else its IMAP password.
+    ///
+    /// # Errors
+    ///
+    /// Nothing was sent for: [`ErrorCode::NotFound`] (unknown account or linked
+    /// message), [`ErrorCode::InvalidInput`], [`ErrorCode::TooLarge`],
+    /// [`ErrorCode::ConnectionFailed`], [`ErrorCode::AuthenticationFailed`],
+    /// [`ErrorCode::ServerRejected`] (also when all recipients were refused; see
+    /// [`MailError::rejected`]), [`ErrorCode::Busy`].
+    ///
+    /// [`ErrorCode::OutcomeUnknown`]: the connection failed after the whole message
+    /// was transmitted (or an earlier send with the key was interrupted); it may
+    /// have been sent. Do not resend automatically.
+    SendMessage => fn send_message(account: AccountId, draft: Draft, key: Option<IdempotencyKey>) -> SendOutcome;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_matches_crate_version() {
+        let engine = Engine::new();
+        assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(engine.info().name, "WeMailIt");
+        assert!(engine.policy().is_server(), "secure by default");
+    }
+
+    #[tokio::test]
+    async fn ephemeral_engine_starts_empty() {
+        let handle = Engine::new().for_owner(OwnerId::local());
+        assert_eq!(handle.accounts().await.unwrap(), Vec::<Account>::new());
+        let err = handle.list_folders(AccountId(1)).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(err.message, "The account was not found.");
+    }
+
+    #[tokio::test]
+    async fn rejects_plaintext_transport() {
+        let engine = Engine::new();
+        let mut config = AccountConfig::mailcow("Ada", "ada@example.org", "127.0.0.1");
+        config.imap.security = crate::TransportSecurity::None;
+        let scope = engine.scope(OwnerId::local());
+        let err = scope
+            .add_account(config.clone(), Secret::from("pw"))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Insecure(_)), "{err:?}");
+        let err = engine
+            .for_owner(OwnerId::local())
+            .add_account(config, Secret::from("pw"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn persistent_store_survives_reopen_and_reads_use_read_only_connections() {
+        let dir = std::env::temp_dir().join(format!("wemailit-engine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.sqlite3");
+        let _ = std::fs::remove_file(&path);
+        let options = EngineOptions::new(
+            StoreLocation::File(path.clone()),
+            Arc::new(MemorySecretStore::new()),
+        );
+        let engine = Engine::open(options.clone()).unwrap();
+        assert!(engine.db().has_readers());
+        let config = AccountConfig::mailcow("Ada", "ada@example.org", "mail.example.org");
+        let stored = config.clone();
+        let local = OwnerId::local();
+        engine
+            .db()
+            .call(move |s| s.insert_account(&local, &stored, 10))
+            .await
+            .unwrap();
+        // Reads go to read-only connections; the writer can write.
+        assert!(engine.db().read(Store::try_write).await.is_err());
+        engine.db().call(|s| s.try_write()).await.unwrap();
+        drop(engine);
+        let engine = Engine::open(options).unwrap();
+        let accounts = engine.for_owner(OwnerId::local()).accounts().await.unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].config, config);
+        let other = engine
+            .for_owner(OwnerId::new("user:other").unwrap())
+            .accounts()
+            .await
+            .unwrap();
+        assert_eq!(other, []);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the caller holds for a search lives until the search's store work
+    /// has ended, not until the caller stops waiting; a cancelled search stops
+    /// there and answers no results.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_keeps_what_it_holds_until_its_store_work_ends() {
+        let owner = OwnerId::new("user:search-gate").unwrap();
+        let handle = Engine::new().for_owner(owner.clone());
+        let (started, resume) = search_gate::install(&owner);
+        let token = Arc::new(());
+        let query = SearchQuery::new("harbour");
+        query.control.hold(token.clone());
+        let control = query.control.clone();
+        let task = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.search(query).await }
+        });
+        // The store work has started (and is paused): the caller gives up.
+        tokio::task::spawn_blocking(move || started.recv().unwrap())
+            .await
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        control.cancel();
+        assert_eq!(
+            Arc::strong_count(&token),
+            2,
+            "the store work still runs, so it still holds the token"
+        );
+        resume.send(()).unwrap();
+        let ended = async {
+            while Arc::strong_count(&token) > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("the token is dropped when the store work ends");
+    }
+
+    #[tokio::test]
+    async fn search_text_and_paging_are_bounded() {
+        let handle = Engine::new().for_owner(OwnerId::local());
+        let page = handle.search(SearchQuery::new("   ")).await.unwrap();
+        assert_eq!((page.items.len(), page.total), (0, 0));
+        let page = handle.search(SearchQuery::new("- \" *")).await.unwrap();
+        assert_eq!(page.total, 0);
+        let limits = EngineLimits::default();
+        for text in [
+            "x".repeat(limits.max_search_chars + 1),
+            "x ".repeat(limits.max_search_words + 1),
+        ] {
+            let err = handle.search(SearchQuery::new(text)).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+            assert_eq!(err.field, Some("search.text"));
+        }
+        let page = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: 0,
+                    limit: 10_000,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.paging.limit, limits.max_search_results);
+        let page = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: 0,
+                    limit: 0,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.paging.limit, 1);
+    }
+
+    #[test]
+    fn invalid_limits_are_refused() {
+        let options = |limits: EngineLimits| EngineOptions {
+            limits,
+            ..EngineOptions::new(StoreLocation::InMemory, Arc::new(MemorySecretStore::new()))
+        };
+        let limits = EngineLimits {
+            max_body_size: MAX_RESPONSE + 1,
+            ..EngineLimits::default()
+        };
+        assert!(matches!(
+            Engine::open(options(limits)),
+            Err(Error::InvalidConfig {
+                field: "limits.max_body_size",
+                ..
+            })
+        ));
+        let bad: [fn(&mut EngineLimits); 49] = [
+            |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
+            |l| l.html_worker_memory = 64 * 1024 * 1024,
+            |l| l.html_worker_memory = EngineLimits::MAX_HTML_WORKER_MEMORY + 1,
+            |l| l.max_html_tree_steps = 0,
+            |l| l.max_html_tree_steps = 1_000_000_001,
+            |l| l.max_html_parse_errors = 0,
+            |l| l.max_html_parse_errors = 10_000_001,
+            |l| l.max_html_size = 0,
+            |l| l.max_html_size = 16 * 1024 * 1024 + 1,
+            |l| l.max_html_elements = 0,
+            |l| l.max_html_elements = 1_000_001,
+            |l| l.max_html_depth = 0,
+            |l| l.max_html_depth = 513,
+            |l| l.max_html_image_size = 0,
+            |l| l.max_html_images_total = 0,
+            |l| l.max_html_images_total = l.max_html_image_size - 1,
+            |l| l.html_time_budget = Duration::ZERO,
+            |l| l.max_html_renders = 0,
+            |l| l.max_html_renders = EngineLimits::MAX_CONCURRENCY + 1,
+            |l| l.max_html_renders_per_owner = 0,
+            |l| l.max_html_renders_per_owner = l.max_html_renders + 1,
+            |l| l.max_html_renders_per_owner = l.max_html_renders / 2 + 1,
+            |l| l.max_html_attributes = 0,
+            |l| l.max_html_attributes = 8_000_001,
+            |l| l.max_html_element_attributes = 0,
+            |l| l.max_html_element_attributes = 10_001,
+            |l| l.html_attribute_bytes_ratio = 0,
+            |l| l.html_attribute_bytes_ratio = 17,
+            |l| l.html_render_burst = 0,
+            |l| l.html_render_burst = 10_001,
+            |l| l.html_render_interval = Duration::ZERO,
+            |l| l.max_attachment_download_size = 0,
+            |l| l.max_attachment_download_size = MAX_RESPONSE + 1,
+            |l| l.max_body_fetches_per_account = 0,
+            |l| l.sync_timeout = l.sync_budget / 2,
+            |l| l.max_accounts_per_owner = 0,
+            |l| l.max_messages_per_account = 0,
+            |l| l.max_connections = 0,
+            |l| l.max_connections_per_owner = 0,
+            |l| l.max_connections_per_owner = l.max_connections + 1,
+            |l| l.connection_wait = Duration::ZERO,
+            |l| l.account_checks_per_owner = 0,
+            |l| l.account_check_interval = Duration::ZERO,
+            |l| l.send_key_retention = Duration::ZERO,
+            |l| l.max_search_chars = 0,
+            |l| l.max_search_words = 0,
+            |l| l.max_search_results = 0,
+            |l| l.max_search_results = Paging::MAX_LIMIT + 1,
+            |l| l.search_timeout = Duration::ZERO,
+        ];
+        for change in bad {
+            let mut limits = EngineLimits::default();
+            change(&mut limits);
+            assert!(Engine::open(options(limits.clone())).is_err(), "{limits:?}");
+        }
+        assert!(Engine::open(options(EngineLimits::default())).is_ok());
+        // A single display slot may be one person's.
+        let one_slot = EngineLimits {
+            max_html_renders: 1,
+            max_html_renders_per_owner: 1,
+            ..EngineLimits::default()
+        };
+        assert!(Engine::open(options(one_slot)).is_ok());
+    }
+
+    #[test]
+    fn display_sanitisations_are_counted_per_owner() {
+        let map = Arc::new(Mutex::new(HashMap::new()));
+        let (ada, bea) = (OwnerId::new("ada").unwrap(), OwnerId::new("bea").unwrap());
+        let one = HtmlRunning::claim(&map, &ada, 2).unwrap();
+        let two = HtmlRunning::claim(&map, &ada, 2).unwrap();
+        assert!(HtmlRunning::claim(&map, &ada, 2).is_none());
+        // Another owner has their own count.
+        let other = HtmlRunning::claim(&map, &bea, 2).unwrap();
+        drop(one);
+        let three = HtmlRunning::claim(&map, &ada, 2).unwrap();
+        drop((two, three, other));
+        assert!(map.lock().unwrap().is_empty(), "nothing is kept when idle");
+    }
+
+    #[test]
+    fn idempotency_keys_are_validated() {
+        assert_eq!(
+            IdempotencyKey::new("0b6f2c1e-7d3a-4c2e-9a51-3f0e8d1c2b4a")
+                .unwrap()
+                .as_str(),
+            "0b6f2c1e-7d3a-4c2e-9a51-3f0e8d1c2b4a"
+        );
+        for bad in ["", "a b", "a/b", "ü", &"k".repeat(129)] {
+            assert!(IdempotencyKey::new(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(IdempotencyKey::new("k".repeat(128)).is_ok());
+    }
+
+    #[test]
+    fn stored_sent_copies_round_trip() {
+        for copy in [
+            SentCopy::Saved {
+                folder_id: FolderId(3),
+                message_id: Some(MessageId(9)),
+            },
+            SentCopy::NoSentFolder,
+            SentCopy::Failed {
+                error: MailError::new(ErrorCode::ServerRejected, "x"),
+            },
+        ] {
+            let stored = StoredSentCopy::from_copy(&copy).unwrap();
+            let json = serde_json::to_string(&stored).unwrap();
+            let back: StoredSentCopy = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.into_copy(), copy);
+        }
+        assert!(StoredSentCopy::from_copy(&SentCopy::Unknown).is_none());
+    }
+
+    #[test]
+    fn rate_limiter_refills_and_forgets_full_buckets() {
+        let start = Instant::now();
+        let mut limiter = RateLimiter::new(2, Duration::from_mins(1));
+        let alice = OwnerId::new("user:alice").unwrap();
+        let bob = OwnerId::new("user:bob").unwrap();
+        assert!(limiter.try_take(&alice, start));
+        assert!(limiter.try_take(&alice, start));
+        assert!(!limiter.try_take(&alice, start), "burst used up");
+        // Others are not affected.
+        assert!(limiter.try_take(&bob, start));
+        let later = start + Duration::from_secs(59);
+        assert!(!limiter.try_take(&alice, later));
+        let later = start + Duration::from_mins(1);
+        assert!(limiter.try_take(&alice, later), "one refilled");
+        assert!(!limiter.try_take(&alice, later));
+        // Long idle: both buckets are full again and forgotten (only the caller's
+        // fresh bucket remains).
+        let much_later = start + Duration::from_hours(1);
+        assert!(limiter.try_take(&alice, much_later));
+        assert_eq!(limiter.tracked(), 1);
+    }
+
+    /// A cost found out afterwards (a timed-out display) takes more of the
+    /// owner's tokens, down to none, and they come back at the usual rate.
+    #[test]
+    fn rate_limiter_charges_a_late_cost() {
+        let start = Instant::now();
+        let mut limiter = RateLimiter::new(10, Duration::from_secs(1));
+        let alice = OwnerId::new("user:alice").unwrap();
+        let bob = OwnerId::new("user:bob").unwrap();
+        assert!(limiter.try_take(&alice, start));
+        limiter.charge(&alice, TIMED_OUT_RENDER_COST - 1, start);
+        assert!(!limiter.try_take(&alice, start), "the time-out used it all");
+        assert!(limiter.try_take(&bob, start), "others are not affected");
+        // More than is left: down to none, not below.
+        limiter.charge(&bob, 100, start);
+        assert!(!limiter.try_take(&bob, start));
+        let later = start + Duration::from_secs(1);
+        assert!(limiter.try_take(&bob, later), "refilled from none");
+        assert!(limiter.try_take(&alice, later));
+        assert!(!limiter.try_take(&alice, later));
+    }
+
+    /// The worker's memory minimum follows the HTML limits, and the default
+    /// meets it.
+    #[test]
+    fn the_worker_memory_minimum_follows_the_html_limits() {
+        const MIB: u64 = 1024 * 1024;
+        let d = EngineLimits::default();
+        assert_eq!(d.min_html_worker_memory(), 250 * MIB);
+        assert_eq!(d.html_worker_memory, 256 * MIB);
+        assert!(d.html_worker_memory >= d.min_html_worker_memory());
+        let largest = EngineLimits {
+            max_html_size: 16 * 1024 * 1024,
+            max_html_image_size: 64 * 1024 * 1024,
+            max_html_images_total: 64 * 1024 * 1024,
+            ..EngineLimits::default()
+        };
+        assert_eq!(
+            largest.min_html_worker_memory(),
+            (128 + 36 * 16 + 10 * 64) * MIB
+        );
+        let options = |limits: EngineLimits| EngineOptions {
+            limits,
+            ..EngineOptions::new(StoreLocation::InMemory, Arc::new(MemorySecretStore::new()))
+        };
+        let mut l = largest.clone();
+        l.html_worker_memory = l.min_html_worker_memory();
+        assert!(Engine::open(options(l.clone())).is_ok());
+        l.html_worker_memory -= 1;
+        let err = Engine::open(options(l)).unwrap_err().to_string();
+        assert!(err.contains("html_worker_memory"), "{err}");
+    }
+
+    /// The engine's futures must be `Send`: the server runs them on a
+    /// multi-threaded runtime.
+    #[test]
+    fn engine_futures_are_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        let handle = Engine::new().for_owner(OwnerId::local());
+        assert_send(&handle.sync_account(AccountId(1)));
+        assert_send(&handle.sync_folder(FolderId(1)));
+        assert_send(&handle.fetch_body(MessageId(1)));
+        assert_send(&handle.fetch_attachment(MessageId(1), 0));
+        assert_send(&handle.search(SearchQuery::new("x")));
+        assert_send(&handle.remove_account(AccountId(1)));
+        assert_send(&handle.send_message(AccountId(1), Draft::default(), None));
+        assert_send(&handle.set_password(AccountId(1), Secret::from("x")));
+        assert_send(&handle.add_account(
+            AccountConfig::mailcow("A", "a@example.org", "mail.example.org"),
+            Secret::from("x"),
+        ));
+    }
+}

@@ -1,0 +1,1919 @@
+//! Reading mail: the routes under `/mail` and their access class,
+//! [`Access::Mail`](super::Access::Mail).
+//!
+//! # Who can read what
+//!
+//! The guard of every mail route ([`authorize`]) checks the session like any
+//! signed-in route (CSRF on `POST`), refuses recovery sessions (`403`), and builds
+//! a [`MailAccess`] for **the signed-in person only**: the engine owner is
+//! `user:<public id>` of the session's user ([`crate::mail::owner_of`]). Handlers
+//! receive nothing else: they are registered without the application state
+//! ([`super::Routes::mail`]), so they cannot reach the raw engine, the database or
+//! the session, and no owner is ever taken from the path, the query or a body.
+//! Administrators get no special access: an administrator who also uses mail sees
+//! only their own.
+//!
+//! Every id in a path is looked up within that owner by the engine; an id of
+//! another person, a missing id and a malformed id all give the same `404
+//! not_found` with the same body.
+//!
+//! Which of the person's accounts a session sees depends on how it signed in
+//! ([`MailScope`]): a WeMailIt-password session sees all of them; a Mailbox Login
+//! session only those at the IMAP server that checked its password (recorded on
+//! the session), through [`wemailit_core::OwnerHandle::restricted_to_imap`], so
+//! whoever controls another checking server cannot open mail synced elsewhere;
+//! any other session (single sign-on) cannot open mail yet (`403`).
+//!
+//! # What is exposed
+//!
+//! Reading: accounts, folders, conversations, messages, and message text. HTML
+//! bodies are **not** returned (they are not sanitised); `hasHtml` says one exists.
+//! Searching (`POST /mail/search`) looks through the mail the server has stored
+//! for the person (never the mail server), in the accounts the session sees; it
+//! is limited per person (at most
+//! [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON) at once, and a rate
+//! limit) and server-wide (at most
+//! [`SEARCHES_SERVER_WIDE`](crate::mail::SEARCHES_SERVER_WIDE) at once, fewer
+//! than the store's read connections). A search counts until its store work has
+//! ended, and a dropped request stops its store query. Its words travel in the
+//! JSON body, never in the URL, so neither WeMailIt nor a reverse proxy's access
+//! log records them (WeMailIt never logs or audits them).
+//! Attachments are listed with the text and downloaded one at a time as inert
+//! files (see [`super::download`]).
+//! Sync is rate limited per person, one at a time per person (`409
+//! sync_in_progress` while one runs). Sending, the draft limits and Sent-copy
+//! outcomes are in [`super::send`], under the same access class. Accounts are
+//! only added by Mailbox Login; there is no route to add, change or remove one,
+//! and none that changes or deletes stored mail.
+//!
+//! # Errors
+//!
+//! Engine errors map to statuses as in `docs/development.md`; messages are fixed
+//! texts, never the engine's or the mail server's. When the mail server rejects
+//! the stored password (`authentication_failed`), the stored password is deleted
+//! if it is still the version the request started with, and the person's Mailbox
+//! Login sessions created before the password still stored are ended (see
+//! [`super::mailbox_login`]).
+
+// Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
+#![allow(clippy::missing_errors_doc)]
+
+use std::time::Duration;
+
+use axum::{
+    extract::{FromRequestParts, Path, RawQuery, Request},
+    http::{request::Parts, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use wemailit_core::{
+    AccountId, ConversationId, ErrorCode as MailCode, FolderId, MailError, MessageId, Paging,
+    SearchQuery,
+};
+
+pub use self::access::{DownloadSlot, MailAccess, SearchSlot, SendSlot};
+use super::error::{ApiError, ApiResult, AppError, ErrorCode};
+use crate::store::{self, SessionKind};
+use crate::AppState;
+
+/// How long a sync request waits for the sync to finish before answering
+/// `202` (the sync continues in the background).
+pub const SYNC_WAIT: Duration = Duration::from_secs(20);
+
+/// Default page size of `GET /mail/folders/{folderId}/conversations`.
+pub const DEFAULT_PAGE: u32 = 50;
+
+/// The guard of [`Access::Mail`](super::Access::Mail): a signed-in, non-recovery
+/// session. Inserts the [`MailAccess`] of its user.
+///
+/// # Errors
+///
+/// The response to send instead.
+pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Response>> {
+    if !is_own_read(req.method(), req.headers()) {
+        return Err(Box::new(
+            AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "Mail is opened only from inside WeMailIt.",
+            )
+            .into_response(),
+        ));
+    }
+    super::auth::authorize(state, req, false).await?;
+    let Some(current) = req.extensions_mut().remove::<super::auth::CurrentSession>() else {
+        return Err(Box::new(AppError::unauthenticated().into_response()));
+    };
+    if current.session.kind == SessionKind::Recovery {
+        return Err(Box::new(
+            AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "The recovery sign-in cannot open mail. Sign in normally to read your mail.",
+            )
+            .into_response(),
+        ));
+    }
+    let hash = current.token_hash;
+    let owner = crate::mail::owner_of(&current.session.user.public_id)
+        .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    let owner_text = owner.as_str().to_owned();
+    let (origin, versions) = state
+        .db()
+        .call(move |c| {
+            Ok((
+                store::session_origin(c, &hash)?,
+                store::mail_secret_versions(c, &owner_text)?,
+            ))
+        })
+        .await
+        .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    let scope = match origin {
+        Some(o) if o.method == store::SESSION_METHOD_LOCAL => MailScope::Everything,
+        Some(o) if o.method == store::SESSION_METHOD_MAILBOX => match o.verified_endpoint {
+            Some(endpoint) => MailScope::CheckedBy(endpoint),
+            // No record of which server checked it: open nothing.
+            None => return Err(Box::new(AppError::unauthenticated().into_response())),
+        },
+        // Any other method (single sign-on today) proves no mailbox and gets
+        // no mail until it has its own rule: fail closed.
+        _ => {
+            return Err(Box::new(
+                AppError::new(
+                    StatusCode::FORBIDDEN,
+                    ErrorCode::Forbidden,
+                    "This sign-in cannot open mail. Sign in with your WeMailIt password or \
+                     your mailbox password.",
+                )
+                .into_response(),
+            ))
+        }
+    };
+    let access = MailAccess::new(
+        state,
+        &current.session.user,
+        &scope,
+        versions,
+        state.clock().now(),
+    )
+    .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    req.extensions_mut().insert(access);
+    Ok(())
+}
+
+/// Whether a request may read mail: anything but a `GET` or `HEAD`, or one
+/// that the browser says came from the app's own origin (`Sec-Fetch-Site:
+/// same-origin`), or one without the header (clients that are not browsers,
+/// and old browsers). A link in a message (or on another site) opens a
+/// top-level navigation that carries the `SameSite=Lax` session cookie but
+/// says `cross-site` (or `same-site`, or `none` when typed or bookmarked): it
+/// gets `403`, so a message cannot make the reader download one of their own
+/// attachments, or show their mail data, from the WeMailIt origin. The web app
+/// reads mail with `fetch` and frames the HTML document, both same-origin.
+pub(crate) fn is_own_read(method: &axum::http::Method, headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::Method;
+    if *method != Method::GET && *method != Method::HEAD {
+        return true;
+    }
+    headers
+        .get("sec-fetch-site")
+        .is_none_or(|v| v.as_bytes() == b"same-origin")
+}
+
+/// Which of the person's mail accounts a session may open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailScope {
+    /// All of them: a WeMailIt password sign-in proves who the person is.
+    Everything,
+    /// Only accounts whose IMAP server has this fingerprint: a Mailbox Login
+    /// session, whose password check proves control of a mailbox at that server
+    /// only.
+    CheckedBy(String),
+}
+
+/// The capability handed to mail handlers. Its fields are private to this
+/// submodule: a handler can only use the owner-scoped engine handle and the few
+/// narrowly scoped helpers below.
+mod access {
+    use std::sync::Arc;
+
+    use anyhow::Result;
+    use axum::http::StatusCode;
+    use wemailit_core::{AccountId, OwnerHandle};
+
+    use super::super::error::{AppError, ErrorCode};
+    use crate::store::{self, NewAudit, User};
+    use crate::throttle::Scope;
+    use crate::AppState;
+
+    /// The signed-in person's mail.
+    #[derive(Clone)]
+    pub struct MailAccess {
+        handle: OwnerHandle,
+        ctx: Arc<Ctx>,
+    }
+
+    struct Ctx {
+        state: AppState,
+        user_id: i64,
+        user_email: String,
+        mailbox_session: bool,
+        /// The version of each stored IMAP password, by account, when the request
+        /// started: a rejection removes exactly the password that was used.
+        versions: Vec<(i64, i64)>,
+        /// When the request started.
+        started: i64,
+    }
+
+    impl std::fmt::Debug for MailAccess {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("MailAccess")
+                .field("owner", self.handle.owner())
+                .finish_non_exhaustive()
+        }
+    }
+
+    /// One send request of a person in progress, holding one of the server-wide
+    /// send permits; both are released when it is dropped.
+    pub struct SendSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for SendSlot {
+        fn drop(&mut self) {
+            let mut set = self
+                .state
+                .sending()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set.remove(&self.user_id);
+        }
+    }
+
+    /// One attachment download of a person in progress, holding one of the
+    /// server-wide download permits; both are released when it is dropped (after
+    /// the response body was sent, or the connection closed).
+    pub struct DownloadSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for DownloadSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .downloading()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&self.user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&self.user_id);
+                }
+            }
+        }
+    }
+
+    /// One search of a person in progress, holding one of the server-wide search
+    /// permits; both are released when it is dropped. The search hands it to
+    /// the engine ([`wemailit_core::SearchControl::hold`]), so it counts until
+    /// the store work has really ended, even if the request was dropped first.
+    pub struct SearchSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for SearchSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .searching()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            super::count_out(&mut map, self.user_id);
+        }
+    }
+
+    /// One running sync of an owner; ends the "in progress" mark when dropped.
+    pub struct SyncSlot {
+        state: AppState,
+        owner: String,
+    }
+
+    impl Drop for SyncSlot {
+        fn drop(&mut self) {
+            let mut set = self
+                .state
+                .syncing()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            set.remove(&self.owner);
+        }
+    }
+
+    impl MailAccess {
+        /// Built only by the guard, from the authenticated session's user.
+        pub(super) fn new(
+            state: &AppState,
+            user: &User,
+            scope: &super::MailScope,
+            versions: Vec<(i64, i64)>,
+            started: i64,
+        ) -> Result<Self> {
+            let owner = crate::mail::owner_of(&user.public_id)?;
+            let handle = state.engine().for_owner(owner);
+            let (handle, mailbox_session) = match scope {
+                super::MailScope::Everything => (handle, false),
+                super::MailScope::CheckedBy(imap) => (handle.restricted_to_imap(imap), true),
+            };
+            Ok(Self {
+                handle,
+                ctx: Arc::new(Ctx {
+                    state: state.clone(),
+                    user_id: user.id,
+                    user_email: user.email.clone(),
+                    mailbox_session,
+                    versions,
+                    started,
+                }),
+            })
+        }
+
+        /// The engine, restricted to the signed-in person.
+        pub fn mail(&self) -> &OwnerHandle {
+            &self.handle
+        }
+
+        /// Takes a sync request from the person's rate limit and marks a sync as
+        /// running for them.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`, or `409 sync_in_progress` while another one runs.
+        pub fn begin_sync(&self) -> Result<SyncSlot, AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_sync;
+            state
+                .throttle()
+                .hit(Scope::MailSync, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))?;
+            let owner = self.handle.owner().as_str().to_owned();
+            let mut set = state
+                .syncing()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !set.insert(owner.clone()) {
+                return Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::SyncInProgress,
+                    "A sync is already running. Wait for it to finish.",
+                ));
+            }
+            Ok(SyncSlot {
+                state: state.clone(),
+                owner,
+            })
+        }
+
+        /// Whether a mailbox password was stored for `account` when the request
+        /// started. There is none after the administrator changed the server it
+        /// was checked against (`mail.trust_withdrawn`) or after the mail server
+        /// rejected it, until the person signs in with it again.
+        pub fn has_stored_password(&self, account: AccountId) -> bool {
+            self.ctx.versions.iter().any(|(a, _)| *a == account.0)
+        }
+
+        /// The engine's draft limits (they are the same for everyone).
+        pub fn limits(&self) -> wemailit_core::EngineLimits {
+            self.ctx.state.engine().limits().clone()
+        }
+
+        /// The fixed part of an attachment download's sending deadline.
+        pub fn download_send_time(&self) -> std::time::Duration {
+            self.ctx.state.mail_options().download_send_time
+        }
+
+        /// The slowest rate an attachment download is given time for.
+        pub fn download_min_rate(&self) -> u64 {
+            self.ctx.state.mail_options().download_min_rate
+        }
+
+        /// How long a send request waits for the Sent copy.
+        pub fn sent_copy_wait(&self) -> std::time::Duration {
+            self.ctx.state.mail_options().sent_copy_wait
+        }
+
+        /// Marks a send request of this person as running and takes a server-wide
+        /// send permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` while another send of the person runs or all permits
+        /// are taken.
+        pub fn begin_send(&self) -> Result<SendSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
+            {
+                let mut set = state
+                    .sending()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !set.insert(user_id) {
+                    return Err(super::super::send::mail_busy(
+                        "Another message of yours is being sent. Wait a moment and try again.",
+                    ));
+                }
+            }
+            if let Ok(permit) = state.send_permits().clone().try_acquire_owned() {
+                Ok(SendSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                })
+            } else {
+                state
+                    .sending()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&user_id);
+                Err(super::super::send::mail_busy(
+                    "The server is sending many messages right now. Wait a moment and try \
+                     again.",
+                ))
+            }
+        }
+
+        /// Takes a download from the person's rate limit, counts it as running
+        /// and takes a server-wide download permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited` (too many downloads in the last minute), or `429
+        /// mail_busy` while the person has
+        /// [`DOWNLOADS_PER_PERSON`](crate::mail::DOWNLOADS_PER_PERSON) downloads
+        /// running or all permits are taken.
+        pub fn begin_download(&self) -> Result<DownloadSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
+            let limit = state.throttle().policies.mail_download;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailDownload,
+                    &user_id.to_string(),
+                    limit,
+                    state.clock().now(),
+                )
+                .map_err(|r| AppError::rate_limited(r.0))?;
+            {
+                let mut map = state
+                    .downloading()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let n = map.entry(user_id).or_insert(0);
+                if *n >= crate::mail::DOWNLOADS_PER_PERSON {
+                    return Err(super::super::send::mail_busy(
+                        "Other downloads of yours are still running. Wait for them to finish \
+                         and try again.",
+                    ));
+                }
+                *n += 1;
+            }
+            if let Ok(permit) = state.download_permits().clone().try_acquire_owned() {
+                // From here the slot undoes the count when dropped.
+                return Ok(DownloadSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                });
+            }
+            let mut map = state
+                .downloading()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&user_id);
+                }
+            }
+            Err(super::super::send::mail_busy(
+                "The server is handing out many attachments right now. Wait a moment and try \
+                 again.",
+            ))
+        }
+
+        /// Takes a search from the person's rate limit, counts it as running and
+        /// takes a server-wide search permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`, or `429 mail_busy` while the person has
+        /// [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON) searches
+        /// running or all
+        /// [`SEARCHES_SERVER_WIDE`](crate::mail::SEARCHES_SERVER_WIDE) permits
+        /// are taken.
+        pub fn begin_search(&self) -> Result<SearchSlot, AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let user_id = self.ctx.user_id;
+            let limit = state.throttle().policies.mail_search;
+            state
+                .throttle()
+                .hit(Scope::MailSearch, &user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))?;
+            let mut map = state
+                .searching()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match super::claim_slot(
+                &mut map,
+                state.search_permits(),
+                user_id,
+                crate::mail::SEARCHES_PER_PERSON,
+            ) {
+                Ok(permit) => Ok(SearchSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                }),
+                Err(super::Busy::Person) => Err(super::super::send::mail_busy(
+                    "Other searches of yours are still running. Wait a moment and try again.",
+                )),
+                Err(super::Busy::Server) => Err(super::super::send::mail_busy(
+                    "The server is running many searches right now. Wait a moment and try \
+                     again.",
+                )),
+            }
+        }
+
+        /// Checks that one more message to `recipients` recipients fits in the
+        /// person's sending limits, without counting it.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn check_send_budget(&self, recipients: u32) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let p = state.throttle().policies;
+            let key = self.ctx.user_id.to_string();
+            state
+                .throttle()
+                .check_n(Scope::MailSend, &key, p.mail_send, 1, now)
+                .and_then(|()| {
+                    state.throttle().check_n(
+                        Scope::MailSendRecipients,
+                        &key,
+                        p.mail_send_recipients,
+                        recipients,
+                        now,
+                    )
+                })
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Counts a message to `recipients` recipients against the person's
+        /// sending limits.
+        pub fn count_send(&self, recipients: u32) {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let p = state.throttle().policies;
+            let key = self.ctx.user_id.to_string();
+            state
+                .throttle()
+                .count_n(Scope::MailSend, &key, p.mail_send, 1, now);
+            state.throttle().count_n(
+                Scope::MailSendRecipients,
+                &key,
+                p.mail_send_recipients,
+                recipients,
+                now,
+            );
+        }
+
+        /// Records what became of this person's send with `key` on `account`.
+        pub fn record_sent_copy(
+            &self,
+            account: AccountId,
+            key: &str,
+            copy: super::super::send::Recorded,
+        ) {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            state
+                .sent_copies()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(self.registry_key(account, key), copy, now);
+        }
+
+        /// What is recorded for this person's send with `key` on `account`
+        /// (`None`: nothing, another person's, or expired).
+        pub fn sent_copy(
+            &self,
+            account: AccountId,
+            key: &str,
+        ) -> Option<super::super::send::Recorded> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            state
+                .sent_copies()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&self.registry_key(account, key), now)
+        }
+
+        fn registry_key(&self, account: AccountId, key: &str) -> super::super::send::RegistryKey {
+            (
+                self.handle.owner().as_str().to_owned(),
+                account.0,
+                key.to_owned(),
+            )
+        }
+
+        /// The mail server rejected the stored password of `account`: delete
+        /// that stored password — compared by version, so a newer one stored
+        /// meanwhile (a sign-in with the new password) is kept — and end the
+        /// person's Mailbox Login sessions that are older than the password still
+        /// stored (all those from before this request if it was deleted). Returns
+        /// the error to answer with.
+        pub async fn password_rejected(&self, account: AccountId) -> AppError {
+            let ctx = self.ctx.clone();
+            let owner = self.handle.owner().as_str().to_owned();
+            let now = ctx.state.clock().now();
+            let used = ctx
+                .versions
+                .iter()
+                .find(|(a, _)| *a == account.0)
+                .map(|(_, v)| *v);
+            let done = ctx
+                .state
+                .db()
+                .call({
+                    let ctx = ctx.clone();
+                    move |c| {
+                        let tx = store::write_tx(c)?;
+                        let secrets = match used {
+                            Some(version) => store::delete_mail_account_secrets_if_version(
+                                &tx, &owner, account.0, version,
+                            )?,
+                            None => 0,
+                        };
+                        // Sessions from after the password still stored (if any)
+                        // signed in with it: keep them.
+                        let created_before =
+                            match store::mail_secret_updated_at(&tx, &owner, account.0)? {
+                                Some(stored_at) => stored_at,
+                                None => ctx.started + 1,
+                            };
+                        let sessions = store::delete_user_method_sessions_before(
+                            &tx,
+                            ctx.user_id,
+                            store::SESSION_METHOD_MAILBOX,
+                            created_before,
+                        )?;
+                        store::audit(
+                            &tx,
+                            &NewAudit {
+                                actor_user_id: Some(ctx.user_id),
+                                actor: &ctx.user_email,
+                                action: "mail.password_rejected",
+                                client_ip: None,
+                                details: serde_json::json!({
+                                    "passwordsDeleted": secrets,
+                                    "sessionsEnded": sessions,
+                                }),
+                            },
+                            now,
+                        )?;
+                        tx.commit()?;
+                        Ok(())
+                    }
+                })
+                .await;
+            if let Err(err) = done {
+                return AppError::from(err);
+            }
+            tracing::info!(
+                account = account.0,
+                "the mail server rejected a stored mailbox password; it was deleted and \
+                 Mailbox Login sessions were ended"
+            );
+            if ctx.mailbox_session {
+                AppError::new(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorCode::Unauthenticated,
+                    "Your mailbox password has changed. Sign in again with your new mailbox \
+                     password.",
+                )
+            } else {
+                AppError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    ErrorCode::MailAuthenticationFailed,
+                    "The mail server no longer accepts the stored mailbox password. Sign in \
+                     with your Mail Account to store the new one.",
+                )
+            }
+        }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for MailAccess {
+    type Rejection = AppError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _: &S,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        // Absent only if a mail handler were registered under another access class:
+        // fail closed.
+        std::future::ready(
+            parts
+                .extensions
+                .get::<Self>()
+                .cloned()
+                .ok_or_else(AppError::unauthenticated),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+pub(super) fn not_found() -> AppError {
+    AppError::new(StatusCode::NOT_FOUND, ErrorCode::NotFound, "Not found.")
+}
+
+/// Maps an engine error to the API (see the table in `docs/development.md`).
+/// `authentication_failed` is handled by the callers that know the account.
+pub(super) fn mail_error(err: &MailError) -> AppError {
+    match err.code {
+        MailCode::NotFound => not_found(),
+        MailCode::InvalidInput => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::ValidationFailed,
+            "The request could not be carried out with these settings.",
+        ),
+        MailCode::AuthenticationFailed => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::MailAuthenticationFailed,
+            "The mail server did not accept the stored mailbox password.",
+        ),
+        MailCode::TooLarge => AppError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::MessageTooLarge,
+            "This message is larger than this server downloads.",
+        ),
+        MailCode::Busy => AppError::Api {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            body: ApiError {
+                code: ErrorCode::RateLimited,
+                message: "The mail server connection is busy. Wait a moment and try again."
+                    .to_owned(),
+                fields: None,
+                retry_after_seconds: Some(5),
+            },
+        },
+        MailCode::Timeout => AppError::new(
+            StatusCode::GATEWAY_TIMEOUT,
+            ErrorCode::MailServerTimeout,
+            "The mail server did not answer in time.",
+        ),
+        MailCode::ConnectionFailed | MailCode::ServerRejected | MailCode::OutcomeUnknown => {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::MailServerUnavailable,
+                "The mail server could not be reached or did not answer as expected.",
+            )
+        }
+        _ => AppError::Internal(anyhow::anyhow!("mail engine error {}", err.code.as_str())),
+    }
+}
+
+/// Parses a path id. Anything that is not a positive number is "not found", like an
+/// unknown or foreign id.
+pub(super) fn parse_id(raw: &str) -> ApiResult<i64> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0 && raw.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(not_found)
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+
+/// A mail account of the signed-in person.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAccountView {
+    /// Account id.
+    #[schema(example = "1")]
+    pub id: String,
+    /// Email address.
+    pub email: String,
+    /// Display name.
+    pub display_name: String,
+}
+
+/// The special purpose of a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MailFolderRole {
+    /// Inbox.
+    Inbox,
+    /// Sent messages.
+    Sent,
+    /// Drafts.
+    Drafts,
+    /// Deleted messages.
+    Trash,
+    /// Spam.
+    Junk,
+    /// Archive.
+    Archive,
+    /// All messages (virtual).
+    All,
+    /// Flagged messages (virtual).
+    Flagged,
+}
+
+impl From<wemailit_core::FolderRole> for MailFolderRole {
+    fn from(r: wemailit_core::FolderRole) -> Self {
+        use wemailit_core::FolderRole as F;
+        match r {
+            F::Inbox => Self::Inbox,
+            F::Sent => Self::Sent,
+            F::Drafts => Self::Drafts,
+            F::Trash => Self::Trash,
+            F::Junk => Self::Junk,
+            F::Archive => Self::Archive,
+            F::All => Self::All,
+            F::Flagged => Self::Flagged,
+        }
+    }
+}
+
+/// A folder.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailFolderView {
+    /// Folder id.
+    pub id: String,
+    /// Account id.
+    pub account_id: String,
+    /// Full path for display, e.g. `Archive/2024`.
+    pub name: String,
+    /// Hierarchy delimiter, e.g. `/`.
+    pub delimiter: Option<String>,
+    /// Special purpose, if any.
+    pub role: Option<MailFolderRole>,
+    /// Whether it can hold messages.
+    pub selectable: bool,
+    /// Messages stored for it.
+    pub total_count: u32,
+    /// Unread messages stored for it.
+    pub unread_count: u32,
+    /// Last successful sync (Unix seconds), if any.
+    pub last_synced_at: Option<i64>,
+}
+
+/// An email address with an optional name.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MailAddressView {
+    /// Display name.
+    pub name: Option<String>,
+    /// Address.
+    pub address: String,
+}
+
+fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
+    list.iter()
+        .map(|a| MailAddressView {
+            name: a.name.clone(),
+            address: a.address.clone(),
+        })
+        .collect()
+}
+
+/// One conversation in a list.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSummaryView {
+    /// Conversation id.
+    pub id: String,
+    /// Subject.
+    pub subject: Option<String>,
+    /// People in it.
+    pub participants: Vec<MailAddressView>,
+    /// Messages.
+    pub message_count: u32,
+    /// Unread messages.
+    pub unread_count: u32,
+    /// Any message flagged.
+    pub flagged: bool,
+    /// Any message with attachments.
+    pub has_attachments: bool,
+    /// Date of the newest message (Unix seconds).
+    pub latest_date: Option<i64>,
+    /// Start of the newest message's text.
+    pub snippet: Option<String>,
+}
+
+/// A page of conversations, newest first.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationPageView {
+    /// The conversations.
+    pub items: Vec<ConversationSummaryView>,
+    /// Conversations in the folder.
+    pub total: u32,
+    /// Skipped.
+    pub offset: u32,
+    /// Page size.
+    pub limit: u32,
+}
+
+/// Message flags.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[allow(clippy::struct_excessive_bools)] // mirrors the IMAP flags one to one
+pub struct MailFlagsView {
+    /// Read.
+    pub seen: bool,
+    /// Replied to.
+    pub answered: bool,
+    /// Flagged.
+    pub flagged: bool,
+    /// A draft.
+    pub draft: bool,
+}
+
+/// One message (metadata only).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailMessageView {
+    /// Message id.
+    pub id: String,
+    /// Folder id.
+    pub folder_id: String,
+    /// Date (Unix seconds).
+    pub date: Option<i64>,
+    /// Subject.
+    pub subject: Option<String>,
+    /// Sender(s).
+    pub from: Vec<MailAddressView>,
+    /// To.
+    pub to: Vec<MailAddressView>,
+    /// Cc.
+    pub cc: Vec<MailAddressView>,
+    /// Flags.
+    pub flags: MailFlagsView,
+    /// Has attachments.
+    pub has_attachments: bool,
+    /// Start of the text.
+    pub snippet: Option<String>,
+    /// Size in bytes.
+    pub size: u32,
+}
+
+/// A conversation with its messages, oldest first.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationView {
+    /// Conversation id.
+    pub id: String,
+    /// Account id.
+    pub account_id: String,
+    /// Messages, oldest first.
+    pub messages: Vec<MailMessageView>,
+}
+
+/// An attachment (metadata). Download it with `GET
+/// /mail/messages/{messageId}/attachments/{index}`.
+///
+/// `filename` and `contentType` are the sender's: show them as text only.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailAttachmentView {
+    /// Position among the message's attachments (0-based), the `index` of the
+    /// download route.
+    pub index: u32,
+    /// File name.
+    pub filename: Option<String>,
+    /// MIME type.
+    pub content_type: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Shown inline (e.g. an embedded image).
+    pub inline: bool,
+}
+
+/// The text of a message.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageBodyView {
+    /// Message id.
+    pub message_id: String,
+    /// The plain text: the text part, or, for a message with only an HTML part,
+    /// its text as converted by the server. Show it as text, never as HTML. This
+    /// is also what Reply and Forward quote.
+    pub text: Option<String>,
+    /// The message also (or only) has an HTML part. The HTML itself is never
+    /// returned here; see `html`.
+    pub has_html: bool,
+    /// How the HTML part can be shown, when there is one: the sanitised document
+    /// is at `GET /mail/messages/{messageId}/html`, to be loaded only into a
+    /// sandboxed frame.
+    pub html: Option<MessageHtmlView>,
+    /// Attachments.
+    pub attachments: Vec<MailAttachmentView>,
+}
+
+/// Whether a message's HTML can be shown, and what was left out of it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageHtmlView {
+    /// `ready`: the frame document shows the sanitised HTML. Otherwise it
+    /// shows the plain text with a notice, because the HTML is `too_large`,
+    /// `too_complex`, `timed_out` (took too long to sanitise) or `unsafe`
+    /// (could not be made safe), or the server was `busy` preparing other
+    /// messages (the frame document tries again, and shows the text if the
+    /// server is still busy).
+    pub status: MessageHtmlStatus,
+    /// Remote images that are not loaded (always blocked).
+    pub remote_images_blocked: u32,
+    /// Other images left out: missing or unsupported embedded images, or over
+    /// the size limits.
+    pub images_removed: u32,
+}
+
+/// See [`MessageHtmlView::status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageHtmlStatus {
+    /// Shown as sanitised HTML.
+    Ready,
+    /// Larger than the limit; the text is shown.
+    TooLarge,
+    /// Too many elements or nested too deeply; the text is shown.
+    TooComplex,
+    /// Took longer than the time budget; the text is shown.
+    TimedOut,
+    /// Could not be made safe; the text is shown.
+    Unsafe,
+    /// The server's display slots were busy.
+    Busy,
+}
+
+impl MessageHtmlView {
+    fn not_shown(status: MessageHtmlStatus) -> Self {
+        Self {
+            status,
+            remote_images_blocked: 0,
+            images_removed: 0,
+        }
+    }
+
+    /// The view of a status, `None` when the message has no HTML.
+    pub(super) fn of(status: wemailit_core::HtmlStatus) -> Option<Self> {
+        use wemailit_core::{HtmlProblem, HtmlStatus};
+        Some(match status {
+            HtmlStatus::NoHtml => return None,
+            HtmlStatus::Shown {
+                remote_images_blocked,
+                images_removed,
+            } => Self {
+                status: MessageHtmlStatus::Ready,
+                remote_images_blocked,
+                images_removed,
+            },
+            HtmlStatus::NotShown(problem) => Self::not_shown(match problem {
+                HtmlProblem::TooLarge => MessageHtmlStatus::TooLarge,
+                HtmlProblem::TooComplex => MessageHtmlStatus::TooComplex,
+                HtmlProblem::TimedOut => MessageHtmlStatus::TimedOut,
+                HtmlProblem::Unsafe => MessageHtmlStatus::Unsafe,
+            }),
+        })
+    }
+}
+
+/// Whether a sync finished within the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStatus {
+    /// Finished; the counts are filled in.
+    Completed,
+    /// Still running in the background; fetch the lists again later.
+    Running,
+}
+
+/// The result of a sync request.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResultView {
+    /// Finished or still running.
+    pub status: SyncStatus,
+    /// New messages stored.
+    pub new_messages: u32,
+    /// Folders that failed (they are retried next time).
+    pub failed_folders: u32,
+    /// The sync stopped early (time budget or message cap); the next continues.
+    pub partial: bool,
+}
+
+/// Paging of `GET /mail/folders/{folderId}/conversations`.
+#[derive(Debug, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)] // documentation only; the query is parsed by `paging`
+pub struct PageParams {
+    /// Conversations to skip. Default 0.
+    offset: Option<u32>,
+    /// Page size, 1–500. Default 50.
+    limit: Option<u32>,
+}
+
+fn paging(query: Option<&str>) -> ApiResult<Paging> {
+    let mut paging = Paging {
+        offset: 0,
+        limit: DEFAULT_PAGE,
+    };
+    for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        let parsed = v.parse::<u32>().ok();
+        match (k.as_ref(), parsed) {
+            ("offset", Some(n)) => paging.offset = n,
+            ("limit", Some(n)) if (1..=Paging::MAX_LIMIT).contains(&n) => paging.limit = n,
+            ("offset" | "limit", _) => {
+                let mut e = crate::settings::Errors::default();
+                e.add(
+                    k.into_owned(),
+                    "invalid",
+                    "Use a whole number (limit: 1 to 500).",
+                );
+                return Err(AppError::validation(e.into_vec()));
+            }
+            _ => {}
+        }
+    }
+    Ok(paging)
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+/// The signed-in person's mail accounts.
+#[utoipa::path(
+    get,
+    path = "/mail/accounts",
+    tag = "mail",
+    security(("session" = [])),
+    responses(
+        (status = 200, description = "Accounts", body = [MailAccountView]),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
+    )
+)]
+pub async fn accounts(mail: MailAccess) -> ApiResult<Json<Vec<MailAccountView>>> {
+    let list = mail.mail().accounts().await.map_err(|e| mail_error(&e))?;
+    Ok(Json(
+        list.into_iter()
+            .map(|a| MailAccountView {
+                id: a.id.0.to_string(),
+                email: a.config.email,
+                display_name: a.config.display_name,
+            })
+            .collect(),
+    ))
+}
+
+/// Folders of one account.
+#[utoipa::path(
+    get,
+    path = "/mail/accounts/{accountId}/folders",
+    tag = "mail",
+    security(("session" = [])),
+    params(("accountId" = String, Path, description = "Account id")),
+    responses(
+        (status = 200, description = "Folders", body = [MailFolderView]),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
+        (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
+    )
+)]
+pub async fn folders(
+    mail: MailAccess,
+    Path(account): Path<String>,
+) -> ApiResult<Json<Vec<MailFolderView>>> {
+    let id = AccountId(parse_id(&account)?);
+    let list = mail
+        .mail()
+        .list_folders(id)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(Json(
+        list.into_iter()
+            .map(|f| MailFolderView {
+                id: f.id.0.to_string(),
+                account_id: f.account_id.0.to_string(),
+                name: f.name,
+                delimiter: f.delimiter,
+                role: f.role.map(Into::into),
+                selectable: f.selectable,
+                total_count: f.total_count,
+                unread_count: f.unread_count,
+                last_synced_at: f.last_synced_at,
+            })
+            .collect(),
+    ))
+}
+
+/// One page of conversations in a folder, newest first.
+#[utoipa::path(
+    get,
+    path = "/mail/folders/{folderId}/conversations",
+    tag = "mail",
+    security(("session" = [])),
+    params(("folderId" = String, Path, description = "Folder id"), PageParams),
+    responses(
+        (status = 200, description = "Conversations", body = ConversationPageView),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
+        (status = 404, description = "`not_found`: no such folder of yours", body = ApiError),
+        (status = 422, description = "`validation_failed`: bad `offset` or `limit`", body = ApiError),
+    )
+)]
+pub async fn conversations(
+    mail: MailAccess,
+    Path(folder): Path<String>,
+    RawQuery(query): RawQuery,
+) -> ApiResult<Json<ConversationPageView>> {
+    let id = FolderId(parse_id(&folder)?);
+    let paging = paging(query.as_deref())?;
+    let page = mail
+        .mail()
+        .list_conversations(id, paging)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(Json(ConversationPageView {
+        items: page
+            .items
+            .into_iter()
+            .map(|c| ConversationSummaryView {
+                id: c.id.0.to_string(),
+                subject: c.subject,
+                participants: addresses(&c.participants),
+                message_count: c.message_count,
+                unread_count: c.unread_count,
+                flagged: c.flagged,
+                has_attachments: c.has_attachments,
+                latest_date: c.latest_date,
+                snippet: c.snippet,
+            })
+            .collect(),
+        total: page.total,
+        offset: page.paging.offset,
+        limit: page.paging.limit,
+    }))
+}
+
+/// A conversation with its messages (metadata), oldest first.
+#[utoipa::path(
+    get,
+    path = "/mail/conversations/{conversationId}",
+    tag = "mail",
+    security(("session" = [])),
+    params(("conversationId" = String, Path, description = "Conversation id")),
+    responses(
+        (status = 200, description = "The conversation", body = ConversationView),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
+        (status = 404, description = "`not_found`: no such conversation of yours", body = ApiError),
+    )
+)]
+pub async fn conversation(
+    mail: MailAccess,
+    Path(conversation): Path<String>,
+) -> ApiResult<Json<ConversationView>> {
+    let id = ConversationId(parse_id(&conversation)?);
+    let c = mail
+        .mail()
+        .conversation(id)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(Json(ConversationView {
+        id: c.id.0.to_string(),
+        account_id: c.account_id.0.to_string(),
+        messages: c
+            .messages
+            .into_iter()
+            .map(|m| MailMessageView {
+                id: m.id.0.to_string(),
+                folder_id: m.folder_id.0.to_string(),
+                date: m.date,
+                subject: m.subject,
+                from: addresses(&m.from),
+                to: addresses(&m.to),
+                cc: addresses(&m.cc),
+                flags: MailFlagsView {
+                    seen: m.flags.seen,
+                    answered: m.flags.answered,
+                    flagged: m.flags.flagged,
+                    draft: m.flags.draft,
+                },
+                has_attachments: m.has_attachments,
+                snippet: m.snippet,
+                size: m.size,
+            })
+            .collect(),
+    }))
+}
+
+/// The text of a message (downloaded from the mail server on first use), and
+/// whether its HTML can be shown. The HTML itself is never returned here: the
+/// sanitised document is at `GET /mail/messages/{messageId}/html`.
+#[utoipa::path(
+    get,
+    path = "/mail/messages/{messageId}/body",
+    tag = "mail",
+    security(("session" = [])),
+    params(("messageId" = String, Path, description = "Message id")),
+    responses(
+        (status = 200, description = "The message text", body = MessageBodyView),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
+        (status = 404, description = "`not_found`: no such message of yours", body = ApiError),
+        (status = 413, description = "`message_too_large`", body = ApiError),
+        (status = 422, description = "`mail_authentication_failed`: the mail server rejected the stored password", body = ApiError),
+        (status = 429, description = "`rate_limited`: the mail connections are busy", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn body(
+    mail: MailAccess,
+    Path(message): Path<String>,
+) -> ApiResult<Json<MessageBodyView>> {
+    let id = MessageId(parse_id(&message)?);
+    // The single owner-scoped lookup; also tells which account a rejected password
+    // belongs to.
+    let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
+    let body = match mail.mail().fetch_body(id).await {
+        Ok(b) => b,
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            return Err(mail.password_rejected(summary.account_id).await);
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    // Sanitised here for the status and the counts; the outcome is remembered
+    // by the engine, so the frame document that follows does not sanitise
+    // again.
+    let html = if body.html.is_some() {
+        match mail.mail().html_status(id).await {
+            Ok(status) => MessageHtmlView::of(status),
+            Err(e) if e.code == MailCode::Busy => {
+                Some(MessageHtmlView::not_shown(MessageHtmlStatus::Busy))
+            }
+            Err(e) if e.code == MailCode::AuthenticationFailed => {
+                return Err(mail.password_rejected(summary.account_id).await);
+            }
+            Err(e) => return Err(mail_error(&e)),
+        }
+    } else {
+        None
+    };
+    Ok(Json(MessageBodyView {
+        message_id: body.message_id.0.to_string(),
+        text: body.text,
+        has_html: body.html.is_some(),
+        html,
+        attachments: body
+            .attachments
+            .into_iter()
+            .map(|a| MailAttachmentView {
+                index: a.index,
+                filename: a.filename,
+                content_type: a.content_type,
+                size: a.size,
+                inline: a.inline,
+            })
+            .collect(),
+    }))
+}
+
+/// What a sync request asks for.
+#[derive(Debug, Clone, Copy)]
+enum SyncTarget {
+    Account(AccountId),
+    Folder(FolderId),
+}
+
+/// Starts a sync in the background and waits for it up to [`SYNC_WAIT`].
+async fn run_sync(mail: MailAccess, target: SyncTarget) -> ApiResult<Response> {
+    let slot = mail.begin_sync()?;
+    let task_mail = mail.clone();
+    let task = tokio::spawn(async move {
+        let _slot = slot;
+        let handle = task_mail.mail();
+        let (result, account) = match target {
+            SyncTarget::Account(id) => (
+                handle.sync_account(id).await.map(|r| SyncResultView {
+                    status: SyncStatus::Completed,
+                    new_messages: r.folders.iter().map(|f| f.new_messages).sum(),
+                    failed_folders: u32::try_from(r.failed.len()).unwrap_or(u32::MAX),
+                    partial: !r.deferred.is_empty() || r.folders.iter().any(|f| f.partial),
+                }),
+                Some(id),
+            ),
+            SyncTarget::Folder(id) => {
+                let r = handle.sync_folder(id).await.map(|r| SyncResultView {
+                    status: SyncStatus::Completed,
+                    new_messages: r.new_messages,
+                    failed_folders: 0,
+                    partial: r.partial,
+                });
+                let account = if matches!(&r, Err(e) if e.code == MailCode::AuthenticationFailed) {
+                    folder_account(handle, id).await
+                } else {
+                    None
+                };
+                (r, account)
+            }
+        };
+        match result {
+            Ok(view) => Ok(view),
+            Err(e) if e.code == MailCode::AuthenticationFailed => Err(match account {
+                Some(a) => task_mail.password_rejected(a).await,
+                None => mail_error(&e),
+            }),
+            Err(e) => Err(mail_error(&e)),
+        }
+    });
+    match tokio::time::timeout(SYNC_WAIT, task).await {
+        Ok(Ok(Ok(view))) => Ok(Json(view).into_response()),
+        Ok(Ok(Err(err))) => Err(err),
+        Ok(Err(join)) => Err(AppError::Internal(anyhow::anyhow!(
+            "sync task failed: {join}"
+        ))),
+        Err(_) => Ok((
+            StatusCode::ACCEPTED,
+            Json(SyncResultView {
+                status: SyncStatus::Running,
+                new_messages: 0,
+                failed_folders: 0,
+                partial: false,
+            }),
+        )
+            .into_response()),
+    }
+}
+
+/// The account of one of the owner's folders.
+async fn folder_account(
+    handle: &wemailit_core::OwnerHandle,
+    folder: FolderId,
+) -> Option<AccountId> {
+    for account in handle.accounts().await.ok()? {
+        if let Ok(folders) = handle.list_folders(account.id).await {
+            if folders.iter().any(|f| f.id == folder) {
+                return Some(account.id);
+            }
+        }
+    }
+    None
+}
+
+/// Synchronise every folder of an account with the mail server.
+///
+/// Waits up to 20 seconds; a longer sync continues in the background (`202`).
+#[utoipa::path(
+    post,
+    path = "/mail/accounts/{accountId}/sync",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("accountId" = String, Path, description = "Account id")),
+    responses(
+        (status = 200, description = "Finished", body = SyncResultView),
+        (status = 202, description = "Still running in the background", body = SyncResultView),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
+        (status = 409, description = "`sync_in_progress`", body = ApiError),
+        (status = 422, description = "`mail_authentication_failed`", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn sync_account(mail: MailAccess, Path(account): Path<String>) -> ApiResult<Response> {
+    let id = AccountId(parse_id(&account)?);
+    run_sync(mail, SyncTarget::Account(id)).await
+}
+
+/// Synchronise one folder with the mail server.
+///
+/// Waits up to 20 seconds; a longer sync continues in the background (`202`).
+#[utoipa::path(
+    post,
+    path = "/mail/folders/{folderId}/sync",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("folderId" = String, Path, description = "Folder id")),
+    responses(
+        (status = 200, description = "Finished", body = SyncResultView),
+        (status = 202, description = "Still running in the background", body = SyncResultView),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such folder of yours", body = ApiError),
+        (status = 409, description = "`sync_in_progress`", body = ApiError),
+        (status = 422, description = "`mail_authentication_failed`", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn sync_folder(mail: MailAccess, Path(folder): Path<String>) -> ApiResult<Response> {
+    let id = FolderId(parse_id(&folder)?);
+    run_sync(mail, SyncTarget::Folder(id)).await
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+/// Counts one more running request of `user` in `map`, unless `max` are running.
+fn count_in(map: &mut std::collections::HashMap<i64, usize>, user: i64, max: usize) -> bool {
+    let n = map.entry(user).or_insert(0);
+    if *n >= max {
+        return false;
+    }
+    *n += 1;
+    true
+}
+
+/// Uncounts one running request of `user` (see [`count_in`]).
+fn count_out(map: &mut std::collections::HashMap<i64, usize>, user: i64) {
+    if let Some(n) = map.get_mut(&user) {
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            map.remove(&user);
+        }
+    }
+}
+
+/// Which limit refused a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    /// The person has `max` running.
+    Person,
+    /// Every server-wide permit is taken.
+    Server,
+}
+
+/// Counts one more running request of `user` in `map` (at most `max` per
+/// person) and takes one of the server-wide `permits`; on refusal nothing is
+/// counted. The caller undoes the count with [`count_out`] and drops the permit
+/// when the request has ended.
+fn claim_slot(
+    map: &mut std::collections::HashMap<i64, usize>,
+    permits: &std::sync::Arc<tokio::sync::Semaphore>,
+    user: i64,
+    max: usize,
+) -> Result<tokio::sync::OwnedSemaphorePermit, Busy> {
+    if !count_in(map, user, max) {
+        return Err(Busy::Person);
+    }
+    permits.clone().try_acquire_owned().map_err(|_| {
+        count_out(map, user);
+        Busy::Server
+    })
+}
+
+/// Stops a search's store work when dropped (the request ended, or was dropped
+/// because the client went away).
+struct CancelOnDrop(wemailit_core::SearchControl);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Default page size of `POST /mail/search`.
+pub const DEFAULT_SEARCH_PAGE: u32 = 50;
+
+/// One conversation a search found, with the account and the folder of its
+/// newest matching message.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultView {
+    /// Conversation id.
+    pub id: String,
+    /// Account id.
+    pub account_id: String,
+    /// Folder of the newest matching message.
+    pub folder_id: String,
+    /// Subject.
+    pub subject: Option<String>,
+    /// People in it.
+    pub participants: Vec<MailAddressView>,
+    /// Messages (Junk and Trash are counted apart from the other folders).
+    pub message_count: u32,
+    /// Unread messages.
+    pub unread_count: u32,
+    /// Any message flagged.
+    pub flagged: bool,
+    /// Any message with attachments.
+    pub has_attachments: bool,
+    /// Date of the newest message (Unix seconds).
+    pub latest_date: Option<i64>,
+    /// Start of the newest message's text.
+    pub snippet: Option<String>,
+}
+
+/// A page of search results, the conversation with the newest matching message
+/// first.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPageView {
+    /// The conversations.
+    pub items: Vec<SearchResultView>,
+    /// All conversations that match.
+    pub total: u32,
+    /// Skipped.
+    pub offset: u32,
+    /// Page size.
+    pub limit: u32,
+}
+
+/// The body of `POST /mail/search`. The words travel in the body, not the URL,
+/// so a reverse proxy's access log (which records URLs) never sees them.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchRequest {
+    /// The words to look for: at most 200 characters and 10 words. Taken as
+    /// plain words (no operators). Every word must match; the last one also
+    /// matches the start of a longer word. Case and accents are ignored.
+    /// Required.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Only this account of yours. Default: all of them.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// Only this folder of yours (it may be Junk or Trash). Default: every
+    /// folder except Junk and Trash.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    /// Conversations to skip. Default 0.
+    #[serde(default)]
+    pub offset: Option<u32>,
+    /// Page size, 1–100. Default 50.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+fn search_problem(code: &str, message: &str) -> AppError {
+    let mut e = crate::settings::Errors::default();
+    e.add("q", code, message);
+    AppError::validation(e.into_vec())
+}
+
+/// Checks the body of `POST /mail/search`. A malformed account or folder id is
+/// "not found", like an unknown or foreign one.
+fn search_request(body: SearchRequest, max_page: u32) -> ApiResult<SearchQuery> {
+    let mut search = SearchQuery::new("");
+    search.paging = Paging {
+        offset: body.offset.unwrap_or(0),
+        limit: DEFAULT_SEARCH_PAGE.min(max_page),
+    };
+    if let Some(account) = &body.account_id {
+        search.account = Some(AccountId(parse_id(account)?));
+    }
+    if let Some(folder) = &body.folder_id {
+        search.folder = Some(FolderId(parse_id(folder)?));
+    }
+    match body.limit {
+        None => {}
+        Some(n) if (1..=max_page).contains(&n) => search.paging.limit = n,
+        Some(_) => {
+            let mut e = crate::settings::Errors::default();
+            e.add(
+                "limit",
+                "invalid",
+                format!("Use a whole number (limit: 1 to {max_page})."),
+            );
+            return Err(AppError::validation(e.into_vec()));
+        }
+    }
+    match body.q {
+        Some(t) if !t.trim().is_empty() => search.text = t,
+        _ => return Err(search_problem("required", "Enter something to search for.")),
+    }
+    Ok(search)
+}
+
+/// Searches the mail the server has stored for you. It does not ask the mail
+/// server, so mail that was not synced yet is not found. Looks at the subject,
+/// the names and addresses of sender and recipients, the start of each
+/// message's text, and the whole text of messages that were opened before
+/// (while the server keeps them). Results are conversations, the one with the
+/// newest matching message first.
+///
+/// The words travel in the body, so they are not part of the URL that a
+/// reverse proxy logs; WeMailIt itself never logs or audits them. A `POST`
+/// that changes nothing (it needs the CSRF token like every `POST`).
+#[utoipa::path(
+    post,
+    path = "/mail/search",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    request_body = SearchRequest,
+    responses(
+        (status = 200, description = "The conversations found", body = SearchPageView),
+        (status = 400, description = "`invalid_body`", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such account or folder of yours", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
+        (status = 422, description = "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `limit`", body = ApiError),
+        (status = 429, description = "`rate_limited` (too many searches) or `mail_busy` (other searches of yours, or too many on the server, are still running)", body = ApiError),
+    )
+)]
+pub async fn search(
+    mail: MailAccess,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<SearchPageView>> {
+    super::extract::require_json(&headers)?;
+    let body: SearchRequest = super::extract::parse_json(&body)?;
+    let limits = mail.limits();
+    let request = search_request(body, limits.max_search_results)?;
+    // The slot moves into the engine's store work and counts until that work
+    // has ended; if this request is dropped (the client went away), the guard
+    // stops the store query at its next progress check.
+    let slot = mail.begin_search()?;
+    request.control.hold(slot);
+    let _cancel = CancelOnDrop(request.control.clone());
+    let page = match mail.mail().search(request).await {
+        Ok(page) => page,
+        Err(e) if e.code == MailCode::InvalidInput => {
+            return Err(search_problem(
+                "too_long",
+                &format!(
+                    "Use at most {} characters and {} words.",
+                    limits.max_search_chars, limits.max_search_words
+                ),
+            ));
+        }
+        Err(e) if e.code == MailCode::Timeout => {
+            return Err(search_problem(
+                "too_broad",
+                "This search takes too long. Add more words, or longer ones.",
+            ));
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    Ok(Json(SearchPageView {
+        items: page
+            .items
+            .into_iter()
+            .map(|r| {
+                let c = r.conversation;
+                SearchResultView {
+                    id: c.id.0.to_string(),
+                    account_id: r.account_id.0.to_string(),
+                    folder_id: r.folder_id.0.to_string(),
+                    subject: c.subject,
+                    participants: addresses(&c.participants),
+                    message_count: c.message_count,
+                    unread_count: c.unread_count,
+                    flagged: c.flagged,
+                    has_attachments: c.has_attachments,
+                    latest_date: c.latest_date,
+                    snippet: c.snippet,
+                }
+            })
+            .collect(),
+        total: page.total,
+        offset: page.paging.offset,
+        limit: page.paging.limit,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_searches_are_counted_per_person() {
+        let mut map = std::collections::HashMap::new();
+        let max = crate::mail::SEARCHES_PER_PERSON;
+        for _ in 0..max {
+            assert!(count_in(&mut map, 1, max));
+        }
+        assert!(!count_in(&mut map, 1, max), "one more than the limit");
+        assert!(count_in(&mut map, 2, max), "another person has their own");
+        count_out(&mut map, 1);
+        assert!(
+            count_in(&mut map, 1, max),
+            "a finished search frees its slot"
+        );
+        for _ in 0..max {
+            count_out(&mut map, 1);
+        }
+        count_out(&mut map, 1);
+        assert!(!map.contains_key(&1), "no entry is left behind");
+        assert_eq!(map.get(&2), Some(&1));
+    }
+
+    /// The server-wide limit refuses a person who is under their own limit, and
+    /// a refusal counts nothing.
+    #[test]
+    fn running_searches_are_limited_server_wide() {
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(
+            crate::mail::SEARCHES_SERVER_WIDE,
+        ));
+        let mut map = std::collections::HashMap::new();
+        let max = crate::mail::SEARCHES_PER_PERSON;
+        let a = claim_slot(&mut map, &permits, 1, max).unwrap();
+        let b = claim_slot(&mut map, &permits, 2, max).unwrap();
+        assert_eq!(
+            claim_slot(&mut map, &permits, 3, max).unwrap_err(),
+            Busy::Server
+        );
+        assert!(!map.contains_key(&3), "a refused search is not counted");
+        drop(a);
+        count_out(&mut map, 1);
+        let c = claim_slot(&mut map, &permits, 3, max).unwrap();
+        assert_eq!(map.get(&3), Some(&1));
+        drop((b, c));
+        // Below the store's four reader connections.
+        const { assert!(crate::mail::SEARCHES_SERVER_WIDE < 4) };
+        // The per-person limit still applies first.
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
+        let mut map = std::collections::HashMap::new();
+        let _held: Vec<_> = (0..max)
+            .map(|_| claim_slot(&mut map, &permits, 1, max).unwrap())
+            .collect();
+        assert_eq!(
+            claim_slot(&mut map, &permits, 1, max).unwrap_err(),
+            Busy::Person
+        );
+        assert_eq!(permits.available_permits(), 10 - max);
+    }
+
+    fn body(json: serde_json::Value) -> SearchRequest {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn search_requests_are_checked() {
+        let q = search_request(
+            body(serde_json::json!({
+                "q": "hello wörld", "accountId": "3", "folderId": "4", "offset": 5, "limit": 6
+            })),
+            100,
+        )
+        .unwrap();
+        assert_eq!(q.text, "hello wörld");
+        assert_eq!(q.account, Some(AccountId(3)));
+        assert_eq!(q.folder, Some(FolderId(4)));
+        assert_eq!((q.paging.offset, q.paging.limit), (5, 6));
+        let q = search_request(body(serde_json::json!({ "q": "x" })), 100).unwrap();
+        assert_eq!((q.paging.offset, q.paging.limit), (0, DEFAULT_SEARCH_PAGE));
+        for bad in [
+            serde_json::json!({ "q": "x", "accountId": "abc" }),
+            serde_json::json!({ "q": "x", "folderId": "0" }),
+            serde_json::json!({ "q": "x", "folderId": "-1" }),
+        ] {
+            let err = search_request(body(bad.clone()), 100).unwrap_err();
+            assert!(
+                matches!(err, AppError::Api { status, .. } if status == StatusCode::NOT_FOUND),
+                "{bad}"
+            );
+        }
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "q": "" }),
+            serde_json::json!({ "q": " " }),
+            serde_json::json!({ "q": "x", "limit": 0 }),
+            serde_json::json!({ "q": "x", "limit": 101 }),
+        ] {
+            let err = search_request(body(bad.clone()), 100).unwrap_err();
+            assert!(
+                matches!(err, AppError::Api { status, .. } if status == StatusCode::UNPROCESSABLE_ENTITY),
+                "{bad}"
+            );
+        }
+        // Unknown fields are refused (the client and server stay in step).
+        assert!(serde_json::from_value::<SearchRequest>(serde_json::json!({ "x": 1 })).is_err());
+    }
+}

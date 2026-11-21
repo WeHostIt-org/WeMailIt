@@ -1,0 +1,1758 @@
+# Development
+
+## Requirements
+
+- Rust (stable). `rust-toolchain.toml` selects the channel and installs `rustfmt` and
+  `clippy` automatically through rustup.
+- Node.js 24 and pnpm 10 (`corepack enable` picks the version from `web/package.json`).
+- Desktop app only:
+  - Windows: Microsoft Edge WebView2 (preinstalled on Windows 10/11).
+  - Linux: WebKitGTK 4.1 and friends. On Debian/Ubuntu:
+    `sudo apt install libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev build-essential`
+- Docker, only to build the container image.
+
+## Repository Layout
+
+| Path | What it is |
+|---|---|
+| `Cargo.toml` | Cargo workspace: shared dependency versions and lints |
+| `crates/wemailit-core` | Engine library |
+| `crates/wemailit-server` | HTTP server binary (axum) |
+| `apps/desktop/src-tauri` | Tauri 2 desktop shell |
+| `web/` | React UI (Vite, TypeScript strict, ESLint, Prettier, Vitest) |
+| `api/openapi.json` | Generated API contract (do not edit by hand) |
+| `scripts/` | Helper scripts |
+| `Dockerfile`, `compose.yaml` | Web client container |
+
+## Web UI and Server
+
+Build the UI once, then run the server, which serves it:
+
+```sh
+cd web
+pnpm install
+pnpm build
+cd ..
+cargo run -p wemailit-server
+# open http://127.0.0.1:8080
+```
+
+For UI work with hot reload, run the server and the Vite dev server side by side.
+Vite proxies `/api` to `http://127.0.0.1:8080` (override with `WEMAILIT_API_URL`):
+
+```sh
+cargo run -p wemailit-server      # terminal 1
+cd web && pnpm dev                # terminal 2, open http://localhost:5173
+```
+
+Server settings come from environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_BIND` | `127.0.0.1:8080` | Listen address |
+| `WEMAILIT_WEB_DIR` | `web/dist` | Built web UI directory (relative to the working directory) |
+| `WEMAILIT_DATA_DIR` | `data` | Server database and generated master key (relative to the working directory) |
+| `WEMAILIT_SECRET_KEY[_FILE]`, `WEMAILIT_SECRET_KEY_PREVIOUS[_FILE]` | unset | Master key and older keys; see [Sign-In](sign-in.md#the-master-key) |
+| `WEMAILIT_PUBLIC_URL` | unset | Public origin for the cross-site check |
+| `WEMAILIT_TRUSTED_PROXIES` | unset | Proxies whose `X-Forwarded-For` is believed |
+| `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | Local development over plain HTTP: cookies without `Secure`, no HSTS |
+| `WEMAILIT_LOG` | `info` | Log filter (`tracing` `EnvFilter` syntax) |
+| `WEMAILIT_LOG_FORMAT` | `text` | `text` or `json` |
+
+Other server flags: `--print-openapi`, `--healthcheck`, `--version`, `--help`.
+
+On first start the server creates `data/` with a `.gitignore` that ignores everything
+in it, generates `data/secret.key`, and prints a setup code to the log (see
+[First-Time Setup](first-time-setup.md)). To start from scratch, stop the server and
+delete `data/`. Chrome and Firefox accept the `Secure` session cookies on
+`http://localhost` and `http://127.0.0.1`; for any other plain-HTTP host name, or
+Safari, set `WEMAILIT_INSECURE_DEV_COOKIES=true`. The Vite dev server's proxy keeps the
+`Host` header, so the cross-site check passes on `http://localhost:5173`.
+
+## Web Server: Setup, Sign-In and Settings
+
+`crates/wemailit-server` holds the server's own state (separate from the mail engine's
+store): first-time setup, users, sessions, sign-in settings and the audit log. User
+documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md).
+
+| Module | What it does |
+|---|---|
+| `config.rs` | Environment variables → `Config` (the master key is read by `crypto.rs`, never stored in `Config`); refuses an `https://` public URL without trusted proxies |
+| `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
+| `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
+| `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
+| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
+| `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
+| `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
+| `api/oidc.rs` | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs) |
+| `oidc/` | The single sign-on client: `http.rs` (HTTPS over hyper and rustls with the platform verifier, every address vetted with the engine's `ConnectPolicy` including the one connected to, no redirects, 10 s, 256 KiB, 8 at once), `jwt.rs` (ID token checks with `ring`: RS*, PS256, ES256/384; never `none` or HMAC), `mod.rs` (discovery, key cache with rate-limited refresh, the in-memory single-use flows, the token request) |
+| `api/two_step.rs` | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs) |
+| `api/account.rs` | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions |
+| `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
+| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
+| `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
+| `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
+| `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
+| `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
+| `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
+| `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
+| `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
+| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL (including `mail_secrets` and its disable trigger), audit log limits and coalescing |
+| `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
+| `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
+| `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
+| `net.rs` | Trusted proxies, the client address, untrusted-proxy detection |
+| `headers.rs` | Security headers (CSP, HSTS, `nosniff`, frame and referrer policies) |
+| `setup_code.rs` | Setup code generation, normalisation and the log sink |
+| `clock.rs` | Wall clock, replaceable in tests |
+
+Security rules for this code, which reviews should check:
+
+- **Every route has an access class.** Routes are added only through `Routes::add`,
+  which wraps the handler in the guard for its class. `tests/routes.rs` fails if the
+  public routes differ from its reviewed list, if a route is missing from the OpenAPI
+  document, if a non-public route answers an anonymous request, or if an administrator
+  route answers a non-administrator with anything but `403`. Responses from the route
+  table carry a marker; `app()` turns any `/api/v1` (or `/auth/oidc/`) response without it into a `500`,
+  so a route mounted outside the table cannot serve anything (also tested over the
+  fully built app).
+- **Secrets are write-only.** Passwords, SSO client secrets and the Mailcow API key
+  are `SecretString`s: deserialised, never serialised, redacted in `Debug`. Responses
+  say only whether a secret is set. Stored secrets are AES-256-GCM encrypted with the
+  slot name as associated data. `tests/security.rs` searches every response and the
+  database files for the test secrets; `tests/logs.rs` does the same for the log.
+- **The only secret-like value in the log is the setup code**, deliberately. Request
+  bodies are never logged.
+- **Tokens are stored hashed** (SHA-256 of 256 random bits). CSRF tokens are derived
+  (HMAC of the session token), not stored.
+- **Unsafe requests are checked three ways**: `Sec-Fetch-Site`/`Origin` must be
+  same-origin, the session's `X-CSRF-Token` must match, and bodies must be
+  `application/json` (which a plain HTML form cannot send).
+- **Sign-in failures are uniform**: same status, body and Argon2 work for unknown
+  users, wrong passwords, disabled users and (for recovery) non-administrators.
+- **Anonymous requests cannot lock real people out.** Locks are per (account, client
+  address); per-account limits are budgets that only apply to addresses that never
+  signed in to the account. Password changes are throttled per person, never by
+  anonymous failures. Throttle state lives in `throttle.rs`, with numbers in
+  `Policies`, documented in [Sign-In](sign-in.md#wrong-passwords-and-lockouts).
+- **Argon2 work is bounded.** Every hash goes through a `password::Lane` with its own
+  permits and bounded queue; a full queue answers `429` with `Retry-After` at once.
+  Use `Lane::Login`/`Lane::Recovery` only for anonymous sign-in, `Lane::Authenticated`
+  for everything behind a session or setup session.
+- **Anonymous audit events** go through `audit_anonymous`: fixed actor `anonymous`,
+  cleaned and shortened `details.target`, repeats merged. The audit table is pruned on
+  every write.
+- **A pending sign-in is not a session.** It lives in its own table and cookie
+  (`__Host-wemailit_pending`, CSRF purpose `pending`); only `PendingSignIn` routes
+  accept it, and `tests/two_step.rs` checks every other route answers it like no
+  cookie. The session is created only after the second step, with a new token, and
+  Mailbox Login stores nothing (person aside) before it.
+- **Two-step secrets and codes are never stored or logged in the clear.** Authenticator
+  secrets are sealed with the slot `two_step/totp/user:<id>` as associated data;
+  recovery codes are stored as HMAC-SHA256 under a server key sealed in
+  `encrypted_secrets`; trusted-browser tokens as SHA-256. Code checks count against the
+  per-account lock **before** the check (`reserve_code_attempt`).
+- **Sensitive changes need a fresh proof** (`account::require_proof`): the time is
+  stored on the session row, so it cannot move to another session.
+- **Changing where a stored secret is sent** (an SSO issuer, the Mailcow host)
+  requires the secret to be sent again.
+- **Single sign-on never matches people by email.** `sso_identities` links (provider,
+  issuer, client id, subject) to a person; a link is made only when single sign-on
+  creates the person, and an address that already exists is refused. Administrators
+  are refused unless `allowAdministrators`; the provider's groups are never read.
+  Changing an issuer or client id deletes that provider's links and ends all single
+  sign-on sessions. The flow record (state, nonce, PKCE verifier) is removed before
+  anything from the callback is used. `tests/sso.rs` runs all of this against a local
+  fake identity provider (HTTPS on 127.0.0.1 with a test certificate trusted through
+  the engine's `TestHooks`, which exist only with the dev-only `test-support`
+  feature; the provider is set to `privateNetwork: true` so the real address policy
+  lets the loopback issuer through and nothing else). `tests/fixtures/sso_test_rsa_key.pk8`
+  is a throwaway RSA key used only to sign test tokens. The same file covers the
+  Single Sign-On page routes: Change Provider (secret kept or replaced, field errors,
+  a "/"-only issuer edit, the 409 then proof order, the dry run), Remove Provider (the
+  only method cannot go), Remove Link and re-link (Re-Linked for 7 days, no reach
+  across providers), and Add Person (verified `email` claim exactness, expiry,
+  cancellation by every provider change, parallel callbacks, the people limit, no
+  recovery sessions).
+- **Mail is reached only through `Access::Mail`.** Mail routes are registered with
+  `Routes::mail`, whose handlers get no application state (`with_state(())`): their
+  only way to the engine is the `MailAccess` extractor, which the guard
+  (`api::mail::authorize`) builds from the authenticated session. It holds an
+  `OwnerHandle` for `user:<public id>` of that session's user and nothing else, so no
+  owner can come from a path, query or body. Recovery sessions get `403`, and so does
+  any session that is neither a WeMailIt-password nor a Mailbox Login sign-in (single
+  sign-on). A Mailbox Login session's handle is
+  `restricted_to_imap(<the IMAP server that checked its password>)` (`MailScope`), so
+  it opens, syncs and **sends from** only accounts at that server. This covers every
+  `Access::Mail` route, sending included: the send route finds the account, resolves a
+  reply or forward link and saves the Sent copy through the same handle, and the
+  Sent-copy route answers only for accounts the session sees (the registry itself is
+  keyed by person, not session). Administrators have no extra mail access. The engine
+  looks every id up within that owner and scope, so another person's id, an account
+  of the person the session does not see, a missing id and a malformed id are the same
+  `404`. The engine itself is private to `AppState` (`pub(crate)` accessor).
+- **Mail errors** map to fixed client messages, never the engine's or the mail
+  server's text:
+
+  | `MailError` code | Status (`code`) |
+  |---|---|
+  | `not_found` | `404 not_found` |
+  | `invalid_input` | `422 validation_failed` |
+  | `authentication_failed` | `422 mail_authentication_failed` (the stored password is deleted if it is still the version the request started with; Mailbox Login sessions older than the password still stored end; `401` for a Mailbox Login session that was ended) |
+  | `too_large` | `413 message_too_large` |
+  | `busy` | `429 rate_limited`, `Retry-After: 5` |
+  | `timeout` | `504 mail_server_timeout` |
+  | `connection_failed`, `server_rejected`, `outcome_unknown` | `502 mail_server_unavailable` |
+  | anything else | `500 internal` (logged) |
+
+  A second sync of the same person is `409 sync_in_progress`; a sync not finished in
+  20 seconds answers `202` with `status: running` and continues.
+
+  **Search** (`POST /mail/search`, JSON body `SearchRequest { q, accountId?,
+  folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
+  every session POST; it changes nothing and is a POST only so the words stay out of
+  the URL) searches the
+  engine's index of the person's stored mail through the same `MailAccess` handle, so
+  ownership, `MailScope` and withdrawn trust behave as for the lists (a
+  WeMailIt-password session keeps finding the stored mail of an account whose trust
+  was withdrawn; nothing contacts a mail server). It maps errors itself:
+
+  | Case | Status (`code`) |
+  |---|---|
+  | `q` missing or blank | `422 validation_failed`, field `q`, code `required` |
+  | `q` over `max_search_chars` / `max_search_words` (engine `invalid_input`) | `422 validation_failed`, field `q`, code `too_long` |
+  | the search ran past `search_timeout` (engine `timeout`) | `422 validation_failed`, field `q`, code `too_broad` (not `504`: no mail server is involved, and more words help) |
+  | body not JSON, an unknown field, or a field of the wrong type (`offset: -1`) | `400 invalid_body` (names the field, never echoes a value) |
+  | not `application/json` | `415 unsupported_media_type` |
+  | `limit` outside 1 to `max_search_results` | `422 validation_failed`, field `limit` |
+  | malformed, missing or another person's `accountId` / `folderId` | `404 not_found` (identical) |
+  | more than 120 searches a minute (`Policies::mail_search`) | `429 rate_limited` |
+  | `SEARCHES_PER_PERSON` (2) searches of the person running | `429 mail_busy` ("Other searches of yours…") |
+  | `SEARCHES_SERVER_WIDE` (2) searches running on the whole server | `429 mail_busy` ("The server is running many searches…") |
+
+  The per-person count and the server-wide permit (`AppState::search_permits`) are
+  taken in the handler and moved into the engine's store work
+  (`SearchControl::hold`), so they count until the SQLite query has ended, not until
+  the response future ends; at most 2 of the store's 4 read connections are ever
+  searching. If the request is dropped (the client went away, or the request
+  deadline), `CancelOnDrop` sets the query's cancel flag and the store's progress
+  handler stops the query at its next check (`SEARCH_CANCELLED`).
+
+  The words are never logged or audited by WeMailIt: they are in the body, the
+  request span (`lib.rs`, `TraceLayer`) records the method and path only, body errors
+  name the field but never its value, and the handler logs nothing about `q`. Because
+  they are not in the URL, a reverse proxy's access log and browser history do not
+  see them either; a proxy configured to log request bodies would. Responses carry
+  `Cache-Control: no-store` like every `/api/` response (`headers.rs`).
+
+  Sending maps some codes differently, because the client must know whether the
+  message went out:
+
+  | Send outcome | Status (`code`) |
+  |---|---|
+  | sent to at least one recipient (or a repeat of such a send) | `200`, `rejected` lists refused recipients, `replayed` marks a repeat |
+  | `server_rejected` with every recipient refused | `422 recipients_refused`, one `fields` entry per recipient: `to[i]`/`cc[i]`/`bcc[i]`, `code` = SMTP code, `message` = the server's sanitised reason |
+  | `outcome_unknown` | `502 send_outcome_unknown` (may have been sent; a repeat with the key answers the same and never sends) |
+  | `busy`, or another send of the person running, or all send permits taken | `429 mail_busy`, `Retry-After: 5` (safe to retry with the same key) |
+  | `too_large` (the mail server's `SIZE`), or the draft over the limits | `413 message_too_large` (`fields`: `attachments[i]` or `message`, code `too_large`, for the server's own check) |
+  | body over `maxRequestBytes` | `413 payload_too_large` |
+  | `not_found` for the linked message, or a link to another person's / account's / a missing message | `422 validation_failed`, `link.messageId`, code `not_found` (identical in every case) |
+  | `invalid_input` | `422 validation_failed`, field `message` |
+  | `connection_failed`, other `server_rejected` | `502 mail_server_unavailable` |
+  | `authentication_failed` (the outgoing server answered `AUTH` with `535`) | `422 send_sign_in_rejected`: the stored password is **not** deleted and no session ends (see below) |
+  | the outgoing server could not check the password (`454`, other `4xx`, `534`, no usable mechanism: the engine's `AuthUnavailable`, a `server_rejected`) | `502 mail_server_unavailable`; nothing deleted, no session ends |
+  | no mailbox password stored for the account (deleted after a rejection, or because the administrator changed the server it was checked against) | `422 mail_authentication_failed`, before the body is read or any server is contacted; nothing is deleted |
+  | `timeout`, other `not_found` | as above |
+
+  **Why a `535` on send stays a send-only error.** The stored password is the IMAP
+  one; sign-in and sync check it and handle its rejection (with the password-version
+  guard). Some mail servers require a separate permission or an app password for
+  submission, so a `535` from the outgoing server alone does not prove the mailbox
+  password is wrong, and deleting it there would sign the person out of mail they can
+  still read. The next sync with a really wrong password deletes it the usual way.
+
+- **Mailbox passwords** are written by the engine through `MailSecrets` only (only
+  for an existing, active user, only after a successful IMAP login), sealed with the
+  row's owner, account and kind as associated data, and deleted per account in one
+  statement, by `ON DELETE CASCADE` with the user, by a trigger when the user is
+  disabled, when the mail server refuses them (only the version that was used), and
+  when the administrator changes the server they were checked against
+  (`mail.trust_withdrawn`, which also ends every Mailbox Login session when the
+  checking server changes). An account without a stored password still shows its
+  cached mail to a WeMailIt-password session but cannot sync or send; a Mailbox Login
+  stores the password again only for accounts at the current Mail Server, so an
+  account at a replaced mail server stays read-only.
+- **No switches that weaken security** other than `WEMAILIT_INSECURE_DEV_COOKIES`.
+  There is none for TLS or the connect policy: tests reach the engine's fake IMAP and
+  SMTP servers through the `test-support` feature (below).
+- Request bodies are limited to 64 KiB; header, request and write timeouts and the
+  connection cap are in `serve.rs`. The write timeout (30 s) closes a connection only
+  when the client accepts no response data for that long; it never measures how long
+  a request or response takes, so the send route's long upload and its wait for the
+  mail server are unaffected. Direct exposure without a reverse proxy is unsupported.
+- **Sending is the one exception to the body limit, and is bounded instead**
+  (`api/send.rs`): the body may be up to `maxRequestBytes` = 2 × the engine's
+  `max_draft_size` + 1 MiB (51 MiB by default), refused early on a larger
+  `Content-Length`, read with a hard cap and a deadline of 15 s + 1 s per 128 KiB;
+  the request may take 10 minutes (`serve::SEND_REQUEST_TIMEOUT`, every other request
+  30 s). One send per person at a time and `MailOptions::send_concurrency` (4)
+  server-wide, taken before the body is read (`429 mail_busy`), so at most 4 bodies
+  are in memory. Per person, 20 messages per 10 minutes and 200 recipients per hour
+  (`Policies::mail_send`, `mail_send_recipients`; `429 rate_limited`), checked after
+  validation and counted only for a message that went out or whose outcome is
+  unknown; a repeat of a key this server already answered is never refused by them.
+  The sender is always the account's own address: a `from` in the request must
+  equal it (`422 not_allowed` otherwise), and SMTP and the Sent save use only the
+  account's stored endpoints; nothing in the request names a host or port. The
+  idempotency key is scoped by the engine to the owner and account (there is no
+  server-side cache of bare keys; the Sent-copy registry is keyed by owner, account
+  and key). Every field is validated
+  server-side (address syntax as the engine's, no control characters in headers,
+  file names, MIME types, base64, counts and sizes) with `422` field errors that
+  never echo values; no response returns the subject, text, HTML or attachments.
+- **The Sent copy** is saved by the engine in the background. The send waits up to
+  `MailOptions::sent_copy_wait` (5 s) and answers `saved`, `no_sent_folder`, `failed`
+  or `pending` (`unknown` for a repeat whose copy was not recorded). Outcomes live in
+  memory (`SentCopyRegistry`, keyed by owner, account and idempotency key, 1 hour, at
+  most 10 000, oldest dropped) and `GET
+  /mail/accounts/{accountId}/sent-copies/{idempotencyKey}` returns them; another
+  person's, an expired or a forgotten key is the same `404`.
+
+To test:
+
+```sh
+cargo test -p wemailit-server
+```
+
+The integration tests (`tests/*.rs`, harness in `tests/common/mod.rs`) drive the
+router in-process with a manual clock, a temporary data directory and a cookie-keeping
+client. The builder can set smaller throttle policies, hashing lanes, audit limits and
+trusted proxies. `tests/serve.rs` uses paused Tokio time for the request timeout and a
+real loopback socket for the header timeout, the connection cap and a slow, large send
+that outlasts small write and header timeouts (the write timeout's own tests are in
+`serve.rs`).
+
+**Mail tests.** `tests/mail.rs` (and `tests/mail_logs.rs`, a single test with a global
+log subscriber) run Mailbox Login and the mail routes against the engine's fake IMAP
+server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
+
+- The fake comes from `wemailit_core::testing::FakeImap`, compiled only with the core
+  crate's **`test-support`** feature. The server enables that feature **only in its
+  `[dev-dependencies]`**, so `cargo build --release -p wemailit-server` does not
+  include it (Cargo's feature resolver 2 keeps dev-dependency features out of normal
+  builds; check with `cargo tree -p wemailit-server -e normal,features -i
+  wemailit-core`). The core crate also refuses to compile the feature without
+  `debug_assertions`, so an optimised build with it fails.
+- The engine trusts the fake's freshly generated certificate through
+  `MailOptions::test_hooks` (empty and inert without the feature). Everything else is
+  production code: the administrator sets the Mail Server to `127.0.0.1:<port>`
+  through the API, which puts exactly that host and port on the connect policy.
+- They cover: another person's ids give the same `404` as missing ids on every mail
+  route of the route table; administrators and recovery sessions cannot read others'
+  mail; every Mailbox Login failure is the same `401`, a disallowed domain contacts no
+  server, and throttles refuse before the fake sees a login; mailbox passwords are
+  absent from responses, the log and both database files; ciphertexts moved to another
+  row do not open; every deletion path; key rotation; one sync at a time.
+- **Sending** (`tests/send.rs`) also uses the engine's fake SMTP server
+  (`wemailit_core::testing::FakeSmtp`, same feature, implicit TLS on `127.0.0.1`;
+  `mailfake::start_with_smtp` trusts both certificates and points the Mail Server's
+  IMAP and SMTP at the two fakes). It covers: a send with Cc, Bcc (in no header), HTML
+  and an attachment reaches the fake exactly once, and the same key replays without a
+  second transmission; the Sent copy (`saved`, and `pending` then `saved` through the
+  sent-copies route, which another person cannot read); partly and wholly refused
+  recipients; `send_outcome_unknown` and that its repeat does not contact the server;
+  field errors for every field without echoing values; links to another person's,
+  missing and malformed message ids give the identical `422`, another person's
+  account the same `404` as a missing one; `GET /mail/limits`; a 1 MiB attachment
+  passes while other routes keep the 64 KiB limit; request and draft size limits;
+  the rate limits (repeats are not refused) and one send at a time per person; an
+  SMTP `535` is `send_sign_in_rejected` and `454`, `421` and `534` are
+  `mail_server_unavailable`, and neither changes the stored password or the session
+  (the fake's `auth_reply` option).
+- **Attachment downloads** (`tests/attachments.rs`) cover: the download headers
+  (`attachment` with a sanitised `filename` and RFC 5987 `filename*`, always
+  `application/octet-stream`, `nosniff`, `no-store`, the sandbox CSP,
+  `Cross-Origin-Resource-Policy: same-origin`, no cookies) and that no `STORE` reaches
+  the fake (the message stays unread); hostile names and types (`../`, CR/LF, a
+  right-to-left override, 400 characters, `text/html`, SVG); another person's message
+  and a missing attachment give the same `404` as a missing message; an attachment over
+  `WEMAILIT_MAIL_MAX_ATTACHMENT_MB` is `413`; the per-person and server-wide download
+  limits are `429 mail_busy` and more than 60 downloads a minute `429 rate_limited`; on
+  a real TCP socket, a request pipelined behind a slow download is never answered
+  (`Connection: close`) and does not lift the deadline, a slow reader is cut off at the
+  deadline (the socket is reset), and the download slot is held until the connection
+  has ended (`a_pipelined_request_does_not_lift_the_download_deadline`,
+  `a_slow_reader_is_cut_off_at_the_download_deadline`); after trust is withdrawn, a WeMailIt-password session
+  still gets a cached message but an uncached one is refused without a connection, and
+  the Mailbox Login session has ended (`401`).
+- **HTML mail** (`tests/html_mail.rs`) covers: the frame document's headers (its own
+  CSP, `X-Frame-Options: SAMEORIGIN`, `nosniff`, `no-store`, `no-referrer`,
+  `Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`, no cookies); a
+  hostile message (script, event handlers, `javascript:` link, remote, missing and SVG
+  images, `position:fixed` and `url(` in a style) comes out inert with the inline PNG
+  embedded and the counts in the body's `html`; `HEAD` is `405`, a `Range` request gets
+  the whole document; `Sec-Fetch-Dest` other than `iframe` or `Sec-Fetch-Site` other
+  than `same-origin` is `403` before any lookup; no session is the JSON `401`; another
+  person's, a missing and malformed ids give the identical `404` document; oversized
+  HTML is `too_large` and the frame shows the escaped text with a notice (never the
+  raw HTML); a plain-text message has `html: null`; 40 vectors of the shared corpus
+  come out of the route exactly as out of the sanitiser; the UI policy has `frame-src
+  'self'`. The table-driven sweeps in `mail.rs` and `mail_security.rs` cover the route
+  for ownership, recovery and single sign-on sessions, and withdrawn trust.
+- **The mail-path security review** (`tests/mail_security.rs`) runs the review's
+  attacks against two fake server pairs, the real one and one an administrator
+  controls: re-pointing Mailbox Login or the Mail Server opens none of the victim's
+  mail and **sends nothing from the victim's account** (every id-taking `Mail` route,
+  send and Sent-copy outcomes included, answers the body of a missing id; a reply
+  link to the victim's mail is refused like a missing message; nothing reaches the
+  victim's outgoing server); a WeMailIt-password session's send from an account
+  whose trust was withdrawn is refused without contacting any server; recovery and
+  single sign-on sessions get `403` on every `Mail` route; plus guesses, reserved
+  throttles, check and people caps and late rejections. Search finds nothing of the
+  victim's after either re-point, and the victim's account and folder ids as search
+  scope are the `404` of a missing id. `tests/migrations.rs` checks
+  that a `server.db` from before migrations 4, 5 and 6, and before the added-people
+  migration (9), upgrades cleanly.
+
+`tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
+the mail routes are a reviewed list (reading, searching, sync and sending; nothing
+changes stored mail), and that recovery sessions get `403` on all of them. The
+cross-owner test in `tests/mail.rs` covers the send and sent-copy routes too (with a
+valid body, so the owner's own send succeeds), and search, whose ids are in the body:
+another person's `accountId` / `folderId` give the body of a missing or malformed id,
+and each person finds only their own copy of the same message.
+`search_is_validated_private_and_limited` and `searches_are_rate_limited_per_person`
+cover validation, `no-store` and the rate limit; the per-person concurrency count is a
+unit test in `api/mail.rs` (a search cannot be held open from outside).
+`tests/mail_logs.rs` checks that a distinctive search word reaches neither the log
+(TRACE level) nor `audit_log`.
+
+### Web UI Structure
+
+The UI is the main mail window from the approved mockup
+(`design/mockups/main-window.html`), built as React components with plain CSS.
+
+| Path in `web/src` | What it is |
+|---|---|
+| `main.tsx`, `App.tsx` | Entry point; applies saved preferences, provides the mail source, loads the engine version |
+| `App.css` | Shell styles: rail, top bar, status bar, theme menu, module placeholders |
+| `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K, the search box state and its 300 ms debounce), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
+| `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
+| `mail/source.ts` | The `MailSource` interface: everything the mail view reads |
+| `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests) |
+| `mail/serverSource.ts` | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()` |
+| `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
+| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading |
+| `mail/searchText.ts` | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits) |
+| `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes (`ReadingPane.tsx` shows HTML mail in a sandboxed frame; its helpers are in `htmlFrame.ts`) |
+| `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
+| `mail/mail.css` | Styles for the four panes |
+| `preferences/` | Theme and density: load and save (localStorage, wrapped in try/catch), apply as `data-theme` / `data-density` on `<html>` |
+| `ui/` | `Icon`, `Avatar`, `useAsync`, and the inert-control helpers (`InertButton`, `inertProps`, `InertTooltip`) |
+| `styles/tokens.css`, `styles/global.css` | Design tokens and base styles |
+| `styles/forms.css` | Shared form controls (fields, buttons, radios, callouts) for setup and sign-in |
+| `api/` | The only code that talks to the server: `types.ts` (`SetupClient`, `AuthClient`, `MailClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
+| `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
+| `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
+| `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
+| `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
+| `compose/` | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css` |
+| `admin/` | Administration from `design/mockups/single-sign-on-people.html` and `single-sign-on-provider.html`: the side navigation (`AdminNav.tsx`), the Single Sign-On page (`SingleSignOnPage.tsx`: provider, people, Allow Re-Link, Cancel Re-Link, Remove Link, Add Person and Cancel; dialogs in `SsoPeopleDialogs.tsx`) and the Change Provider form (`ProviderForm.tsx`: notes from the server's dry run, the three save paths, Replace Secret, Remove Provider) |
+| `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
+
+**Data.** Components never import the sample data. They call `useMailSource()` and use
+the `MailSource` interface (`getOverview`, `listConversations`, `getMessages`,
+`getBody`, `getContact`, `getAgenda`, `getRecentConversations`, `now`). In the
+browser, `App` gives a signed-in person a `ServerMailSource` (kind `"engine"`, status
+`state: "server"`); the desktop app uses `SampleMailSource` until the engine is
+connected there. Only while the source's `kind` is `"sample"` does the UI label
+anything as sample data. After **Sync**, `App` makes a new `ServerMailSource`, so every
+view reloads. Bodies of server mail are loaded per message (`bodyText: null`, then
+`getBody`) and rendered as React text nodes only; the server never sends HTML to the
+app. A message whose HTML the server could sanitise (`MessageBody.html.status ===
+"ready"`) is shown in a sandboxed `<iframe>` that loads the server's frame document
+(see [HTML Mail](#html-mail)).
+`renderApp()` in tests uses the sample source unless given `source: "server"`.
+
+**Search.** A source that can search implements the optional `MailSource.search`
+(`ServerMailSource` through `MailClient.search`, `POST /mail/search` with `limit: 100`;
+`SampleMailSource` searches its data locally with `mail/searchText.ts`). Without it the
+search box stays inert (Not Available Yet). `AppShell` keeps the typed text and the
+search that runs after a 300 ms pause (Enter runs it at once; Escape or an empty box
+ends it; typing in another module switches to Mail). `MailView` then lists
+`search(...)` instead of the folder, with the list filter and sort applied to the
+results, and the heading "Results For “…”" (count and scope) or "No Results". From a
+Junk or Trash folder the search covers that folder only (`folderId`); elsewhere it
+covers every other folder. Choosing a folder ends the search. Matched words are marked
+with `<mark>` around React text nodes (`MessageList`), never HTML. The fake implements
+the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
+`?fake=search-busy` starts with it on.
+
+**Attachments.** `getBody` lists a message's attachments with the server's `index` as
+their id (inline parts are left out). A source that can download implements the
+optional `MailSource.downloadAttachment` (`ServerMailSource`, through
+`MailClient.attachment`, `GET /mail/messages/{id}/attachments/{index}`); the reading
+pane then shows each attachment as a **Download** button, fetches the bytes into a
+`Blob` of type `application/octet-stream` and hands it to the browser with an
+`<a download>` (`mail/saveFile.ts`). `safeFileName` cleans the name exactly like the server's `safe_filename` (both test suites read `api/file-name-vectors.json`), and the reading pane and the composer's forward list show and label attachments only by that cleaned name.
+Nothing is opened, previewed or rendered, and names and types are shown as text only.
+One download runs at a time per message view; a refusal (`413`, `429 mail_busy`,
+`404`…) is shown under the attachments in the reading pane's error style. Without
+`downloadAttachment` (`SampleMailSource`) the attachments stay inert ("Open …", Not
+Available Yet), and **Save All** is inert everywhere. The fake answers the route with
+real bytes (`response: undefined` in the recorded exchange, as the answer is not JSON),
+`413` above 40 MiB and `FakeServer.nextDownloads` for `busy` and `unavailable`.
+
+#### Sending From The Web Client
+
+Composing is offered only with the server's mail: `App` passes `ComposeServices`
+(the `MailClient`, a `PeopleBook` and `onSent`) to `AppShell` when the source is the
+`ServerMailSource`. Without them (`SampleMailSource`, the desktop app) `useCompose()`
+answers `available: false` and New Message, Reply, Reply All, Forward and the quick
+reply stay inert.
+
+- **Routes.** `GET /mail/limits` once a draft exists (the limits are never hard-coded
+  in the UI); `POST /mail/accounts/{id}/send`; `GET
+  /mail/accounts/{id}/sent-copies/{key}` to follow a `pending` Sent copy (every 3 s,
+  up to 10 times, then the lists reload). After a send `onSent` bumps the source
+  revision, so every view reloads through the normal data paths.
+- **Keys and retries** (`sendFlow.ts`). One idempotency key (`crypto.randomUUID()`)
+  per press of Send, reused only for that press's automatic retries: an answer that
+  never arrived (`ambiguous`: network error, 408, a 5xx without a WeMailIt code) is
+  retried after 1, 3 and 6 s; `429 mail_busy` after its `Retry-After` (at most 10 s).
+  Everything else is final. An unknown outcome (`502 send_outcome_unknown`, or the
+  last attempt still ambiguous) shows **May Have Been Sent** and the composer then
+  offers only Open Sent Folder and Close: there is no Send button, and Ctrl+Enter does
+  nothing. `http.ts` maps answers to `SendResult`; `send()` never throws.
+- **The quote rule.** A reply or forward fetches the original with `getBody` for the
+  quote. Until that has loaded or failed (`quotePending` in `Composer.tsx`), Send is
+  `aria-disabled` with a hidden explanation in `aria-describedby`, and neither a click
+  nor Ctrl+Enter sends. If it failed, a `callout warn` in the composer's banners says
+  the original is not included and why, and Send works: the message goes out without
+  the quote. Tests use `FakeServer.bodyHold` and `failingBodies`.
+- **The From address** is chosen among the person's own accounts; the request carries
+  that account's address, and the server refuses any other (`422 not_allowed`).
+- **Attachment limits** (`limits.ts`). Each file at most `maxAttachmentBytes`, at most
+  `maxAttachments` files, and subject + text + HTML (UTF-8) + files at most
+  `maxMessageBytes`, exactly the engine's check, so the meter counts the text too.
+  Encoding overhead never blocks a draft the meter allows: `maxRequestBytes` is 2 ×
+  `maxMessageBytes` + 1 MiB, base64 adds a third and JSON at most doubles text whose
+  control characters are removed (`normaliseText`); the real request body is still
+  checked against `maxRequestBytes` before it is sent.
+- **The editor** is our own small `contenteditable`, no rich-text library: the browser's
+  editing commands (`editingEngine.ts`, `document.execCommand`, deprecated but still
+  the only API with native undo) change the DOM, and `editorModel.ts` reads it back
+  through an allow-list into a small model (paragraphs, line breaks, bold, italic,
+  underline, bulleted and numbered lists, quotes, links). Links must be `http:`,
+  `https:` or `mailto:` without credentials (`safeHref`). Pasted and dropped HTML is
+  parsed in an inert `DOMParser` document (no scripts run, no images load), reduced
+  to the allow-list and inserted as DOM nodes built with `createElement`; attributes
+  are never copied (a `span`'s bold or italic style is read, for Google Docs). The HTML
+  that is sent is built from the model with every value escaped (`toHtml`), and a
+  plain-text alternative (`toText`) is always sent. Plain Text mode sends no HTML. The
+  quoted original is plain text, and the UI never uses `dangerouslySetInnerHTML`.
+- **Drafts** live in `ComposeProvider` state for the life of the tab and are never
+  written to `localStorage`, `sessionStorage` or the server; the draft indicator says
+  "Kept In This Tab". Recipient suggestions (`PeopleBook`) come from addresses in the
+  person's loaded mail, in memory, at most 2000.
+- **Shortcuts.** In the composer: Ctrl+Enter sends, Escape closes (asking first when
+  there is text), Shift+Ctrl+O pops out or docks, and Ctrl+K inserts a link while the
+  focus is in the message text. The shell's Ctrl+K (search) ignores events the
+  composer already handled (`defaultPrevented`).
+- **Pop Out** is an in-page window (`PopOut.tsx`); the main window is `inert` meanwhile.
+- **Tests.** `compose/editorModel.test.ts` (the allow-list, hostile pastes, links,
+  plain text), `compose/composeHelpers.test.ts` (addresses, limits, reply defaults, key
+  reuse and retries) and `compose/Composer.test.tsx` (the composer against `FakeServer`
+  after a Mailbox Login: validation, every result, no resend after an unknown outcome,
+  a lost answer retried with the same key, limits from the server, drafts not stored,
+  shortcuts, Reply / Reply All / Forward). `FakeServer` has knobs for this:
+  `nextSends`, `sentCopyMode`, `limits`, `transmitted`, and the recipient addresses
+  `refuse…` and `unknown@example.test` (`web/src/api/fake.ts`).
+
+**Unbuilt features.** Controls for features that do not exist yet use `InertButton` or
+`inertProps(label)`: they stay focusable, carry `aria-disabled="true"` and an
+`aria-describedby` pointing at a hidden "Not Available Yet" text, do nothing when
+pressed, and show a shared "Not Available Yet" tooltip on hover and focus. Do not wire a
+control to fake behaviour; make it inert until the feature exists.
+
+**CSP.** The desktop app's Content Security Policy, and the one `wemailit-server`
+sends with the web UI, are `script-src 'self'; style-src 'self'` with no
+`unsafe-inline` (the server's also has `connect-src 'self'`, `frame-src 'self'` for
+the HTML mail frame, and `frame-ancestors 'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
+scripts. The only runtime styles are genuinely dynamic values set through the CSSOM (the
+storage and attachment meter widths and the tooltip position), which the policy allows.
+
+User documentation for the window is in [mail-window.md](mail-window.md); update it
+when the window changes.
+
+**Start-up.** In a browser the app first asks `GET /api/v1/setup/status`, then
+`GET /api/v1/auth/session`, then `GET /api/v1/auth/methods`, and shows setup, the mail
+window, the sign-in page, or (signed out at `/recovery`) the recovery page. Any failure
+shows **Cannot Reach The Server** with Try Again; the app never falls through to the mail
+window.
+
+**Talking to the server.** `http.ts` follows `api/openapi.json`: errors are
+`ApiError` bodies (`code`, `message`, `fields`, `retryAfterSeconds`). The CSRF
+tokens come in response bodies (`csrfToken` from the setup session, sign-in, setup
+completion and `GET /auth/session`) and are kept in memory only, one for the setup
+session and one for the sign-in session; every POST with a session sends the matching
+one as `X-CSRF-Token`. A reload gets the session token again from
+`GET /auth/session`. A `422` from `/setup/complete` lists field paths such as
+`administrator.password` or `signInMethods.singleSignOn.providers[0].issuer`;
+`serverProblems()` in `setup/web/model.ts` maps them back to wizard steps and fields. The desktop app (Tauri) skips the server and shows its first
+run until a local flag (`wemailit.firstRunDone` in localStorage) is set.
+
+**Secrets.** Setup and sign-in passwords, client secrets, the Mailcow API key and the
+Setup Code live only in React state and request bodies: never in localStorage,
+sessionStorage, URLs or logs. Tests check this.
+
+### HTML Mail
+
+HTML mail is hostile input. It is sanitised on the server, in Rust, and shown only in
+a sandboxed frame whose document has its own strict policy. The app's page never
+receives HTML.
+
+**Flow.** `GET /mail/messages/{messageId}/body` returns the plain text (what Reply
+and Forward quote, and what search indexes, both unchanged) and `html: { status,
+remoteImagesBlocked, imagesRemoved }` (`null` without an HTML part). For `ready`, the
+reading pane renders `<iframe src="/api/v1/mail/messages/{id}/html" sandbox="allow-popups
+allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Message From …">`.
+Every other status (`too_large`, `too_complex`, `timed_out`, `unsafe`, `busy`) shows the
+text in the app with a notice; the frame document falls back the same way. The body
+route asks for the status only (`OwnerHandle::html_status`), the frame route for the
+document (`OwnerHandle::render_html`); both share one sanitisation through the
+engine's outcome cache (below), so opening a message sanitises it once.
+
+**Outcome cache** (`wemailit-core/src/html_cache.rs`). Outcomes (the refusal, or the
+sanitised HTML up to 4 MiB, or for a larger one only its status and counts) are kept in
+memory, keyed by owner, message id and the body's version (its length and a SipHash of
+its bytes with a key chosen at random when the engine starts). A lookup happens only
+after the owner's own scoped load of the message succeeded and must match all three,
+so one person's result never answers for another, nor for other content. At most 1024
+entries and 64 MiB, least recently used first out, and at most a quarter of either per
+person: a person over their share loses their own oldest entries, never someone
+else's. A larger result shows by sanitising again, which counts against the person's
+display budget below like any other sanitisation. `timed_out` is remembered only for a
+while (the machine may just have been busy): 10 seconds the first time, then 1 minute,
+then 10 minutes for each further time-out of the same message in a row (see
+**Time-out backoff** under **Containment**); every retry is charged to the display
+budget, a time-out 10 times over. A panic in the sanitiser is `unsafe` and remembered like the other
+refusals. An owner's entries are dropped when one of their accounts is removed or a
+sync removes messages (or fails); work that started before such a flush does not put
+its outcome back (an epoch counter, any owner's flush: simpler, and it only costs a
+sanitisation). Nothing is written to disk.
+
+**Display limits.** Only a sanitisation (a cache miss) counts: at most
+`max_html_renders_per_owner` (2) at once per person and `html_render_burst` (60, then
+one more per `html_render_interval`, 1 s) per person, then one of the engine's
+`max_html_renders` (4) slots, waited for at most one second; one person may hold at
+most half of the slots. Any of these refusing gives `busy`: the body route reports
+`html.status: busy` and the frame route shows the text with a notice. The sanitiser
+stops itself at `html_time_budget`: it checks the deadline between every stage (MIME
+parsing, inline parts, the pre-filter, each pass), while the tokenizer and the tree
+builder run, and in `ammonia`'s attribute filter, which keeps nothing once the deadline
+has passed and fails the pass. Each pass's bounded run gets a third of the time left,
+so that `ammonia`, which runs the same parser and more but cannot be interrupted, still
+fits. The caller stops waiting one second later at most (with the helper process,
+see **Containment** below: the worker is killed one second after the deadline and the
+caller waits one more), and a late result is still cached.
+
+**Worst case per sanitisation** (measured in a release build on the development
+machine with an allocation-counting allocator, default limits, peak above the starting
+heap): a 2 MiB newsletter with 5 MiB of inline images, 69 MiB and 0.6 s; 98 000 nodes
+at the node bound, 39 MiB and 0.6 s; a table followed by 2 MiB of line feeds (the tree
+builder keeps one "pending table text" entry of about 24 bytes per token until the
+table text ends, in the bounded run and again in `ammonia`, one after the other),
+52 MiB and 1.0 s, shown; the same with 2 MiB of `&` or `<` (one token per character
+reference), 64 MiB, refused or timed out within 1 s; 2 MiB of U+0000, 2 MiB (156 MiB
+before the pre-filter dropped them). The pending table text cannot be refused earlier
+(the tree builder makes no sink call until the text ends) and is bounded by one entry
+per input byte. Adding the largest contributions the measured shapes did not reach
+(400 000 copied attributes of about 40 bytes, 9 MiB of rewritten attribute values,
+100 000 kept parse errors of up to about 60 bytes, 100 000 text nodes of about 140
+bytes) to the newsletter gives an *estimated* bound of about 120 MB per
+sanitisation, so about 480 MB for the four engine-wide slots. That is why
+`max_html_renders` stays at 4 by default; raising it raises that total in proportion.
+Time: the deadline (2 s), plus at most one 128-byte chunk of tree building past it in
+the bounded run and one `ammonia` pass that started before it; the step and escape
+budgets keep such a pass to well under a second (measured: the largest accepted
+inputs above take 0.2 to 0.4 s per pass).
+
+**Containment** (`wemailit-core/src/html_worker.rs`). The limits above are a model of
+what `ammonia` and `html5ever` cost, and each review of that model found a cost it had
+missed. So the server does not run the sanitiser in its own process: each sanitisation
+(a cache miss) runs in a short-lived helper process, and a miss in the model costs one
+message shown as text, not the server. The in-process limits all still apply inside
+the helper; the helper is the backstop, not a replacement.
+
+- **Who runs it.** `EngineOptions::html_worker`: `HtmlWorker::InProcess` (the default:
+  tests, the desktop app) or `HtmlWorker::Process(WorkerCommand { program, args })`.
+  The `wemailit-server` binary passes its own executable with the hidden subcommand
+  `html-worker` (`WorkerCommand::current_exe`): on Linux the literal path
+  `/proc/self/exe`, which the kernel resolves at `exec` time to the image the server
+  is running, so an executable replaced on disk (an upgrade in place) never gives a
+  running server a worker of another version; if `/proc` is not mounted, and on other
+  platforms, `std::env::current_exe` (the path it was started from: there a replaced
+  file is what new workers start, and a protocol mismatch shows as `busy` until the
+  server restarts). `WEMAILIT_HTML_WORKER=in-process` runs the sanitiser in the
+  server instead: a debug build logs a warning, a release build refuses to start
+  unless `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS=1` is also set (the error says why).
+  The core does not depend on the server: the server's `main` calls
+  `wemailit_core::html_worker_main(stdin, stdout, heap_limit)` for `html-worker`
+  before anything else (no configuration, logging, database, network or secrets),
+  refuses further arguments and a terminal on standard input (exit 2), and the
+  subcommand is not in `--help`. At start-up the server runs
+  `html_worker::self_check` (sanitises a tiny message once through the helper) and
+  logs an error if that fails (HTML mail is then shown as text), and logs which
+  limits apply on this platform.
+- **The worker's limits**, set after reading a fixed 20-byte preamble (magic, protocol
+  version, memory limit, CPU seconds) and **before** reading the request:
+  - Linux, first (each best effort; a refusal leaves the limits below in force, and
+    the containment tests check that each took effect): `oom_score_adj` 1000, so the
+    kernel's out-of-memory killer (host-wide or the container's memory limit) picks a
+    worker before the server; `coredump_filter` 0, so no mapping goes into a dump;
+    and `PR_SET_DUMPABLE` 0 (through `rustix`, the maintained safe wrapper, as the
+    workspace forbids `unsafe`). `RLIMIT_CORE` 0 alone is not enough: when the host's
+    `core_pattern` pipes dumps to a crash handler (systemd-coredump, apport) the
+    kernel ignores `RLIMIT_CORE` and the handler would receive an image of the
+    worker's memory, which holds a private message; a non-dumpable process is never
+    dumped. The two writes come before the `prctl`, because a non-dumpable process's
+    `/proc/self` files belong to root.
+  - Linux: `RLIMIT_DATA` = the memory limit. This is the one that bounds heap growth:
+    since Linux 4.7 it counts every private writable mapping, so glibc's `brk` heap,
+    its `mmap`ed large blocks and per-thread arenas (reserved `PROT_NONE`, counted as
+    they are made writable) and thread stacks alike; an allocation past it fails and
+    Rust aborts the worker. `RLIMIT_AS` (address space) = the limit plus 1 GiB, only a
+    backstop for older kernels, because address space also counts the executable,
+    libraries and arena reservations that are never filled, so a tight `RLIMIT_AS`
+    would refuse ordinary messages. **Caveat:** a kernel booted with
+    `ignore_rlimit_data` (or older than 4.7) does not enforce `RLIMIT_DATA` for
+    `mmap`; `RLIMIT_AS` (the limit plus 1 GiB) is then the binding limit, so a worker
+    may use up to about 1.25 GiB at the default. The Linux test
+    `linux_rlimit_data_stops_an_allocation_with_sigabrt` fails on such a host.
+    `RLIMIT_CPU` = the time left plus 2 s (soft; hard one more), a second kill should
+    the parent die; `RLIMIT_NOFILE` 16; `RLIMIT_FSIZE` 0; `RLIMIT_CORE` 0. Limits are
+    only lowered, never raised. Through the `rlimit` crate.
+  - Every other platform (Windows, macOS): no operating-system memory limit is used
+    (the `win32job` crate, the maintained safe Job Object wrapper, offers no
+    per-process memory limit, and calling the API directly would need `unsafe`). The
+    server binary there installs a capped global allocator (`cap` crate, unlimited in
+    the server); the worker sets the cap to the memory limit and an allocation past it
+    aborts the worker. This bounds the Rust heap, which is where the sanitiser
+    allocates; it does not count thread stacks. On Windows the parent also puts each
+    worker in a Job Object with kill-on-close (`win32job`), so a server that dies
+    leaves no worker behind.
+  - Everywhere: the parent's wall-clock kill (below).
+- **Starting it** (`html_worker::run`): `tokio::process::Command` with
+  `kill_on_drop(true)`, `env_clear()` (on Windows `SystemRoot` only), working directory
+  `/` (Windows: the executable's directory), standard input and output piped and
+  standard error discarded (never logged), no other handles (Rust opens every file
+  and socket close-on-exec or not inheritable; SQLite opens with `O_CLOEXEC`; a Linux
+  test checks the worker holds exactly descriptors 0, 1 and 2 while its parent holds a
+  listener and a database), no console window on Windows. The process is started (and
+  on Windows put in its Job Object) inside `spawn_blocking`, on every platform: on
+  Windows starting a process takes about 45 ms, which would otherwise block a runtime
+  thread. `kill_on_drop` is unaffected: if the display call is dropped meanwhile, the
+  finished task's output, the child, is dropped and killed. The worker's sanitising
+  thread (8 MiB stack; in-process: the runtime's 2 MiB blocking threads) is started
+  before it reads the request, so a thread that cannot start is never a message's
+  doing; that thread reads the request and sanitises.
+- **Protocol** (little-endian; a frame is magic, `u32` payload length, payload, `u64`
+  FNV-1a checksum of the payload). Request: the preamble, then a frame `WMHq` holding
+  the ten `HtmlLimits` as `u64`, the time left in microseconds, the HTML, and the
+  inline parts (Content-ID, bytes), at most 128 MiB; the worker refuses anything after
+  it. The MIME parsing stays in the server (it already parses every message for the
+  body); judging the inline images, which parses hostile bytes, happens in the worker
+  as part of `sanitize`. Response: a frame `WMHr` holding `0, problem` or `1, remote
+  images blocked, images removed, HTML`. The parent reads at most `16 ×
+  max_html_size + 2 × max_html_images_total + 256 × max_html_elements + 1 MiB`
+  (about 56 MiB at the defaults, far above any sanitised output) and accepts a result
+  only from exactly one complete frame whose checksum matches **and** exit status 0;
+  a worker killed while writing never yields a partial document.
+- **The parent's memory per sanitisation.** The parent writes the request straight
+  from the message's own HTML and inline parts: the preamble, the frame header, the
+  small encoded fields and the parts are written in 64 KiB steps through a 64 KiB
+  buffer, the checksum computed step by step, so no step holds a runtime thread long
+  and the request is never copied (before: the payload, the frame and the whole
+  request were each built as a buffer, about three copies of the request at the peak
+  and one kept while the worker ran, up to 3 × 7 MiB at the default limits and
+  3 × 80 MiB at the largest). The response is read (bounded as above) into one buffer,
+  then checked and decoded in `spawn_blocking` (checksum and UTF-8 check), and the
+  HTML is taken out of that buffer without a copy (before: a second copy, on a runtime
+  thread). So the parent now holds the message's parts (which it holds anyway) plus
+  one response, at most about 56 MiB at the defaults.
+- **Outcomes.**
+
+  | What happened | Outcome |
+  |---|---|
+  | A complete, checked frame and exit status 0 | the worker's own outcome |
+  | Killed at the deadline plus 1 s (the worker checks the deadline itself and normally answers `timed_out` first) | `timed_out`, remembered with backoff (below) |
+  | Killed by a limit or a signal (on Linux an allocation past `RLIMIT_DATA` aborts with `SIGABRT`; the CPU limit sends `SIGXCPU`), crashed, exit 4 (a panic past the sanitiser's own catch, or the answer could not be written), any other non-zero exit, or a truncated, malformed or oversized answer | `too_complex`, remembered, so a poison message is not retried on every open |
+  | Exit 2 (the request did not decode: a protocol mismatch, such as an executable replaced while the server runs) or 3 (the limits or the sanitising thread could not be set up: memory pressure, a transient `EAGAIN`) | `busy` (the text with a notice), not remembered |
+  | The worker could not be started | `busy`, not remembered |
+
+  Exit statuses 2 and 3 are written only by the worker's own code before it has read
+  the message, so they are faults of the host, not of the message; remembering them
+  as `too_complex` would hide a message that displays fine for as long as the entry
+  lives. They and a failure to start are logged at error level, without content, at
+  most once a minute (`FAULT_LOG_INTERVAL`, with the number of similar faults since the
+  last one logged; the rest at debug level), so a persistent fault does not flood the
+  log. The display slots (per person and engine-wide) and the burst budget apply
+  unchanged and are held until the worker has been reaped; the caller stops waiting
+  at the deadline plus 2 s at most.
+- **Time-out backoff.** A message that times out holds a display slot for the whole
+  budget plus the kill grace (about 3 s) where an ordinary message holds one for
+  milliseconds, so two people opening only such messages could otherwise keep all four
+  slots taken. Two measures: a `timed_out` outcome is remembered for 10 s the first
+  time, 1 minute the second time in a row and 10 minutes from the third (same message,
+  same body version; the count starts again when the body changes, when another
+  outcome is remembered, or when the entry is evicted; `html_cache.rs`); and a display
+  that times out costs `TIMED_OUT_RENDER_COST` (10) starts of the person's display
+  budget instead of one (`html_render_burst`, 60, one back per second), so someone
+  opening only messages that time out can hold a slot about a third of the time.
+- **Trust.** The worker's output is used as sanitised HTML: it is the same code on the
+  same input, and moving it to another process changes only what a failure costs. A
+  worker taken over by memory corruption in the parser could write anything, exactly
+  as the same code in-process could (and would then own the server); the frame's
+  sandbox and content policy stay the second line of defence for that case. What the
+  parent does not trust is that the worker *finished*: only a complete, checked frame
+  from a worker that exited normally counts.
+- **Memory.** `EngineLimits::html_worker_memory`, `WEMAILIT_HTML_WORKER_MEMORY_MB`,
+  default 256 MiB, at most 64 GiB, at least `EngineLimits::min_html_worker_memory()`:
+  128 MiB + 36 × `max_html_size` + 10 × `max_html_images_total`, 250 MiB at the
+  defaults (enforced by `EngineLimits` validation and by the server's configuration,
+  with an error that says why). Measured in the worker itself (debug build on Windows
+  through the capped allocator, so the Rust heap including the worker's copies of the
+  request; the smallest limit at which each still shows, by bisection): a table
+  followed by 2 MiB of line feeds 57 MiB (about 28.5 bytes per HTML byte, the worst
+  shown shape per byte), 2 MB of ordinary newsletter HTML 17 MiB, 4.8 MiB of inline
+  PNGs with almost no HTML 40 MiB (about 8.3 bytes per image byte: the request and its
+  copy, the base64 `data:` URL, and that URL again in each pass), the two together
+  60 MiB, 98 000 nodes 19 MiB. The factors are the measured worst with about a quarter
+  more; the base covers what the other bounds allow whatever the size (about 45 MB in
+  the estimated bound), the 8 MiB thread stack, the executable's data and, on Linux,
+  the C library's arenas, which `RLIMIT_DATA` counts. Messages that would be refused
+  anyway may be refused for memory instead (same outcome). A test shows the newsletter
+  and the heaviest shapes at exactly the minimum, on Linux under `RLIMIT_DATA`. At most
+  `max_html_renders` (4) workers run at once: plan for 4 × 256 MiB = 1 GiB in the worst
+  case, though a worker uses only what its message needs; give the container a memory
+  limit (see [Install](install.md)), and the out-of-memory killer then takes a worker
+  (`oom_score_adj` 1000) before the server.
+- **Cost** (release build on the development machine, Windows 11, medians of 41
+  runs, 9 for the largest; in-process → helper process): a 12-byte message 0.07 ms →
+  45 ms; a 33 KB newsletter 6.4 → 50 ms; 250 KB 48 → 94 ms; 1.3 MB 244 → 308 ms. So
+  about 45 ms per sanitisation (65 ms for the largest), almost all of it starting a
+  process on Windows; Linux was not measured (process start-up there is usually a few
+  milliseconds). It is paid once per message: outcomes are remembered. A worker pool
+  would remove the start-up cost but keep state between messages; it is not built,
+  and is a possible follow-up if the cost shows on Linux.
+- **What it does not bound**: loading the raw message and the server's own MIME
+  parsing of it stay in the server, outside the boundary: the raw message is at most
+  `max_body_size` (`WEMAILIT_MAIL_MAX_MESSAGE_MB`, 64 MiB by default) and the
+  extracted parts at most `max_html_size` plus `max_html_images_total` (and 256
+  inline parts), and that parsing runs on a blocking thread within the display slots
+  and the deadline, as for the body; the message's parts, which the server holds
+  while the worker runs. On Windows and macOS (development only; production is the
+  Linux container): memory a worker uses outside the Rust heap (thread stacks, the C
+  runtime), CPU time beyond the wall-clock kill, core dumps and the out-of-memory
+  killer's choice (none of the Linux hardening applies), and a worker outliving a
+  crashed server on macOS (Windows has the Job Object). A worker that has been taken
+  over can still do what the server's user may do for up to the deadline (it is not a
+  sandbox: no seccomp, namespaces or separate user).
+- **Linux tests** (`crates/wemailit-server/tests/html_worker.rs`, each skipped with a
+  message elsewhere; also run as an unprivileged user without capabilities by the CI
+  job `rust:linux-containment`): the worker's `/proc/self/limits` and hardening
+  (non-dumpable, `oom_score_adj` 1000, `coredump_filter` 0); `allocate` at a 64 MiB
+  limit ends by `SIGABRT` in under 10 s (so `RLIMIT_DATA` is enforced); exactly
+  descriptors 0, 1 and 2 while the parent holds a listener and a SQLite database; a
+  spinning worker whose parent was killed is gone within its CPU limit plus a margin.
+  The start-up self-check and the real-sized messages at the minimum memory run on
+  every platform. Not proven by the pipeline: the built image with the `compose.yaml`
+  settings (read-only filesystem), as the pipeline runs no Docker.
+
+**Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
+
+- An allow-list of formatting elements (text, headings, lists, tables, `a`, `img`,
+  `font`, `center`…). `script`, `style`, `iframe`, `object`, `embed`, forms and
+  controls, `base`, `meta`, `link`, `svg`, `math`, `template`, `noscript`, `title`,
+  `xmp`, `plaintext` and similar are removed **with their content**; other unknown
+  elements are unwrapped (their text stays). Comments and doctypes are dropped.
+- Attributes: per element (`a href`; `img src alt width height border`; table and font
+  presentation attributes) plus `align dir lang style valign` anywhere, each value
+  checked (sizes, small numbers, colours, keyword sets, text up to 1000 characters).
+  Never kept: event handlers, `id`, `name`, `class`, `srcdoc`, `srcset`, `ping`,
+  `formaction`, `xlink:href`, `background`, and `title` on any element (a tooltip on an
+  element inside or around a link shows over the link and could fake its destination).
+- Links: parsed with the `url` crate; only `http`/`https` with a host and no user name
+  or password, and `mailto` with one plain address only (`?subject=`, `body=`, `cc=`,
+  `bcc=` and other header fields are dropped; the percent-decoded address must be
+  `local@domain` with a local part of ASCII letters, digits and `. ! ' * + _ ~ -` and
+  dot-separated domain labels of letters, digits and `-`, so several recipients, a
+  decoded `?`, `&`, `,`, `;`, `#`, `%`, spaces or control characters refuse the link).
+  `colspan` and `span` are lowered to 100 and `rowspan` to 1000. Written back in the
+  parser's canonical
+  form, with `rel="noopener noreferrer nofollow"` and `target="_blank"`; a link longer
+  than 2048 bytes loses its address (its text stays). Relative URLs are dropped. The
+  browser's status bar shows the real destination on hover.
+- Images: remote sources (an absolute URL with a host such as `http`, `https` or
+  `ftp`, and protocol-relative `//host/…`) are removed and counted
+  (`remoteImagesBlocked`); `cid:` references are resolved against the message's own
+  inline parts (exact, then case-insensitive Content-ID); `data:` sources must be
+  base64. Either way the bytes are sniffed (PNG, JPEG, GIF, WebP only; never SVG), the
+  header must declare at most 40 megapixels and 8192 pixels a side (PNG `IHDR`, GIF
+  logical screen and every frame, JPEG start-of-frame, WebP `VP8 `/`VP8L`/`VP8X`), an
+  animation at most 100 frames (GIF, APNG) and 160 megapixels in all, animated WebP is
+  refused, and a header that cannot be read refuses the image; the readers walk only
+  the capped bytes and at most 300 000 blocks, chunks or segments (a GIF of 1-byte
+  sub-blocks is refused rather than walked), with checked arithmetic. Each inline part
+  (at most 256 per message, in message order, the first of equal Content-IDs ignoring
+  case kept) is judged once before sanitising into a verdict and a pre-encoded
+  `data:` URL, so an `<img>` costs a map lookup however often the part is shown; at
+  most 2000 image sources are examined per message (the rest lose their source and
+  count as removed), and all embedded images together may declare at most 100
+  megapixels. Images are capped per image and in total in bytes, and embedded as
+  a `data:image/…;base64` URL in the document, so the frame loads nothing. Anything
+  else (relative paths, `file:`, `javascript:`…) is removed and counted
+  (`imagesRemoved`); an `<img>` without `src` shows as a dashed box with its `alt`
+  text. A source with a scheme outside the list `ammonia` is given
+  (`SCHEMES_TO_FILTER`, about forty common ones) is dropped by `ammonia` before the
+  count, so it is not counted.
+- CSS: `<style>` blocks are dropped. Inline `style` attributes are **kept through a
+  parsed allow-list** (cssparser): colours, fonts, text, margins, padding, borders,
+  widths and heights, table and list properties, `display` (a few values), `float`,
+  `clear`. Non-negative lengths with caps (2000 px, 100 em…; no viewport units),
+  colours as `#hex`, names or `rgb()`/`hsl()` with plain numbers. No `url(`,
+  `expression`, `@import`, `behavior`, escapes (any backslash refuses the attribute),
+  `position`, offsets, `z-index`, `transform`, `background`, `opacity` or `cursor`.
+  Every value is re-written from checked tokens, so the output is canonical.
+- **What keeps the output safe** is its shape, not a re-parse check: every emitted
+  element is on the allow-list, and the list has no raw-text or RCDATA element
+  (`script`, `style`, `textarea`, `title`, `xmp`…), no foreign (SVG, MathML) and no
+  template element, so the serialised text parses back into the same kinds of nodes;
+  every attribute is allow-listed and its value checked; text and attribute values are
+  escaped by html5ever's serialiser; comments and doctypes are dropped. The sandbox
+  and the frame's policy come on top.
+- **Canonical output**: the result is cleaned again until it no longer changes (at most
+  five passes; usually two, more for `<pre>` followed by several line feeds, since the
+  parser drops one leading line feed per pass and the serialiser does not put it
+  back). Output that keeps changing is refused (`unsafe`, the text is shown). This
+  makes the stored and compared output stable; the corpus test checks that every
+  output is a fixed point.
+- **Bounded parsing** (`html_bound.rs`): before every `ammonia` pass the same parser
+  (`html5ever::parse_fragment` in a `div` context with default options, as
+  `ammonia::Builder::clean` parses; the default has scripting on, so `noscript` is raw
+  text in both, which a test pins; a test checks both use the same html5ever in
+  `Cargo.lock`) runs on the same input into a counting sink with integer handles and
+  no document. It counts every node the tree builder creates and the depth of every
+  node attached (also when the adoption agency algorithm or foster parenting moves
+  nodes), and stops at twice `max_html_elements` nodes (and as many text nodes),
+  twice `max_html_depth`, a bound on the work of such moves, the attribute budgets,
+  `max_html_tree_steps`, `max_html_parse_errors`, a fixed budget of serialiser scans,
+  or its share of the deadline. Every element created, copies of recreated formatting
+  elements included, and every `add_attrs_if_missing` (a repeated `<html>`), is
+  charged its attribute count and the bytes of the names and values: at most
+  `max_html_attributes` in all, `max_html_element_attributes` on one element and
+  `html_attribute_bytes_ratio` times the pass's input in bytes plus 1 MiB (the first
+  pass: the message's own length; the allowance lets sloppy mail that leaves a
+  `<font face=… size=… color=…>` open, recreated in every later paragraph, through,
+  while the count bounds the copies). Without that,
+  `<p><b a1 … a1000>x` followed by `<p>x` repeated kept a thousand attributes (40 bytes
+  each in `ammonia`'s document) per four bytes of input: about 2 GB for a 210 KB
+  message, measured at small scale and extrapolated. Input is fed in 128-byte chunks
+  and the clock is read at every call that changes the tree (comparing a new
+  formatting element with the earlier ones copies and sorts their attribute lists
+  without any call to the sink); after a bound the sink records nothing and the next
+  chunk is not fed. This catches
+  what a tokenizer count cannot: `<p><b title=1></p><p><b title=2></p>…` makes the
+  tree builder recreate every earlier `<b>` in each round (quadratic: 1000 rounds,
+  20 KB, would create half a million elements), and `<svg><style>` (or `plaintext`,
+  `title`, `textarea`, `iframe`, `noembed`…) is an ordinary element in foreign content,
+  after which markup goes on. `ammonia` runs the same parser on the same input, so it
+  creates exactly the counted nodes.
+  **What `ammonia`'s document (`RcDom`) does that is not O(1)**, each charged:
+  `append_before_sibling` walks the parent's children to find the sibling and inserts
+  into them, for text too (foster parenting does this for every token misplaced in a
+  table: `<p>` × 100 000, `<table>`, then 1.8 million line feeds measured at small
+  scale as about 47 s of uninterruptible work in `ammonia`, in 2 MiB); a
+  `remove_from_parent` walks and removes; `reparent_children` moves every child;
+  `add_attrs_if_missing` walks the attributes. The sink keeps every node's child count
+  *including text nodes*, modelled exactly as `RcDom` makes and joins them (a test
+  checks the counts against a model of `RcDom` on random input), and charges the
+  parent's child count (plus one) per call against `max_html_tree_steps` (50 million
+  by default, about 15 ms). `RcDom` keeps every parse error until it is dropped (one
+  per byte for `<table><b>` and line feeds), counted against `max_html_parse_errors`
+  (100 000). `html5ever`'s serialiser, for every `&` or 0xC2 byte (U+00A0…) in a text
+  node, looks for the next `<` or `>` in all the rest of the node (2 MiB of `&`
+  measured 113 s); those scans are charged exactly for text and as an upper bound for
+  attribute values, against 5·10⁹ bytes (about 0.1 s). Fed in 128-byte chunks, the
+  tokenizer can only split text into more tokens than `ammonia`'s single read, so the
+  per-token counts here are at least `ammonia`'s. Everything else `RcDom` does per
+  call is O(1) (appending, joining text with an amortised push), and `ammonia`'s
+  cleaning walks each node once except `selectedcontent`, whose ancestors it walks
+  (the pre-filter drops that tag).
+- **Pre-filter** (`html_filter.rs`, defence in depth, so that a miss in the bounded
+  run's model of `ammonia`'s memory cannot take the server down): before the first
+  pass, the html5ever tokenizer reads the message and the filter writes it out again
+  with only the attributes the sanitiser could keep on that element (plus `encoding` on
+  `annotation-xml`, which changes how the tree is built; `image` keeps `img`'s), values
+  at most as long as the sanitiser accepts (8 KiB, `style` 4 KiB, an image's `src`
+  unlimited), at most 16 per tag; comments, doctypes, processing instructions and
+  CDATA (a bogus comment to this tokenizer) are dropped, text is written with `&`, `<`
+  and `>` escaped and values with `&`, `"`, `<` and `>` escaped, in double quotes. Tag
+  names are written as the tokenizer read them, so tags whose name has a character
+  outside `a`–`z`, `0`–`9`, `:`, `_`, `-` (`<a<b>`, `<x"y>`) are dropped (no element
+  the sanitiser keeps has such a name; the unknown element would be unwrapped anyway).
+  So every `<` in its output begins a tag it wrote, which reads back as itself, and no
+  later tokenizer, in any state, can find a tag with other attributes: the tree builder
+  never sees a long attribute list, whatever the bounded run thinks. It also drops
+  `selectedcontent` tags (unwrapped anyway; `ammonia` walks the ancestors of each) and
+  U+0000 in text (ignored by the tree builder in body and table content, kept as one
+  or two parse errors each; in a `colgroup` it would close the `colgroup`, the only
+  structural difference). For fidelity the filter's tokenizer switches to raw text after
+  `style`, `script`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`,
+  `noscript` and `plaintext` as the tree builder does in HTML (all removed with their
+  content); in foreign content (`<svg><style>`) that text stays text where the tree
+  builder would read markup, which can only remove content. Then `ammonia`'s attribute
+  filter allows itself at most four times the pass's input plus 1 MiB of values it
+  writes anew (links, styles, lowered spans; images have their own limits), and fails
+  the pass beyond: an independent bound on what `ammonia` allocates for attributes
+  (the bounded run's byte budget is what stops `<p><b style="…4 KB…">x` + `<p>x`
+  repeated, which measured 8.7 KB of `ammonia` memory per copy). **Residual risk**: the
+  number of nodes `ammonia` builds still rests on the bounded run alone (an exact run
+  of the same parser, not an estimate), and `ammonia`'s own parse cannot be
+  interrupted. Four review passes each found a cost in `RcDom`, its serialiser or the
+  tree builder that the counting model had missed, so the server now runs the
+  sanitiser in a helper process with a memory limit and a wall-clock kill (see
+  **Containment** above): a cost the model misses ends that one worker, and the
+  message is shown as text (`too_complex` or `timed_out`). What remains: each worker
+  may use up to its memory limit (four at once by default), the parent's own MIME
+  parsing is not contained, on platforms other than Linux the limit is the allocator's
+  (Rust heap only, no CPU limit), and with `WEMAILIT_HTML_WORKER=in-process` or in the
+  desktop app the in-process model is the only defence.
+- Limits (`EngineLimits`, see [Resource Limits](#resource-limits)): size before
+  parsing; the pre-filter; the bounded run; exact counts on the result; the deadline; a
+  panic in the pre-filter, the bounded run or `ammonia` is `unsafe` (caught with
+  `catch_unwind`; `html.rs` refuses to compile with `panic = "abort"`, which would make
+  that a crash).
+
+The shared corpus is `api/html-mail-vectors.json` (137 cases: script and event
+handler variants, `javascript:`/`vbscript:`/`data:` schemes with entity, whitespace
+and case tricks, namespace confusion (`svg`/`math`/`style`/`noscript`/`template`),
+comment and CDATA tricks, CSS attacks, `cid:` and `data:` images, protocol-relative
+and relative images, `title` around links, `mailto` header fields, several recipients
+and encoded smuggling, table spans, copied formatting elements with many or large
+attributes, a `font` left open in every paragraph (shown), foster parenting before
+a table and a parse error per byte (refused), U+0000, odd tag names and
+`selectedcontent` (dropped, text kept), deep nesting, size limits; a generated case is `prefix` followed by
+`repeat` `times` times). `html_tests.rs` checks each case's expectation and the general rules (no
+`<script`, no `on*=`, only allowed tags and attributes, only the three link schemes and
+raster `data:` images, styles that are fixed points), plus a deterministic random
+"tag soup" run. It also runs the formatting-reconstruction and `<svg>` families at
+small sizes (refused within the bound, never more nodes recorded than the bound),
+attribute copies (charged and refused), a random run checking that no tokenizer or
+tree builder reading the pre-filter's output sees an attribute it should have
+dropped, images with crafted headers (tiny files declaring huge sizes or many frames,
+1-byte GIF sub-blocks, overflowing sizes), one inline part shown thousands of times,
+and the image source and pixel caps. A model of `RcDom` in the tests (children in a
+`Vec`, text nodes joined as `RcDom` joins them, its steps and the serialiser's scans
+counted as they happen) checks on 1500 random inputs and the node-moving shapes that
+the bounded run has exactly its child counts and text nodes and at least its steps,
+parse errors and scans; foster parenting (text, character references, elements), the
+adoption agency's removals and moves, the parse error flood and long runs of `&` and
+U+00A0 are run at small sizes (charged, then refused at the budget).
+
+**Known limit.** The frame shows mail the way mail programs do, including text the
+sender hides with allowed styling (`display:none`, white on white, tiny fonts). That
+cannot reach WeMailIt or run anything, but a message can contain text the reader does
+not see.
+
+**The frame document** (`wemailit-server/src/api/mail_html.rs`): a fixed head
+(`<meta charset>`, `<meta name=referrer content=no-referrer>`, one fixed `<style>`
+whose SHA-256 is in the policy) and the sanitised body, or the escaped text with a
+notice. Headers: `Content-Security-Policy: default-src 'none'; img-src data:;
+style-src 'sha256-…'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action
+'none'; frame-ancestors 'self'; sandbox allow-popups allow-popups-to-escape-sandbox`,
+`X-Frame-Options: SAMEORIGIN`, `nosniff`, `no-store`, `Referrer-Policy: no-referrer`,
+`Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`,
+`X-DNS-Prefetch-Control: off`. The handler marks
+its response with `FrameDocument`, and `headers::security_headers` then sets this
+policy instead of the API's (only under `/api/`). `HEAD` is `405`. Errors are small
+documents with the same status (the `404` is identical for foreign, missing and
+malformed ids); unauthenticated, recovery and single sign-on requests get the usual
+JSON `401`/`403` from the access guard.
+
+**How the frame authenticates.** It does not need anything of its own: loading an
+`<iframe>` from the app's page is a same-origin navigation, so the browser sends the
+`SameSite=Lax` session cookie, and the route is an ordinary `Mail` route. Nothing
+inside the frame authenticates, because the document loads no subresources (images
+are embedded). So there is **no token** to leak, replay or log, and no separate image
+route. A request the browser marks as not a same-origin frame load (`Sec-Fetch-Dest`
+not `iframe`, or `Sec-Fetch-Site` not `same-origin`) is `403`, so another site cannot
+open the document even as a top-level page. The same rule covers every other mail
+read: the access guard answers `403` to a `GET` or `HEAD` mail request whose
+`Sec-Fetch-Site` is present and not `same-origin`, so a link in a message (a
+top-level navigation that carries the `SameSite=Lax` cookie) cannot make the reader
+download one of their own attachments, or show their mail data, from the WeMailIt
+origin. The app reads mail with same-origin `fetch`; clients that are not browsers, and
+old browsers, send no such header and are answered as before.
+
+**Isolation.** No `allow-scripts` and no `allow-same-origin`: the document runs no
+script and has an opaque origin, so it cannot read the app's cookies, storage or DOM,
+even if something got past the sanitiser. `allow-popups` and
+`allow-popups-to-escape-sandbox` are there only so that links can open in a new tab as
+normal pages. The UI policy gained `frame-src 'self'` (already allowed by
+`default-src 'self'`; stated so a later change cannot widen it).
+
+**Layout and accessibility.** No script measures the document, so the frame has a
+fixed height (`--mail-frame-h`, 480 px), scrolls inside and can be dragged taller
+(`resize: vertical`). The document is always light (mail is designed for a light page);
+in the dark theme the frame is a light panel with a border. The frame's `title` is
+"Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
+the message header.
+
+**Not built** (the approved mockup has no control for them): loading remote images
+(they are always blocked; the count is shown), and a switch between the formatted and
+the plain-text version.
+
+### Trying Setup And Sign-In Without A Server
+
+To work on those screens without running `wemailit-server`, run Vite against the
+in-memory fake server:
+
+```sh
+cd web
+VITE_WEMAILIT_FAKE_API=setup pnpm dev
+```
+
+| Variable | Values |
+|---|---|
+| `VITE_WEMAILIT_FAKE_API` | `setup`, `signed-out`, `signed-in`, `unreachable`, `desktop` (desktop first run), and the two-step states below |
+| `VITE_WEMAILIT_FAKE_LATENCY` | Milliseconds per fake request, default `600` |
+
+With the fake on, `?fake=signed-out` (or any value above) in the address switches the
+start state on reload. Two-step verification states (the fake runs on the real clock,
+so a real authenticator app works with the setup key it shows):
+
+| Value | Start |
+|---|---|
+| `two-step-setup` | Signed out; policy Administrators Only, so the administrator sets it up at sign-in |
+| `two-step-everyone` | Signed out; policy Everyone (Mailbox Login is asked too) |
+| `two-step-optional` | Signed in with it off: Account Security offers to turn it on |
+| `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
+| `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
+| `search-busy` | Signed in; every search answers `429 mail_busy` (the search error state) |
+
+Administration · Single Sign-On states (signed in as the administrator; open
+Administration from the account menu, then Single Sign-On in the side navigation). The
+extra people are fictional `example.test` addresses:
+
+| Value | Start |
+|---|---|
+| `sso-admin` | The issuer changed two days ago: two people re-linked, one may re-link, three not linked (one an administrator, so Allow Re-Link is disabled for them) |
+| `sso-admin-allow-admins` | The same with "Allow Administrators" on |
+| `sso-after` | The issuer changed just now: nobody is linked; the notice and the bulk action show |
+| `sso-linked` | Everyone is linked: no notice; Remove Link on every row |
+| `sso-added` | As `sso-admin`, with Who Gets In set to Only People An Administrator Has Added: Add Person, and two added people who have not signed in yet |
+
+ The fake's Setup Code and test accounts are the constants at the
+top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is
+true, so `pnpm build` never contains it, whatever the variables say.
+
+The fake answers HTTP like the real server (same paths, status codes, bodies, cookies,
+CSRF check, lockouts and the `422` field list), and the UI reaches it through the real
+`http.ts`, so the UI tests exercise the HTTP client too. `src/api/contract.test.ts`
+drives the client against the fake through setup, sign-in, throttling, recovery,
+sign-out, Mailbox Login and reading and syncing mail, and checks every request and
+answer against `api/openapi.json` (paths,
+methods, listed status codes, and request and response schemas, with unknown fields
+failing). After the server's API changes and `api/openapi.json` is regenerated, that
+test fails until `types.ts`, `http.ts` and `fake.ts` are updated.
+
+To try the real thing, build the UI and run `wemailit-server` (see
+[Web UI And Server](#web-ui-and-server)): the server prints the Setup Code to its log.
+
+### Design Tokens
+
+All colours, spacing, type and radii live in `web/src/styles/tokens.css` as CSS custom
+properties, with light and dark themes and the Compact density overrides. Components use
+only `var(--…)` values. The token names and values are the mockup's, except that account,
+tag and file-badge colours are named by slot or hue (`--color-account-1`,
+`--tag-cyan-bg`) rather than by the sample content (`work`, `harbor`). The composer's
+own tokens (`design/mockups/composer.html`, "Composer (new)") are in their own group,
+with `--color-scrim` in both dark blocks.
+
+The visual theme follows the design tokens of WeManageIt, our sibling product: its
+"Graphite" theme (WeManageIt's `DESIGN.md`, with the values in `web/src/graphite.css`,
+`evolution.css` and `reading.css` of that repository). WeMailIt copies the Graphite
+light and dark values: graphite surfaces, Signal Cyan for selection, focus, links and
+the one primary action, magenta only as a brand note, and flat depth with no shadows.
+The approved main window mockup, `design/mockups/main-window.html`, uses the same
+values and marks the few it derives (tag, avatar and account colours). When
+WeManageIt's palette changes, update both files.
+
+## Desktop App
+
+The desktop app embeds the engine and loads the same UI. Its `engine_info` command is
+what the UI calls when it detects Tauri.
+
+```sh
+cd web && pnpm install && pnpm build && cd ..   # the shell bundles web/dist
+cargo run -p wemailit-desktop
+```
+
+`cargo build` of the desktop crate fails if `web/dist` does not exist, because Tauri
+embeds the UI at compile time.
+
+With the Tauri CLI (`cargo install tauri-cli --version "^2"`) you also get hot reload
+and installers:
+
+```sh
+cd apps/desktop/src-tauri
+cargo tauri dev     # runs `pnpm dev` in web/ and opens the app
+cargo tauri build   # NSIS on Windows; .deb and AppImage on Linux
+```
+
+The icons in `apps/desktop/src-tauri/icons` are generated placeholders
+(`node scripts/gen-placeholder-icons.mjs`); replace them with real artwork.
+
+**Windows GNU toolchain note.** On `x86_64-pc-windows-gnu` the desktop crate is built as
+an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.
+The linker also prints a harmless `.rsrc merge failure: multiple non-default manifests`
+warning.
+
+## Checks
+
+These are the same checks CI runs.
+
+```sh
+# Rust
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Web
+cd web
+pnpm lint
+pnpm format:check
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
+`cargo clippy`/`cargo test --workspace` include the desktop crate, so build `web/dist`
+first. CI checks the desktop crate in a separate Linux job (`desktop:linux`) and
+excludes it from the other Rust jobs. Without `web/dist`, add
+`--exclude wemailit-desktop` to both commands.
+
+## Mail Engine
+
+`crates/wemailit-core` is the engine. Front-ends hold an `Engine` and run every mail
+operation through the owner-scoped `OwnerHandle` from `engine.for_owner(owner)`
+(see [Owners](#owners)); every operation is `async`, returns plain `Serialize` types
+from `model.rs`, and fails with the client-safe `MailError` (see
+[Client Errors](#client-errors)).
+
+| Module | What it does |
+|---|---|
+| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending; fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
+| `owner.rs` | `OwnerId`, the tenant an account belongs to. |
+| `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
+| `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
+| `config.rs` | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials). |
+| `model.rs` | Returned data: `Folder`, `ConversationSummary`, `MessageSummary`, `MessageBody`, sync reports, `SendReport` … |
+| `compose/` | `Draft` → RFC 5322 / MIME message: `Message-ID`, `Date`, threading headers, `multipart/alternative` and `/mixed`, RFC 2047 / 2231 encoding, quoted-printable / base64, header-injection checks, Bcc only in the envelope and the Sent copy. `encode.rs` holds the encoders. |
+| `smtp/client.rs` | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing. |
+| `tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP. |
+| `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
+| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
+| `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
+| `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
+| `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
+| `thread.rs` | Threading rules: References/In-Reply-To with matching subject, subject fallback with shared participant, Junk/Trash scopes, reference caps. |
+| `mime.rs` | Bodies, attachments, charsets, snippets and RFC 2047 headers via `mail-parser`. |
+| `imap/fake.rs`, `tests.rs` | Test-only fake IMAP server and engine tests against it. |
+| `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server (also behind `test-support`, as `testing::FakeSmtp`); SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
+| `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
+| `owner_tests.rs` | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy. |
+
+Engine API (all `async` except construction):
+
+- `Engine::new()` (ephemeral: in-memory store and secrets, default limits, `server`
+  connect policy) or `Engine::open(EngineOptions::new(store, secrets))` (SQLite file +
+  a `SecretStore`). `EngineOptions::limits` is an `EngineLimits` (see
+  [Resource Limits](#resource-limits)) and `EngineOptions::policy` a `ConnectPolicy`
+  (see [Connect Policy](#connect-policy)); both structs are `#[non_exhaustive]`: start
+  from `new` / `default` and set fields.
+- `engine.for_owner(owner) -> OwnerHandle`; the operations below are methods of the
+  handle:
+- `add_account(config, password)` (logs in to verify, stores account and folder list),
+  `accounts()`, `set_password(..)`, `remove_account(..)` (local data and all secrets of
+  the account; nothing on the server).
+- `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
+- `search(SearchQuery { text, account, folder, paging })` (see
+  [Resource Limits](#resource-limits), search index).
+- `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
+  `fetch_body(message)`, `fetch_attachment(message, index) -> AttachmentContent`
+  (transfer-decoded bytes plus the sender's file name and type, both untrusted; the
+  `index` is the attachment's position in `MessageBody::attachments`).
+- `send_message(account, Draft, Option<IdempotencyKey>) -> SendOutcome { report,
+  sent_copy, replayed }`: compose, submit over SMTP and return; then, in the
+  background, `APPEND` to the Sent folder with `\Seen` and sync that folder.
+  `sent_copy.outcome().await` resolves to the `SentCopy`. See
+  [Idempotent Sending](#idempotent-sending).
+  `set_smtp_password(account, Option<Secret>)` sets a separate SMTP password (default:
+  the IMAP password).
+
+Account lifecycle: ids (accounts, folders, messages, conversations) are never reused
+(`AUTOINCREMENT`, store migration 2). Every operation on an account holds the
+account's lifecycle lock shared and re-reads the account under it; syncs and the Sent
+copy also hold its sync lock (a second sync of the account is refused as `busy`
+instead of queuing; the Sent copy waits). `remove_account` first signals removal, which ends the
+account's running and queued operations (`NotFound`), takes the lock exclusively,
+deletes the secrets (`SecretStore::delete_account`, one operation) and then the data.
+`add_account` deletes any secrets left under the new id before storing the password.
+A downloaded body is only stored if the message still has the same folder, UID and
+`UIDVALIDITY`. An SMTP submission in progress is not interrupted; removal waits for
+it.
+
+`send_message` outcomes:
+
+| Result | Meaning |
+|---|---|
+| `Ok(SendOutcome)` | Accepted for at least one recipient. `report.rejected` lists refused recipients (code + short sanitised reason); `report.message_id` is the new `Message-ID`. The `SendOutcome` is returned without waiting for the account's sync lock (a stalled sync cannot delay it). `sent_copy.outcome()` later gives `Saved { folder_id, message_id }`, `NoSentFolder`, `Failed { error }` (a `MailError`) or, for a replay, `Unknown`; dropping the handle does not cancel the save. A failed Sent copy is **not** an error: the message went out and must not be resent. |
+| `Err` with code `invalid_input` / `too_large` (draft checks against the `EngineLimits`, before anything is contacted), `not_found`, `authentication_failed`, `connection_failed`, `server_rejected` (also when every recipient was refused: `MailError::rejected`), `busy`, `timeout` | Nothing was sent. |
+| `Err` with code `outcome_unknown` | The connection failed after the complete message was transmitted, before the server confirmed it (or an earlier send with the same key was interrupted). It may have been sent; do not resend automatically. |
+
+Security rules the engine follows, and reviews should check:
+
+- Passwords are `Secret`s. They never go into SQLite, logs, error messages or `Debug`
+  output (tests assert this). IMAP and SMTP commands are traced by name only, and
+  command buffers holding credentials are zeroized.
+- TLS always verifies the certificate and host name against the OS trust store. There
+  is no option to skip verification. STARTTLS is mandatory when configured (IMAP and
+  SMTP); a server that does not offer it, or refuses it, is refused before
+  credentials are sent, and data the server sends ahead of the TLS handshake is
+  rejected. SMTP capabilities from before STARTTLS are discarded.
+- `TransportSecurity::None` (plain TCP) is refused for IMAP and SMTP, also in
+  `add_account`. Only test builds (`#[cfg(test)]`) can enable it, for the fake servers
+  and local test servers. The SMTP client additionally refuses to authenticate on a
+  connection without TLS outside test builds.
+- `MessageBody::html` is the sender's HTML, **unsanitised**; it is never sent to a
+  client. HTML is shown only through `render_html` (the sanitiser in `html.rs`, see
+  [HTML Mail](#html-mail)). `Draft::html` is sent as given.
+- Outgoing messages: every header value, display name, address and attachment file name
+  is checked for CR, LF, NUL and other control characters (header injection); attachment
+  content types must be a bare `type/subtype`. Bcc addresses are never in the
+  transmitted headers. Attachment file names have `/` and `\` replaced.
+- The `EHLO` name is the fixed literal `[127.0.0.1]`: it reveals neither the host name
+  nor the (often private) local address of the deployment.
+- Every IMAP and SMTP connection is made under the [connect policy](#connect-policy),
+  and every id from a client is looked up within its [owner](#owners).
+- Everything an IMAP server sends is untrusted (one engine serves many users in the
+  server). Responses are bounded by the limits below; anything that cannot be parsed
+  fails the command rather than being skipped, and sync state only advances on
+  complete results.
+- Threading never mixes Junk, Trash and other folders (`thread::ThreadScope`), and
+  list views only aggregate messages of the listed folder's scope.
+
+### Owners
+
+Every account belongs to one `OwnerId` (1–128 ASCII letters, digits, `.`, `_`, `:`,
+`-`). The host supplies it and the engine trusts it: the server passes the signed-in
+user (for example `user:42`), the desktop app `OwnerId::local()` (the value `local` is
+reserved for it; store migration 3 gave every existing account this owner).
+
+- `OwnerHandle` is the only public way to reach accounts, folders, conversations,
+  messages, bodies, sync and sending. The global-id entry points of `Engine` are gone;
+  the internal `Scope` behind the handle is crate-private.
+- Ownership is enforced in the SQL: every lookup by a client id joins `accounts` and
+  constrains `owner`. An id of another owner and an id that does not exist give the
+  same `not_found` error, from the same single query, before any gate, lock, secret
+  or connection is touched (so no partial work and the same timing class).
+- A reply/forward link (`DraftLink`) must name a message of the same owner and
+  account; the Sent copy is stored only in the sending account's Sent folder.
+- `owner_tests.rs` enumerates every operation through a macro-generated `Operation`
+  list and matches on it exhaustively: a new `OwnerHandle` method does not compile
+  until the cross-owner test covers it.
+- `OwnerHandle::restricted_to_imap(fingerprint)` narrows a handle to the owner's
+  accounts whose IMAP endpoint has that `ServerEndpoint::fingerprint()`
+  (`security://host:port`, host lowercased without a trailing dot). Other accounts
+  answer `not_found` exactly like missing ids, on every operation, including cached
+  bodies; `add_account` at another IMAP server is refused (`invalid_input`, field
+  `imap`). The server gives a Mailbox Login session a handle restricted to the server
+  that checked its password (see [Sign-In](sign-in.md#whose-mail-a-session-opens)).
+
+### Connect Policy
+
+`EngineOptions::policy` applies to every connection: adding an account (IMAP login,
+and the SMTP host is vetted without connecting), sync, body download, sending and
+the Sent copy.
+
+1. The port is checked first (no DNS lookup for a refused port).
+2. The host is resolved once; **every** address is vetted. One refused address
+   refuses the host, so a name with mixed public and private addresses is refused.
+3. The engine connects to a vetted address itself (never to the name again, so DNS
+   rebinding cannot swap the target) and checks that the peer is that address. The
+   host name is still used for TLS SNI and certificate verification.
+
+| Preset | Addresses | Ports |
+|---|---|---|
+| `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` is private). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
+| `ConnectPolicy::desktop()` | Everything except unspecified, multicast and broadcast. | any but 0 |
+
+An administrator overrides the `server` rules with `allow_host(entry)` and
+`allow_port(port)`. An entry is a host name (all its addresses are allowed), an IP
+address, or a CIDR network. Cloud metadata addresses are only allowed by an entry for
+exactly that address, never by a host name or a network; unspecified, multicast and
+broadcast are never allowed.
+
+`allow_endpoint(host, port, private_network)` allows one (host, port) pair only, which
+is what the server uses for its configured mail servers: the port is allowed for that
+host and no other. An IP-address host allows exactly that address. A host name is
+still vetted like any other unless `private_network` is set, in which case it may
+resolve to non-public addresses other than cloud metadata (the administrator's
+explicit `privateNetwork` statement). There is no other switch.
+
+### Client Errors
+
+`OwnerHandle` operations return `MailError { code, message, field, rejected }`. The
+message may be shown to end users. It never contains store, IO or TLS detail,
+addresses or server text, except a short sanitised reason (at most 100 characters,
+no control characters) for authentication failures and refused recipients. The
+detailed internal `Error` is logged with the owner and operation (`debug` for
+`not_found`, `invalid_input`, `busy`; `warn` otherwise).
+
+| `ErrorCode` | Typical HTTP status | Cause |
+|---|---|---|
+| `not_found` | 404 | Unknown id, another owner's id, or an account removed meanwhile. |
+| `invalid_input` | 400 / 422 | Invalid settings, draft or idempotency key; unencrypted transport. |
+| `authentication_failed` | 401 / 422 | Server refused the credentials, or none stored. |
+| `connection_failed` | 502 | Could not connect: resolution, policy, refused, TLS, STARTTLS, greeting. Under the `server` policy every cause reads the same (`Could not connect to the mail server.`); the desktop policy adds a hint. |
+| `server_rejected` | 502 | The server refused a command or answered something unusable (the command name is given, not the server's text). |
+| `too_large` | 413 | Draft, attachment, body or folder list over a limit. |
+| `busy` | 429 / 409 | A fairness limit, or a sync / send with the same key already running. Try later. |
+| `timeout` | 504 | The server did not answer, or the sync time limit was reached. |
+| `outcome_unknown` | 502 | A message may have been sent; do not resend automatically. |
+| `internal` | 500 | Store, secret store, MIME or task failure. |
+
+### Idempotent Sending
+
+`send_message` takes an optional `IdempotencyKey` (1–128 of `[A-Za-z0-9._:-]`),
+remembered per account in the store (`send_keys`) for `send_key_retention`, at most
+`max_send_keys_per_account` per account. A repeated key returns the first send's
+report with `replayed: true` (and its recorded Sent-copy outcome, or `Unknown`), or
+`busy` while the first send still runs. A send that failed before anything went out
+forgets its key; one with an unknown outcome stays `outcome_unknown`; a key found
+pending after a restart is `outcome_unknown`.
+
+The submission runs in its own Tokio task that owns the account access: dropping the
+caller's future does not cut off a message handed to SMTP, and the outcome is still
+recorded under the key and the Sent copy still saved.
+
+### Secret Store Contract
+
+`SecretStore` is synchronous and may block; the engine only calls it on Tokio's
+blocking pool. Keys are `SecretKey { owner, account, kind }` with the storage name
+`owner/<owner>/account/<id>/<kind>` (owner ids cannot contain `/`).
+`delete_account(owner, account)` must remove every key of that account at once.
+`MemorySecretStore` is the in-memory implementation. Persistent stores (not built
+yet) will need:
+
+- **Server**: a table keyed by (owner, account, kind) holding the value encrypted with
+  an AEAD (for example AES-256-GCM / XChaCha20-Poly1305) under a key from outside the
+  database, with the storage name as associated data so a row cannot be moved to
+  another key; `delete_account` as one transaction; no values in logs or errors.
+- **Desktop**: the OS keyring (Windows Credential Manager, macOS Keychain, Secret
+  Service). One entry per account holding all its kinds as one serialised map, so
+  `delete_account` is a single keyring delete; the service name per app and the
+  storage-name prefix as the entry name.
+
+### Resource Limits
+
+| Limit | Value | Defined in |
+|---|---|---|
+| Longest response line; largest response except a full body | 16 MiB (`MAX_LINE`) | `imap/conn.rs` |
+| Largest literal except in a full body fetch | 1 MiB (`MAX_LITERAL`) | `imap/conn.rs` |
+| Largest full body (`BODY.PEEK[]`) response | 256 MiB (`MAX_RESPONSE`) | `imap/conn.rs` |
+| Bytes / responses per command | 64 MiB (+256 MiB for a body fetch) / 500 000 (`MAX_COMMAND_BYTES`, `MAX_COMMAND_RESPONSES`) | `imap/conn.rs` |
+| Parenthesis nesting parsed (`imap-proto` recurses per level) | 64 in release, 24 in debug builds (`MAX_NESTING`) | `imap/conn.rs` |
+| Idle read timeout | 60 s (`Connector`) | `imap/session.rs` |
+| Deadline per command | 5 min plus literal allowance (`COMMAND_TIMEOUT`) | `imap/conn.rs` |
+| Minimum literal transfer rate | 32 KiB/s: every chunk of a literal actually received extends the command deadline by its size / rate (the announced size buys no time); `APPEND` gets n / rate for the n bytes it sends (`MIN_LITERAL_RATE`) | `imap/conn.rs` |
+| SMTP reply | complete within the timeout (60 s; 600 s after the message data), 8 KiB per line, 256 lines | `smtp/client.rs` |
+| `VANISHED` ranges kept per sync step (more: UID lists are compared) | 100 000 (`MAX_VANISHED_RANGES`) | `imap/session.rs` |
+| Unsolicited flag updates kept per sync step | 100 000 updates and 4 MiB of flag text (`MAX_UNSOLICITED_FLAG_UPDATES`, `MAX_UNSOLICITED_FLAG_BYTES`); more is dropped and the folder's flags are fully resynced next time | `imap/session.rs` |
+| Flags per message / flag length | 100 / 256 bytes (`MAX_KEYWORDS`, `MAX_KEYWORD_LEN`); longer flags are dropped | `imap/session.rs` |
+| `UID` items per `FETCH` response | exactly one; a second fails the command | `imap/session.rs` |
+| Folders per account | 10 000 (`MAX_FOLDERS`); more fails the sync, the local list is kept | `store/mod.rs` |
+| UIDs per `UID SEARCH` | 5 000 000 (`MAX_SEARCH_RESULTS`) | `imap/session.rs` |
+| Header-field bytes parsed per new message | 256 KiB (`MAX_HEADER_FIELDS_BYTES`) | `sync.rs` |
+| `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10; Message-ID header input parsed: 64 KiB (`MAX_MESSAGE_ID_INPUT`) | `thread.rs` |
+
+Configurable limits (`EngineLimits`, checked by `Engine::open`):
+
+| Field | Default | Effect |
+|---|---|---|
+| `max_body_size` | 64 MiB (at most 256 MiB) | Larger messages are not downloaded (`BodyTooLarge`); also the response limit of the body fetch. |
+| `max_body_fetches` / `max_body_fetches_per_account` | 16 / 2 | Concurrent `fetch_body` downloads; further calls wait. |
+| `body_cache_per_account` | 512 MiB | Cached bodies per account; least recently used are evicted, larger bodies are not cached. |
+| `max_search_chars` / `max_search_words` | 200 / 10 | Longest search text, in characters and in words (words without a letter or digit do not count). Longer text is refused (`invalid_input`, field `search.text`), never cut. |
+| `max_search_results` | 100 (at most `Paging::MAX_LIMIT`) | Largest page of `search`; larger requests are clamped. |
+| `search_timeout` | 3 s | A search running longer is stopped by SQLite's progress handler (`timeout`). |
+| `max_attachment_download_size` | 40 MiB (1 B to 256 MiB) | Largest decoded attachment `fetch_attachment` returns (`AttachmentTooLarge`, code `too_large`). The size is checked before decoding and again after. `fetch_attachment` reuses the body path: the cached raw message, or one `BODY.PEEK[]` download (which fills the cache, never sets `\Seen`, and is bounded by `max_body_size` and the body-fetch slots and timeouts); the part is then decoded off the async runtime. There is no separate attachment cache. |
+| `sync_budget` | 10 min | Soft: a sync stops between fetch batches and folders (`FolderSyncReport::partial`, `AccountSyncReport::deferred`); the next sync continues. At least one batch is always fetched. |
+| `sync_timeout` | 20 min | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`. |
+| `max_draft_size` | 25 MiB | Text + HTML + attachment data of a draft. |
+| `max_recipients` / `max_attachments` / `max_attachment_size` | 100 / 50 / 20 MiB | Per message. |
+| `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
+| `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
+| `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
+| `max_verify_connections` | 8 | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other. |
+| `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
+| `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
+| `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
+| `max_html_size` | 2 MiB (at most 16 MiB) | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown. |
+| `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. Before each `ammonia` pass a bounded run of the same tree builder stops at twice either (nodes it creates, nesting at any time), so no input makes the real pass build more. |
+| `max_html_attributes` / `max_html_element_attributes` / `html_attribute_bytes_ratio` | 400 000 / 256 / 2 (at most 8 000 000 / 10 000 / 16) | Attributes on all elements the tree builder creates in one pass (copies of recreated formatting elements included), on one element, and their names' and values' bytes as a multiple of the pass's input length plus 1 MiB; more is `too_complex`. Checked by the bounded run. |
+| `max_html_tree_steps` / `max_html_parse_errors` | 50 000 000 / 100 000 (at most 1 000 000 000 / 10 000 000) | Steps the sanitiser's document takes over lists of children in one pass (finding the sibling to insert before, removing, moving children: foster parenting makes this quadratic in a wide document), and parse errors it keeps; more is `too_complex`. Checked by the bounded run. The serialiser's escape scans have a fixed budget (5·10⁹ bytes). |
+| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames, all together at most 100 megapixels per message, at most 256 inline parts and 2000 image sources per message (fixed). |
+| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown; remembered for 10 s, then 1 minute, then 10 minutes while it keeps timing out; a time-out costs 10 starts of `html_render_burst`). The sanitiser checks the deadline itself and stops (each bounded run gets a third of the time left); the caller waits one second more at most. |
+| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)); with the helper process, each is one worker of at most `html_worker_memory`. |
+| `max_html_renders_per_owner` | 2 (at most half of `max_html_renders`; 1 when that is 1) | Sanitisations at once per person; one more is `busy` at once. |
+| `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
+| `html_worker_memory` | 256 MiB (at least `min_html_worker_memory()`: 128 MiB + 36 × `max_html_size` + 10 × `max_html_images_total`, 250 MiB at the defaults; at most 64 GiB) | Memory limit of one HTML worker process with `HtmlWorker::Process` (`RLIMIT_DATA` on Linux, a capped allocator elsewhere); a worker past it is stopped and the message is `too_complex`. See [HTML Mail](#html-mail), **Containment**. |
+
+**Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
+(`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,
+prefix indexes for 2 and 3 characters) with the columns `subject`, `people` (names and
+addresses of From, To and Cc) and `body` (the snippet plus `message_bodies.search_text`,
+the plain text of a cached body, at most 64 KiB, `search::MAX_SEARCH_TEXT_BYTES`). The
+view `message_search_source` builds a message's row, and triggers on `messages`
+(insert, delete, update of subject, addresses or snippet) and `message_bodies`
+(insert, delete, update of `search_text`) keep the index in step, so every write path
+(sync, expunge, folder reset, folder replacement, account removal, body cache and
+eviction) is covered. The migration fills the index for existing rows; bodies cached
+before it have no `search_text` and get it the next time they are opened
+(`Store::fill_search_text`). Contentless means the index stores no copy of the text.
+Bcc and attachment names are not indexed.
+
+Store migration 5 rebuilds the index (table, view and triggers; a contentless table
+cannot be altered, so every stored message is indexed again) with a fourth column,
+`account`, holding one token per row, `a<account id>`. The search's MATCH expression
+is `account : ("a1" OR "a2") AND {subject people body} : (<words>)`
+(`store::search_match`): the index itself narrows to the searcher's accounts, so other
+accounts' rows are never joined, counted or sorted, and the typed words match only the
+text columns (an `a17` typed as a word does not match the account column). FTS5 still
+reads each word's whole posting list, which includes other accounts' row ids; isolating
+that too would need one index per owner (or a custom tokenizer prefixing every token
+with its account), which is not done. `search_tests.rs` covers the narrowing
+(`the_index_narrows_to_the_searched_accounts`) and the migration from version 4
+(`migration_5_rebuilds_the_index_with_the_account`). Words the Rust side keeps but
+SQLite's tokenizer drops (symbols such as `Ⓐ`) give no results, never an error; beside
+real words they are ignored (`words_sqlite_does_not_index_find_nothing_without_an_error`).
+
+`OwnerHandle::search(SearchQuery) -> SearchPage` (`model.rs`): each word of the text
+becomes one quoted FTS5 string (`"` doubled, control characters removed), so no
+operator, column filter or `NEAR` can be typed; the last word gets `*` (prefix). Words
+without a letter or digit are dropped; text with none left returns an empty page.
+Scope: the visible accounts of the handle (`restricted_to_imap` applies) or the one
+asked for (`not_found` otherwise); a folder must belong to one of them (`not_found`
+otherwise). Without a folder the Regular thread scope is searched, so Junk and Trash
+are left out; with a Junk or Trash folder, that folder's scope. Results are
+conversations ordered by their newest matching message (date, newest first; FTS5's
+`bm25` is not used), with the same `ConversationSummary` as the folder list and the
+account and folder of that message. Every reader and the writer connection has a
+progress handler (every 1000 VM steps) that stops a statement past the store's
+deadline, set for the length of a search only, or once the search's cancel flag is set
+(`SearchQuery::control`, `SearchControl::cancel`; the server sets it when the request
+is dropped). Whatever the caller hands to `SearchControl::hold` (the server's search
+slots) moves into the blocking store work and is dropped only when that work has
+ended. The operation is in `owner_operations!`, so the cross-owner test covers it.
+
+One sync per account runs at a time; a second `sync_account` / `sync_folder` request
+for the account is refused as `busy` rather than queued.
+
+The store has one writer connection behind a mutex. A file database also has up to
+four read-only connections (WAL, `query_only`) for reads, so listing, reading
+messages and access checks do not wait for a sync's writes; an in-memory database
+uses the writer for everything.
+
+Envelope and body parsing runs on Tokio's blocking pool, not on the async workers.
+
+The connection is closed for further commands after a timeout or an oversized
+response, because its position in the stream is unknown. A `FETCH` response for a
+UID that was not requested only contributes its flags; a new message whose
+`BODYSTRUCTURE` is nested too deeply is fetched again without it.
+
+`MAX_NESTING` was measured by parsing nested `BODYSTRUCTURE`s on a 2 MiB thread:
+release builds manage about 400 levels, debug builds about 40. The test
+`tests::deeply_nested_responses_do_not_crash_the_engine` runs the check in a child
+process, so a regression shows up as a failed test, not an aborted test run.
+
+### Engine Tests
+
+```sh
+cargo test -p wemailit-core
+```
+
+Most tests run against `imap/fake.rs`, an in-process IMAP server on a local socket
+with switchable CONDSTORE, QRESYNC, SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and STARTTLS
+(certificates generated with `rcgen`). They cover initial sync, incremental sync,
+flag changes, expunges, UIDVALIDITY reset, servers without CONDSTORE, unsolicited
+`EXPUNGE`, unparseable responses, threading, TLS verification, STARTTLS refusal, login
+with literals, and that passwords stay out of the store and `Debug` output. The fake
+can stall a command (`FakeState::hold`) and records offered passwords
+(`FakeState::passwords`), which the account-removal race test uses. Timing tests on
+in-memory streams use Tokio's paused clock (`start_paused`).
+
+Other crates' tests reach the same fake through the **`test-support`** feature:
+`wemailit_core::testing::FakeImap` (implicit TLS on `127.0.0.1` with a fresh
+certificate, users, messages, `hold`, login and connection counters) and
+`wemailit_core::testing::FakeSmtp` (the fake SMTP server below: users, rejections,
+dropping or holding the answer after the message, message and connection counters),
+and `TestHooks::trust_roots`, which makes an `Engine` trust those certificates. Enable
+the feature only from `[dev-dependencies]`; it does not compile without
+`debug_assertions`. Without it, `TestHooks` is an empty struct and changes nothing.
+With it, `wemailit_core::TEST_SUPPORT` holds a marker string, and `wemailit-server`
+refuses to start (`serve`) when it is set, whatever the build profile. CI job
+`rust:release-has-no-test-code` builds the release server and fails if the binary
+contains the marker.
+
+`Engine::verify_login_within` checks a mailbox password with one IMAP login (no account
+is stored; its own connection pool, `max_verify_connections`) for the server's Mailbox
+Login, and reports how far it got on failure (`VerifyFailureKind`):
+`BeforeCredentials` (lookup, connect, TLS, greeting), `Rejected` (`NO` with
+`AUTHENTICATIONFAILED`, `ALERT` or no code), `Unavailable` (any other refusal) or
+`NoAnswer` (timeout or disconnect after the password was sent).
+`may_have_been_checked()` is true for `Rejected` and `NoAnswer`, the outcomes the
+server counts as guesses. Server-supplied refusal text is logged only at `debug`, sanitised and
+at most 200 characters. `Engine::set_policy` replaces the connect policy at run time
+(the mode cannot change), so the server can follow the administrator's mail server
+settings.
+
+Sending is tested with `smtp/fake.rs`, an in-process SMTP submission server with
+switchable implicit TLS / STARTTLS (offering `AUTH` only after TLS, like Postfix on
+Mailcow), `AUTH PLAIN` / `LOGIN`, `SIZE`, `SMTPUTF8`, per-recipient rejections, and
+misbehaviours (not offering or refusing STARTTLS, injecting data after it, rejecting or
+dropping the connection after the message). The fake IMAP server implements `APPEND`.
+Composition tests (`compose/tests.rs`) check a golden message and parse composed
+messages back with `mail-parser`: non-ASCII headers and bodies, attachments, Bcc
+stripping, threading headers and header injection.
+
+### Tests Against a Real Server
+
+`live_tests.rs` runs only when these environment variables are set. The read test
+only reads (sync, list, fetch with `BODY.PEEK` over `EXAMINE`); it never changes flags
+or deletes mail. The send test (`live_send_and_save_to_sent`, needs the SMTP
+variables too) sends one small message with an HTML part and an attachment, to the
+account itself unless `WEMAILIT_TEST_SMTP_TO` is set, and appends it to the Sent folder.
+Use a throwaway test account.
+
+| Variable | Meaning |
+|---|---|
+| `WEMAILIT_TEST_IMAP_HOST` | Server host name or IP |
+| `WEMAILIT_TEST_IMAP_PORT` | Port |
+| `WEMAILIT_TEST_IMAP_USER` | Login name |
+| `WEMAILIT_TEST_IMAP_PASSWORD` | Password |
+| `WEMAILIT_TEST_IMAP_SECURITY` | Optional: `tls` (default), `starttls`, or `plain` (test builds only) |
+| `WEMAILIT_TEST_IMAP_CA_FILE` | Optional: PEM file trusted *instead of* the system trust store, for IMAP and SMTP (test builds only) |
+| `WEMAILIT_TEST_IMAP_VERBOSE` | Optional: `1` prints subjects, snippets and bodies of the first conversations |
+| `WEMAILIT_TEST_SMTP_HOST` | Send test: submission server host name or IP |
+| `WEMAILIT_TEST_SMTP_PORT` | Send test: port (587 or 465 on Mailcow) |
+| `WEMAILIT_TEST_SMTP_USER` | Send test: login name; must equal `WEMAILIT_TEST_IMAP_USER` |
+| `WEMAILIT_TEST_SMTP_PASSWORD` | Send test: password |
+| `WEMAILIT_TEST_SMTP_SECURITY` | Optional: `starttls` (default; `tls` when the port is 465), `tls`, or `plain` (test builds only) |
+| `WEMAILIT_TEST_SMTP_TO` | Optional: recipient of the test message (default: the account's own address) |
+
+```sh
+WEMAILIT_TEST_IMAP_HOST=mail.example.org WEMAILIT_TEST_IMAP_PORT=993 \
+WEMAILIT_TEST_IMAP_USER=test@example.org WEMAILIT_TEST_IMAP_PASSWORD=... \
+cargo test -p wemailit-core live_ -- --nocapture
+```
+
+A certificate given with `WEMAILIT_TEST_IMAP_CA_FILE` must still match the host name.
+
+### Local Test Mail Server
+
+Without a Mailcow server, [GreenMail](https://greenmail-mail-test.github.io/greenmail/)
+works as a local IMAP/SMTP server. It needs Java 17. Start it with a throwaway user (the
+part before `:` is the login, the part after `@` the mail domain):
+
+```sh
+java -Dgreenmail.setup.test.imap -Dgreenmail.setup.test.smtp \
+     -Dgreenmail.hostname=127.0.0.1 \
+     -Dgreenmail.users=<login>:<password>@example.test \
+     -jar greenmail-standalone-2.1.15.jar
+```
+
+This listens on IMAP 3143 and SMTP 3025 (plus a REST API on 8080). For other ports,
+drop the two `-Dgreenmail.setup.test.*` options (GreenMail refuses to start with both
+a setup and a port for the same protocol) and give `-Dgreenmail.imap.port=…`,
+`-Dgreenmail.smtp.port=…` and `-Dgreenmail.api.port=…` instead. Add
+`-Dgreenmail.users.login=email` to make the full address (`<login>@example.test`) the
+login, which the send test needs (SMTP and IMAP logins must match the sender address).
+Deliver test mail over SMTP, for example with curl:
+
+```sh
+curl --url smtp://127.0.0.1:3025 --mail-from sender@example.test \
+     --mail-rcpt <login>@example.test -T message.eml
+```
+
+Then run the real-server tests with `WEMAILIT_TEST_IMAP_PORT=3143`,
+`WEMAILIT_TEST_IMAP_SECURITY=plain` and the login and password above. For the send
+test add `WEMAILIT_TEST_SMTP_PORT=3025`, `WEMAILIT_TEST_SMTP_SECURITY=plain` and the
+same host, login and password as `WEMAILIT_TEST_SMTP_*`.
+
+GreenMail creates only `INBOX`, so the send test reports `NoSentFolder` until a Sent
+folder exists. Create one with curl to exercise the `APPEND` path:
+
+```sh
+curl imap://127.0.0.1:3143 -u '<login>@example.test:<password>' -X 'CREATE Sent'
+```
+
+Notes:
+
+- GreenMail has no CONDSTORE, QRESYNC or SPECIAL-USE, so it exercises the fallback
+  paths, not the fast paths Mailcow (Dovecot) uses.
+- Its IMAPS port (3993) uses a self-signed certificate without a host name, which the
+  engine's verification rejects even with `WEMAILIT_TEST_IMAP_CA_FILE`. Use plain 3143.
+- GreenMail omits the space before literals in `FETCH` responses
+  (`BODY[TEXT]<0>{24}`); the engine tolerates this.
+- With `WEMAILIT_TEST_SMTP_SECURITY=plain` the client does not use TLS, so GreenMail
+  exercises the SMTP protocol, `AUTH` and the Sent copy, not the TLS paths; those are
+  covered by the fake server tests.
+- **The web server cannot use GreenMail for Mailbox Login or sync**, by design: it
+  accepts only TLS with a certificate that verifies (IMAPS 3993 fails with
+  `UnknownIssuer`), and plain 3143 offers no STARTTLS, so it is refused. Both end in the
+  uniform `401`, with the cause in the server log. There is no switch to relax this;
+  `tests/mail.rs` covers the successful path against the engine's fake server instead.
+
+## API Contract
+
+The OpenAPI document is generated from the server code with `utoipa` and committed as
+`api/openapi.json`. After changing the API, regenerate it:
+
+```sh
+scripts/gen-openapi.sh
+```
+
+On Windows, run it from Git Bash. `cargo test` fails while the committed file is out of
+date, and `pnpm test` in `web/` fails while the web client does not match it (see
+[Trying Setup And Sign-In Without A Server](#trying-setup-and-sign-in-without-a-server)).
+The running server also serves it at `/api/v1/openapi.json`.
+
+`GET /mail/messages/{messageId}/html` is in the contract but is not called by
+`http.ts`: the client only builds its address (`MailClient.htmlUrl`) for the frame's
+`src`. The fake API has no frame documents, so its `htmlUrl` is `null` (the reading
+pane then shows the text) unless created with `htmlFrames: true` (tests).
+
+## Container Image
+
+```sh
+docker build -t wemailit-web .
+docker run --rm -p 127.0.0.1:8080:8080 -v wemailit-data:/var/lib/wemailit wemailit-web
+```
+
+The image is multi-stage: Node builds the UI, Rust builds the server, and a slim Debian
+runtime runs it as a non-root user. The data directory `/var/lib/wemailit` is a volume
+owned by that user.

@@ -1,0 +1,400 @@
+/*
+ * WeMailIt design tokens.
+ *
+ * The visual theme follows WeManageIt's "Graphite" design tokens (WeManageIt
+ * DESIGN.md; web/src/graphite.css, evolution.css and reading.css there): neutral
+ * graphite surfaces, Signal Cyan for selection, focus, links and the one primary
+ * action, Brand Magenta as a brand note, flat depth from tone and 1px edges (no
+ * shadows). The values are the ones in design/mockups/main-window.html, the approved
+ * main window mockup. Values marked "derived" have no WeManageIt equivalent and were
+ * built from its palette; everything else is copied.
+ *
+ * Components must use these custom properties only (no literal colours, sizes or
+ * fonts).
+ *
+ * Theme: follows the OS by default. data-theme="light" | "dark" on <html> forces one.
+ * Density: data-density="compact" on <html> switches to the compact sizes.
+ */
+
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7; /* canvas */
+  --color-bg-chrome: #f3f5f7; /* canvas: Graphite's top bar sits on the canvas */
+  --color-surface: #ffffff; /* panel */
+  --color-surface-raised: #ffffff; /* panel: cards, inputs */
+  --color-mail-frame-bg: #ffffff; /* the HTML mail document is always light, in both themes */
+  --color-surface-sunken: #edf1f4; /* panel-raised: header rows, badges, insets */
+  --color-surface-hover: #edf1f4; /* panel-raised: hover on list rows */
+  --color-surface-selected: #e0f4f7; /* selected */
+  --color-surface-selected-strong: #e0f4f7; /* selected (a darker tint fails 4.5:1 for cyan text) */
+  --color-border: #cbd2d9; /* edge: outer borders of panes and panels */
+  --color-divider: #dde3e8; /* divider: quiet rules between rows */
+  --color-border-strong: #7d8995; /* control-edge: borders of anything operable */
+
+  /* Text */
+  --color-text: #172027; /* foreground */
+  --color-text-muted: #53606c; /* secondary */
+  --color-text-faint: #5f6b77; /* derived: between secondary and edge, >= 4.5:1 on raised */
+
+  /* Accent */
+  --color-accent: #00788c; /* cyan (light text/indicator cyan) */
+  --color-accent-soft: #e0f4f7; /* selected */
+  --color-accent-text: #00788c; /* cyan */
+  --color-action: #00cbea; /* action: primary button fill, both themes */
+  --color-action-hover: #52def2; /* action-hover */
+  --color-text-on-accent: #07181d; /* action-ink */
+  --color-brand: #b00089; /* pink (Brand Magenta) */
+  --color-unread: #00788c; /* cyan */
+
+  /* Status */
+  --color-flag: #795000; /* status-warn */
+  --color-danger: #a42d28; /* status-bad */
+  --color-success: #196534; /* status-good */
+  --color-warning-soft: #fbf0d9; /* derived: status-warn tint */
+  --color-warning-text: #795000; /* status-warn */
+  --color-success-soft: #e3f3e8; /* = tag green bg (setup window) */
+  --color-danger-soft: #f9e5e4; /* derived: status-bad tint (setup window) */
+  --color-focus: #00788c; /* cyan: 2px focus outline */
+
+  /* Tooltip (derived: inverted foreground/panel) */
+  --color-tooltip-bg: #172027; /* foreground */
+  --color-tooltip-text: #ffffff; /* panel */
+
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5; /* sidebar wordmark magenta */
+  --color-meter-track: #cbd2d9; /* edge */
+  --color-meter-fill: #00788c; /* cyan */
+
+  /* Account identity stripes (derived: chart series one and two) */
+  --color-account-1: #00788c; /* cyan */
+  --color-account-2: #b00089; /* pink */
+
+  /* Tags (derived: Graphite hues as tint + ink) */
+  --tag-cyan-bg: #e0f4f7;
+  --tag-cyan-fg: #005f6f; /* cyan */
+  --tag-green-bg: #e3f3e8;
+  --tag-green-fg: #196534; /* status-good */
+  --tag-blue-bg: #e4ecf7;
+  --tag-blue-fg: #305d92; /* WeManageIt link blue */
+  --tag-amber-bg: #fbf0d9;
+  --tag-amber-fg: #795000; /* status-warn */
+  --tag-pink-bg: #f8e6f3;
+  --tag-pink-fg: #b00089; /* pink */
+
+  /* Avatars (derived: reuse the tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);
+  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg);
+  --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);
+  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg);
+  --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);
+  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; /* panel-raised */
+  --avatar-6-fg: #53606c; /* secondary */
+
+  /* Typography (Graphite: Segoe UI interface, Cascadia Code mono; no web fonts) */
+  --font-sans:
+    "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600; /* Graphite row headers */
+  --font-weight-bold: 650; /* Graphite headline, title, primary button */
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+  --letter-spacing-normal: normal;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders, shadows (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes */
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --folders-w: 224px;
+  --list-w: 376px;
+  --sidebar-w: 256px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --mail-frame-h: 480px; /* the HTML mail frame: fixed (no script measures it), resizable */
+  --mail-frame-min-h: 120px;
+  --search-w: 520px;
+  --meter-w: 96px;
+  --meter-h: 5px;
+  --dot-size: 8px;
+  --attach-w: 196px;
+  --reader-max: 860px;
+  --quick-reply-h: 64px;
+  --menu-min-w: 176px;
+  --tooltip-max-w: 240px;
+  --empty-max-w: 400px;
+  --z-sticky: 1;
+  --z-menu: 10;
+  --z-tooltip: 20;
+
+  /* Setup window (design/mockups/first-time-setup.html) and sign-in page */
+  --setup-min-w: 980px; /* the mockup calls it --app-min-w; renamed, the mail window keeps 1080px */
+  --steps-w: 256px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --preview-w: 340px;
+  --preview-lg-w: 380px;
+  --switch-w: 34px;
+  --switch-h: 20px;
+  --switch-knob: 14px;
+  --strength-w: 160px;
+  --review-key-w: 200px; /* review key column (a literal in the mockup) */
+
+  /* Composer (design/mockups/composer.html, "Composer (new)") */
+  --composer-label-w: 64px; /* From / To / Cc / Bcc / Subject column */
+  --composer-label-w-sm: 52px;
+  --send-min-w: 88px;
+  --chip-h: 24px; /* = control-h minus space-3 */
+  --chip-x: 20px; /* chip remove button */
+  --chip-input-min: 140px;
+  --suggest-w: 380px;
+  --editor-min-h: 200px;
+  --editor-inline-min-h: 110px;
+  --dialog-w: 420px;
+  --toast-w: 460px;
+  --popout-w: 900px;
+  --popout-h: 780px;
+  --win-title-h: 34px;
+  --list-w-narrow: 300px; /* list pane while composing in a narrow window */
+  --z-composer-drop: 5;
+  --z-toast: 6;
+  --z-composer-dialog: 8;
+  --z-popout: 30;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --spin: 900ms linear infinite;
+
+  /* Two-step verification (design/mockups/two-step-verification.html) */
+  --auth-w: 400px; /* code prompt, recovery code card */
+  --auth-wide-w: 540px; /* set-up card (QR code and key side by side) */
+  --dialog-wide-w: 560px; /* set-up steps inside Account Security */
+  --qr-size: 148px;
+  --code-field-h: 44px; /* one-time-code input: touch-friendly */
+  --letter-spacing-code: 0.3em; /* 6-digit code input */
+  --letter-spacing-key: 0.08em; /* setup key, recovery codes */
+  --kv-key-w: 72px; /* setup key details */
+  --col-action-w: 120px; /* people table action column */
+  --color-qr-bg: #ffffff; /* the QR tile stays light in both themes, for scanners */
+  --color-qr-ink: #172027;
+  --z-page-toast: 20;
+  --z-dialog: 30;
+
+  /* Single sign-on (design/mockups/single-sign-on-people.html) */
+  --admin-nav-w: 200px; /* Administration side navigation */
+  --kv-label-w: 168px; /* provider details label column */
+  --col-relink-w: 160px; /* people table action column (Cancel Re-Link) */
+
+  /* Motion and states */
+  --transition-fast: 120ms ease;
+
+  color-scheme: light;
+}
+
+/*
+ * Dark theme (Graphite dark, WeManageIt's default theme). Declared twice with the same
+ * values: once for "follow system" and once for an explicit data-theme="dark". Keep the
+ * two blocks identical.
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg-app: #0f1215; /* canvas */
+    --color-bg-chrome: #0f1215; /* canvas */
+    --color-surface: #171b1f; /* panel */
+    --color-surface-raised: #171b1f; /* panel */
+    --color-surface-sunken: #20262c; /* panel-raised */
+    --color-surface-hover: #20262c; /* panel-raised */
+    --color-surface-selected: #12303a; /* selected */
+    --color-surface-selected-strong: #183e4a; /* derived: selected, one step lighter */
+    --color-border: #30373f; /* edge */
+    --color-divider: #262d34; /* divider */
+    --color-border-strong: #69747f; /* control-edge */
+    --color-text: #f3f5f7; /* foreground */
+    --color-text-muted: #c3ccd5; /* secondary (reading.css) */
+    --color-text-faint: #aab4bf; /* graphite.css dark secondary */
+    --color-accent: #00cbea; /* cyan */
+    --color-accent-soft: #12303a; /* selected */
+    --color-accent-text: #00cbea; /* cyan */
+    --color-brand: #f331c5; /* pink */
+    --color-unread: #00cbea; /* cyan */
+    --color-flag: #ffd17d; /* status-warn */
+    --color-danger: #ff9b98; /* status-bad */
+    --color-success: #79dfa0; /* status-good */
+    --color-warning-soft: #352a12; /* derived: status-warn tint */
+    --color-warning-text: #ffd17d; /* status-warn */
+    --color-success-soft: #16301f; /* = tag green bg */
+    --color-danger-soft: #3a1a1a; /* derived: status-bad tint */
+    --color-focus: #00cbea; /* cyan */
+    --color-tooltip-bg: #f3f5f7; /* foreground */
+    --color-tooltip-text: #171b1f; /* panel */
+    --color-meter-track: #30373f; /* edge */
+    --color-meter-fill: #00cbea; /* cyan */
+    --color-account-1: #00cbea; /* cyan */
+    --color-account-2: #f331c5; /* pink */
+    /* derived tints; inks from Graphite's dark/contrast palette */
+    --tag-cyan-bg: #12303a;
+    --tag-cyan-fg: #6fe3f5;
+    --tag-green-bg: #16301f;
+    --tag-green-fg: #79dfa0;
+    --tag-blue-bg: #1b2a3d;
+    --tag-blue-fg: #b1d3fc;
+    --tag-amber-bg: #352a12;
+    --tag-amber-fg: #ffd17d;
+    --tag-pink-bg: #3a1733;
+    --tag-pink-fg: #ff9bdf;
+    --avatar-6-bg: #20262c;
+    --avatar-6-fg: #c3ccd5;
+
+    --color-scrim: rgba(0, 0, 0, 0.55);
+
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215; /* canvas */
+  --color-bg-chrome: #0f1215; /* canvas */
+  --color-surface: #171b1f; /* panel */
+  --color-surface-raised: #171b1f; /* panel */
+  --color-surface-sunken: #20262c; /* panel-raised */
+  --color-surface-hover: #20262c; /* panel-raised */
+  --color-surface-selected: #12303a; /* selected */
+  --color-surface-selected-strong: #183e4a; /* derived: selected, one step lighter */
+  --color-border: #30373f; /* edge */
+  --color-divider: #262d34; /* divider */
+  --color-border-strong: #69747f; /* control-edge */
+  --color-text: #f3f5f7; /* foreground */
+  --color-text-muted: #c3ccd5; /* secondary (reading.css) */
+  --color-text-faint: #aab4bf; /* graphite.css dark secondary */
+  --color-accent: #00cbea; /* cyan */
+  --color-accent-soft: #12303a; /* selected */
+  --color-accent-text: #00cbea; /* cyan */
+  --color-brand: #f331c5; /* pink */
+  --color-unread: #00cbea; /* cyan */
+  --color-flag: #ffd17d; /* status-warn */
+  --color-danger: #ff9b98; /* status-bad */
+  --color-success: #79dfa0; /* status-good */
+  --color-warning-soft: #352a12; /* derived: status-warn tint */
+  --color-warning-text: #ffd17d; /* status-warn */
+  --color-success-soft: #16301f; /* = tag green bg */
+  --color-danger-soft: #3a1a1a; /* derived: status-bad tint */
+  --color-focus: #00cbea; /* cyan */
+  --color-tooltip-bg: #f3f5f7; /* foreground */
+  --color-tooltip-text: #171b1f; /* panel */
+  --color-meter-track: #30373f; /* edge */
+  --color-meter-fill: #00cbea; /* cyan */
+  --color-account-1: #00cbea; /* cyan */
+  --color-account-2: #f331c5; /* pink */
+  /* derived tints; inks from Graphite's dark/contrast palette */
+  --tag-cyan-bg: #12303a;
+  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f;
+  --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;
+  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12;
+  --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;
+  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c;
+  --avatar-6-fg: #c3ccd5;
+
+  --color-scrim: rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}
+
+:root[data-density="compact"] {
+  --row-pad-y: 5px;
+  --row-pad-x: 12px;
+  --row-gap: 1px;
+  --folder-pad-y: 2px;
+  --toolbar-pad-y: 5px;
+  --msg-card-pad: 12px;
+  --topbar-h: 42px;
+  --control-h: 26px;
+  --rail-btn: 36px;
+  --font-size-md: 13px;
+}
+
+@media (max-width: 1360px) {
+  :root {
+    --folders-w: 208px;
+    --list-w: 344px;
+    --search-w: 360px;
+  }
+}
+
+@media (max-width: 1200px) {
+  :root {
+    --steps-w: 220px;
+    --folders-w: 196px;
+    --list-w: 320px;
+    --search-w: 300px;
+    --sidebar-w: 240px;
+  }
+}

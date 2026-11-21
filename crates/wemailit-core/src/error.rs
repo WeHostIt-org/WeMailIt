@@ -1,0 +1,599 @@
+//! Errors: the detailed internal [`Error`] and the client-safe [`MailError`].
+//!
+//! - [`Error`] carries everything needed to diagnose a failure: store, IO and TLS
+//!   detail, addresses, server text. It is for **logs** (and for the host's start-up
+//!   code, e.g. [`Engine::open`](crate::Engine::open)). Never show it to an end
+//!   user of a shared server.
+//! - [`MailError`] is what [`OwnerHandle`](crate::OwnerHandle) operations return: a
+//!   stable [`ErrorCode`] and a message that may be shown to the end user. It never
+//!   contains store, IO or TLS detail, internal addresses, or server text, except a
+//!   short sanitised reason for authentication failures and refused recipients.
+//!   The handle logs the detailed error when it builds a `MailError`.
+//!
+//! Error messages must never contain secrets. Text that comes from a server is
+//! passed through `server_text` (logs) or `short_reason` (clients), which strip
+//! control characters and truncate it.
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::RejectedRecipient;
+
+/// Convenience alias for results returned by the engine.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Detailed errors produced by the WeMailIt engine, for logs. See the module docs.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// A configuration value failed validation.
+    #[error("invalid configuration: {field}: {reason}")]
+    InvalidConfig {
+        /// Name of the offending field, e.g. `imap.port`.
+        field: &'static str,
+        /// Human-readable explanation (engine text, no user or server data).
+        reason: String,
+    },
+
+    /// A network or file operation failed.
+    #[error("{context}: {message}")]
+    Io {
+        /// What the engine was doing, e.g. `connecting to the IMAP server`.
+        context: &'static str,
+        /// The underlying error.
+        message: String,
+    },
+
+    /// The TLS handshake or certificate verification failed.
+    #[error("TLS error: {0}")]
+    Tls(String),
+
+    /// The engine refused a connection because it would not be secure, e.g. a server
+    /// that does not offer STARTTLS, or an unencrypted transport.
+    #[error("insecure connection refused: {0}")]
+    Insecure(String),
+
+    /// The [`ConnectPolicy`](crate::ConnectPolicy) refused the connection.
+    #[error("connection refused by policy: {0}")]
+    PolicyDenied(String),
+
+    /// Connecting to a mail server failed: name resolution, the policy, TCP, TLS,
+    /// STARTTLS or the greeting. `source` says which (for logs only).
+    #[error("connecting to the {server} server failed: {source}")]
+    Connect {
+        /// `IMAP` or `SMTP`.
+        server: &'static str,
+        /// What went wrong.
+        source: Box<Error>,
+    },
+
+    /// The server did not answer in time.
+    #[error("timed out while {0}")]
+    Timeout(&'static str),
+
+    /// The server sent something the engine could not understand.
+    #[error("IMAP protocol error: {0}")]
+    Protocol(String),
+
+    /// The server rejected the credentials.
+    #[error("authentication failed: {0}")]
+    AuthenticationFailed(String),
+
+    /// The server could not check the credentials right now: a temporary outage or
+    /// a problem on the server (IMAP `NO [UNAVAILABLE]`, `[SERVERBUG]`,
+    /// `[CONTACTADMIN]`, `BAD`, `LOGINDISABLED` without a usable mechanism; SMTP
+    /// `4xx`, `534`). Not a wrong password: stored passwords are kept.
+    #[error("authentication unavailable: {0}")]
+    AuthUnavailable(String),
+
+    /// The server answered a command with `NO` or `BAD`.
+    #[error("IMAP {command} failed: {reason}")]
+    CommandFailed {
+        /// The command name, e.g. `SELECT`.
+        command: &'static str,
+        /// The server's explanation.
+        reason: String,
+    },
+
+    /// The local store failed.
+    #[error("local store error: {0}")]
+    Store(String),
+
+    /// The requested object does not exist in the local store, or belongs to
+    /// another owner (the two are never distinguished).
+    #[error("{what} {id} not found")]
+    NotFound {
+        /// Kind of object, e.g. `folder`.
+        what: &'static str,
+        /// Its id.
+        id: i64,
+    },
+
+    /// No password is stored for the account.
+    #[error("no password stored for account {0}")]
+    MissingSecret(i64),
+
+    /// The secret store failed.
+    #[error("secret store error: {0}")]
+    SecretStore(String),
+
+    /// A message could not be parsed.
+    #[error("could not parse message: {0}")]
+    Mime(String),
+
+    /// An internal task failed (for example a background task panicked).
+    #[error("internal error: {0}")]
+    Internal(String),
+
+    /// A message to send is invalid, for example an address with a line break in it
+    /// (which could inject headers), or no recipients. Nothing was sent.
+    #[error("invalid message: {field}: {reason}")]
+    InvalidDraft {
+        /// The offending part of the draft, e.g. `to` or `attachments.filename`.
+        field: &'static str,
+        /// Human-readable explanation (engine text).
+        reason: String,
+    },
+
+    /// The SMTP server sent something the engine could not understand.
+    #[error("SMTP protocol error: {0}")]
+    SmtpProtocol(String),
+
+    /// The SMTP server refused a step of the submission (not an individual
+    /// recipient; those are reported per recipient).
+    #[error("SMTP server rejected {stage}: {code} {reason}")]
+    SmtpRejected {
+        /// The step, e.g. `MAIL FROM` or `DATA`.
+        stage: &'static str,
+        /// The SMTP reply code, e.g. `554`.
+        code: u16,
+        /// The server's explanation (sanitised).
+        reason: String,
+    },
+
+    /// The SMTP server refused every recipient. Nothing was sent.
+    #[error("the server refused all recipients")]
+    RecipientsRejected(Vec<RejectedRecipient>),
+
+    /// The message is larger than the SMTP server accepts (its `SIZE` limit).
+    /// Nothing was sent.
+    #[error("message of {size} bytes exceeds the server's limit of {limit} bytes")]
+    MessageTooLarge {
+        /// Size of the message in bytes.
+        size: u64,
+        /// The server's limit in bytes.
+        limit: u64,
+    },
+
+    /// The server lacks an extension the message needs (for example `SMTPUTF8` for
+    /// non-ASCII addresses). Nothing was sent.
+    #[error("not supported by the server: {0}")]
+    Unsupported(String),
+
+    /// A message body is larger than the engine downloads
+    /// ([`EngineLimits::max_body_size`](crate::EngineLimits::max_body_size)).
+    #[error("message of {size} bytes exceeds the download limit of {limit} bytes")]
+    BodyTooLarge {
+        /// Size of the message in bytes (as reported by the server).
+        size: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
+
+    /// An attachment is larger than the engine hands out
+    /// ([`EngineLimits::max_attachment_download_size`](crate::EngineLimits::max_attachment_download_size)).
+    #[error("attachment of {size} bytes exceeds the download limit of {limit} bytes")]
+    AttachmentTooLarge {
+        /// Decoded size of the attachment in bytes.
+        size: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
+
+    /// More of something than the engine handles (for example folders). Engine
+    /// text only.
+    #[error("too large: {0}")]
+    TooMany(String),
+
+    /// A fairness limit was reached or the operation is already running (engine
+    /// text only). Try again later.
+    #[error("busy: {0}")]
+    Busy(String),
+
+    /// The message was handed to the SMTP server completely, but the connection
+    /// failed before the server confirmed it. It may or may not have been sent:
+    /// **do not resend automatically.**
+    #[error("message may or may not have been sent: {0}")]
+    SendOutcomeUnknown(String),
+}
+
+impl Error {
+    /// Builds an [`Error::InvalidConfig`].
+    pub fn invalid_config(field: &'static str, reason: impl Into<String>) -> Self {
+        Self::InvalidConfig {
+            field,
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn io(context: &'static str, err: &std::io::Error) -> Self {
+        Self::Io {
+            context,
+            message: err.to_string(),
+        }
+    }
+
+    pub(crate) fn protocol(reason: impl Into<String>) -> Self {
+        Self::Protocol(reason.into())
+    }
+
+    /// Wraps an error of the connect phase (see [`Error::Connect`]).
+    pub(crate) fn connect(server: &'static str) -> impl FnOnce(Self) -> Self {
+        move |source| match source {
+            already @ Self::Connect { .. } => already,
+            source => Self::Connect {
+                server,
+                source: Box::new(source),
+            },
+        }
+    }
+
+    /// The error behind an [`Error::Connect`] (tests match on it).
+    #[cfg(test)]
+    pub(crate) fn cause(&self) -> &Self {
+        match self {
+            Self::Connect { source, .. } => source,
+            other => other,
+        }
+    }
+
+    /// Whether the connection the error happened on is unusable (the rest of a
+    /// sync over it would fail too).
+    pub(crate) fn breaks_connection(&self) -> bool {
+        matches!(
+            self,
+            Self::Io { .. } | Self::Timeout(_) | Self::Tls(_) | Self::Connect { .. }
+        )
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        // rusqlite errors describe the failing operation, not bound parameter values.
+        Self::Store(err.to_string())
+    }
+}
+
+/// Makes server-provided text safe to log: no control characters, at most 200
+/// characters.
+pub(crate) fn server_text(text: &str) -> String {
+    truncate_clean(text, 200)
+}
+
+/// Longest server-supplied reason passed to clients.
+pub const MAX_REASON_CHARS: usize = 100;
+
+/// Makes server-provided text short and safe to show a client: no control
+/// characters, at most [`MAX_REASON_CHARS`] characters.
+pub(crate) fn short_reason(text: &str) -> String {
+    truncate_clean(text, MAX_REASON_CHARS)
+}
+
+fn truncate_clean(text: &str, max: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(max)
+        .collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out.trim().to_owned()
+}
+
+/// Stable category of a [`MailError`], for programs (HTTP status, UI handling).
+/// Serialised in `snake_case`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ErrorCode {
+    /// The account, folder, conversation or message does not exist, or belongs to
+    /// someone else (never distinguished).
+    NotFound,
+    /// The request is invalid (settings, draft, idempotency key …).
+    InvalidInput,
+    /// The mail server refused the credentials, or none are stored.
+    AuthenticationFailed,
+    /// The mail server could not be reached securely (for any reason, including
+    /// the connection policy).
+    ConnectionFailed,
+    /// The mail server refused the request or answered something unusable.
+    ServerRejected,
+    /// Something is larger than allowed (message, body, folder list).
+    TooLarge,
+    /// A limit was reached or the operation is already running; try again later.
+    Busy,
+    /// The mail server did not answer in time, or the operation took too long.
+    Timeout,
+    /// A message may or may not have been sent. Do not resend automatically.
+    OutcomeUnknown,
+    /// Something went wrong inside WeMailIt.
+    Internal,
+}
+
+impl ErrorCode {
+    /// The code as a stable `snake_case` string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not_found",
+            Self::InvalidInput => "invalid_input",
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::ConnectionFailed => "connection_failed",
+            Self::ServerRejected => "server_rejected",
+            Self::TooLarge => "too_large",
+            Self::Busy => "busy",
+            Self::Timeout => "timeout",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// A client-safe error: what an [`OwnerHandle`](crate::OwnerHandle) operation
+/// returns. The message may be shown to the end user (see the module docs for what
+/// it never contains).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
+#[error("{message}")]
+pub struct MailError {
+    /// Stable category.
+    pub code: ErrorCode,
+    /// End-user message (English).
+    pub message: String,
+    /// For [`ErrorCode::InvalidInput`]: the offending field, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<&'static str>,
+    /// For refused recipients: each address with the server's code and a short
+    /// sanitised reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<RejectedRecipient>,
+}
+
+impl MailError {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            field: None,
+            rejected: Vec::new(),
+        }
+    }
+
+    /// Builds the client-safe form of `err`. `detailed_connect` (the desktop
+    /// policy) adds a hint why a connection failed; with the server policy every
+    /// connection failure reads the same.
+    #[allow(clippy::too_many_lines)] // one arm per error variant, kept together
+    pub(crate) fn from_internal(err: &Error, detailed_connect: bool) -> Self {
+        use ErrorCode as C;
+        match err {
+            Error::InvalidConfig { field, reason } => Self {
+                field: Some(field),
+                ..Self::new(C::InvalidInput, format!("Invalid {field}: {reason}."))
+            },
+            Error::InvalidDraft { field, reason } => {
+                let code = if matches!(*field, "draft" | "attachments.data") {
+                    C::TooLarge
+                } else {
+                    C::InvalidInput
+                };
+                Self {
+                    field: Some(field),
+                    ..Self::new(code, format!("The message cannot be sent: {reason}."))
+                }
+            }
+            Error::NotFound { what, .. } => {
+                Self::new(C::NotFound, format!("The {what} was not found."))
+            }
+            Error::MissingSecret(_) => Self::new(
+                C::AuthenticationFailed,
+                "No password is stored for this account. Enter it again.",
+            ),
+            Error::AuthenticationFailed(reason) => {
+                let reason = short_reason(reason);
+                Self::new(
+                    C::AuthenticationFailed,
+                    if reason.is_empty() {
+                        "The mail server did not accept the user name or password.".to_owned()
+                    } else {
+                        format!(
+                            "The mail server did not accept the user name or password ({reason})."
+                        )
+                    },
+                )
+            }
+            Error::AuthUnavailable(_) => Self::new(
+                C::ServerRejected,
+                "The mail server cannot check the password right now. Try again later.",
+            ),
+            Error::Connect { source, .. } => {
+                let hint = if detailed_connect {
+                    match source.as_ref() {
+                        Error::Tls(_) => {
+                            " The server's certificate could not be verified or TLS failed."
+                        }
+                        Error::Insecure(_) => " The server does not offer a secure connection.",
+                        Error::PolicyDenied(_) => " Connections to this address are not allowed.",
+                        Error::Timeout(_) => " The server did not answer in time.",
+                        Error::Io { .. } => " The server could not be reached.",
+                        _ => " The server did not respond like a mail server.",
+                    }
+                } else {
+                    ""
+                };
+                Self::new(
+                    C::ConnectionFailed,
+                    format!("Could not connect to the mail server.{hint}"),
+                )
+            }
+            Error::Io { .. } | Error::Tls(_) | Error::PolicyDenied(_) => Self::new(
+                C::ConnectionFailed,
+                "The connection to the mail server failed.",
+            ),
+            Error::Insecure(_) => Self::new(
+                C::InvalidInput,
+                "The mail server must be reached over TLS or STARTTLS.",
+            ),
+            Error::Timeout(_) => Self::new(
+                C::Timeout,
+                "The mail server did not answer in time, or the operation took too long.",
+            ),
+            Error::Protocol(_) | Error::SmtpProtocol(_) => Self::new(
+                C::ServerRejected,
+                "The mail server sent a response WeMailIt could not use.",
+            ),
+            Error::CommandFailed { command, .. } => Self::new(
+                C::ServerRejected,
+                format!("The mail server refused the request ({command})."),
+            ),
+            Error::SmtpRejected { stage, code, .. } => Self::new(
+                C::ServerRejected,
+                format!("The mail server rejected {stage} ({code})."),
+            ),
+            Error::RecipientsRejected(list) => Self {
+                rejected: list
+                    .iter()
+                    .map(|r| RejectedRecipient {
+                        address: r.address.clone(),
+                        code: r.code,
+                        reason: short_reason(&r.reason),
+                    })
+                    .collect(),
+                ..Self::new(
+                    C::ServerRejected,
+                    "The mail server refused all recipients. Nothing was sent.",
+                )
+            },
+            Error::MessageTooLarge { limit, .. } => Self::new(
+                C::TooLarge,
+                format!("The message is larger than the mail server accepts ({limit} bytes)."),
+            ),
+            Error::Unsupported(what) => Self::new(C::ServerRejected, format!("{what}.")),
+            Error::BodyTooLarge { limit, .. } => Self::new(
+                C::TooLarge,
+                format!("The message is larger than WeMailIt downloads ({limit} bytes)."),
+            ),
+            Error::AttachmentTooLarge { limit, .. } => Self::new(
+                C::TooLarge,
+                format!("The attachment is larger than WeMailIt downloads ({limit} bytes)."),
+            ),
+            Error::TooMany(what) => Self::new(C::TooLarge, format!("{what}.")),
+            Error::Busy(what) => Self::new(C::Busy, format!("{what}.")),
+            Error::SendOutcomeUnknown(_) => Self::new(
+                C::OutcomeUnknown,
+                "The message may or may not have been sent. Check the Sent folder before \
+                 sending it again.",
+            ),
+            Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {
+                Self::new(C::Internal, "Something went wrong in WeMailIt.")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_config_message_names_the_field() {
+        let err = Error::invalid_config("imap.port", "must not be 0");
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: imap.port: must not be 0"
+        );
+    }
+
+    #[test]
+    fn server_text_is_sanitised_and_truncated() {
+        assert_eq!(server_text("a\r\nb\u{7}"), "a  b");
+        let long = "x".repeat(500);
+        assert_eq!(server_text(&long).chars().count(), 201);
+        assert_eq!(short_reason(&long).chars().count(), MAX_REASON_CHARS + 1);
+    }
+
+    /// Every connection failure reads the same under the server policy, and no
+    /// internal detail (addresses, IO or TLS text, server text) reaches clients.
+    #[test]
+    fn client_errors_hide_internal_detail() {
+        let causes = [
+            Error::Io {
+                context: "connecting",
+                message: "Connection refused (os error 111) 10.1.2.3:993".into(),
+            },
+            Error::Timeout("connecting to the server"),
+            Error::Tls("invalid peer certificate: UnknownIssuer 10.1.2.3".into()),
+            Error::PolicyDenied("mail.example resolves to 10.1.2.3, a private address".into()),
+            Error::Insecure("the SMTP server refused STARTTLS: 454 secret-banner".into()),
+            Error::CommandFailed {
+                command: "greeting",
+                reason: "secret-banner".into(),
+            },
+            Error::protocol("unexpected server greeting"),
+        ];
+        let first = MailError::from_internal(
+            &Error::connect("SMTP")(Error::Internal(String::new())),
+            false,
+        );
+        for cause in causes {
+            let err = Error::connect("IMAP")(cause);
+            let client = MailError::from_internal(&err, false);
+            assert_eq!(client, first, "{err}");
+            assert_eq!(client.code, ErrorCode::ConnectionFailed);
+            for leak in ["10.1.2.3", "refused", "secret-banner", "Issuer", "private"] {
+                assert!(!client.message.contains(leak), "{client:?}");
+            }
+            // The desktop policy may hint at the cause, still without detail.
+            let desktop = MailError::from_internal(&err, true);
+            assert!(!desktop.message.contains("10.1.2.3"), "{desktop:?}");
+            assert!(!desktop.message.contains("secret-banner"), "{desktop:?}");
+        }
+        for internal in [
+            Error::Store("no such table: accounts at /srv/data/mail.db".into()),
+            Error::SecretStore("keyring D-Bus error".into()),
+            Error::Internal("panic at src/engine.rs".into()),
+            Error::Mime("bad part".into()),
+        ] {
+            let client = MailError::from_internal(&internal, true);
+            assert_eq!(client.code, ErrorCode::Internal);
+            assert_eq!(client.message, "Something went wrong in WeMailIt.");
+        }
+        let smtp = MailError::from_internal(
+            &Error::SmtpRejected {
+                stage: "the message",
+                code: 554,
+                reason: "internal relay host 10.9.9.9 said no".into(),
+            },
+            true,
+        );
+        assert!(!smtp.message.contains("10.9.9.9"), "{smtp:?}");
+        let auth = MailError::from_internal(
+            &Error::AuthenticationFailed(format!("bad\r\nlogin {}", "x".repeat(300))),
+            false,
+        );
+        assert!(auth.message.len() < 220, "{auth:?}");
+        assert!(!auth.message.contains('\n'));
+    }
+
+    #[test]
+    fn codes_serialise_in_snake_case() {
+        let err = MailError::from_internal(
+            &Error::NotFound {
+                what: "account",
+                id: 7,
+            },
+            false,
+        );
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["code"], "not_found");
+        assert_eq!(json["code"], ErrorCode::NotFound.as_str());
+        assert!(!json.to_string().contains('7'), "{json}");
+    }
+}

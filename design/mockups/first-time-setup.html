@@ -1,0 +1,1827 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt — First Time Setup Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS — declared once. Dark theme and Compact density override.
+   Same names and values as design/mockups/main-window.html and
+   web/src/styles/tokens.css (WeManageIt "Graphite"). Tokens added for this
+   window are grouped under "Setup window" at the end of each block.
+   ===================================================================== */
+:root {
+  /* Surfaces — light (Graphite light) */
+  --color-bg-app: #f3f5f7;              /* canvas */
+  --color-bg-chrome: #f3f5f7;           /* canvas */
+  --color-surface: #ffffff;             /* panel */
+  --color-surface-raised: #ffffff;      /* panel: cards, inputs */
+  --color-surface-sunken: #edf1f4;      /* panel-raised: header rows, badges, insets */
+  --color-surface-hover: #edf1f4;       /* panel-raised */
+  --color-surface-selected: #e0f4f7;    /* selected */
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;              /* edge */
+  --color-divider: #dde3e8;             /* divider */
+  --color-border-strong: #7d8995;       /* control-edge */
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;        /* = tag green bg */
+  --color-danger-soft: #f9e5e4;         /* derived: status-bad tint */
+  --color-focus: #00788c;
+  --color-meter-track: #cbd2d9;
+  --color-meter-fill: #00788c;
+  --color-rail-brand: #f331c5;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --topbar-h: 48px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --control-h: 30px;
+  --meter-h: 5px;
+  --dot-size: 8px;
+
+  /* Setup window (new) */
+  --app-min-w: 980px;
+  --strip-h: 40px;                      /* mockup-only control strip */
+  --steps-w: 256px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --preview-w: 340px;
+  --preview-lg-w: 380px;
+  --switch-w: 34px;
+  --switch-h: 20px;
+  --switch-knob: 14px;
+  --strength-w: 160px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;        /* = tag green bg */
+  --color-danger-soft: #3a1a1a;         /* derived: status-bad tint */
+  --color-focus: #00cbea;
+  --color-meter-track: #30373f;
+  --color-meter-fill: #00cbea;
+  color-scheme: dark;
+}
+
+:root[data-density="compact"] {
+  --topbar-h: 42px;
+  --control-h: 26px;
+  --font-size-md: 13px;
+}
+
+@media (max-width: 1200px) {
+  :root { --steps-w: 220px; }
+}
+
+/* =====================================================================
+   BASE (as main-window.html)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  overflow: hidden;
+  min-width: var(--app-min-w);
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; }
+input, textarea, select { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, fieldset { margin: var(--space-0); }
+fieldset { border: var(--space-0); padding: var(--space-0); min-width: var(--space-0); }
+legend { padding: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+
+/* ---------- Buttons (as main-window.html) ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-secondary:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-danger { color: var(--color-danger); }
+.btn-danger:hover { background: var(--color-danger-soft); }
+.btn-block { width: 100%; }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented {
+  display: inline-flex; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.segmented.full { display: flex; }
+.segmented.full button { flex: 1; }
+
+.tag {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  height: var(--strip-h);
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+
+/* =====================================================================
+   SETUP WINDOW SHELL
+   ===================================================================== */
+.window {
+  display: grid;
+  height: calc(100vh - var(--strip-h));
+  grid-template-columns: var(--steps-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  grid-template-areas: "top top" "steps main";
+}
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-5);
+  padding: var(--space-0) var(--space-7);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.brand { display: inline-flex; align-items: center; gap: var(--space-4); color: var(--color-brand); }
+.brand-name { font-size: var(--font-size-lg); font-weight: var(--font-weight-bold); color: var(--color-text); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-2); }
+.topbar .title { font-size: var(--font-size-md); color: var(--color-text-muted); }
+.topbar .spacer { flex: 1; }
+.server-chip {
+  display: inline-flex; align-items: center; gap: var(--space-3);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+  padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill);
+}
+
+/* ---------- Step list ---------- */
+.steps-pane {
+  grid-area: steps;
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--color-bg-chrome);
+  border-right: var(--border-width) solid var(--color-border);
+  padding: var(--space-7) var(--space-4);
+  overflow-y: auto;
+  position: relative;
+}
+.steps-heading {
+  padding: var(--space-0) var(--space-4) var(--space-4);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  text-transform: uppercase; letter-spacing: var(--letter-spacing-caps);
+  color: var(--color-text-faint);
+}
+.steps ol { display: flex; flex-direction: column; gap: var(--space-1); }
+.step-btn {
+  display: grid; grid-template-columns: var(--avatar-sm) minmax(0, 1fr); column-gap: var(--space-5); align-items: center;
+  width: 100%; text-align: left;
+  padding: var(--space-4) var(--space-4);
+  border-radius: var(--radius-sm);
+}
+.step-btn:hover { background: var(--color-surface-hover); }
+.step-btn[aria-current="step"] { background: var(--color-surface-selected-strong); }
+.step-num {
+  grid-row: 1 / span 2;
+  width: var(--avatar-sm); height: var(--avatar-sm);
+  display: grid; place-items: center;
+  border-radius: var(--radius-pill);
+  border: var(--border-width) solid var(--color-border-strong);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted); background: var(--color-surface-raised);
+  font-variant-numeric: tabular-nums;
+}
+.step-num .icon { display: none; }
+.step-btn[data-state="done"] .step-num { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); }
+.step-btn[data-state="done"] .step-num .n { display: none; }
+.step-btn[data-state="done"] .step-num .icon { display: block; }
+.step-btn[aria-current="step"] .step-num { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-surface); }
+.step-name { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
+.step-btn[aria-current="step"] .step-name { font-weight: var(--font-weight-semibold); }
+.step-sub { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); }
+.steps-spacer { flex: 1; min-height: var(--space-9); }
+.help-box {
+  margin: var(--space-0) var(--space-2);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body);
+}
+.help-box h2 { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); margin-bottom: var(--space-2); }
+.help-box code { display: block; margin-top: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text); background: var(--color-surface-sunken); padding: var(--space-3) var(--space-4); border-radius: var(--radius-xs); overflow-wrap: anywhere; }
+
+/* ---------- Main column ---------- */
+.main { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.content { position: relative; flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); }
+.card-foot { margin-top: var(--space-8); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.panel { max-width: var(--content-max); }
+.panel.wide { max-width: calc(var(--content-max) + var(--preview-w) + var(--space-9)); }
+.panel-head { margin-bottom: var(--space-8); }
+.eyebrow { font-size: var(--font-size-sm); color: var(--color-text-muted); font-variant-numeric: tabular-nums; margin-bottom: var(--space-2); }
+.panel-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.panel-head h1:focus { outline: none; }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); max-width: var(--content-max); }
+.section + .section { margin-top: var(--space-9); }
+.section-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.section-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-bottom: var(--space-6); }
+
+.card {
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-7);
+}
+
+/* ---------- Footer action bar ---------- */
+.wizard-foot {
+  display: flex; align-items: center; gap: var(--space-4);
+  padding: var(--space-5) var(--space-10);
+  background: var(--color-surface);
+  border-top: var(--border-width) solid var(--color-border);
+}
+.wizard-foot .meta { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-left: var(--space-4); font-variant-numeric: tabular-nums; }
+.wizard-foot .spacer { flex: 1; }
+.wizard-foot .btn-primary { min-width: calc(var(--field-sm) - var(--space-4)); }
+
+/* ---------- Form fields ---------- */
+.fields { display: grid; gap: var(--space-7); }
+.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field.narrow { max-width: var(--field-max); }
+.label, .field > label, .field > legend {
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text);
+}
+.field > legend { margin-bottom: var(--space-3); }
+.label .opt, .field > label .opt { font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.input, .select {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input[readonly] { background: var(--color-surface-sunken); }
+.input:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input.mono { font-family: var(--font-mono); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.input-sm { max-width: var(--field-sm); }
+.input-row { display: flex; gap: var(--space-4); align-items: center; }
+.input-row .input { flex: 1; min-width: 0; }
+.with-btn { position: relative; display: flex; }
+.with-btn .input { padding-right: calc(var(--field-sm) / 2 + var(--space-4)); }
+.with-btn .reveal {
+  position: absolute; right: var(--space-1); top: var(--space-1); bottom: var(--space-1);
+  padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.with-btn .reveal:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); }
+
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
+.check .help { grid-column: 2; margin-top: var(--space-1); }
+.check + .check { margin-top: var(--space-6); }
+.radios { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-2); }
+.radios.inline { flex-direction: row; flex-wrap: wrap; gap: var(--space-2) var(--space-8); }
+.radios .check + .check { margin-top: var(--space-0); }
+
+/* Choice cards (radio) */
+.choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
+.choices.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.choice { position: relative; }
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice label {
+  display: flex; flex-direction: column; gap: var(--space-2);
+  height: 100%;
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  cursor: pointer;
+}
+.choice label:hover { background: var(--color-surface-hover); }
+.choice .c-title { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.choice .c-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.choice input:checked + label { border-color: var(--color-accent); background: var(--color-surface-selected); box-shadow: inset 0 0 0 var(--border-width) var(--color-accent); }
+.choice input:checked + label .c-title { color: var(--color-accent-text); }
+.choice input:focus-visible + label { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+/* Pills (preset picker) */
+.pills { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.pill { position: relative; }
+.pill input { position: absolute; opacity: 0; pointer-events: none; }
+.pill label {
+  display: inline-flex; align-items: center;
+  height: calc(var(--control-h) - var(--space-1));
+  padding: var(--space-0) var(--space-6);
+  border-radius: var(--radius-pill);
+  border: var(--border-width) solid var(--color-border-strong);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted);
+  cursor: pointer;
+}
+.pill label:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.pill input:checked + label { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.pill input:focus-visible + label { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+/* Callouts */
+.callout {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-2); }
+.callout .help { margin-top: var(--space-1); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.stack { display: grid; gap: var(--space-6); }
+
+/* Welcome list */
+.plan { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.plan li {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.plan .icon { color: var(--color-accent-text); margin-top: var(--space-1); }
+.plan b { display: block; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.plan span { display: block; margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* Password strength */
+.strength { display: flex; align-items: center; gap: var(--space-4); }
+.strength .bar { width: var(--strength-w); height: var(--meter-h); border-radius: var(--radius-pill); background: var(--color-meter-track); overflow: hidden; }
+.strength .bar span { display: block; height: 100%; width: 0; border-radius: var(--radius-pill); background: var(--color-danger); transition: width var(--transition-fast); }
+.strength[data-level="1"] .bar span { width: 33%; background: var(--color-danger); }
+.strength[data-level="2"] .bar span { width: 66%; background: var(--color-flag); }
+.strength[data-level="3"] .bar span { width: 100%; background: var(--color-success); }
+.strength .txt { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+
+/* ---------- Sign-in method cards ---------- */
+.methods-bar { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-6); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.methods-bar .spacer { flex: 1; }
+.method {
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+.method + .method { margin-top: var(--space-6); }
+.method-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto auto auto; column-gap: var(--space-6); align-items: center; padding: var(--space-7); }
+.method-icon {
+  width: var(--avatar-md); height: var(--avatar-md);
+  display: grid; place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.method[data-on="true"] .method-icon { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.method-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.method-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.method-body { border-top: var(--border-width) solid var(--color-divider); padding: var(--space-7) var(--space-7) var(--space-8) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); }
+.method[data-on="false"] .method-body { display: none; }
+.method[data-on="false"] .expand { visibility: hidden; }
+.expand .icon { transition: transform var(--transition-fast); }
+.expand[aria-expanded="false"] .icon { transform: rotate(-90deg); }
+.method-error { padding: var(--space-0) var(--space-7) var(--space-6) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.method-body .group + .group { margin-top: var(--space-8); }
+
+/* Switch */
+.switch {
+  position: relative; flex: none;
+  width: var(--switch-w); height: var(--switch-h);
+  border-radius: var(--radius-pill);
+  border: var(--border-width) solid var(--color-border-strong);
+  background: var(--color-surface-sunken);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.switch::after {
+  content: ""; position: absolute;
+  top: calc((var(--switch-h) - var(--switch-knob)) / 2 - var(--border-width));
+  left: calc((var(--switch-h) - var(--switch-knob)) / 2 - var(--border-width));
+  width: var(--switch-knob); height: var(--switch-knob);
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+  transition: transform var(--transition-fast), background var(--transition-fast);
+}
+.switch[aria-checked="true"] { background: var(--color-accent); border-color: var(--color-accent); }
+.switch[aria-checked="true"]::after { background: var(--color-surface); transform: translateX(calc(var(--switch-w) - var(--switch-h))); }
+.switch:focus-visible { border-radius: var(--radius-pill); }
+
+/* Chips (allowed domains) */
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.chip {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-2) var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border);
+  font-family: var(--font-mono); font-size: var(--font-size-xs);
+}
+.chip button { width: var(--avatar-sm); height: calc(var(--control-h) - var(--space-5)); display: grid; place-items: center; border-radius: var(--radius-xs); color: var(--color-text-muted); }
+.chip button:hover { background: var(--color-surface-hover); color: var(--color-danger); }
+
+/* SSO provider block */
+.provider {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+.provider + .provider { margin-top: var(--space-6); }
+.provider-head { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); background: var(--color-surface-sunken); border-radius: var(--radius-md) var(--radius-md) var(--space-0) var(--space-0); }
+.provider-head h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.provider-head .spacer { flex: 1; }
+.provider-body { padding: var(--space-7) var(--space-7) var(--space-8); }
+.copy-row { display: flex; gap: var(--space-4); }
+.copy-row .input { flex: 1; min-width: 0; }
+.test-row { display: flex; align-items: center; gap: var(--space-6); flex-wrap: wrap; }
+.result {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.result .icon { margin-top: var(--space-1); }
+.result.ok { background: var(--color-success-soft); color: var(--color-text); }
+.result.ok .icon, .result.ok strong { color: var(--color-success); }
+.result.bad { background: var(--color-danger-soft); }
+.result.bad .icon, .result.bad strong { color: var(--color-danger); }
+.result.busy { background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.add-provider { margin-top: var(--space-6); }
+
+/* Endpoint results table */
+.detected {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+.detected-head { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-6); background: var(--color-success-soft); font-size: var(--font-size-sm); }
+.detected-head .icon { color: var(--color-success); }
+.detected-head strong { color: var(--color-success); font-weight: var(--font-weight-semibold); }
+.detected-head .spacer { flex: 1; }
+.detected-head .src { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+table.endpoints { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.endpoints th, .endpoints td { text-align: left; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.endpoints th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); }
+.endpoints td.svc { font-weight: var(--font-weight-medium); white-space: nowrap; }
+.endpoints td.addr { font-family: var(--font-mono); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.endpoints td.sec { color: var(--color-text-muted); white-space: nowrap; }
+.endpoints .ok-dot { display: inline-block; width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); margin-right: var(--space-3); }
+
+/* ---------- Review ---------- */
+.review-layout { display: grid; grid-template-columns: minmax(0, 1fr) var(--preview-w); gap: var(--space-9); align-items: start; }
+.review-groups { display: grid; gap: var(--space-6); }
+.review-group { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.review-group header { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-5) var(--space-5) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.review-group h2 { flex: 1; font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.review-group .step-n { font-size: var(--font-size-sm); color: var(--color-text-muted); font-weight: var(--font-weight-regular); margin-right: var(--space-2); }
+.kv { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: var(--space-4) var(--space-6); padding: var(--space-6) var(--space-7); font-size: var(--font-size-sm); }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { min-width: 0; overflow-wrap: anywhere; line-height: var(--line-height-body); }
+.kv dd .help { display: block; }
+.kv .warn { color: var(--color-warning-text); font-weight: var(--font-weight-medium); display: inline-flex; align-items: center; gap: var(--space-2); }
+.preview-col { position: sticky; top: var(--space-0); }
+.preview-cap { display: flex; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.preview-cap h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.preview-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.preview-frame {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-app);
+  padding: var(--space-8) var(--space-7);
+}
+
+/* Sign-in page preview */
+.signin {
+  max-width: var(--preview-lg-w); margin: var(--space-0) auto;
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-9) var(--space-8) var(--space-8);
+}
+.signin-brand { display: flex; align-items: center; gap: var(--space-3); color: var(--color-brand); }
+.signin-brand span { color: var(--color-text); font-weight: var(--font-weight-bold); font-size: var(--font-size-md); }
+.signin h3 { margin-top: var(--space-7); font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.signin .host { margin-top: var(--space-1); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.signin form { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.signin .kind-hint { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.signin .row-links { display: flex; justify-content: space-between; }
+.or { display: flex; align-items: center; gap: var(--space-5); margin: var(--space-7) var(--space-0); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.or::before, .or::after { content: ""; flex: 1; height: var(--border-width); background: var(--color-divider); }
+.sso-list { display: grid; gap: var(--space-4); }
+.signin.sso-only .sso-list { margin-top: var(--space-7); }
+
+/* Completion */
+.done-layout { display: grid; grid-template-columns: minmax(0, 1fr) var(--preview-lg-w); gap: var(--space-10); align-items: start; }
+.done-mark { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: grid; place-items: center; background: var(--color-success-soft); color: var(--color-success); margin-bottom: var(--space-6); }
+.next-list { display: grid; gap: var(--space-4); margin-top: var(--space-7); }
+.next-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.next-list .icon { color: var(--color-accent-text); margin-top: var(--space-1); }
+.actions { display: flex; gap: var(--space-4); margin-top: var(--space-8); }
+.mock-note { margin-top: var(--space-6); font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; }
+
+@media (max-width: 1240px) {
+  .review-layout, .done-layout { grid-template-columns: minmax(0, 1fr); }
+  .preview-col { position: static; max-width: var(--preview-lg-w); }
+  .panel.wide { max-width: var(--content-max); }
+}
+@media (max-width: 1100px) {
+  .content { padding: var(--space-8) var(--space-9) var(--space-9); }
+  .wizard-foot { padding: var(--space-5) var(--space-9); }
+  .choices { grid-template-columns: minmax(0, 1fr); }
+  .topbar .title { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as main window) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.9-3 2.9-4.5 5.5-4.5s4.6 1.5 5.5 4.5"/><path d="M15.5 5.9a3.2 3.2 0 0 1 0 6.2M17 14.7c1.8.5 3 1.9 3.6 4.3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16.5V20"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5z"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/><circle cx="7.8" cy="11.5" r=".9"/><circle cx="10.5" cy="7.6" r=".9"/><circle cx="15" cy="8" r=".9"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3.5v4M15 3.5v4M6.5 7.5h11V11a5.5 5.5 0 0 1-11 0zM12 16.5v4"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 24 24"><path d="m4 20 11-11M13 7l4 4"/><path d="M18 3v3M16.5 4.5h3M20 9v2M19 10h2M10 3v2M9 4h2"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M18 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1H10"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="Setup Variant">
+    <button type="button" data-variant="web" aria-pressed="true">Web Server Setup</button>
+    <button type="button" data-variant="desktop" aria-pressed="false">Desktop App Setup</button>
+  </div>
+  <span>Static mockup: nothing is submitted, results are canned, values are fictional.</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<div class="window">
+
+  <!-- ===================== Top bar ===================== -->
+  <header class="topbar">
+    <span class="brand"><svg class="icon lg" aria-hidden="true"><use href="#i-logo"/></svg><span class="brand-name">WeMailIt</span></span>
+    <span class="sep" aria-hidden="true"></span>
+    <span class="title">First Time Setup</span>
+    <span class="spacer"></span>
+    <span class="server-chip" id="hostChip"><svg class="icon sm" aria-hidden="true"><use href="#i-server"/></svg><span id="hostChipText">webmail.example.com · Docker · Version 0.1</span></span>
+  </header>
+
+  <!-- ===================== Step list ===================== -->
+  <aside class="steps-pane">
+    <nav class="steps" data-flow="web" aria-label="Setup Steps">
+      <h2 class="steps-heading">Server Setup</h2>
+      <ol>
+        <li><button type="button" class="step-btn" data-go="0"><span class="step-num"><span class="n">1</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Welcome</span><span class="step-sub">Setup Code And Language</span></button></li>
+        <li><button type="button" class="step-btn" data-go="1"><span class="step-num"><span class="n">2</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Administrator</span><span class="step-sub">First Local Account</span></button></li>
+        <li><button type="button" class="step-btn" data-go="2"><span class="step-num"><span class="n">3</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Sign-In Methods</span><span class="step-sub" id="stepSubMethods">3 Of 3 On</span></button></li>
+        <li><button type="button" class="step-btn" data-go="3"><span class="step-num"><span class="n">4</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Mail Server</span><span class="step-sub" id="stepSubMail">Optional</span></button></li>
+        <li><button type="button" class="step-btn" data-go="4"><span class="step-num"><span class="n">5</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Review</span><span class="step-sub">Check And Finish</span></button></li>
+      </ol>
+    </nav>
+    <nav class="steps" data-flow="desktop" aria-label="Setup Steps" hidden>
+      <h2 class="steps-heading">Get Started</h2>
+      <ol>
+        <li><button type="button" class="step-btn" data-go="0"><span class="step-num"><span class="n">1</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Welcome</span><span class="step-sub">Language</span></button></li>
+        <li><button type="button" class="step-btn" data-go="1"><span class="step-num"><span class="n">2</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Add Mail Account</span><span class="step-sub">Detect Settings</span></button></li>
+        <li><button type="button" class="step-btn" data-go="2"><span class="step-num"><span class="n">3</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">WeMailIt Server</span><span class="step-sub" id="stepSubServer">Optional</span></button></li>
+        <li><button type="button" class="step-btn" data-go="3"><span class="step-num"><span class="n">4</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Appearance</span><span class="step-sub">Theme And Density</span></button></li>
+        <li><button type="button" class="step-btn" data-go="4"><span class="step-num"><span class="n">5</span><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="step-name">Done</span><span class="step-sub">Open WeMailIt</span></button></li>
+      </ol>
+    </nav>
+    <div class="steps-spacer"></div>
+    <section class="help-box" data-flow-only="web" aria-labelledby="helpCodeTitle">
+      <h2 id="helpCodeTitle">Where Is The Setup Code?</h2>
+      It is printed once in the server log when WeMailIt first starts. On the Docker host, run:
+      <code>docker compose logs wemailit | grep "Setup Code"</code>
+    </section>
+    <section class="help-box" data-flow-only="desktop" aria-labelledby="helpDeskTitle" hidden>
+      <h2 id="helpDeskTitle">Everything Can Change Later</h2>
+      Accounts, server connection and appearance are all in Settings after setup.
+    </section>
+  </aside>
+
+  <!-- ===================== Main ===================== -->
+  <main class="main">
+    <div class="content" id="content">
+
+      <!-- ================= WEB: 1 Welcome ================= -->
+      <section class="panel" data-flow="web" data-step="welcome" aria-labelledby="h-web-welcome">
+        <div class="panel-head">
+          <p class="eyebrow">Step 1 Of 5</p>
+          <h1 id="h-web-welcome" tabindex="-1">Set Up This WeMailIt Server</h1>
+          <p class="lede">This server has not been set up yet. Setup takes about five minutes, and every choice can be changed later in Administration.</p>
+        </div>
+
+        <div class="section">
+          <h2 class="section-title">What Setup Will Do</h2>
+          <ul class="plan">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><div><b>Create The First Administrator</b><span>A local account that can always sign in, even if other sign-in methods fail.</span></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg><div><b>Choose How People Sign In</b><span>Local accounts, mailbox login, single sign-on, or any mix of them.</span></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><div><b>Connect Your Mail Server</b><span>Detect Mailcow settings automatically, or enter another server by hand.</span></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><div><b>Review And Finish</b><span>Nothing is saved until you choose Finish Setup on the last step.</span></div></li>
+          </ul>
+        </div>
+
+        <div class="section">
+          <h2 class="section-title">Prove You Run This Server</h2>
+          <p class="section-desc">Until setup is finished, anyone who can reach this address sees this page. The Setup Code makes sure only the person with access to the server can claim it.</p>
+          <div class="field narrow">
+            <label for="setupCode">Setup Code</label>
+            <input class="input mono" id="setupCode" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX" aria-describedby="setupCodeHelp setupCodeErr" aria-invalid="false">
+            <p class="error" id="setupCodeErr" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>Enter the Setup Code from the server log to continue.</p>
+            <p class="help" id="setupCodeHelp">Twelve letters and numbers, printed in the server log at first start. It stops working when setup is finished, and after five wrong attempts a new code is printed.</p>
+          </div>
+        </div>
+
+        <div class="section">
+          <h2 class="section-title">Language And Theme</h2>
+          <div class="fields two">
+            <div class="field">
+              <label for="webLang">Language</label>
+              <select class="select" id="webLang" aria-describedby="webLangHelp">
+                <option>English (United States)</option>
+                <option>English (United Kingdom)</option>
+                <option>Deutsch</option>
+                <option>Español</option>
+                <option>Français</option>
+                <option>Nederlands</option>
+              </select>
+              <p class="help" id="webLangHelp">Used for setup and as the default for everyone on this server.</p>
+            </div>
+            <fieldset class="field">
+              <legend>Theme</legend>
+              <div class="radios inline">
+                <div class="check"><input type="radio" name="web-theme" id="wt-system" value="system" checked><label for="wt-system">Match System</label></div>
+                <div class="check"><input type="radio" name="web-theme" id="wt-light" value="light"><label for="wt-light">Light</label></div>
+                <div class="check"><input type="radio" name="web-theme" id="wt-dark" value="dark"><label for="wt-dark">Dark</label></div>
+              </div>
+            </fieldset>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= WEB: 2 Administrator ================= -->
+      <section class="panel" data-flow="web" data-step="admin" aria-labelledby="h-web-admin" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 2 Of 5</p>
+          <h1 id="h-web-admin" tabindex="-1">Create The Administrator</h1>
+          <p class="lede">This local account manages the server: people, sign-in methods and mail settings. It always signs in with its own password, so it is your way back in if single sign-on or the mail server is unavailable.</p>
+        </div>
+        <div class="card">
+          <div class="fields two">
+            <div class="field">
+              <label for="adminName">Full Name</label>
+              <input class="input" id="adminName" type="text" autocomplete="name" value="Dana Reyes">
+            </div>
+            <div class="field">
+              <label for="adminEmail">Email Address</label>
+              <input class="input" id="adminEmail" type="email" autocomplete="username" value="dana@example.com" aria-describedby="adminEmailHelp">
+              <p class="help" id="adminEmailHelp">Used to sign in and for security notices. It does not need to be a mailbox on this server.</p>
+            </div>
+            <div class="field">
+              <label for="adminPw">Password</label>
+              <div class="with-btn">
+                <input class="input" id="adminPw" type="password" autocomplete="new-password" aria-describedby="adminPwStrength adminPwHelp">
+                <button type="button" class="reveal" data-reveal="adminPw" aria-pressed="false">Show</button>
+              </div>
+              <div class="strength" id="adminPwStrength" data-level="0">
+                <span class="bar" aria-hidden="true"><span></span></span>
+                <span class="txt" aria-live="polite">Strength: Not Entered</span>
+              </div>
+              <p class="help" id="adminPwHelp">At least 12 characters. A phrase of four or more unrelated words is strong and easy to remember.</p>
+            </div>
+            <div class="field">
+              <label for="adminPw2">Confirm Password</label>
+              <div class="with-btn">
+                <input class="input" id="adminPw2" type="password" autocomplete="new-password" aria-describedby="adminPw2Err" aria-invalid="false">
+                <button type="button" class="reveal" data-reveal="adminPw2" aria-pressed="false">Show</button>
+              </div>
+              <p class="error" id="adminPw2Err" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>The passwords do not match.</p>
+            </div>
+          </div>
+          <div class="card-foot">
+            <div class="check">
+              <input type="checkbox" id="adminTotp" checked aria-describedby="adminTotpHelp">
+              <label for="adminTotp">Set Up Two-Step Verification At First Sign-In</label>
+              <p class="help" id="adminTotpHelp">Asks for an authenticator app code or a security key after the password. Strongly recommended for the administrator.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= WEB: 3 Sign-In Methods ================= -->
+      <section class="panel" data-flow="web" data-step="methods" aria-labelledby="h-web-methods" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 3 Of 5</p>
+          <h1 id="h-web-methods" tabindex="-1">Choose How People Sign In</h1>
+          <p class="lede">Turn on one or more methods. When more than one is on, the sign-in page offers each of them; you can preview it on the Review step.</p>
+        </div>
+
+        <div class="callout" style="margin-bottom: var(--space-7)">
+          <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+          <div>
+            <p><strong>The administrator can always sign in.</strong> Whatever you choose here, <span id="recoveryAdmin">dana@example.com</span> keeps a local password and can use the recovery sign-in at <code>webmail.example.com/recovery</code> if single sign-on or the mail server stops working.</p>
+          </div>
+        </div>
+
+        <div class="methods-bar">
+          <span id="methodsCount" aria-live="polite">3 of 3 methods on. At least one is required.</span>
+        </div>
+
+        <!-- Local Accounts -->
+        <section class="method" id="m-local" data-on="true" aria-labelledby="m-local-title">
+          <div class="method-head">
+            <span class="method-icon"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg></span>
+            <div>
+              <h2 class="method-title" id="m-local-title">Local Accounts</h2>
+              <p class="method-desc" id="m-local-desc">Accounts created and managed inside WeMailIt, with a WeMailIt password.</p>
+            </div>
+            <span class="tag tag-on" data-status>On</span>
+            <button type="button" class="switch" role="switch" aria-checked="true" aria-labelledby="m-local-title" aria-describedby="m-local-desc"></button>
+            <button type="button" class="icon-btn expand" aria-expanded="true" aria-controls="m-local-body" aria-label="Local Accounts Options"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <p class="error method-error" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>At least one sign-in method must stay on.</p>
+          <div class="method-body" id="m-local-body">
+            <div class="group">
+              <h3 class="sub-head">Who Creates Accounts</h3>
+              <div class="check">
+                <input type="checkbox" id="selfReg" aria-describedby="selfRegHelp">
+                <label for="selfReg">Allow Self-Registration</label>
+                <p class="help" id="selfRegHelp">Off: only administrators create accounts, in Administration → People. On: anyone who can reach this server can create an account.</p>
+              </div>
+              <div class="field narrow" id="selfRegDomainsField" style="margin-top: var(--space-6); padding-left: var(--space-9)" hidden>
+                <label for="selfRegDomains">Only For These Email Domains <span class="opt">(Optional)</span></label>
+                <input class="input mono" id="selfRegDomains" type="text" placeholder="example.com, example.org" aria-describedby="selfRegDomainsHelp">
+                <p class="help" id="selfRegDomainsHelp">New accounts must confirm an address at one of these domains. Leave empty to allow any address.</p>
+              </div>
+            </div>
+            <fieldset class="group">
+              <legend class="sub-head">Require Two-Step Verification</legend>
+              <div class="radios">
+                <div class="check"><input type="radio" name="local2fa" id="l2-admins" value="Administrators Only" checked><label for="l2-admins">Administrators Only</label></div>
+                <div class="check"><input type="radio" name="local2fa" id="l2-all" value="Everyone"><label for="l2-all">Everyone With A Local Account</label></div>
+                <div class="check"><input type="radio" name="local2fa" id="l2-none" value="Optional For Everyone"><label for="l2-none">Optional For Everyone</label></div>
+              </div>
+            </fieldset>
+          </div>
+        </section>
+
+        <!-- Mailbox Login -->
+        <section class="method" id="m-mailbox" data-on="true" aria-labelledby="m-mailbox-title">
+          <div class="method-head">
+            <span class="method-icon"><svg class="icon" aria-hidden="true"><use href="#i-mail"/></svg></span>
+            <div>
+              <h2 class="method-title" id="m-mailbox-title">Mailbox Login</h2>
+              <p class="method-desc" id="m-mailbox-desc">People sign in with their email address and mailbox password. WeMailIt checks it against the mail server; nobody needs a separate WeMailIt password.</p>
+            </div>
+            <span class="tag tag-on" data-status>On</span>
+            <button type="button" class="switch" role="switch" aria-checked="true" aria-labelledby="m-mailbox-title" aria-describedby="m-mailbox-desc"></button>
+            <button type="button" class="icon-btn expand" aria-expanded="true" aria-controls="m-mailbox-body" aria-label="Mailbox Login Options"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <p class="error method-error" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>At least one sign-in method must stay on.</p>
+          <div class="method-body" id="m-mailbox-body">
+            <fieldset class="group">
+              <legend class="sub-head">Allowed Mail Server</legend>
+              <div class="radios">
+                <div class="check"><input type="radio" name="mbHost" id="mbHostSame" value="same" checked aria-describedby="mbHostSameHelp"><label for="mbHostSame">Same As The Mail Server Step</label><p class="help" id="mbHostSameHelp">Currently <code id="mbHostSameVal">mail.example.com</code>, checked over IMAP on port 993 with TLS.</p></div>
+                <div class="check"><input type="radio" name="mbHost" id="mbHostOther" value="other"><label for="mbHostOther">A Different Server</label></div>
+              </div>
+              <div class="field narrow" id="mbHostOtherField" style="margin-top: var(--space-4); padding-left: var(--space-9)" hidden>
+                <label for="mbHostInput">IMAP Host Name</label>
+                <input class="input mono" id="mbHostInput" type="text" placeholder="imap.example.org" aria-describedby="mbHostInputHelp">
+                <p class="help" id="mbHostInputHelp">Must offer IMAP with TLS (port 993) or STARTTLS (port 143). Plain-text connections are refused.</p>
+              </div>
+            </fieldset>
+            <div class="group">
+              <h3 class="sub-head" id="domainsLbl">Allowed Domains</h3>
+              <div class="chips" id="domainChips" role="list" aria-labelledby="domainsLbl"></div>
+              <div class="input-row" style="margin-top: var(--space-4); max-width: var(--field-max)">
+                <label class="visually-hidden" for="domainInput">Add A Domain</label>
+                <input class="input mono" id="domainInput" type="text" placeholder="example.net" aria-describedby="domainHelp">
+                <button type="button" class="btn btn-secondary" id="domainAdd"><svg class="icon sm" aria-hidden="true"><use href="#i-plus"/></svg>Add Domain</button>
+              </div>
+              <p class="help" id="domainHelp" style="margin-top: var(--space-3)">Only addresses at these domains can use Mailbox Login. With no domains listed, every mailbox on the mail server can sign in.</p>
+            </div>
+            <div class="group">
+              <div class="check">
+                <input type="checkbox" id="mbAutoAdd" checked aria-describedby="mbAutoAddHelp">
+                <label for="mbAutoAdd">Add The Mailbox Automatically On First Sign-In</label>
+                <p class="help" id="mbAutoAddHelp">The person's WeMailIt account is created and their mailbox is ready to read straight away. The mailbox password is stored encrypted on this server so mail can sync.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Single Sign-On -->
+        <section class="method" id="m-sso" data-on="true" aria-labelledby="m-sso-title">
+          <div class="method-head">
+            <span class="method-icon"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg></span>
+            <div>
+              <h2 class="method-title" id="m-sso-title">Single Sign-On</h2>
+              <p class="method-desc" id="m-sso-desc">People sign in through your identity provider. Works with any OpenID Connect provider.</p>
+            </div>
+            <span class="tag tag-on" data-status>On</span>
+            <button type="button" class="switch" role="switch" aria-checked="true" aria-labelledby="m-sso-title" aria-describedby="m-sso-desc"></button>
+            <button type="button" class="icon-btn expand" aria-expanded="true" aria-controls="m-sso-body" aria-label="Single Sign-On Options"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+          </div>
+          <p class="error method-error" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>At least one sign-in method must stay on.</p>
+          <div class="method-body" id="m-sso-body">
+            <div id="providers"></div>
+            <button type="button" class="btn btn-secondary add-provider" id="addProvider"><svg class="icon sm" aria-hidden="true"><use href="#i-plus"/></svg>Add Another Provider</button>
+          </div>
+        </section>
+      </section>
+
+      <!-- ================= WEB: 4 Mail Server ================= -->
+      <section class="panel" data-flow="web" data-step="mail" aria-labelledby="h-web-mail" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 4 Of 5 · Optional</p>
+          <h1 id="h-web-mail" tabindex="-1">Connect Your Mail Server</h1>
+          <p class="lede">WeMailIt works best with Mailcow. Enter its host name and WeMailIt finds the rest. You can skip this and add it later in Administration; Mailbox Login stays off until a mail server is set.</p>
+        </div>
+
+        <fieldset class="section">
+          <legend class="visually-hidden">Mail Server Type</legend>
+          <div class="choices two">
+            <div class="choice"><input type="radio" name="mailKind" id="mk-mailcow" value="mailcow" checked><label for="mk-mailcow"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>Mailcow</span><span class="c-desc">Detect settings automatically. Optional API access adds Quarantine and spam controls.</span></label></div>
+            <div class="choice"><input type="radio" name="mailKind" id="mk-other" value="other"><label for="mk-other"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Use A Different Mail Server</span><span class="c-desc">Any IMAP and SMTP server. Enter the settings by hand or try detection.</span></label></div>
+          </div>
+        </fieldset>
+
+        <div id="mailcowPath" class="section">
+          <div class="section card">
+            <div class="field">
+              <label for="mcHost">Mailcow Host Name</label>
+              <div class="input-row" style="max-width: calc(var(--field-max) + var(--field-sm) + var(--space-9))">
+                <input class="input mono" id="mcHost" type="text" value="mail.example.com" spellcheck="false" aria-describedby="mcHostHelp mcHostErr" aria-invalid="false">
+                <button type="button" class="btn btn-secondary" id="mcDetect"><svg class="icon sm" aria-hidden="true"><use href="#i-wand"/></svg>Detect Settings</button>
+              </div>
+              <p class="error" id="mcHostErr" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>Enter the host name of your Mailcow server.</p>
+              <p class="help" id="mcHostHelp">The name you use for the Mailcow admin page, without https://.</p>
+            </div>
+            <div id="mcStatus" role="status" aria-live="polite" style="margin-top: var(--space-6)"></div>
+          </div>
+
+          <div class="section card">
+            <div class="field">
+              <label for="mcKey">Mailcow API Key <span class="opt">(Optional)</span></label>
+              <div class="with-btn" style="max-width: var(--field-max)">
+                <input class="input mono" id="mcKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="mcKeyHelp">
+                <button type="button" class="reveal" data-reveal="mcKey" aria-pressed="false">Show</button>
+              </div>
+              <p class="help" id="mcKeyHelp">Create one in Mailcow under System → Configuration → Access → API, and allow this server's IP address there. A read-only key shows Quarantine and spam scores; a read-write key also lets people release quarantined mail and manage aliases. Stored encrypted.</p>
+            </div>
+          </div>
+        </div>
+
+        <div id="otherPath" class="section" hidden>
+          <div class="section card">
+            <div class="stack">
+              <div class="fields two">
+                <div class="field"><label for="oImap">IMAP Host</label><input class="input mono" id="oImap" type="text" placeholder="imap.example.org"></div>
+                <div class="field"><label for="oImapSec">IMAP Port And Security</label><select class="select" id="oImapSec"><option>993 · TLS</option><option>143 · STARTTLS</option></select></div>
+                <div class="field"><label for="oSmtp">SMTP Host</label><input class="input mono" id="oSmtp" type="text" placeholder="smtp.example.org"></div>
+                <div class="field"><label for="oSmtpSec">SMTP Port And Security</label><select class="select" id="oSmtpSec"><option>465 · TLS</option><option>587 · STARTTLS</option></select></div>
+                <div class="field"><label for="oSieve">Sieve Host <span class="opt">(Optional)</span></label><input class="input mono" id="oSieve" type="text" placeholder="imap.example.org" aria-describedby="oSieveHelp"><p class="help" id="oSieveHelp">For server-side filters and vacation replies. Port 4190.</p></div>
+                <div class="field"><label for="oDav">CalDAV And CardDAV URL <span class="opt">(Optional)</span></label><input class="input mono" id="oDav" type="text" placeholder="https://dav.example.org/"></div>
+              </div>
+              <p class="help">Connections without TLS or STARTTLS are not offered.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="section card">
+          <div class="check"><input type="checkbox" id="mailPrivateNet" aria-describedby="mailPrivateNetHelp"><label for="mailPrivateNet">This Mail Server Is On A Private Network</label><p class="help" id="mailPrivateNetHelp">Tick this when the mail server is on the same private network as WeMailIt, such as a Mailcow on a 10.x or 192.168.x address. It lets WeMailIt connect to private addresses for this server only.</p></div>
+        </div>
+      </section>
+
+      <!-- ================= WEB: 5 Review ================= -->
+      <section class="panel wide" data-flow="web" data-step="review" aria-labelledby="h-web-review" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 5 Of 5</p>
+          <h1 id="h-web-review" tabindex="-1">Review And Finish</h1>
+          <p class="lede">Check your choices. Nothing has been saved yet; Finish Setup saves everything at once and turns off the Setup Code.</p>
+        </div>
+        <div class="review-layout">
+          <div>
+            <div id="reviewProblems" style="margin-bottom: var(--space-6)"></div>
+            <div class="review-groups" id="reviewGroups"></div>
+          </div>
+          <aside class="preview-col" aria-labelledby="pvTitle">
+            <div class="preview-cap"><h2 id="pvTitle">Sign-In Page Preview</h2><span>Updates with your choices</span></div>
+            <div class="preview-frame" id="previewSmall"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================= WEB: Complete ================= -->
+      <section class="panel wide" data-flow="web" data-step="complete" aria-labelledby="h-web-complete" hidden>
+        <div class="done-layout">
+          <div>
+            <div class="done-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-check"/></svg></div>
+            <div class="panel-head">
+              <h1 id="h-web-complete" tabindex="-1">Setup Is Complete</h1>
+              <p class="lede">WeMailIt is ready at <code>webmail.example.com</code>. The Setup Code no longer works and this page will not be shown again.</p>
+            </div>
+            <ul class="next-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>Sign in as the administrator and set up two-step verification.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>Invite people or share the sign-in address. Everything here can be changed in Administration → Sign-In.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span>Keep the recovery address <code>webmail.example.com/recovery</code> somewhere safe.</span></li>
+            </ul>
+            <div class="actions">
+              <button type="button" class="btn btn-primary" id="goSignIn">Go To Sign-In<svg class="icon sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+              <button type="button" class="btn btn-ghost" id="restart">Back To Review (Mockup Only)</button>
+            </div>
+            <p class="mock-note" id="goSignInNote" role="status"></p>
+          </div>
+          <aside aria-labelledby="pvTitle2">
+            <div class="preview-cap"><h2 id="pvTitle2">Your Sign-In Page</h2></div>
+            <div class="preview-frame" id="previewLarge"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================= DESKTOP: 1 Welcome ================= -->
+      <section class="panel" data-flow="desktop" data-step="welcome" aria-labelledby="h-d-welcome" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 1 Of 5</p>
+          <h1 id="h-d-welcome" tabindex="-1">Welcome To WeMailIt</h1>
+          <p class="lede">Let's get your mail on this computer. Add a mail account, optionally connect to your organisation's WeMailIt server, and pick how it looks.</p>
+        </div>
+        <div class="section">
+          <ul class="plan">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-mail"/></svg><div><b>Add A Mail Account</b><span>Enter your address and WeMailIt detects the settings. Mailcow servers are recognised automatically.</span></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg><div><b>Connect To A Server (Optional)</b><span>If your organisation runs a WeMailIt server, sign in to it instead of working on your own.</span></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-palette"/></svg><div><b>Choose The Look</b><span>Light or dark, comfortable or compact.</span></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><div><b>Private By Default</b><span>Your passwords stay in the system keychain on this computer.</span></div></li>
+          </ul>
+        </div>
+        <div class="section">
+          <div class="field narrow">
+            <label for="dLang">Language</label>
+            <select class="select" id="dLang">
+              <option>English (United States)</option>
+              <option>English (United Kingdom)</option>
+              <option>Deutsch</option>
+              <option>Español</option>
+              <option>Français</option>
+              <option>Nederlands</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= DESKTOP: 2 Add Mail Account ================= -->
+      <section class="panel" data-flow="desktop" data-step="account" aria-labelledby="h-d-account" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 2 Of 5</p>
+          <h1 id="h-d-account" tabindex="-1">Add Your Mail Account</h1>
+          <p class="lede">Enter your email address and WeMailIt looks up the server settings for you.</p>
+        </div>
+        <div class="card">
+          <div class="stack">
+            <div class="field narrow">
+              <label for="dName">Your Name</label>
+              <input class="input" id="dName" type="text" autocomplete="name" value="Dana Reyes" aria-describedby="dNameHelp">
+              <p class="help" id="dNameHelp">Shown to people who receive your mail.</p>
+            </div>
+            <div class="field">
+              <label for="dEmail">Email Address</label>
+              <div class="input-row" style="max-width: calc(var(--field-max) + var(--field-sm) + var(--space-9))">
+                <input class="input" id="dEmail" type="email" autocomplete="username" value="dana@example.com" aria-describedby="dEmailErr">
+                <button type="button" class="btn btn-secondary" id="dDetect"><svg class="icon sm" aria-hidden="true"><use href="#i-wand"/></svg>Detect Settings</button>
+              </div>
+              <p class="error" id="dEmailErr" hidden><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg>Enter a full email address, such as name@example.com.</p>
+            </div>
+            <div id="dStatus" role="status" aria-live="polite"></div>
+            <div class="field narrow">
+              <label for="dPw">Password</label>
+              <div class="with-btn">
+                <input class="input" id="dPw" type="password" autocomplete="current-password" aria-describedby="dPwHelp">
+                <button type="button" class="reveal" data-reveal="dPw" aria-pressed="false">Show</button>
+              </div>
+              <p class="help" id="dPwHelp">Your mailbox password or an app password. Stored in Windows Credential Manager, or the Secret Service keyring on Linux.</p>
+            </div>
+            <div class="check">
+              <input type="checkbox" id="dDav" checked aria-describedby="dDavHelp">
+              <label for="dDav">Also Sync Calendars And Contacts</label>
+              <p class="help" id="dDavHelp">Uses CalDAV and CardDAV when the server offers them.</p>
+            </div>
+            <div><button type="button" class="link-btn" id="dManual" aria-expanded="false" aria-controls="dManualBlock">Enter Settings Manually</button></div>
+            <div class="fields two" id="dManualBlock" hidden>
+              <div class="field"><label for="dImap">IMAP Host</label><input class="input mono" id="dImap" type="text" placeholder="imap.example.org"></div>
+              <div class="field"><label for="dImapSec">IMAP Port And Security</label><select class="select" id="dImapSec"><option>993 · TLS</option><option>143 · STARTTLS</option></select></div>
+              <div class="field"><label for="dSmtp">SMTP Host</label><input class="input mono" id="dSmtp" type="text" placeholder="smtp.example.org"></div>
+              <div class="field"><label for="dSmtpSec">SMTP Port And Security</label><select class="select" id="dSmtpSec"><option>465 · TLS</option><option>587 · STARTTLS</option></select></div>
+            </div>
+          </div>
+        </div>
+        <p class="help" style="margin-top: var(--space-6)">You can add more accounts later in Settings → Accounts.</p>
+      </section>
+
+      <!-- ================= DESKTOP: 3 WeMailIt Server ================= -->
+      <section class="panel" data-flow="desktop" data-step="server" aria-labelledby="h-d-server" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 3 Of 5 · Optional</p>
+          <h1 id="h-d-server" tabindex="-1">Connect To A WeMailIt Server</h1>
+          <p class="lede">Most people use WeMailIt on its own. If your organisation runs a WeMailIt web server, you can sign in to it so your accounts, rules and settings follow you between devices.</p>
+        </div>
+        <fieldset class="section">
+          <legend class="visually-hidden">How To Use WeMailIt</legend>
+          <div class="choices two">
+            <div class="choice"><input type="radio" name="dMode" id="dm-alone" value="alone" checked><label for="dm-alone"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>Use On This Computer Only</span><span class="c-desc">Accounts and settings stay on this computer. Recommended for personal use.</span></label></div>
+            <div class="choice"><input type="radio" name="dMode" id="dm-server" value="server"><label for="dm-server"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg>Connect To A WeMailIt Server</span><span class="c-desc">Sign in with the account your organisation gave you. Settings sync from the server.</span></label></div>
+          </div>
+        </fieldset>
+        <div id="dServerBlock" class="section card" hidden>
+          <div class="stack">
+            <div class="field">
+              <label for="dSrv">Server Address</label>
+              <div class="input-row" style="max-width: calc(var(--field-max) + var(--field-sm) + var(--space-9))">
+                <input class="input mono" id="dSrv" type="url" value="https://webmail.example.com" spellcheck="false" aria-describedby="dSrvHelp">
+                <button type="button" class="btn btn-secondary" id="dSrvCheck"><svg class="icon sm" aria-hidden="true"><use href="#i-plug"/></svg>Check Server</button>
+              </div>
+              <p class="help" id="dSrvHelp">The address you open WeMailIt at in a browser.</p>
+            </div>
+            <div id="dSrvStatus" role="status" aria-live="polite"></div>
+            <div class="callout">
+              <svg class="icon" aria-hidden="true"><use href="#i-info"/></svg>
+              <p>The account you added in step 2 stays on this computer. After signing in you can move it to the server from Settings → Accounts.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= DESKTOP: 4 Appearance ================= -->
+      <section class="panel" data-flow="desktop" data-step="appearance" aria-labelledby="h-d-appearance" hidden>
+        <div class="panel-head">
+          <p class="eyebrow">Step 4 Of 5</p>
+          <h1 id="h-d-appearance" tabindex="-1">Choose The Look</h1>
+          <p class="lede">Changes apply straight away so you can see them.</p>
+        </div>
+        <fieldset class="section">
+          <legend class="section-title">Theme</legend>
+          <div class="choices">
+            <div class="choice"><input type="radio" name="d-theme" id="dt-system" value="system" checked><label for="dt-system"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>Match System</span><span class="c-desc">Follows the Windows or desktop setting.</span></label></div>
+            <div class="choice"><input type="radio" name="d-theme" id="dt-light" value="light"><label for="dt-light"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>Light</span><span class="c-desc">Near-white surfaces.</span></label></div>
+            <div class="choice"><input type="radio" name="d-theme" id="dt-dark" value="dark"><label for="dt-dark"><span class="c-title"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>Dark</span><span class="c-desc">Charcoal surfaces.</span></label></div>
+          </div>
+        </fieldset>
+        <fieldset class="section">
+          <legend class="section-title">Density</legend>
+          <div class="choices two">
+            <div class="choice"><input type="radio" name="d-density" id="dd-comfortable" value="comfortable" checked><label for="dd-comfortable"><span class="c-title">Comfortable</span><span class="c-desc">Avatars and a preview line in the message list.</span></label></div>
+            <div class="choice"><input type="radio" name="d-density" id="dd-compact" value="compact"><label for="dd-compact"><span class="c-title">Compact</span><span class="c-desc">More messages on screen, smaller controls.</span></label></div>
+          </div>
+        </fieldset>
+        <div class="section">
+          <div class="check"><input type="checkbox" id="dNotify" checked><label for="dNotify">Show Notifications For New Mail</label></div>
+          <div class="check"><input type="checkbox" id="dStartup"><label for="dStartup">Start WeMailIt When I Sign In To This Computer</label></div>
+        </div>
+      </section>
+
+      <!-- ================= DESKTOP: 5 Done ================= -->
+      <section class="panel" data-flow="desktop" data-step="done" aria-labelledby="h-d-done" hidden>
+        <div class="done-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-check"/></svg></div>
+        <div class="panel-head">
+          <h1 id="h-d-done" tabindex="-1">WeMailIt Is Ready</h1>
+          <p class="lede">Your mail is starting to download. Large mailboxes can take a few minutes; you can start reading straight away.</p>
+        </div>
+        <div class="review-group">
+          <dl class="kv" id="dSummary"></dl>
+        </div>
+        <p class="mock-note" id="dOpenNote" role="status"></p>
+      </section>
+
+    </div>
+
+    <!-- ---------- Footer action bar ---------- -->
+    <footer class="wizard-foot" id="foot">
+      <button type="button" class="btn btn-secondary" id="backBtn"><svg class="icon sm" aria-hidden="true"><use href="#i-chevron-left"/></svg>Back</button>
+      <span class="meta" id="footMeta">Step 1 Of 5</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn btn-ghost" id="skipBtn" hidden>Skip This Step</button>
+      <button type="button" class="btn btn-primary" id="nextBtn"><span id="nextLbl">Continue</span><svg class="icon sm" aria-hidden="true" id="nextIcon"><use href="#i-chevron-right"/></svg></button>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  function $(s, c) { return (c || document).querySelector(s); }
+  function $$(s, c) { return Array.prototype.slice.call((c || document).querySelectorAll(s)); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]; }); }
+  function icon(id, cls) { return '<svg class="icon ' + (cls || '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+
+  /* ---------- Theme: follow the OS until a choice is made ---------- */
+  var themeMode = 'system';
+  var mq = window.matchMedia('(prefers-color-scheme: dark)');
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+    $$('input[name="web-theme"], input[name="d-theme"]').forEach(function (r) { r.checked = r.value === themeMode; });
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  $$('input[name="web-theme"], input[name="d-theme"]').forEach(function (r) {
+    r.addEventListener('change', function () { themeMode = r.value; applyTheme(); });
+  });
+  $$('input[name="d-density"]').forEach(function (r) {
+    r.addEventListener('change', function () { root.setAttribute('data-density', r.value); });
+  });
+  applyTheme();
+
+  /* ---------- Wizard ---------- */
+  var flows = {
+    web: { steps: ['welcome', 'admin', 'methods', 'mail', 'review'], names: ['Welcome', 'Administrator', 'Sign-In Methods', 'Mail Server', 'Review'] },
+    desktop: { steps: ['welcome', 'account', 'server', 'appearance', 'done'], names: ['Welcome', 'Add Mail Account', 'WeMailIt Server', 'Appearance', 'Done'] }
+  };
+  var state = { flow: 'web', idx: { web: 0, desktop: 0 }, reached: { web: 0, desktop: 0 }, finished: false, mailSkipped: false };
+  var content = $('#content');
+
+  function currentStep() { return flows[state.flow].steps[state.idx[state.flow]]; }
+
+  function render(focus) {
+    var f = state.flow, i = state.idx[f], steps = flows[f].steps;
+    var panelStep = (f === 'web' && state.finished) ? 'complete' : steps[i];
+    $$('.steps').forEach(function (n) { n.hidden = n.getAttribute('data-flow') !== f; });
+    $$('[data-flow-only]').forEach(function (n) { n.hidden = n.getAttribute('data-flow-only') !== f || (f === 'web' && state.finished); });
+    $$('.panel').forEach(function (p) { p.hidden = !(p.getAttribute('data-flow') === f && p.getAttribute('data-step') === panelStep); });
+    $$('.steps[data-flow="' + f + '"] .step-btn').forEach(function (b, j) {
+      var done = (f === 'web' && state.finished) || j < i || (j <= state.reached[f] && j !== i);
+      if (j === i && !(f === 'web' && state.finished)) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+      b.setAttribute('data-state', j === i && !(f === 'web' && state.finished) ? 'current' : (done ? 'done' : 'todo'));
+    });
+    $('#hostChipText').textContent = f === 'web' ? 'webmail.example.com · Docker · Version 0.1' : 'Desktop App · Version 0.1';
+    // footer
+    var foot = $('#foot');
+    foot.hidden = f === 'web' && state.finished;
+    $('#backBtn').disabled = i === 0;
+    $('#footMeta').textContent = 'Step ' + (i + 1) + ' Of ' + steps.length + ' · ' + flows[f].names[i];
+    var skippable = (f === 'web' && panelStep === 'mail') || (f === 'desktop' && panelStep === 'server');
+    $('#skipBtn').hidden = !skippable;
+    var last = i === steps.length - 1;
+    $('#nextLbl').textContent = last ? (f === 'web' ? 'Finish Setup' : 'Open WeMailIt') : 'Continue';
+    $('#nextIcon').style.display = last ? 'none' : '';
+    if (panelStep === 'review') buildReview();
+    if (panelStep === 'complete') renderPreview($('#previewLarge'), 'lg');
+    if (f === 'desktop' && panelStep === 'done') buildDesktopSummary();
+    content.scrollTop = 0;
+    if (focus) { var h = $('.panel:not([hidden]) h1'); if (h) h.focus(); }
+  }
+  function go(i, focus) {
+    var f = state.flow;
+    state.idx[f] = Math.max(0, Math.min(flows[f].steps.length - 1, i));
+    state.reached[f] = Math.max(state.reached[f], state.idx[f]);
+    render(focus);
+  }
+
+  function validate() {
+    if (state.flow === 'web' && currentStep() === 'welcome') {
+      var inp = $('#setupCode'), ok = inp.value.trim().length > 0;
+      inp.setAttribute('aria-invalid', String(!ok));
+      $('#setupCodeErr').hidden = ok;
+      if (!ok) { inp.focus(); return false; }
+    }
+    return true;
+  }
+
+  $('#nextBtn').addEventListener('click', function () {
+    var f = state.flow, i = state.idx[f], last = i === flows[f].steps.length - 1;
+    if (!validate()) return;
+    if (f === 'web' && currentStep() === 'mail') { state.mailSkipped = false; $('#stepSubMail').textContent = 'Mailcow'; }
+    if (last) {
+      if (f === 'web') { state.finished = true; render(true); }
+      else { $('#dOpenNote').textContent = 'In the app, this closes setup and opens the main window.'; }
+      return;
+    }
+    go(i + 1, true);
+  });
+  $('#backBtn').addEventListener('click', function () { go(state.idx[state.flow] - 1, true); });
+  $('#skipBtn').addEventListener('click', function () {
+    if (state.flow === 'web') { state.mailSkipped = true; $('#stepSubMail').textContent = 'Skipped'; }
+    else { $('#dm-alone').checked = true; $('#dServerBlock').hidden = true; $('#stepSubServer').textContent = 'Skipped'; }
+    go(state.idx[state.flow] + 1, true);
+  });
+  $$('.step-btn').forEach(function (b) {
+    b.addEventListener('click', function () { state.finished = false; go(+b.getAttribute('data-go'), true); });
+  });
+  $('#restart').addEventListener('click', function () { state.finished = false; go(4, true); });
+  $('#goSignIn').addEventListener('click', function () { $('#goSignInNote').textContent = 'In the product, this opens the sign-in page shown on the right.'; });
+  $('#setupCode').addEventListener('input', function () { if (this.value.trim()) { this.setAttribute('aria-invalid', 'false'); $('#setupCodeErr').hidden = true; } });
+
+  // Variant switch
+  $$('[data-variant]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      state.flow = b.getAttribute('data-variant');
+      $$('[data-variant]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      render(false);
+    });
+  });
+
+  /* ---------- Show / hide password ---------- */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-reveal]'); if (!b) return;
+    var inp = document.getElementById(b.getAttribute('data-reveal'));
+    var show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    b.textContent = show ? 'Hide' : 'Show';
+    b.setAttribute('aria-pressed', String(show));
+  });
+
+  /* ---------- Administrator ---------- */
+  var pw = $('#adminPw'), pw2 = $('#adminPw2');
+  pw.addEventListener('input', function () {
+    var v = pw.value, lvl = 0, classes = 0;
+    [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].forEach(function (r) { if (r.test(v)) classes++; });
+    if (v.length) lvl = 1;
+    if (v.length >= 12 && classes >= 2) lvl = 2;
+    if ((v.length >= 16 && classes >= 2) || (v.length >= 12 && classes >= 4)) lvl = 3;
+    var s = $('#adminPwStrength');
+    s.setAttribute('data-level', lvl);
+    $('.txt', s).textContent = 'Strength: ' + ['Not Entered', 'Too Weak', 'Fair', 'Strong'][lvl] + (lvl === 1 && v.length < 12 ? ' (' + v.length + ' Of 12 Characters)' : '');
+    checkMatch();
+  });
+  function checkMatch() {
+    var bad = pw2.value.length > 0 && pw2.value !== pw.value;
+    pw2.setAttribute('aria-invalid', String(bad));
+    $('#adminPw2Err').hidden = !bad;
+  }
+  pw2.addEventListener('input', checkMatch);
+  $('#adminEmail').addEventListener('input', function () { $('#recoveryAdmin').textContent = this.value || 'the administrator'; });
+
+  /* ---------- Sign-in method cards ---------- */
+  function methodOn(id) { return $('#' + id).getAttribute('data-on') === 'true'; }
+  function updateMethodCount() {
+    var n = ['m-local', 'm-mailbox', 'm-sso'].filter(methodOn).length;
+    $('#methodsCount').textContent = n + ' of 3 methods on. At least one is required.';
+    $('#stepSubMethods').textContent = n + ' Of 3 On';
+  }
+  $$('.method').forEach(function (card) {
+    var sw = $('.switch', card), ex = $('.expand', card), body = $('.method-body', card), err = $('.method-error', card);
+    sw.addEventListener('click', function () {
+      var on = sw.getAttribute('aria-checked') !== 'true';
+      if (!on && ['m-local', 'm-mailbox', 'm-sso'].filter(methodOn).length === 1) { err.hidden = false; return; }
+      $$('.method-error').forEach(function (x) { x.hidden = true; });
+      sw.setAttribute('aria-checked', String(on));
+      card.setAttribute('data-on', String(on));
+      var tag = $('[data-status]', card);
+      tag.textContent = on ? 'On' : 'Off';
+      tag.className = 'tag' + (on ? ' tag-on' : '');
+      if (on) { body.hidden = false; ex.setAttribute('aria-expanded', 'true'); }
+      updateMethodCount();
+    });
+    ex.addEventListener('click', function () {
+      var open = ex.getAttribute('aria-expanded') !== 'true';
+      ex.setAttribute('aria-expanded', String(open));
+      body.hidden = !open;
+    });
+  });
+  $('#selfReg').addEventListener('change', function () { $('#selfRegDomainsField').hidden = !this.checked; });
+  $$('input[name="mbHost"]').forEach(function (r) { r.addEventListener('change', function () { $('#mbHostOtherField').hidden = !$('#mbHostOther').checked; }); });
+
+  // Allowed domains
+  var domains = ['example.com', 'example.org'];
+  function renderDomains() {
+    $('#domainChips').innerHTML = domains.length ? domains.map(function (d, k) {
+      return '<span class="chip" role="listitem">' + esc(d) + '<button type="button" data-rm-domain="' + k + '" aria-label="Remove ' + esc(d) + '">' + icon('i-x', 'sm') + '</button></span>';
+    }).join('') : '<span class="help" role="listitem">No domains listed: every mailbox on the mail server can sign in.</span>';
+  }
+  $('#domainChips').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-rm-domain]'); if (!b) return;
+    domains.splice(+b.getAttribute('data-rm-domain'), 1); renderDomains(); $('#domainInput').focus();
+  });
+  function addDomain() {
+    var v = $('#domainInput').value.trim().toLowerCase().replace(/^@/, '');
+    if (v && domains.indexOf(v) < 0) domains.push(v);
+    $('#domainInput').value = ''; renderDomains();
+  }
+  $('#domainAdd').addEventListener('click', addDomain);
+  $('#domainInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); addDomain(); } });
+  renderDomains();
+
+  /* ---------- SSO providers ---------- */
+  var presets = {
+    authentik: { label: 'Authentik', issuer: 'https://sso.example.com/application/o/wemailit/', help: 'In Authentik, open the provider and copy “OpenID Configuration Issuer”.', claim: 'email' },
+    keycloak: { label: 'Keycloak', issuer: 'https://sso.example.com/realms/example', help: 'Your realm address: https://host/realms/realm-name.', claim: 'email' },
+    entra: { label: 'Microsoft Entra ID', issuer: '', placeholder: 'https://…/tenant-id/v2.0', help: 'In Entra ID, open App Registrations → Endpoints and copy the OpenID Connect metadata address without the /.well-known part.', claim: 'preferred_username' },
+    google: { label: 'Google', issuer: '', placeholder: 'Filled In Automatically', fixed: true, help: 'Google uses a fixed issuer, so there is nothing to enter.', claim: 'email' },
+    generic: { label: 'Generic OIDC', issuer: '', placeholder: 'https://sso.example.com', help: 'The issuer address. WeMailIt reads /.well-known/openid-configuration from it.', claim: 'email' }
+  };
+  var provCount = 0;
+  function slug(s) { return (s || 'provider').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'provider'; }
+  function providerHTML(n, v) {
+    var p = presets[v.preset];
+    var pills = Object.keys(presets).map(function (k) {
+      return '<span class="pill"><input type="radio" name="pv' + n + '-preset" id="pv' + n + '-' + k + '" value="' + k + '"' + (k === v.preset ? ' checked' : '') + '><label for="pv' + n + '-' + k + '">' + presets[k].label + '</label></span>';
+    }).join('');
+    return '' +
+    '<fieldset class="provider" data-n="' + n + '">' +
+      '<legend class="visually-hidden">Provider ' + n + '</legend>' +
+      '<div class="provider-head">' + icon('i-key', 'sm') + '<h3 data-pv-title>' + esc(v.name || 'New Provider') + '</h3><span class="tag" data-pv-kind>' + p.label + '</span><span class="spacer"></span>' +
+        '<button type="button" class="btn btn-ghost btn-danger" data-pv-remove' + (n === 1 ? ' hidden' : '') + '>' + icon('i-trash', 'sm') + 'Remove</button></div>' +
+      '<div class="provider-body"><div class="stack">' +
+        '<fieldset class="field"><legend>Provider Type</legend><div class="pills">' + pills + '</div></fieldset>' +
+        '<div class="fields two">' +
+          '<div class="field"><label for="pv' + n + '-name">Button Name</label><input class="input" id="pv' + n + '-name" data-pv-name type="text" value="' + esc(v.name) + '" placeholder="Company Sign-In" aria-describedby="pv' + n + '-name-h"><p class="help" id="pv' + n + '-name-h">Shown as “Sign In With …” on the sign-in page.</p></div>' +
+          '<div class="field"><label for="pv' + n + '-issuer">Issuer Or Discovery URL</label><input class="input mono" id="pv' + n + '-issuer" data-pv-issuer type="url" spellcheck="false" value="' + esc(v.issuer) + '" placeholder="' + esc(p.placeholder || '') + '"' + (p.fixed ? ' disabled' : '') + ' aria-describedby="pv' + n + '-issuer-h"><p class="help" id="pv' + n + '-issuer-h" data-pv-issuer-help>' + esc(p.help) + '</p></div>' +
+          '<div class="field"><label for="pv' + n + '-cid">Client ID</label><input class="input mono" id="pv' + n + '-cid" type="text" spellcheck="false" value="' + esc(v.cid) + '" autocomplete="off"></div>' +
+          '<div class="field"><label for="pv' + n + '-secret">Client Secret</label><div class="with-btn"><input class="input mono" id="pv' + n + '-secret" data-pv-secret type="password" autocomplete="off" spellcheck="false" placeholder="Paste From Your Provider" aria-describedby="pv' + n + '-secret-h"><button type="button" class="reveal" data-reveal="pv' + n + '-secret" aria-pressed="false">Show</button></div><p class="help" id="pv' + n + '-secret-h">Stored encrypted. It is never shown again after setup.</p></div>' +
+        '</div>' +
+        '<div class="field"><label for="pv' + n + '-redirect">Redirect URL</label><div class="copy-row"><input class="input mono" id="pv' + n + '-redirect" data-pv-redirect type="text" readonly value="https://webmail.example.com/auth/oidc/' + slug(v.name) + '/callback" aria-describedby="pv' + n + '-redirect-h"><button type="button" class="btn btn-secondary" data-pv-copy>' + icon('i-copy', 'sm') + '<span>Copy</span></button></div><p class="help" id="pv' + n + '-redirect-h">Add this address to the allowed redirect URLs in your provider.</p></div>' +
+        '<div class="fields two">' +
+          '<div class="field"><label for="pv' + n + '-scopes">Scopes</label><input class="input mono" id="pv' + n + '-scopes" type="text" spellcheck="false" value="openid email profile"></div>' +
+          '<div class="field"><label for="pv' + n + '-claim">Email Claim</label><input class="input mono" id="pv' + n + '-claim" data-pv-claim type="text" spellcheck="false" value="' + p.claim + '" aria-describedby="pv' + n + '-claim-h"><p class="help" id="pv' + n + '-claim-h">The claim that holds the person’s email address.</p></div>' +
+          '<div class="field"><label for="pv' + n + '-admins">Administrators Group <span class="opt">(Optional)</span></label><input class="input mono" id="pv' + n + '-admins" type="text" spellcheck="false" placeholder="wemailit-admins" aria-describedby="pv' + n + '-admins-h"><p class="help" id="pv' + n + '-admins-h">Members of this group in the groups claim become WeMailIt administrators.</p></div>' +
+        '</div>' +
+        '<fieldset class="field"><legend>New People</legend><div class="radios">' +
+          '<div class="check"><input type="radio" name="pv' + n + '-new" id="pv' + n + '-new-auto" checked aria-describedby="pv' + n + '-new-auto-h"><label for="pv' + n + '-new-auto">Create An Account Automatically</label><p class="help" id="pv' + n + '-new-auto-h">Anyone your provider lets in gets a WeMailIt account on first sign-in.</p></div>' +
+          '<div class="check"><input type="radio" name="pv' + n + '-new" id="pv' + n + '-new-invite" aria-describedby="pv' + n + '-new-invite-h"><label for="pv' + n + '-new-invite">Only People An Administrator Has Added</label><p class="help" id="pv' + n + '-new-invite-h">Others see “Ask your administrator for access”.</p></div>' +
+        '</div></fieldset>' +
+        '<div class="check"><input type="checkbox" id="pv' + n + '-verified" checked aria-describedby="pv' + n + '-verified-h"><label for="pv' + n + '-verified">Require A Verified Email Address</label><p class="help" id="pv' + n + '-verified-h">Refuses sign-in when the provider does not mark the address as verified, so nobody can take over an account by changing their email at the provider.</p></div>' +
+        '<div class="test-row"><button type="button" class="btn btn-secondary" data-pv-test>' + icon('i-plug', 'sm') + 'Test Connection</button><span class="help">Checks discovery and signing keys. Does not sign anyone in.</span></div>' +
+        '<div data-pv-result role="status" aria-live="polite"></div>' +
+      '</div></div>' +
+    '</fieldset>';
+  }
+  function addProvider(v) {
+    provCount++;
+    var wrap = document.createElement('div');
+    wrap.innerHTML = providerHTML(provCount, v);
+    var el = wrap.firstChild;
+    el.setAttribute('data-tested', 'false');
+    $('#providers').appendChild(el);
+    return el;
+  }
+  addProvider({ preset: 'authentik', name: 'Example SSO', issuer: presets.authentik.issuer, cid: 'wemailit' });
+  $('#addProvider').addEventListener('click', function () {
+    var el = addProvider({ preset: 'generic', name: '', issuer: '', cid: '' });
+    $('[data-pv-name]', el).focus();
+  });
+  var prov = $('#providers');
+  prov.addEventListener('change', function (e) {
+    var t = e.target; if (!t.name || !/-preset$/.test(t.name)) return;
+    var el = t.closest('.provider'), p = presets[t.value], iss = $('[data-pv-issuer]', el);
+    iss.value = p.issuer; iss.placeholder = p.placeholder || ''; iss.disabled = !!p.fixed;
+    $('[data-pv-issuer-help]', el).textContent = p.help;
+    $('[data-pv-claim]', el).value = p.claim;
+    $('[data-pv-kind]', el).textContent = p.label;
+    $('[data-pv-result]', el).innerHTML = ''; el.setAttribute('data-tested', 'false');
+  });
+  prov.addEventListener('input', function (e) {
+    var el = e.target.closest('.provider'); if (!el) return;
+    if (e.target.hasAttribute('data-pv-name')) {
+      $('[data-pv-title]', el).textContent = e.target.value || 'New Provider';
+      $('[data-pv-redirect]', el).value = 'https://webmail.example.com/auth/oidc/' + slug(e.target.value) + '/callback';
+    }
+    if (e.target.hasAttribute('data-pv-issuer')) { $('[data-pv-result]', el).innerHTML = ''; el.setAttribute('data-tested', 'false'); }
+  });
+  prov.addEventListener('click', function (e) {
+    var el = e.target.closest('.provider'); if (!el) return;
+    var copy = e.target.closest('[data-pv-copy]');
+    if (copy) { var s = $('span', copy); s.textContent = 'Copied'; setTimeout(function () { s.textContent = 'Copy'; }, 1500); return; }
+    if (e.target.closest('[data-pv-remove]')) { el.remove(); $('#addProvider').focus(); return; }
+    var test = e.target.closest('[data-pv-test]');
+    if (test) {
+      var res = $('[data-pv-result]', el), iss = $('[data-pv-issuer]', el), kind = $('input[type=radio]:checked', el).value;
+      if (!iss.value.trim() && kind !== 'google') {
+        res.innerHTML = '<div class="result bad">' + icon('i-alert', 'sm') + '<div><strong>Could Not Connect.</strong> Enter the issuer URL first.</div></div>';
+        return;
+      }
+      test.disabled = true;
+      res.innerHTML = '<div class="result busy">' + icon('i-loader', 'sm') + '<div>Testing connection…</div></div>';
+      setTimeout(function () {
+        test.disabled = false;
+        var host = kind === 'google' ? 'Google' : (iss.value.replace(/^https?:\/\//, '').split('/')[0]);
+        res.innerHTML = '<div class="result ok">' + icon('i-check-circle', 'sm') + '<div><strong>Connected.</strong> Found the discovery document at ' + esc(host) + ', loaded 2 signing keys, and the provider supports the authorization code flow with PKCE. The client secret is checked the first time someone signs in.</div></div>';
+        el.setAttribute('data-tested', 'true');
+      }, 700);
+    }
+  });
+
+  /* ---------- Mail server ---------- */
+  $$('input[name="mailKind"]').forEach(function (r) {
+    r.addEventListener('change', function () { var mc = $('#mk-mailcow').checked; $('#mailcowPath').hidden = !mc; $('#otherPath').hidden = mc; });
+  });
+  var mcDetected = false;
+  function endpointsTable(host, caption) {
+    var dom = host.replace(/^[^.]+\./, '');
+    return '<div class="detected">' +
+      '<div class="detected-head">' + icon('i-check-circle') + '<strong>' + caption + '</strong><span class="spacer"></span><span class="src">Found with Mailcow autodiscover on autoconfig.' + esc(dom) + '</span></div>' +
+      '<table class="endpoints"><thead><tr><th scope="col">Service</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>' +
+      '<tr><td class="svc"><span class="ok-dot" aria-hidden="true"></span>IMAP</td><td class="addr">' + esc(host) + ':993</td><td class="sec">TLS</td></tr>' +
+      '<tr><td class="svc"><span class="ok-dot" aria-hidden="true"></span>SMTP</td><td class="addr">' + esc(host) + ':465</td><td class="sec">TLS</td></tr>' +
+      '<tr><td class="svc"><span class="ok-dot" aria-hidden="true"></span>Sieve</td><td class="addr">' + esc(host) + ':4190</td><td class="sec">STARTTLS</td></tr>' +
+      '<tr><td class="svc"><span class="ok-dot" aria-hidden="true"></span>CalDAV And CardDAV</td><td class="addr">https://' + esc(host) + '/SOGo/dav/</td><td class="sec">HTTPS</td></tr>' +
+      '</tbody></table></div>';
+  }
+  $('#mcDetect').addEventListener('click', function () {
+    var inp = $('#mcHost'), host = inp.value.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''), st = $('#mcStatus'), btn = this;
+    var ok = !!host;
+    inp.setAttribute('aria-invalid', String(!ok)); $('#mcHostErr').hidden = ok;
+    if (!ok) { st.innerHTML = ''; inp.focus(); return; }
+    btn.disabled = true;
+    st.innerHTML = '<div class="result busy">' + icon('i-loader', 'sm') + '<div>Looking up ' + esc(host) + '…</div></div>';
+    setTimeout(function () { btn.disabled = false; mcDetected = true; st.innerHTML = endpointsTable(host, 'Mailcow Detected At ' + esc(host)); }, 700);
+  });
+  $('#mcHost').addEventListener('input', function () {
+    mcDetected = false; $('#mcStatus').innerHTML = '';
+    $('#mbHostSameVal').textContent = this.value.trim() || 'not set yet';
+  });
+
+  /* ---------- Review ---------- */
+  function val(id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; }
+  function warn(t) { return '<span class="warn">' + icon('i-alert', 'sm') + esc(t) + '</span>'; }
+  function providersInfo() {
+    return $$('#providers .provider').map(function (el) {
+      var n = el.getAttribute('data-n');
+      return {
+        name: val('pv' + n + '-name') || 'New Provider',
+        kind: presets[$('input[type=radio]:checked', el).value].label,
+        issuer: val('pv' + n + '-issuer'),
+        secret: val('pv' + n + '-secret'),
+        tested: el.getAttribute('data-tested') === 'true',
+        auto: $('#pv' + n + '-new-auto').checked
+      };
+    });
+  }
+  function group(n, title, step, rows) {
+    return '<section class="review-group" aria-labelledby="rv-' + step + '"><header><h2 id="rv-' + step + '"><span class="step-n">' + n + '</span>' + title + '</h2>' +
+      '<button type="button" class="btn btn-ghost" data-edit="' + step + '" aria-label="Edit ' + title + '">Edit</button></header>' +
+      '<dl class="kv">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl></section>';
+  }
+  function buildReview() {
+    var problems = [];
+    var code = val('setupCode');
+    if (!code) problems.push(['Setup Code is not entered.', 0]);
+    var pwOk = pw.value.length >= 12 && pw.value === pw2.value;
+    if (!pwOk) problems.push(['Administrator password is missing, shorter than 12 characters, or not confirmed.', 1]);
+    var local = methodOn('m-local'), mbox = methodOn('m-mailbox'), sso = methodOn('m-sso');
+    var provs = providersInfo();
+    if (sso) provs.forEach(function (p) {
+      if (!p.secret) problems.push(['Client secret for ' + p.name + ' is empty.', 2]);
+      if (!p.issuer && p.kind !== 'Google') problems.push(['Issuer URL for ' + p.name + ' is empty.', 2]);
+    });
+    var mailHost = val('mcHost');
+    var mailSet = !state.mailSkipped && ($('#mk-mailcow').checked ? !!mailHost : !!val('oImap'));
+    if (mbox && !mailSet && $('#mbHostSame').checked) problems.push(['Mailbox Login needs a mail server. Set one in step 4, or choose a different server in step 3.', 3]);
+
+    $('#reviewProblems').innerHTML = problems.length ?
+      '<div class="callout warn">' + icon('i-alert') + '<div><p><strong>' + problems.length + (problems.length === 1 ? ' Thing Needs' : ' Things Need') + ' Attention</strong></p>' +
+      problems.map(function (p) { return '<p>' + esc(p[0]) + ' <button type="button" class="link-btn" data-edit-i="' + p[1] + '">Fix</button></p>'; }).join('') +
+      '<p class="help">In the product, Finish Setup stays disabled until these are fixed. The mockup lets you continue.</p></div></div>' : '';
+
+    var two = $('input[name="local2fa"]:checked').value;
+    var mbHost = $('#mbHostSame').checked ? (mailHost || 'Mail Server step (not set)') : (val('mbHostInput') || 'not entered');
+    var html = '';
+    html += group(1, 'Welcome', 0, [
+      ['Setup Code', code ? 'Entered, checked when you finish' : warn('Not entered')],
+      ['Language', esc($('#webLang').value)],
+      ['Theme', { system: 'Match System', light: 'Light', dark: 'Dark' }[themeMode]]
+    ]);
+    html += group(2, 'Administrator', 1, [
+      ['Name', esc(val('adminName') || '—')],
+      ['Email Address', esc(val('adminEmail') || '—')],
+      ['Password', pwOk ? 'Set' : warn('Not set')],
+      ['Two-Step Verification', $('#adminTotp').checked ? 'Set up at first sign-in' : 'Not required'],
+      ['Recovery Sign-In', 'Always available at <code>webmail.example.com/recovery</code>']
+    ]);
+    var rows = [];
+    rows.push(['Local Accounts', local ? 'On · ' + ($('#selfReg').checked ? 'Self-registration allowed' : 'Created by administrators only') + ' · Two-step: ' + esc(two) : 'Off'] );
+    rows.push(['Mailbox Login', mbox ? 'On · <code>' + esc(mbHost) + '</code> · ' + (domains.length ? 'Domains: ' + domains.map(esc).join(', ') : 'All domains') + ($('#mbAutoAdd').checked ? ' · Mailbox added automatically' : '') : 'Off']);
+    rows.push(['Single Sign-On', sso ? (provs.length ? provs.map(function (p) {
+      return 'On · ' + esc(p.name) + ' (' + p.kind + ') · ' + (p.tested ? 'Connection tested' : 'Not tested') + ' · ' + (p.auto ? 'New people created automatically' : 'Added by administrators only');
+    }).join('<br>') : warn('No provider added')) : 'Off']);
+    html += group(3, 'Sign-In Methods', 2, rows);
+    var mailRows;
+    if (state.mailSkipped) mailRows = [['Mail Server', 'Skipped, add it later in Administration']];
+    else if ($('#mk-mailcow').checked) mailRows = [
+      ['Mailcow Host', mailHost ? '<code>' + esc(mailHost) + '</code>' : warn('Not entered')],
+      ['Settings', mcDetected ? 'Detected: IMAP, SMTP, Sieve, CalDAV and CardDAV' : 'Not detected yet, detected when you finish'],
+      ['Mailcow API Key', val('mcKey') ? 'Added' : 'Not added, Quarantine is hidden']
+    ];
+    else mailRows = [
+      ['IMAP', val('oImap') ? '<code>' + esc(val('oImap')) + '</code> · ' + esc($('#oImapSec').value) : warn('Not entered')],
+      ['SMTP', val('oSmtp') ? '<code>' + esc(val('oSmtp')) + '</code> · ' + esc($('#oSmtpSec').value) : warn('Not entered')]
+    ];
+    html += group(4, 'Mail Server', 3, mailRows);
+    $('#reviewGroups').innerHTML = html;
+    renderPreview($('#previewSmall'), 'sm');
+  }
+  content.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-edit], [data-edit-i]'); if (!b) return;
+    go(+(b.getAttribute('data-edit') || b.getAttribute('data-edit-i')), true);
+  });
+
+  /* ---------- Sign-in page preview ---------- */
+  function renderPreview(box, key) {
+    var local = methodOn('m-local'), mbox = methodOn('m-mailbox'), sso = methodOn('m-sso');
+    var provs = sso ? providersInfo() : [];
+    var form = local || mbox;
+    var h = '<div class="signin' + (form ? '' : ' sso-only') + '" data-kind="' + (mbox ? 'mailbox' : 'local') + '">' +
+      '<div class="signin-brand">' + icon('i-logo', 'lg') + '<span>WeMailIt</span></div>' +
+      '<h3>Sign In</h3><p class="host">webmail.example.com</p>';
+    if (form) {
+      h += '<form onsubmit="return false" aria-label="Sign In">';
+      if (local && mbox) {
+        h += '<div class="segmented full" role="group" aria-label="Account Type">' +
+          '<button type="button" data-kind-btn="mailbox" aria-pressed="true">Mail Account</button>' +
+          '<button type="button" data-kind-btn="local" aria-pressed="false">WeMailIt Account</button></div>';
+      }
+      h += '<div class="field"><label for="si-' + key + '-email">Email Address</label><input class="input" id="si-' + key + '-email" data-si-email type="email" placeholder="name@example.com" autocomplete="off" aria-describedby="si-' + key + '-hint"></div>' +
+        '<p class="kind-hint" id="si-' + key + '-hint" data-si-hint aria-live="polite"></p>' +
+        '<div class="field"><label for="si-' + key + '-pw">Password</label><input class="input" id="si-' + key + '-pw" type="password" autocomplete="off"></div>' +
+        '<button type="submit" class="btn btn-primary btn-block">Sign In</button>' +
+        '<div class="row-links" data-si-forgot' + (mbox ? ' hidden' : '') + '><button type="button" class="link-btn">Forgot Password?</button></div>' +
+        '</form>';
+    }
+    if (provs.length) {
+      if (form) h += '<div class="or">Or</div>';
+      h += '<div class="sso-list">' + provs.map(function (p) { return '<button type="button" class="btn btn-secondary btn-block">' + icon('i-key', 'sm') + 'Sign In With ' + esc(p.name) + '</button>'; }).join('') + '</div>';
+    }
+    h += '</div>';
+    box.innerHTML = h;
+    setKind(box, mbox ? 'mailbox' : 'local', false);
+  }
+  function setKind(box, kind, auto) {
+    var s = $('.signin', box); if (!s) return;
+    s.setAttribute('data-kind', kind);
+    $$('[data-kind-btn]', s).forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-kind-btn') === kind)); });
+    var hint = $('[data-si-hint]', s), forgot = $('[data-si-forgot]', s);
+    if (forgot) forgot.hidden = kind !== 'local';
+    if (hint) {
+      var email = ($('[data-si-email]', s) || {}).value || '';
+      var dom = email.indexOf('@') > 0 ? email.split('@')[1] : '';
+      hint.textContent = kind === 'mailbox'
+        ? (dom ? 'Mail account at ' + dom + ': use your mailbox password.' : 'Use the same password as your mailbox.')
+        : 'Use your WeMailIt password.';
+      if (auto && $$('[data-kind-btn]', s).length) hint.textContent += ' Not right? Choose ' + (kind === 'mailbox' ? 'WeMailIt Account' : 'Mail Account') + ' above.';
+    }
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-kind-btn]'); if (!b) return;
+    var box = b.closest('.preview-frame'); $('.signin', box).setAttribute('data-manual', 'true');
+    setKind(box, b.getAttribute('data-kind-btn'), false);
+  });
+  document.addEventListener('input', function (e) {
+    if (!e.target.hasAttribute('data-si-email')) return;
+    var box = e.target.closest('.preview-frame'), s = $('.signin', box);
+    var hasBoth = $$('[data-kind-btn]', s).length > 0;
+    var dom = (e.target.value.split('@')[1] || '').toLowerCase();
+    var kind = s.getAttribute('data-kind');
+    if (hasBoth && s.getAttribute('data-manual') !== 'true' && dom) {
+      kind = (domains.length === 0 || domains.indexOf(dom) >= 0) ? 'mailbox' : 'local';
+    }
+    setKind(box, kind, hasBoth && !!dom);
+  });
+
+  /* ---------- Desktop flow ---------- */
+  $('#dDetect').addEventListener('click', function () {
+    var email = val('dEmail'), ok = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email), st = $('#dStatus'), btn = this;
+    $('#dEmail').setAttribute('aria-invalid', String(!ok)); $('#dEmailErr').hidden = ok;
+    $('#dEmail').setAttribute('aria-describedby', ok ? '' : 'dEmailErr');
+    if (!ok) { st.innerHTML = ''; return; }
+    var host = 'mail.' + email.split('@')[1];
+    btn.disabled = true;
+    st.innerHTML = '<div class="result busy">' + icon('i-loader', 'sm') + '<div>Looking up settings for ' + esc(email) + '…</div></div>';
+    setTimeout(function () { btn.disabled = false; st.innerHTML = endpointsTable(host, 'Mailcow Server Detected'); st.setAttribute('data-host', host); }, 700);
+  });
+  $('#dManual').addEventListener('click', function () {
+    var open = this.getAttribute('aria-expanded') !== 'true';
+    this.setAttribute('aria-expanded', String(open)); $('#dManualBlock').hidden = !open;
+  });
+  $$('input[name="dMode"]').forEach(function (r) {
+    r.addEventListener('change', function () {
+      var srv = $('#dm-server').checked;
+      $('#dServerBlock').hidden = !srv;
+      $('#stepSubServer').textContent = srv ? 'Connect To Server' : 'This Computer Only';
+    });
+  });
+  $('#dSrvCheck').addEventListener('click', function () {
+    var st = $('#dSrvStatus'), btn = this, url = val('dSrv');
+    if (!url) { st.innerHTML = '<div class="result bad">' + icon('i-alert', 'sm') + '<div><strong>Could Not Connect.</strong> Enter the server address first.</div></div>'; return; }
+    btn.disabled = true;
+    st.innerHTML = '<div class="result busy">' + icon('i-loader', 'sm') + '<div>Checking ' + esc(url) + '…</div></div>';
+    setTimeout(function () {
+      btn.disabled = false;
+      st.innerHTML = '<div class="stack"><div class="result ok">' + icon('i-check-circle', 'sm') + '<div><strong>WeMailIt Server Found.</strong> ' + esc(url.replace(/^https?:\/\//, '')) + ' runs version 0.1 and offers three ways to sign in.</div></div>' +
+        '<div class="input-row"><button type="button" class="btn btn-secondary" data-d-signin="sso">' + icon('i-external', 'sm') + 'Sign In With Example SSO</button>' +
+        '<button type="button" class="btn btn-secondary" data-d-signin="pw">Sign In With Email And Password</button></div>' +
+        '<p class="help" data-d-signin-note role="status">Single sign-on opens your web browser and returns here when you are done.</p></div>';
+    }, 700);
+  });
+  $('#dSrvStatus').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-d-signin]'); if (!b) return;
+    $('[data-d-signin-note]', this).textContent = b.getAttribute('data-d-signin') === 'sso'
+      ? 'In the app, this opens your browser at the provider’s sign-in page.'
+      : 'In the app, this shows the server’s email and password form, with Mail Account and WeMailIt Account.';
+  });
+  function buildDesktopSummary() {
+    var host = $('#dStatus').getAttribute('data-host');
+    var rows = [
+      ['Mail Account', esc(val('dEmail') || '—') + (host ? ' · Mailcow at <code>' + esc(host) + '</code>' : '')],
+      ['Calendars And Contacts', $('#dDav').checked ? 'Syncing' : 'Off'],
+      ['WeMailIt Server', $('#dm-server').checked ? 'Connected to <code>' + esc(val('dSrv')) + '</code>' : 'Not connected, this computer only'],
+      ['Theme', { system: 'Match System', light: 'Light', dark: 'Dark' }[themeMode]],
+      ['Density', $('#dd-compact').checked ? 'Compact' : 'Comfortable']
+    ];
+    $('#dSummary').innerHTML = rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('');
+  }
+
+  render(false);
+})();
+</script>
+</body>
+</html>

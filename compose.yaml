@@ -1,0 +1,65 @@
+# WeMailIt web client.
+#   docker compose up -d --build
+#   docker compose logs wemailit | grep "Setup Code"
+# Then open http://localhost:8080 and enter the setup code. Put a TLS-terminating
+# reverse proxy in front of it before exposing it beyond this machine: exposing
+# WeMailIt directly to the internet is not supported (see docs/install.md).
+services:
+  wemailit:
+    build: .
+    image: wemailit-web:local
+    restart: unless-stopped
+    ports:
+      # Loopback only by default; change to "8080:8080" to listen on all interfaces.
+      - "127.0.0.1:8080:8080"
+    environment:
+      WEMAILIT_LOG: info
+      WEMAILIT_LOG_FORMAT: json
+      # Who may tell WeMailIt the real client address (X-Forwarded-For). The
+      # documented layout: a reverse proxy on this machine connects to
+      # 127.0.0.1:8080, and Docker hands the connection to the container from the
+      # gateway of the "wemailit" network below, 10.252.57.1. Only that address is
+      # trusted. Other layouts (a proxy container, Docker Desktop, another host)
+      # connect from another address: see "Reverse proxy layouts" in
+      # docs/install.md, and never trust a whole private range (the server warns at
+      # start if you do): every host in it could fake its address.
+      WEMAILIT_TRUSTED_PROXIES: "10.252.57.1"
+      # Behind a reverse proxy, also set the public address. An https:// public URL
+      # requires WEMAILIT_TRUSTED_PROXIES (the server refuses to start without it).
+      # WEMAILIT_PUBLIC_URL: https://webmail.example.com
+      # Audit log limits (defaults shown; see docs/sign-in.md):
+      # WEMAILIT_AUDIT_MAX_ROWS: "100000"
+      # WEMAILIT_AUDIT_RETENTION_DAYS: "365"
+      # To keep the master key outside the data volume (see docs/sign-in.md):
+      # WEMAILIT_SECRET_KEY_FILE: /run/secrets/wemailit_key
+    volumes:
+      # server.db and, unless a key is configured above, the generated secret.key.
+      - wemailit-data:/var/lib/wemailit
+    networks:
+      - wemailit
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Memory: the server itself plus up to 4 HTML mail helper processes of
+    # WEMAILIT_HTML_WORKER_MEMORY_MB (256 MiB) each, so about 1 GiB more in the
+    # worst case (see "Memory planning" in docs/install.md). A container limit
+    # keeps that from reaching the rest of the host; when it is reached, the
+    # kernel stops a helper process first (they ask to be its first choice), not
+    # the server.
+    # mem_limit: 2g
+
+networks:
+  # A network of its own with a fixed gateway, so the trusted proxy address
+  # above is known. If 10.252.57.0/28 is already used on this machine, pick
+  # another small private subnet and change WEMAILIT_TRUSTED_PROXIES to its
+  # gateway.
+  wemailit:
+    ipam:
+      config:
+        - subnet: 10.252.57.0/28
+          gateway: 10.252.57.1
+
+volumes:
+  wemailit-data:

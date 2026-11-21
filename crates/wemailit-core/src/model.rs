@@ -1,0 +1,660 @@
+//! Data types returned by the engine's mail API.
+//!
+//! All of them are plain data and `Serialize`, so the HTTP API and Tauri commands can
+//! pass them through unchanged. None of them carries a secret.
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::AccountConfig;
+use crate::error::MailError;
+
+macro_rules! id_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub i64);
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// Local id of an account.
+    AccountId
+);
+id_type!(
+    /// Local id of a folder (IMAP mailbox).
+    FolderId
+);
+id_type!(
+    /// Local id of one stored copy of a message (one UID in one folder). Not the
+    /// `Message-ID` header.
+    MessageId
+);
+id_type!(
+    /// Local id of a conversation (thread).
+    ConversationId
+);
+
+/// A configured account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Account {
+    /// Local id.
+    pub id: AccountId,
+    /// Connection settings (no credentials).
+    pub config: AccountConfig,
+}
+
+/// The special purpose of a folder (RFC 6154 SPECIAL-USE, or `INBOX`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderRole {
+    /// The inbox.
+    Inbox,
+    /// Sent messages.
+    Sent,
+    /// Drafts.
+    Drafts,
+    /// Deleted messages.
+    Trash,
+    /// Spam.
+    Junk,
+    /// Archive.
+    Archive,
+    /// Virtual folder with all messages.
+    All,
+    /// Virtual folder with flagged messages.
+    Flagged,
+}
+
+impl FolderRole {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Inbox => "inbox",
+            Self::Sent => "sent",
+            Self::Drafts => "drafts",
+            Self::Trash => "trash",
+            Self::Junk => "junk",
+            Self::Archive => "archive",
+            Self::All => "all",
+            Self::Flagged => "flagged",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "inbox" => Self::Inbox,
+            "sent" => Self::Sent,
+            "drafts" => Self::Drafts,
+            "trash" => Self::Trash,
+            "junk" => Self::Junk,
+            "archive" => Self::Archive,
+            "all" => Self::All,
+            "flagged" => Self::Flagged,
+            _ => return None,
+        })
+    }
+}
+
+/// A folder as known to the local store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Folder {
+    /// Local id.
+    pub id: FolderId,
+    /// Owning account.
+    pub account_id: AccountId,
+    /// Full path for display (decoded from IMAP modified UTF-7), e.g. `Archive/2024`.
+    pub name: String,
+    /// Hierarchy delimiter, e.g. `/` or `.`.
+    pub delimiter: Option<String>,
+    /// Special purpose, if any.
+    pub role: Option<FolderRole>,
+    /// Whether the folder can hold messages (`\Noselect` folders cannot).
+    pub selectable: bool,
+    /// Messages stored locally for this folder.
+    pub total_count: u32,
+    /// Locally stored messages without the `\Seen` flag.
+    pub unread_count: u32,
+    /// Unix time of the last completed sync of this folder.
+    pub last_synced_at: Option<i64>,
+}
+
+/// An email address with optional display name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmailAddress {
+    /// Display name, decoded.
+    pub name: Option<String>,
+    /// The address (`local@domain`).
+    pub address: String,
+}
+
+/// IMAP flags of a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // mirrors the IMAP system flags
+pub struct MessageFlags {
+    /// `\Seen`.
+    pub seen: bool,
+    /// `\Answered`.
+    pub answered: bool,
+    /// `\Flagged`.
+    pub flagged: bool,
+    /// `\Deleted`.
+    pub deleted: bool,
+    /// `\Draft`.
+    pub draft: bool,
+    /// Other flags and keywords, e.g. `$Forwarded`, `$Junk`.
+    pub keywords: Vec<String>,
+}
+
+impl MessageFlags {
+    /// Builds flags from IMAP flag atoms. `\Recent` is ignored (it is session state).
+    pub fn from_imap<'a>(flags: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut out = Self::default();
+        for flag in flags {
+            match flag.to_ascii_lowercase().as_str() {
+                "\\seen" => out.seen = true,
+                "\\answered" => out.answered = true,
+                "\\flagged" => out.flagged = true,
+                "\\deleted" => out.deleted = true,
+                "\\draft" => out.draft = true,
+                "\\recent" => {}
+                _ => out.keywords.push(flag.to_owned()),
+            }
+        }
+        out.keywords.sort();
+        out.keywords.dedup();
+        out
+    }
+}
+
+/// Metadata of one stored message (one UID in one folder).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageSummary {
+    /// Local id.
+    pub id: MessageId,
+    /// Owning account.
+    pub account_id: AccountId,
+    /// Folder holding this copy.
+    pub folder_id: FolderId,
+    /// Conversation it belongs to.
+    pub conversation_id: ConversationId,
+    /// IMAP UID within the folder.
+    pub uid: u32,
+    /// Flags.
+    pub flags: MessageFlags,
+    /// Unix time from the `Date` header, else the server's internal date.
+    pub date: Option<i64>,
+    /// Subject, decoded.
+    pub subject: Option<String>,
+    /// `From` addresses.
+    pub from: Vec<EmailAddress>,
+    /// `To` addresses.
+    pub to: Vec<EmailAddress>,
+    /// `Cc` addresses.
+    pub cc: Vec<EmailAddress>,
+    /// `Message-ID` header without angle brackets.
+    pub message_id_header: Option<String>,
+    /// `In-Reply-To` ids without angle brackets.
+    pub in_reply_to: Vec<String>,
+    /// `References` ids without angle brackets, oldest first.
+    pub references: Vec<String>,
+    /// Size in bytes (`RFC822.SIZE`).
+    pub size: u32,
+    /// Whether the message has attachments (from `BODYSTRUCTURE`).
+    pub has_attachments: bool,
+    /// Start of the text body, for previews.
+    pub snippet: Option<String>,
+}
+
+/// One conversation in a folder listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConversationSummary {
+    /// Local id.
+    pub id: ConversationId,
+    /// Subject of the first message.
+    pub subject: Option<String>,
+    /// Senders, most recent first, without duplicates (at most 5).
+    pub participants: Vec<EmailAddress>,
+    /// Messages in the conversation across all folders of the account.
+    pub message_count: u32,
+    /// Messages without `\Seen`.
+    pub unread_count: u32,
+    /// Whether any message is flagged.
+    pub flagged: bool,
+    /// Whether any message has attachments.
+    pub has_attachments: bool,
+    /// Date of the newest message (Unix time).
+    pub latest_date: Option<i64>,
+    /// Snippet of the newest message.
+    pub snippet: Option<String>,
+}
+
+/// Paging parameters. `limit` is capped at [`Paging::MAX_LIMIT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Paging {
+    /// Number of items to skip.
+    pub offset: u32,
+    /// Maximum number of items to return.
+    pub limit: u32,
+}
+
+impl Paging {
+    /// Largest accepted page size.
+    pub const MAX_LIMIT: u32 = 500;
+
+    /// The first page with `limit` items.
+    pub fn first(limit: u32) -> Self {
+        Self { offset: 0, limit }
+    }
+}
+
+impl Default for Paging {
+    fn default() -> Self {
+        Self::first(50)
+    }
+}
+
+/// One page of conversations, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConversationPage {
+    /// The conversations on this page.
+    pub items: Vec<ConversationSummary>,
+    /// Total number of conversations with at least one message in the folder.
+    pub total: u32,
+    /// The paging that produced this page (with the limit actually applied).
+    pub paging: Paging,
+}
+
+/// A search of the stored mail of one owner (see
+/// [`OwnerHandle::search`](crate::OwnerHandle::search)).
+///
+/// `text` is taken as plain words, never as query syntax: every message must
+/// contain every word (in its subject, sender or recipient names and addresses,
+/// or its text), the last word also as the start of a longer word. Case and
+/// accents are ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// The words to look for.
+    pub text: String,
+    /// Only this account; `None`: every account of the owner.
+    pub account: Option<AccountId>,
+    /// Only this folder; `None`: every folder except Junk and Trash. A Junk or
+    /// Trash folder is searched only when it is given here.
+    pub folder: Option<FolderId>,
+    /// Which page of results. The limit is capped at
+    /// [`EngineLimits::max_search_results`](crate::EngineLimits::max_search_results).
+    pub paging: Paging,
+    /// Lets the caller stop the search and keep something alive exactly as long
+    /// as its store work runs. Default: nothing.
+    pub control: SearchControl,
+}
+
+impl SearchQuery {
+    /// A search for `text` in every account and every folder except Junk and
+    /// Trash: the first page of 50.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            account: None,
+            folder: None,
+            paging: Paging::default(),
+            control: SearchControl::default(),
+        }
+    }
+}
+
+/// Control over a running search ([`SearchQuery::control`]), shared by its
+/// clones.
+///
+/// - [`cancel`](Self::cancel) stops the store query at its next progress check
+///   (every few thousand SQLite steps): a caller that gave up (its request was
+///   dropped) does not keep a store connection busy until the search timeout.
+/// - [`hold`](Self::hold) hands a value to the search, which drops it when its
+///   store work has ended, even if the caller stopped waiting earlier: a
+///   caller's count of running searches (its slot) then matches the store work
+///   that really runs. A value the search never took (it failed before reaching
+///   the store) is dropped with the last clone.
+#[derive(Clone, Default)]
+pub struct SearchControl {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    held: std::sync::Arc<std::sync::Mutex<Option<Box<dyn Send>>>>,
+}
+
+impl SearchControl {
+    /// Stops the search (see the type docs).
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`cancel`](Self::cancel) was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Hands `value` to the search (see the type docs); replaces a value given
+    /// before.
+    pub fn hold(&self, value: impl Send + 'static) {
+        *self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(value));
+    }
+
+    /// Takes the held value (the search, when its store work starts).
+    pub(crate) fn take_held(&self) -> Option<Box<dyn Send>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// The flag the store's progress handler checks.
+    pub(crate) fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancelled.clone()
+    }
+}
+
+impl std::fmt::Debug for SearchControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchControl")
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two controls are equal when they are clones of each other.
+impl PartialEq for SearchControl {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+}
+
+impl Eq for SearchControl {}
+
+/// One conversation a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchResult {
+    /// The account it belongs to.
+    pub account_id: AccountId,
+    /// The folder of the newest matching message.
+    pub folder_id: FolderId,
+    /// The conversation as a folder listing shows it, over the folders of the
+    /// searched scope (Junk and Trash apart from everything else).
+    pub conversation: ConversationSummary,
+}
+
+/// One page of search results, the conversation with the newest matching message
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchPage {
+    /// The conversations on this page.
+    pub items: Vec<SearchResult>,
+    /// All conversations that match.
+    pub total: u32,
+    /// The paging that produced this page (with the limit actually applied).
+    pub paging: Paging,
+}
+
+/// A conversation with all its messages, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Conversation {
+    /// Local id.
+    pub id: ConversationId,
+    /// Owning account.
+    pub account_id: AccountId,
+    /// The messages, oldest first. Copies of one message in several folders appear
+    /// once per folder.
+    pub messages: Vec<MessageSummary>,
+}
+
+/// An attachment of a fetched message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    /// Position among the message's attachments (0-based).
+    pub index: u32,
+    /// File name, decoded.
+    pub filename: Option<String>,
+    /// MIME type, e.g. `application/pdf`.
+    pub content_type: String,
+    /// Decoded size in bytes.
+    pub size: u64,
+    /// Whether the part is meant to be shown inline (e.g. an image in HTML).
+    pub inline: bool,
+    /// `Content-ID` without angle brackets, for `cid:` references in HTML.
+    pub content_id: Option<String>,
+}
+
+/// The decoded content of one attachment
+/// ([`OwnerHandle::fetch_attachment`](crate::OwnerHandle::fetch_attachment)).
+///
+/// **`filename` and `content_type` are the sender's, untrusted.** Never use them to
+/// decide how to show or store the data without sanitising them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttachmentContent {
+    /// Position among the message's attachments (0-based), as in [`Attachment::index`].
+    pub index: u32,
+    /// File name, decoded, as the message gives it.
+    pub filename: Option<String>,
+    /// MIME type as the message gives it, lower case, e.g. `application/pdf`.
+    pub content_type: String,
+    /// The content, transfer-decoded (base64 or quoted-printable removed).
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for AttachmentContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachmentContent")
+            .field("index", &self.index)
+            .field("content_type", &self.content_type)
+            .field("size", &self.data.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The decoded content of a message.
+///
+/// **`html` is the sender's HTML, unsanitised.** Front-ends must sanitise it and
+/// block remote content before rendering.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageBody {
+    /// The message.
+    pub message_id: MessageId,
+    /// Plain-text body (all text parts joined). Converted from HTML if the message
+    /// has only HTML.
+    pub text: Option<String>,
+    /// HTML body, if the message has one. Unsanitised.
+    pub html: Option<String>,
+    /// Attachments (not their content).
+    pub attachments: Vec<Attachment>,
+}
+
+/// A message's HTML part prepared for display
+/// ([`OwnerHandle::render_html`](crate::OwnerHandle::render_html)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageHtml {
+    /// The message.
+    pub message_id: MessageId,
+    /// What can be shown.
+    pub outcome: HtmlOutcome,
+}
+
+/// What [`MessageHtml`] holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HtmlOutcome {
+    /// The message has no HTML part.
+    NoHtml,
+    /// The sanitised HTML.
+    Shown(crate::SafeHtml),
+    /// The HTML cannot be shown safely; show the plain text instead.
+    NotShown(crate::HtmlProblem),
+}
+
+/// What can be shown of a message's HTML part, without the HTML itself
+/// ([`OwnerHandle::html_status`](crate::OwnerHandle::html_status)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HtmlStatus {
+    /// The message has no HTML part.
+    NoHtml,
+    /// The sanitised HTML can be shown.
+    Shown {
+        /// Remote images whose address was removed.
+        remote_images_blocked: u32,
+        /// Other images that could not be shown.
+        images_removed: u32,
+    },
+    /// The HTML cannot be shown safely; show the plain text instead.
+    NotShown(crate::HtmlProblem),
+}
+
+/// How a folder was synchronised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStrategy {
+    /// QRESYNC: changed flags and expunged UIDs since the last known mod-sequence.
+    Qresync,
+    /// CONDSTORE: changed flags since the last mod-sequence; expunges by UID list.
+    Condstore,
+    /// No mod-sequences: all flags and the full UID list are fetched.
+    Full,
+}
+
+/// Result of synchronising one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderSyncReport {
+    /// The folder.
+    pub folder_id: FolderId,
+    /// New messages stored.
+    pub new_messages: u32,
+    /// Messages whose flags changed.
+    pub flag_updates: u32,
+    /// Messages removed because they were expunged on the server.
+    pub removed: u32,
+    /// Whether local data was discarded because `UIDVALIDITY` changed.
+    pub uidvalidity_reset: bool,
+    /// Strategy used for flag and expunge detection.
+    pub strategy: SyncStrategy,
+    /// Not all new messages were fetched: the sync's time budget ran out, the
+    /// account's message limit was reached, or the server did not return the
+    /// requested messages. The next sync continues.
+    pub partial: bool,
+    /// The account holds as many messages as allowed
+    /// ([`EngineLimits::max_messages_per_account`](crate::EngineLimits::max_messages_per_account));
+    /// newer messages are not stored until messages are removed on the server.
+    pub quota_reached: bool,
+}
+
+/// A folder whose sync failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderFailure {
+    /// The folder.
+    pub folder_id: FolderId,
+    /// Why (client-safe).
+    pub error: MailError,
+}
+
+/// Result of synchronising an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountSyncReport {
+    /// The account.
+    pub account_id: AccountId,
+    /// Per-folder results, for folders that synced.
+    pub folders: Vec<FolderSyncReport>,
+    /// Folders that failed. Other folders still synced.
+    pub failed: Vec<FolderFailure>,
+    /// Folders not synced because the sync's time budget ran out. The next sync
+    /// handles them.
+    pub deferred: Vec<FolderId>,
+    /// Folders removed locally because they no longer exist on the server.
+    pub removed_folders: u32,
+}
+
+/// A recipient the SMTP server refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RejectedRecipient {
+    /// The address as given in the draft.
+    pub address: String,
+    /// The SMTP reply code (`4xx` temporary, `5xx` permanent).
+    pub code: u16,
+    /// The server's explanation (sanitised).
+    pub reason: String,
+}
+
+/// What happened to the copy of a sent message in the account's Sent folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SentCopy {
+    /// Stored in the Sent folder with `\Seen`, and in the local store.
+    Saved {
+        /// The Sent folder.
+        folder_id: FolderId,
+        /// The stored copy, if the follow-up sync found it.
+        message_id: Option<MessageId>,
+    },
+    /// The account has no folder marked as Sent (by SPECIAL-USE or a common name).
+    /// The message was sent; no copy was stored.
+    NoSentFolder,
+    /// The message **was sent**, but storing the copy failed. Do not resend.
+    Failed {
+        /// Why (client-safe).
+        error: MailError,
+    },
+    /// Only for a send answered from its idempotency key: the message **was
+    /// sent** earlier, and the outcome of that send's Sent copy is not recorded
+    /// (still being saved, or the engine restarted meanwhile).
+    Unknown,
+}
+
+/// The SMTP outcome of [`OwnerHandle::send_message`](crate::OwnerHandle::send_message).
+///
+/// It is only returned when the server accepted the message for at least one
+/// recipient: **the message went out**. The Sent copy is saved afterwards; its
+/// outcome comes from [`SendOutcome::sent_copy`](crate::SendOutcome::sent_copy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendReport {
+    /// The `Message-ID` header of the sent message, without angle brackets.
+    pub message_id: String,
+    /// Recipients (To, Cc and Bcc) the server accepted.
+    pub accepted: Vec<String>,
+    /// Recipients the server refused. The message was sent to the others.
+    pub rejected: Vec<RejectedRecipient>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_from_imap() {
+        let f = MessageFlags::from_imap([
+            "\\Seen",
+            "\\FLAGGED",
+            "\\Recent",
+            "$Forwarded",
+            "$Forwarded",
+        ]);
+        assert!(f.seen && f.flagged && !f.answered);
+        assert_eq!(f.keywords, vec!["$Forwarded".to_owned()]);
+    }
+
+    #[test]
+    fn role_round_trip() {
+        for r in [
+            FolderRole::Inbox,
+            FolderRole::Sent,
+            FolderRole::Drafts,
+            FolderRole::Trash,
+            FolderRole::Junk,
+            FolderRole::Archive,
+            FolderRole::All,
+            FolderRole::Flagged,
+        ] {
+            assert_eq!(FolderRole::parse(r.as_str()), Some(r));
+        }
+    }
+}

@@ -1,0 +1,421 @@
+//! MIME parsing on top of `mail-parser`: full message bodies, snippets, RFC 2047
+//! header decoding and dates.
+
+use std::collections::HashSet;
+
+use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
+
+use crate::error::{Error, Result};
+use crate::html::{raster_type, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
+use crate::html_worker::HtmlInput;
+use crate::model::{Attachment, AttachmentContent, HtmlOutcome, MessageBody, MessageId};
+use crate::thread::clean_message_id;
+
+/// Maximum snippet length in bytes.
+pub(crate) const SNIPPET_LEN: usize = 200;
+
+/// A parsed full message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedMessage {
+    pub body: MessageBody,
+    pub has_attachments: bool,
+    pub snippet: Option<String>,
+}
+
+/// Parses a complete RFC 5322 message: text and HTML bodies (charset-decoded) and the
+/// attachment list.
+pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedMessage> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+
+    let texts: Vec<String> = message
+        .text_body()
+        .filter(|p| matches!(p.kind(), PartKind::Text))
+        .filter_map(|p| p.text().map(std::borrow::Cow::into_owned))
+        .collect();
+    let text = if texts.is_empty() {
+        message.body_text(0).map(std::borrow::Cow::into_owned)
+    } else {
+        Some(texts.join("\n"))
+    };
+    let html = message
+        .html_body()
+        .find(|p| matches!(p.kind(), PartKind::Html))
+        .and_then(|p| p.text().map(std::borrow::Cow::into_owned));
+
+    let mut attachments = Vec::new();
+    for (index, part) in message.attachments().enumerate() {
+        attachments.push(Attachment {
+            index: u32::try_from(index).unwrap_or(u32::MAX),
+            filename: part.attachment_name().map(str::to_owned),
+            content_type: content_type_of(&part),
+            size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
+            inline: part.is_inline(),
+            content_id: part.content_id().and_then(clean_message_id),
+        });
+    }
+    let has_attachments = attachments.iter().any(|a| !a.inline);
+    let snippet = message
+        .body_preview(SNIPPET_LEN)
+        .map(|s| tidy_snippet(&s))
+        .filter(|s| !s.is_empty());
+
+    Ok(ParsedMessage {
+        body: MessageBody {
+            message_id,
+            text,
+            html,
+            attachments,
+        },
+        has_attachments,
+        snippet,
+    })
+}
+
+/// The lower-case `type/subtype` of a part (`application/octet-stream` without one).
+fn content_type_of(part: &MessagePart<'_>) -> String {
+    part.content_type().map_or_else(
+        || "application/octet-stream".to_owned(),
+        |ct| match ct.subtype() {
+            Some(sub) => format!("{}/{}", ct.ctype(), sub).to_ascii_lowercase(),
+            None => ct.ctype().to_ascii_lowercase(),
+        },
+    )
+}
+
+/// The decoded content of attachment `index` (as numbered by [`parse_message`]) of a
+/// complete message; `None` if it has no such attachment.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed,
+/// [`Error::AttachmentTooLarge`] when the decoded attachment is larger than
+/// `limit` bytes (checked before it is decoded).
+pub(crate) fn extract_attachment(
+    raw: &[u8],
+    index: u32,
+    limit: usize,
+) -> Result<Option<AttachmentContent>> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let Some(part) = usize::try_from(index)
+        .ok()
+        .and_then(|i| message.attachments().nth(i))
+    else {
+        return Ok(None);
+    };
+    let size = part.decoded_len();
+    if size > limit {
+        return Err(Error::AttachmentTooLarge {
+            size: u64::try_from(size).unwrap_or(u64::MAX),
+            limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        });
+    }
+    let data = part.decoded().into_owned();
+    // `decoded_len` may estimate malformed input; the decoded bytes decide.
+    if data.len() > limit {
+        return Err(Error::AttachmentTooLarge {
+            size: u64::try_from(data.len()).unwrap_or(u64::MAX),
+            limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        });
+    }
+    Ok(Some(AttachmentContent {
+        index,
+        filename: part.attachment_name().map(str::to_owned),
+        content_type: content_type_of(&part),
+        data,
+    }))
+}
+
+/// The HTML part of a complete message, sanitised for display with its inline
+/// raster image parts embedded (see [`crate::html`]).
+///
+/// The size limit is checked on the decoded part before it is copied; inline
+/// image parts are collected only while they fit the image limits and only
+/// when their bytes are PNG, JPEG, GIF or WebP.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed.
+pub(crate) fn sanitized_html(
+    raw: &[u8],
+    limits: HtmlLimits,
+    deadline: std::time::Instant,
+) -> Result<HtmlOutcome> {
+    Ok(match prepare_html(raw, limits, deadline)? {
+        HtmlPrepared::Done(outcome) => outcome,
+        HtmlPrepared::Sanitise(input) => {
+            match crate::html::sanitize(&input.html, input.inline, limits, deadline) {
+                Ok(safe) => HtmlOutcome::Shown(safe),
+                Err(problem) => HtmlOutcome::NotShown(problem),
+            }
+        }
+    })
+}
+
+/// What [`prepare_html`] found: an outcome already, or the sanitiser's input.
+#[derive(Debug)]
+pub(crate) enum HtmlPrepared {
+    /// No HTML part, or one refused before sanitising.
+    Done(HtmlOutcome),
+    /// The HTML part and the inline image parts, for [`crate::html::sanitize`]
+    /// (in this process or in a worker, see [`crate::html_worker`]).
+    Sanitise(HtmlInput),
+}
+
+/// The MIME half of [`sanitized_html`]: parses the message and collects the
+/// HTML part and its inline raster image parts, or the outcome when there is
+/// nothing to sanitise (no HTML part, too large, past the deadline).
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed.
+pub(crate) fn prepare_html(
+    raw: &[u8],
+    limits: HtmlLimits,
+    deadline: std::time::Instant,
+) -> Result<HtmlPrepared> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let Some(part) = message
+        .html_body()
+        .find(|p| matches!(p.kind(), PartKind::Html))
+    else {
+        return Ok(HtmlPrepared::Done(HtmlOutcome::NoHtml));
+    };
+    let not_shown = |problem| Ok(HtmlPrepared::Done(HtmlOutcome::NotShown(problem)));
+    if part.decoded_len() > limits.max_html_bytes {
+        return not_shown(HtmlProblem::TooLarge);
+    }
+    if std::time::Instant::now() >= deadline {
+        return not_shown(HtmlProblem::TimedOut);
+    }
+    let html = part.text().unwrap_or_default();
+    // The sanitiser's first check, made here so that a worker is not started
+    // for it.
+    if html.len() > limits.max_html_bytes {
+        return not_shown(HtmlProblem::TooLarge);
+    }
+    // In message order; the first part with a Content-ID wins. At most
+    // `MAX_INLINE_PARTS` parts with a Content-ID are looked at.
+    let mut inline: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut total = 0usize;
+    for part in message
+        .attachments()
+        .filter(|p| p.content_id().is_some())
+        .take(MAX_INLINE_PARTS)
+    {
+        let Some(id) = part.content_id().and_then(clean_message_id) else {
+            continue;
+        };
+        let size = part.decoded_len();
+        if size > limits.max_image_bytes || total.saturating_add(size) > limits.max_images_total {
+            continue;
+        }
+        let data = part.decoded();
+        if data.len() > limits.max_image_bytes || raster_type(&data).is_none() {
+            continue;
+        }
+        if seen.insert(id.to_ascii_lowercase()) {
+            total = total.saturating_add(data.len());
+            inline.push((id, data.into_owned()));
+        }
+    }
+    if std::time::Instant::now() >= deadline {
+        return not_shown(HtmlProblem::TimedOut);
+    }
+    Ok(HtmlPrepared::Sanitise(HtmlInput {
+        html: html.into_owned(),
+        inline,
+    }))
+}
+
+/// What the sync extracts from the partial header and body fetched with each new
+/// message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PartialInfo {
+    pub references: Vec<String>,
+    pub snippet: Option<String>,
+}
+
+/// Builds a snippet and the `References` list from selected header fields and the
+/// first bytes of the body text (which may be cut mid-way).
+pub(crate) fn parse_partial(header_fields: &[u8], text_prefix: &[u8]) -> PartialInfo {
+    let mut raw = Vec::with_capacity(header_fields.len() + text_prefix.len() + 2);
+    raw.extend_from_slice(header_fields);
+    if !header_fields.ends_with(b"\r\n\r\n") && !header_fields.ends_with(b"\n\n") {
+        raw.extend_from_slice(b"\r\n");
+    }
+    raw.extend_from_slice(text_prefix);
+    let Some(message) = MessageParser::new().parse(&raw) else {
+        return PartialInfo::default();
+    };
+    let references = message
+        .references()
+        .map_or_default(|list| list.iter().filter_map(clean_message_id).collect());
+    let snippet = message
+        .body_preview(SNIPPET_LEN)
+        .map(|s| tidy_snippet(&s))
+        .filter(|s| !s.is_empty());
+    PartialInfo {
+        references,
+        snippet,
+    }
+}
+
+fn tidy_snippet(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value from an IMAP
+/// `ENVELOPE`. Bytes that are not valid UTF-8 are replaced.
+pub(crate) fn decode_header_text(raw: &[u8]) -> String {
+    let cleaned: Vec<u8> = raw
+        .iter()
+        .map(|&b| if b == b'\r' || b == b'\n' { b' ' } else { b })
+        .collect();
+    if !cleaned.windows(2).any(|w| w == b"=?") {
+        return String::from_utf8_lossy(&cleaned).trim().to_owned();
+    }
+    let mut header = Vec::with_capacity(cleaned.len() + 16);
+    header.extend_from_slice(b"Subject: ");
+    header.extend_from_slice(&cleaned);
+    header.extend_from_slice(b"\r\n\r\n");
+    MessageParser::new()
+        .parse_headers(&header)
+        .and_then(|m| m.subject().map(str::to_owned))
+        .unwrap_or_else(|| String::from_utf8_lossy(&cleaned).trim().to_owned())
+}
+
+/// Parses an RFC 5322 date (`Date` header) to Unix time.
+pub(crate) fn parse_rfc822_date(value: &str) -> Option<i64> {
+    DateTime::parse_rfc822(value.trim())
+        .filter(DateTime::is_valid)
+        .map(|d| d.to_timestamp())
+}
+
+/// Parses an IMAP `INTERNALDATE` (`17-Jul-1996 02:44:25 -0700`) to Unix time.
+pub(crate) fn parse_internal_date(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let (date, rest) = value.split_once(' ')?;
+    let date = date.replace('-', " ");
+    parse_rfc822_date(&format!("{date} {}", rest.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MULTIPART: &[u8] = b"From: Ada <ada@example.org>\r\n\
+To: bob@example.org\r\n\
+Subject: =?UTF-8?Q?Gr=C3=BC=C3=9Fe?=\r\n\
+Message-ID: <m1@example.org>\r\n\
+Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+\r\n\
+--b1\r\n\
+Content-Type: multipart/alternative; boundary=\"b2\"\r\n\
+\r\n\
+--b2\r\n\
+Content-Type: text/plain; charset=iso-8859-1\r\n\
+Content-Transfer-Encoding: quoted-printable\r\n\
+\r\n\
+Sch=F6ne Gr=FC=DFe\r\n\
+--b2\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Sch\xc3\xb6ne Gr\xc3\xbc\xc3\x9fe</p>\r\n\
+--b2--\r\n\
+--b1\r\n\
+Content-Type: application/pdf; name=\"report.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+JVBERi0xLjQK\r\n\
+--b1--\r\n";
+
+    #[test]
+    fn parses_multipart_with_charset_and_attachment() {
+        let parsed = parse_message(MessageId(1), MULTIPART).unwrap();
+        assert_eq!(
+            parsed.body.text.as_deref().map(str::trim),
+            Some("Schöne Grüße")
+        );
+        assert!(parsed
+            .body
+            .html
+            .as_deref()
+            .unwrap()
+            .contains("Schöne Grüße"));
+        assert_eq!(parsed.body.attachments.len(), 1);
+        let att = &parsed.body.attachments[0];
+        assert_eq!(att.filename.as_deref(), Some("report.pdf"));
+        assert_eq!(att.content_type, "application/pdf");
+        assert_eq!(att.size, 9);
+        assert!(!att.inline);
+        assert!(parsed.has_attachments);
+        assert_eq!(parsed.snippet.as_deref(), Some("Schöne Grüße"));
+    }
+
+    /// A base64 `text/html` part keeps its NUL characters through the MIME
+    /// parser (so they reach the sanitiser, whose pre-filter drops them).
+    #[test]
+    fn nul_characters_in_an_html_part_reach_the_sanitiser_and_are_dropped() {
+        let raw = b"From: a@example.org\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+PHA+YQAAAGI8L3A+\r\n";
+        let message = MessageParser::new().parse(&raw[..]).unwrap();
+        let part = message.html_body().next().unwrap();
+        assert_eq!(part.text().as_deref(), Some("<p>a\0\0\0b</p>"));
+        let limits = crate::engine::EngineLimits::default().html_limits();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        match sanitized_html(raw, limits, deadline).unwrap() {
+            HtmlOutcome::Shown(safe) => assert_eq!(safe.html, "<p>ab</p>"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn decodes_encoded_words() {
+        assert_eq!(
+            decode_header_text(b"=?UTF-8?Q?Gr=C3=BC=C3=9Fe?= aus Berlin"),
+            "Grüße aus Berlin"
+        );
+        assert_eq!(
+            decode_header_text(b"=?iso-8859-1?B?SGFsbG8g/A==?="),
+            "Hallo ü"
+        );
+        assert_eq!(decode_header_text(b"plain"), "plain");
+    }
+
+    #[test]
+    fn partial_snippet_and_references() {
+        let headers =
+            b"References: <a@x>\r\n <b@y>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n";
+        let info = parse_partial(headers, b"Hello\r\nthere,   how are you");
+        assert_eq!(info.references, vec!["a@x".to_owned(), "b@y".to_owned()]);
+        assert_eq!(info.snippet.as_deref(), Some("Hello there, how are you"));
+    }
+
+    #[test]
+    fn parses_dates() {
+        assert_eq!(
+            parse_internal_date("17-Jul-1996 02:44:25 -0700"),
+            Some(837_596_665)
+        );
+        assert_eq!(
+            parse_internal_date(" 7-Jul-1996 02:44:25 +0000"),
+            Some(836_707_465)
+        );
+        assert_eq!(
+            parse_rfc822_date("Wed, 17 Jul 1996 02:44:25 -0700"),
+            Some(837_596_665)
+        );
+        assert_eq!(parse_rfc822_date("garbage"), None);
+    }
+}

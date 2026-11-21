@@ -1,0 +1,527 @@
+//! Shared test harness: a server on a temporary data directory, driven through the
+//! router without a socket, plus a tiny cookie-keeping client.
+
+#![allow(dead_code, clippy::missing_panics_doc)]
+
+pub mod mailfake;
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    body::Body,
+    extract::ConnectInfo,
+    http::{header, HeaderMap, Method, Request, StatusCode},
+    Router,
+};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use wemailit_server::{
+    app,
+    clock::Clock,
+    crypto::{b64url, random_bytes, Keyring},
+    AppState, ServerOptions,
+};
+
+/// Passwords and secrets used throughout the tests. Distinctive so they can be
+/// searched for in responses, logs and database files.
+pub const ADMIN_PASSWORD: &str = "Admin-Pa55phrase-Zebra-Kite";
+pub const ADMIN_EMAIL: &str = "dana@example.com";
+pub const CLIENT_SECRET: &str = "Client-Secret-Value-7f3a9b";
+pub const API_KEY: &str = "Mailcow-Api-Key-Value-0c1d2e";
+pub const USER_PASSWORD: &str = "User-Pa55phrase-Otter-Lamp";
+
+/// The request path for a route-table path: `/api/v1` plus the path with every
+/// `{param}` replaced by `value`.
+pub fn concrete(path: &str, value: &str) -> String {
+    let mut out = String::from("/api/v1");
+    let mut rest = path;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let close = rest[open..].find('}').expect("closing brace") + open;
+        out.push_str(value);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A temporary directory removed on drop.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "wemailit-server-test-{}",
+            b64url(&random_bytes::<9>().unwrap())
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn fixture_web_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web")
+}
+
+/// A server under test.
+pub struct TestServer {
+    pub state: AppState,
+    pub app: Router,
+    pub clock: Clock,
+    pub codes: Arc<Mutex<Vec<String>>>,
+    pub dir: TempDir,
+}
+
+pub struct Builder {
+    secure: bool,
+    sink_to_log: bool,
+    dir: Option<TempDir>,
+    public_origin: Option<String>,
+    throttle: Option<wemailit_server::throttle::Policies>,
+    hash_limits: Option<wemailit_server::password::HashLimits>,
+    audit_limits: Option<wemailit_server::store::AuditLimits>,
+    trusted_proxies: Option<&'static str>,
+    mail: Option<wemailit_server::mail::MailOptions>,
+    sso_max_people: Option<u32>,
+}
+
+impl Builder {
+    /// Mail engine options (for example test hooks that trust a fake IMAP server).
+    pub fn mail(mut self, m: wemailit_server::mail::MailOptions) -> Self {
+        self.mail = Some(m);
+        self
+    }
+
+    pub fn throttle(mut self, p: &wemailit_server::throttle::Policies) -> Self {
+        self.throttle = Some(*p);
+        self
+    }
+
+    pub fn hash_limits(mut self, l: wemailit_server::password::HashLimits) -> Self {
+        self.hash_limits = Some(l);
+        self
+    }
+
+    pub fn audit_limits(mut self, l: wemailit_server::store::AuditLimits) -> Self {
+        self.audit_limits = Some(l);
+        self
+    }
+
+    pub fn trusted_proxies(mut self, list: &'static str) -> Self {
+        self.trusted_proxies = Some(list);
+        self
+    }
+
+    /// `WEMAILIT_SSO_MAX_PEOPLE`.
+    pub fn sso_max_people(mut self, n: u32) -> Self {
+        self.sso_max_people = Some(n);
+        self
+    }
+
+    pub fn insecure_cookies(mut self) -> Self {
+        self.secure = false;
+        self
+    }
+
+    /// Use the real log sink for setup codes (the log capture test parses them).
+    pub fn setup_codes_to_log(mut self) -> Self {
+        self.sink_to_log = true;
+        self
+    }
+
+    pub fn public_origin(mut self, o: &str) -> Self {
+        self.public_origin = Some(o.to_owned());
+        self
+    }
+
+    /// Reuse a data directory (simulates a restart).
+    pub fn dir(mut self, dir: TempDir) -> Self {
+        self.dir = Some(dir);
+        self
+    }
+
+    pub fn build(self) -> TestServer {
+        let dir = self.dir.unwrap_or_else(TempDir::new);
+        let clock = Clock::manual(1_800_000_000);
+        let codes = Arc::new(Mutex::new(Vec::new()));
+        let mut options = ServerOptions::new(dir.path());
+        options.secure_cookies = self.secure;
+        options.clock = clock.clone();
+        options.public_origin = self.public_origin;
+        if let Some(p) = self.throttle {
+            options.throttle = p;
+        }
+        if let Some(l) = self.hash_limits {
+            options.hash_limits = l;
+        }
+        if let Some(l) = self.audit_limits {
+            options.audit_limits = l;
+        }
+        if let Some(t) = self.trusted_proxies {
+            options.trusted_proxies = wemailit_server::net::TrustedProxies::parse(t).unwrap();
+        }
+        if let Some(n) = self.sso_max_people {
+            options.sso.max_people = n;
+        }
+        if let Some(m) = self.mail {
+            options.mail = m;
+        }
+        if !self.sink_to_log {
+            let c = codes.clone();
+            options.setup_code_sink =
+                Arc::new(move |code: &str| c.lock().unwrap().push(code.to_owned()));
+        }
+        // No key configured: the key file is generated in the data directory.
+        let keys = Keyring::load(&|_| None, dir.path()).unwrap();
+        let state = AppState::open(options, keys).unwrap();
+        let app = app(&state, &fixture_web_dir());
+        TestServer {
+            state,
+            app,
+            clock,
+            codes,
+            dir,
+        }
+    }
+}
+
+/// A response, fully read.
+#[derive(Debug)]
+pub struct Res {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+    pub body: String,
+}
+
+impl Res {
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap_or(Value::Null)
+    }
+
+    pub fn code(&self) -> String {
+        self.json()["code"].as_str().unwrap_or_default().to_owned()
+    }
+
+    pub fn set_cookies(&self) -> Vec<String> {
+        self.headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_owned())
+            .collect()
+    }
+
+    pub fn field_errors(&self) -> Vec<String> {
+        self.json()["fields"].as_array().map_or_else(Vec::new, |a| {
+            a.iter()
+                .map(|f| f["field"].as_str().unwrap().to_owned())
+                .collect()
+        })
+    }
+}
+
+impl TestServer {
+    pub fn builder() -> Builder {
+        Builder {
+            secure: true,
+            sink_to_log: false,
+            dir: None,
+            public_origin: None,
+            throttle: None,
+            hash_limits: None,
+            audit_limits: None,
+            trusted_proxies: None,
+            mail: None,
+            sso_max_people: None,
+        }
+    }
+
+    pub fn new() -> Self {
+        Self::builder().build()
+    }
+
+    /// The most recently issued setup code.
+    pub fn code(&self) -> String {
+        self.codes
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .expect("a setup code was issued")
+    }
+
+    pub fn client(&self) -> Client<'_> {
+        Client {
+            server: self,
+            cookies: HashMap::new(),
+            csrf: None,
+            ip: SocketAddr::from(([203, 0, 113, 10], 40000)),
+            origin: None,
+            log: Vec::new(),
+        }
+    }
+
+    /// Completes setup with the default configuration and returns the signed-in
+    /// administrator's client.
+    pub async fn set_up(&self) -> Client<'_> {
+        let mut c = self.client();
+        c.start_setup(&self.code()).await;
+        let r = c.post("/api/v1/setup/complete", &default_setup()).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        c.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+        c
+    }
+
+    /// Inserts a non-administrator with a local password directly in the database.
+    pub async fn add_user(&self, email: &str, password: &str) {
+        let phc = self
+            .state
+            .hasher()
+            .hash(
+                zeroize::Zeroizing::new(password.to_owned()),
+                wemailit_server::password::Lane::Authenticated,
+            )
+            .await
+            .unwrap();
+        let email = email.to_owned();
+        self.state
+            .db()
+            .call(move |c| {
+                let id = wemailit_server::store::insert_user(
+                    c,
+                    &wemailit_server::store::NewUser {
+                        // Like generated ids, only characters an owner id allows.
+                        public_id: &format!("u-{}", email.replace(['@', '.'], "-")),
+                        email: &email,
+                        name: "Test User",
+                        role: wemailit_server::store::Role::User,
+                        two_step_setup_required: false,
+                    },
+                    1,
+                )?;
+                wemailit_server::store::set_password(c, id, &phc, 1)
+            })
+            .await
+            .unwrap();
+    }
+}
+
+/// The setup body used by most tests: all three methods on, Mailcow with an API
+/// key, one Authentik provider, two-step verification optional and not
+/// asked at first sign-in (`tests/two_step.rs` covers the other choices).
+pub fn default_setup() -> Value {
+    json!({
+        "general": { "language": "en-US", "theme": "system" },
+        "administrator": {
+            "name": "Dana Reyes",
+            "email": ADMIN_EMAIL,
+            "password": ADMIN_PASSWORD,
+            "twoStepAtFirstSignIn": false
+        },
+        "mailServer": { "kind": "mailcow", "host": "mail.example.com", "apiKey": API_KEY },
+        "signInMethods": {
+            "localAccounts": { "enabled": true, "twoStepPolicy": "optional" },
+            "mailboxLogin": { "enabled": true, "allowedDomains": ["example.com", "@Example.org"] },
+            "singleSignOn": {
+                "enabled": true,
+                "providers": [{
+                    "type": "authentik",
+                    "buttonName": "Example SSO",
+                    "issuer": "https://sso.example.com/application/o/wemailit/",
+                    "clientId": "wemailit",
+                    "clientSecret": CLIENT_SECRET
+                }]
+            }
+        }
+    })
+}
+
+/// A client with a cookie jar and CSRF token.
+pub struct Client<'a> {
+    pub server: &'a TestServer,
+    pub cookies: HashMap<String, String>,
+    pub csrf: Option<String>,
+    pub ip: SocketAddr,
+    pub origin: Option<String>,
+    /// Every response seen (for secret-leak checks).
+    pub log: Vec<String>,
+}
+
+impl Client<'_> {
+    pub async fn send(
+        &mut self,
+        method: Method,
+        uri: &str,
+        body: Option<&Value>,
+        extra: &[(&str, &str)],
+    ) -> Res {
+        let mut req = Request::builder().method(method.clone()).uri(uri);
+        if !extra.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+            req = req.header(header::HOST, "webmail.example.com");
+        }
+        if !self.cookies.is_empty() {
+            let c: Vec<String> = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            req = req.header(header::COOKIE, c.join("; "));
+        }
+        if method != Method::GET {
+            if let Some(t) = &self.csrf {
+                req = req.header("x-csrf-token", t);
+            }
+        }
+        if let Some(o) = &self.origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        for (k, v) in extra {
+            req = req.header(*k, *v);
+        }
+        let body = match body {
+            Some(v) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(serde_json::to_vec(v).unwrap())
+            }
+            None => Body::empty(),
+        };
+        let mut req = req.body(body).unwrap();
+        req.extensions_mut().insert(ConnectInfo(self.ip));
+        let res = self.server.app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        for sc in headers.get_all(header::SET_COOKIE) {
+            let sc = sc.to_str().unwrap();
+            let (pair, attrs) = sc.split_once(';').unwrap_or((sc, ""));
+            let (k, v) = pair.split_once('=').unwrap();
+            if v.is_empty() || attrs.contains("Max-Age=0") {
+                self.cookies.remove(k);
+            } else {
+                self.cookies.insert(k.to_owned(), v.to_owned());
+            }
+        }
+        let mut h = String::new();
+        for (k, v) in &headers {
+            if k != header::SET_COOKIE {
+                let _ = writeln!(h, "{k}: {}", v.to_str().unwrap_or(""));
+            }
+        }
+        self.log.push(format!("{h}\n{body}"));
+        Res {
+            status,
+            headers,
+            body,
+        }
+    }
+
+    pub async fn get(&mut self, uri: &str) -> Res {
+        self.send(Method::GET, uri, None, &[]).await
+    }
+
+    pub async fn post(&mut self, uri: &str, body: &Value) -> Res {
+        self.send(Method::POST, uri, Some(body), &[]).await
+    }
+
+    pub async fn put(&mut self, uri: &str, body: &Value) -> Res {
+        self.send(Method::PUT, uri, Some(body), &[]).await
+    }
+
+    pub async fn delete(&mut self, uri: &str) -> Res {
+        self.send(Method::DELETE, uri, None, &[]).await
+    }
+
+    /// Exchanges a setup code for a setup session and keeps its CSRF token.
+    pub async fn start_setup(&mut self, code: &str) -> Res {
+        let r = self
+            .post("/api/v1/setup/session", &json!({ "setupCode": code }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        self.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+        r
+    }
+
+    /// Signs in and keeps the CSRF token. Returns the response.
+    pub async fn login(&mut self, email: &str, password: &str) -> Res {
+        let r = self
+            .post(
+                "/api/v1/auth/login",
+                &json!({ "email": email, "password": password }),
+            )
+            .await;
+        if r.status == StatusCode::OK {
+            self.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+        }
+        r
+    }
+
+    /// Signs in with Mailbox Login and keeps the CSRF token. Returns the response.
+    pub async fn login_mailbox(&mut self, email: &str, password: &str) -> Res {
+        let r = self
+            .post(
+                "/api/v1/auth/login",
+                &json!({ "email": email, "password": password, "method": "mailbox_login" }),
+            )
+            .await;
+        if r.status == StatusCode::OK {
+            self.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+        }
+        r
+    }
+
+    pub fn session_cookie(&self) -> Option<String> {
+        self.cookies.get("__Host-wemailit_session").cloned()
+    }
+}
+
+impl Client<'_> {
+    /// "Confirm It Is You" with a password; asserts it worked.
+    pub async fn confirm_password(&mut self, password: &str) -> Res {
+        let r = self
+            .post("/api/v1/account/confirm", &json!({ "password": password }))
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        r
+    }
+}
+
+/// Decodes RFC 4648 base32 (upper case, no padding), as shown as the setup key.
+pub fn base32_decode(s: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = Vec::new();
+    let (mut buf, mut bits) = (0u64, 0u32);
+    for ch in s.bytes().filter(|b| *b != b' ' && *b != b'=') {
+        let v = ALPHABET
+            .iter()
+            .position(|a| *a == ch.to_ascii_uppercase())
+            .expect("base32 character") as u64;
+        buf = (buf << 5) | v;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    out
+}
+
+/// The TOTP code for a setup key at `now` (`offset` steps later or earlier).
+pub fn totp(setup_key: &str, now: i64, offset: i64) -> String {
+    let secret = base32_decode(setup_key);
+    wemailit_server::two_step::code_at(&secret, wemailit_server::two_step::step_at(now) + offset)
+}

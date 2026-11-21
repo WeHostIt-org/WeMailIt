@@ -1,0 +1,10 @@
+.git
+target
+**/node_modules
+web/dist
+web/coverage
+apps/desktop/src-tauri/gen
+docs
+*.log
+.env
+.env.*

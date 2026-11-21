@@ -1,0 +1,347 @@
+import type {
+  ConversationSummaryWire,
+  MailAddressWire,
+  MailAttachmentWire,
+  MailClient,
+  MailFolderWire,
+  SessionUser,
+  SyncResult,
+} from "../api/types.ts";
+import type {
+  Account,
+  AgendaItem,
+  Attachment,
+  AvatarColor,
+  Contact,
+  Conversation,
+  ConversationQuery,
+  Folder,
+  MailboxOverview,
+  Message,
+  ListFilter,
+  ListSort,
+  MessageBody,
+  Person,
+  SearchQuery,
+  SearchResults,
+} from "./model.ts";
+import type { PeopleBook } from "../compose/peopleBook.ts";
+import type { MailSource } from "./source.ts";
+import { searchProblem } from "./searchText.ts";
+
+/** Conversations loaded per folder: the newest page. */
+export const PAGE_SIZE = 100;
+
+/** Search results loaded: the newest matches (the server's most per page). */
+export const SEARCH_PAGE_SIZE = 100;
+
+/** `list` with the list filter and sort applied. */
+function filterAndSort(list: Conversation[], filter: ListFilter, sort: ListSort): Conversation[] {
+  return list
+    .filter((c) => {
+      switch (filter) {
+        case "all":
+          return true;
+        case "unread":
+          return c.unread;
+        case "flagged":
+          return c.flagged;
+        case "attachments":
+          return c.hasAttachments;
+      }
+    })
+    .sort((a, b) =>
+      sort === "newest"
+        ? b.lastDate.getTime() - a.lastDate.getTime()
+        : a.lastDate.getTime() - b.lastDate.getTime(),
+    );
+}
+
+/** What one press of Sync did, over all accounts. */
+export type SyncReport =
+  /** `partial`: the server stopped early (time or message cap); the next sync continues. */
+  | { kind: "completed"; newMessages: number; failedFolders: number; partial: boolean }
+  /** At least one account is still syncing on the server. */
+  | { kind: "running" }
+  | { kind: "failed"; message: string };
+
+const ROLE_ORDER: Folder["role"][] = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
+
+function role(folder: MailFolderWire): Folder["role"] {
+  switch (folder.role) {
+    case "inbox":
+    case "drafts":
+    case "sent":
+    case "archive":
+    case "junk":
+    case "trash":
+      return folder.role;
+    default:
+      return "custom";
+  }
+}
+
+/** A stable avatar colour (1–5) for an address. */
+function avatarColor(address: string): AvatarColor {
+  let hash = 0;
+  for (const ch of address.toLowerCase()) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return ((hash % 5) + 1) as AvatarColor;
+}
+
+function person(a: MailAddressWire): Person {
+  const name = a.name?.trim();
+  return { name: name || a.address, address: a.address, avatarColor: avatarColor(a.address) };
+}
+
+const fromSeconds = (s: number | null | undefined) => new Date((s ?? 0) * 1000);
+
+/** The id is the server's `index`, the download route's (inline parts are left out). */
+function attachment(a: MailAttachmentWire): Attachment {
+  return {
+    id: String(a.index),
+    fileName: a.filename ?? "Unnamed Attachment",
+    mimeType: a.contentType,
+    sizeBytes: a.size,
+  };
+}
+
+/**
+ * The signed-in person's mail from the WeMailIt server (`/api/v1/mail`). Sending is done
+ * by the composer (`compose/`) through the same client.
+ *
+ * The server stores mail per person and syncs it with the mail server on request; this
+ * source only reads what is stored. Each folder shows its newest `PAGE_SIZE`
+ * conversations. There are no tags, contacts or agenda yet, so those are empty. Bodies are
+ * loaded one message at a time, as plain text.
+ *
+ * `App` makes a new instance after every sync (`revision`), so every view reloads.
+ */
+export class ServerMailSource implements MailSource {
+  readonly kind = "engine";
+
+  constructor(
+    private readonly client: MailClient,
+    private readonly user: SessionUser,
+    /** Bumped after each sync or send; views reload when the source changes. */
+    readonly revision = 0,
+    /** Collects the addresses of loaded mail for recipient suggestions. */
+    private readonly people?: PeopleBook,
+  ) {}
+
+  now(): Date {
+    return new Date();
+  }
+
+  private folderCache: Promise<{ accounts: Account[]; folders: MailFolderWire[] }> | null = null;
+
+  private loadAccounts(): Promise<{ accounts: Account[]; folders: MailFolderWire[] }> {
+    this.folderCache ??= (async () => {
+      const wire = await this.client.accounts();
+      const accounts: Account[] = wire.map((a, i) => ({
+        id: a.id,
+        name: a.displayName || a.email,
+        address: a.email,
+        serverKind: "imap",
+        color: i % 2 === 0 ? 1 : 2,
+      }));
+      const folders = (await Promise.all(wire.map((a) => this.client.folders(a.id)))).flat();
+      return { accounts, folders };
+    })();
+    // A failed load is not kept, so the next view tries again.
+    this.folderCache.catch(() => {
+      this.folderCache = null;
+    });
+    return this.folderCache;
+  }
+
+  async getOverview(): Promise<MailboxOverview> {
+    const { accounts, folders: wire } = await this.loadAccounts();
+    const order = (f: Folder) => {
+      const i = ROLE_ORDER.indexOf(f.role);
+      return i === -1 ? ROLE_ORDER.length : i;
+    };
+    const folders: Folder[] = wire
+      .filter((f) => f.selectable)
+      .map((f) => ({
+        id: f.id,
+        accountId: f.accountId,
+        name: f.name,
+        role: role(f),
+        totalCount: f.totalCount,
+        unreadCount: f.unreadCount,
+      }))
+      .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
+    const synced = wire.map((f) => f.lastSyncedAt ?? 0).filter((s) => s > 0);
+    return {
+      owner: { name: this.user.name, address: this.user.email, avatarColor: 6 },
+      accounts,
+      folders,
+      tags: [],
+      quarantine: [],
+      flaggedCount: 0,
+      status: {
+        state: "server",
+        server: "WeMailIt Server",
+        serverKind: "imap",
+        protocolDetail: "Read And Send",
+        tls: "",
+        lastSync: synced.length > 0 ? fromSeconds(Math.max(...synced)) : null,
+        storageUsedBytes: 0,
+        storageQuotaBytes: 0,
+      },
+    };
+  }
+
+  async listConversations(query: ConversationQuery): Promise<Conversation[]> {
+    const { accounts, folders } = await this.loadAccounts();
+    const own = new Set(accounts.map((a) => a.address.toLowerCase()));
+    const selectable = folders.filter((f) => f.selectable);
+    const view = query.view;
+    const targets =
+      view.kind === "folder"
+        ? selectable.filter((f) => f.id === view.folderId)
+        : view.kind === "unified-inbox"
+          ? selectable.filter((f) => f.role === "inbox")
+          : view.kind === "flagged"
+            ? selectable.filter((f) => f.role !== "trash" && f.role !== "junk")
+            : [];
+    const pages = await Promise.all(
+      targets.map(async (f) => {
+        const page = await this.client.conversations(f.id, { offset: 0, limit: PAGE_SIZE });
+        return page.items.map((c) => this.conversation(c, f, own));
+      }),
+    );
+    return filterAndSort(
+      pages.flat().filter((c) => (view.kind === "flagged" ? c.flagged : true)),
+      query.filter,
+      query.sort,
+    );
+  }
+
+  /** The server searches the mail it stores; the newest `SEARCH_PAGE_SIZE` are shown. */
+  async search(query: SearchQuery): Promise<SearchResults> {
+    // Refused here with the server's limits, without a request.
+    const problem = searchProblem(query.text);
+    if (problem) throw new Error(problem);
+    const { accounts } = await this.loadAccounts();
+    const own = new Set(accounts.map((a) => a.address.toLowerCase()));
+    const page = await this.client.search({
+      q: query.text,
+      ...(query.folderId === undefined ? {} : { folderId: query.folderId }),
+      offset: 0,
+      limit: SEARCH_PAGE_SIZE,
+    });
+    const found = page.items.map((item) =>
+      this.conversation(item, { id: item.folderId, accountId: item.accountId }, own),
+    );
+    return {
+      conversations: filterAndSort(found, query.filter, query.sort),
+      total: page.total,
+      returned: found.length,
+    };
+  }
+
+  private conversation(
+    c: ConversationSummaryWire,
+    folder: Pick<MailFolderWire, "id" | "accountId">,
+    own: Set<string>,
+  ): Conversation {
+    for (const p of c.participants) this.people?.add(p);
+    const everyone = c.participants.map(person);
+    const others = everyone.filter((p) => !own.has(p.address.toLowerCase()));
+    return {
+      id: c.id,
+      accountId: folder.accountId,
+      folderId: folder.id,
+      subject: c.subject?.trim() || "(No Subject)",
+      participants: others.length > 0 ? others : everyone,
+      lastDate: fromSeconds(c.latestDate),
+      snippet: c.snippet ?? "",
+      messageCount: c.messageCount,
+      unread: c.unreadCount > 0,
+      flagged: c.flagged,
+      hasAttachments: c.hasAttachments,
+      tagIds: [],
+    };
+  }
+
+  async getMessages(conversationId: string): Promise<Message[]> {
+    const conv = await this.client.conversation(conversationId);
+    for (const m of conv.messages)
+      for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
+    return conv.messages.map((m) => ({
+      id: m.id,
+      conversationId: conv.id,
+      from: person(m.from[0] ?? { address: "", name: "Unknown Sender" }),
+      to: m.to.map(person),
+      cc: m.cc.map(person),
+      date: fromSeconds(m.date),
+      unread: !m.flags.seen,
+      bodyText: null,
+      ...(m.snippet ? { snippet: m.snippet } : {}),
+      attachments: [],
+    }));
+  }
+
+  async getBody(messageId: string): Promise<MessageBody> {
+    const body = await this.client.body(messageId);
+    return {
+      text: body.text ?? null,
+      hasHtml: body.hasHtml,
+      html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
+      attachments: body.attachments.filter((a) => !a.inline).map(attachment),
+    };
+  }
+
+  downloadAttachment(messageId: string, attachmentId: string): Promise<Blob> {
+    const index = Number(attachmentId);
+    if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index))
+      return Promise.reject(new Error("This attachment cannot be downloaded."));
+    return this.client.attachment(messageId, index);
+  }
+
+  getContact(): Promise<Contact | null> {
+    return Promise.resolve(null);
+  }
+
+  getAgenda(): Promise<AgendaItem[]> {
+    return Promise.resolve([]);
+  }
+
+  getRecentConversations(): Promise<Conversation[]> {
+    return Promise.resolve([]);
+  }
+
+  /** Syncs every account, one after the other, and sums up what happened. */
+  async sync(): Promise<SyncReport> {
+    const { accounts } = await this.loadAccounts();
+    let newMessages = 0;
+    let failedFolders = 0;
+    let running = false;
+    let partial = false;
+    for (const account of accounts) {
+      const result: SyncResult = await this.client.syncAccount(account.id);
+      switch (result.kind) {
+        case "completed":
+          newMessages += result.newMessages;
+          failedFolders += result.failedFolders;
+          partial ||= result.partial;
+          break;
+        case "running":
+        case "busy":
+          running = true;
+          break;
+        case "throttled":
+          return {
+            kind: "failed",
+            message: `Synced too often. Try again in ${String(result.retryAfterSeconds)} seconds.`,
+          };
+        case "failed":
+          return { kind: "failed", message: result.message };
+      }
+    }
+    return running
+      ? { kind: "running" }
+      : { kind: "completed", newMessages, failedFolders, partial };
+  }
+}

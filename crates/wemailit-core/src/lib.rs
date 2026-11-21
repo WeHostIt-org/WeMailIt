@@ -1,0 +1,125 @@
+//! # wemailit-core
+//!
+//! The WeMailIt mail engine. The same library is used in two places:
+//!
+//! - embedded in the Tauri desktop app (`apps/desktop/src-tauri`), and
+//! - wrapped by the HTTP server (`crates/wemailit-server`) that backs the web client.
+//!
+//! What it does today:
+//!
+//! - keeps a local mail store on SQLite (accounts, folders with IMAP sync state,
+//!   message metadata, conversations, cached bodies),
+//! - synchronises it with IMAP servers over TLS or STARTTLS (CONDSTORE/QRESYNC when
+//!   available, a full-flag fallback otherwise),
+//! - groups messages into conversations,
+//! - downloads and decodes message bodies on demand,
+//! - composes messages and sends them over SMTP submission, then stores a copy in
+//!   the Sent folder.
+//!
+//! Front-ends hold an [`Engine`] and run mail operations through the owner-scoped
+//! [`OwnerHandle`] from [`Engine::for_owner`]; operations return the client-safe
+//! [`MailError`]. See [`protocols`] for what is planned.
+//!
+//! ## Modules
+//!
+//! - [`owner`]: [`OwnerId`], who an account belongs to.
+//! - [`net`]: the [`ConnectPolicy`] for outbound mail-server connections.
+//! - [`config`]: account connection settings (no credentials).
+//! - [`model`]: the data types the engine returns.
+//! - [`compose`]: [`Draft`], the message to send, and how it becomes MIME.
+//! - [`secret`]: [`Secret`] and the [`SecretStore`] trait for passwords.
+//! - [`thread`]: threading rules.
+//! - `store` (private): the SQLite store. All SQL lives there.
+//! - `imap` (private): the IMAP client.
+//! - `smtp` (private): the SMTP submission client.
+//! - `tls` (private): TLS configuration shared by IMAP and SMTP.
+//! - `sync` (private): the folder sync algorithm.
+//! - `mime` (private): MIME parsing with `mail-parser`.
+//! - `html` (private): the allow-list HTML sanitiser for displaying mail
+//!   ([`OwnerHandle::render_html`]).
+
+pub mod compose;
+pub mod config;
+pub mod engine;
+pub mod error;
+mod html;
+mod html_cache;
+pub mod html_worker;
+mod imap;
+mod mime;
+pub mod model;
+pub mod net;
+pub mod owner;
+pub mod protocols;
+mod search;
+pub mod secret;
+mod smtp;
+mod store;
+mod sync;
+pub mod thread;
+mod tls;
+
+pub use compose::{Draft, DraftLink, OutgoingAttachment};
+pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
+pub use engine::{
+    Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, OwnerHandle, SendOutcome,
+    SentCopyHandle, StoreLocation, TestHooks, VerifyFailure, VerifyFailureKind,
+};
+
+// The `test-support` feature exists for other crates' tests only (it is enabled
+// from `[dev-dependencies]`). Refuse to build it optimised, so no release binary
+// can ever contain the fake server or the test trust roots.
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "the `test-support` feature of wemailit-core is for tests only and must not be \
+     enabled in a release build"
+);
+
+#[cfg(feature = "test-support")]
+pub mod testing;
+
+/// `Some(marker)` when this crate was built with the `test-support` feature
+/// (test hooks such as trusting a fixed certificate are compiled in), `None`
+/// otherwise. A host binary refuses to run when it is `Some`, whatever the build
+/// profile; the marker text exists only in such builds, so CI can check that a
+/// release binary does not contain it.
+#[cfg(feature = "test-support")]
+pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
+
+/// `Some(marker)` when this crate was built with the `test-support` feature
+/// (test hooks such as trusting a fixed certificate are compiled in), `None`
+/// otherwise. A host binary refuses to run when it is `Some`, whatever the build
+/// profile; the marker text exists only in such builds, so CI can check that a
+/// release binary does not contain it.
+#[cfg(not(feature = "test-support"))]
+pub const TEST_SUPPORT: Option<&str> = None;
+pub use error::{Error, ErrorCode, MailError, Result};
+pub use html::{HtmlProblem, SafeHtml};
+pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
+pub use model::{
+    Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
+    ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
+    FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags,
+    MessageHtml, MessageId, MessageSummary, Paging, RejectedRecipient, SearchControl, SearchPage,
+    SearchQuery, SearchResult, SendReport, SentCopy, SyncStrategy,
+};
+pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
+pub use owner::OwnerId;
+pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
+
+pub(crate) use engine::Db;
+
+#[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod owner_tests;
+#[cfg(test)]
+mod send_tests;
+#[cfg(test)]
+mod tests;
+
+/// The engine's crate version, as recorded in `Cargo.toml`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The product name shown to users.
+pub const PRODUCT_NAME: &str = "WeMailIt";

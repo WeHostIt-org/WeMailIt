@@ -1,0 +1,468 @@
+//! Route classification: every API route has an access class, the public set is
+//! exactly the reviewed allow-list, every route is documented, and every
+//! non-public route refuses anonymous requests.
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use axum::http::{Method, StatusCode};
+use common::TestServer;
+use serde_json::json;
+use wemailit_server::api::{routes, sso_routes, Access, ApiDoc};
+
+/// The reviewed list of routes anyone may call. Adding a public route means adding
+/// it here, in review.
+const PUBLIC: &[(&str, &str)] = &[
+    ("GET", "/health"),
+    ("GET", "/openapi.json"),
+    ("GET", "/setup/status"),
+    ("POST", "/setup/session"),
+    ("GET", "/auth/methods"),
+    ("POST", "/auth/login"),
+    ("POST", "/auth/recovery"),
+];
+
+/// The reviewed single sign-on routes, below `/auth/oidc`. Both are public:
+/// the browser arrives there before anyone is signed in. Each is throttled per
+/// address and marked classified like every API route.
+const SSO_PUBLIC: &[(&str, &str)] = &[("GET", "/{slug}/start"), ("GET", "/{slug}/callback")];
+
+#[tokio::test]
+async fn public_routes_are_exactly_the_allow_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let public: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::Public)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = PUBLIC
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(public, expected);
+
+    // The single sign-on table (below `/auth/oidc`, outside the API) is
+    // public by design and holds exactly the reviewed start and callback.
+    let (_, sso) = sso_routes(&s.state);
+    let sso: BTreeSet<(String, String, bool)> = sso
+        .iter()
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                r.access == Access::Public,
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, bool)> = SSO_PUBLIC
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), true))
+        .collect();
+    assert_eq!(sso, expected);
+
+    // Admin, setup and mail routes are classified by prefix as well, and the mail
+    // class is used for mail routes only.
+    for r in &table {
+        if r.path.starts_with("/admin/") {
+            assert_eq!(r.access, Access::Administrator, "{} {}", r.method, r.path);
+        }
+        if r.path.starts_with("/setup/") && r.access != Access::Public {
+            assert_eq!(r.access, Access::SetupSession, "{} {}", r.method, r.path);
+        }
+        // The pending sign-in class is used for exactly the second-step routes.
+        assert_eq!(
+            r.path.starts_with("/auth/two-step"),
+            r.access == Access::PendingSignIn,
+            "{} {}",
+            r.method,
+            r.path
+        );
+        if r.path.starts_with("/account/") {
+            assert_eq!(r.access, Access::SignedIn, "{} {}", r.method, r.path);
+        }
+        assert_eq!(
+            r.path.starts_with("/mail/"),
+            r.access == Access::Mail,
+            "{} {}",
+            r.method,
+            r.path
+        );
+    }
+}
+
+/// The reviewed list of mail routes. Mail can be read, searched, synced and sent; nothing
+/// changes stored mail or accounts. Adding a route means adding it here, in
+/// review, and `tests/mail.rs` covers every route in the table automatically.
+const MAIL: &[(&str, &str)] = &[
+    ("GET", "/mail/accounts"),
+    ("GET", "/mail/accounts/{accountId}/folders"),
+    ("POST", "/mail/accounts/{accountId}/sync"),
+    ("POST", "/mail/accounts/{accountId}/send"),
+    (
+        "GET",
+        "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+    ),
+    ("GET", "/mail/limits"),
+    ("POST", "/mail/search"),
+    ("GET", "/mail/folders/{folderId}/conversations"),
+    ("POST", "/mail/folders/{folderId}/sync"),
+    ("GET", "/mail/conversations/{conversationId}"),
+    ("GET", "/mail/messages/{messageId}/body"),
+    ("GET", "/mail/messages/{messageId}/html"),
+    ("GET", "/mail/messages/{messageId}/attachments/{index}"),
+];
+
+/// The reviewed list of routes a pending sign-in (password accepted, second
+/// step not done) may call. Adding one means adding it here, in review;
+/// `tests/two_step.rs` checks that a pending sign-in opens nothing else.
+const PENDING_SIGN_IN: &[(&str, &str)] = &[
+    ("GET", "/auth/two-step"),
+    ("POST", "/auth/two-step/code"),
+    ("POST", "/auth/two-step/recovery-code"),
+    ("POST", "/auth/two-step/setup"),
+    ("POST", "/auth/two-step/setup/confirm"),
+    ("POST", "/auth/two-step/recovery-codes"),
+    ("POST", "/auth/two-step/finish"),
+    ("POST", "/auth/two-step/cancel"),
+];
+
+/// The reviewed Single Sign-On page routes: administrators only. Allowing a
+/// re-link needs a fresh "Confirm It Is You" (`tests/sso.rs`).
+const SINGLE_SIGN_ON_ADMIN: &[(&str, &str)] = &[
+    ("GET", "/admin/single-sign-on"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
+    ),
+    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
+    ("POST", "/admin/single-sign-on/providers/{providerId}/check"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/remove",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/invitations",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+    ),
+];
+
+#[tokio::test]
+async fn single_sign_on_admin_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String, bool)> = table
+        .iter()
+        .filter(|r| r.path.starts_with("/admin/single-sign-on"))
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                r.access == Access::Administrator,
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, bool)> = SINGLE_SIGN_ON_ADMIN
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), true))
+        .collect();
+    assert_eq!(found, expected);
+}
+
+#[tokio::test]
+async fn pending_sign_in_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let pending: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::PendingSignIn)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = PENDING_SIGN_IN
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(pending, expected);
+}
+
+#[tokio::test]
+async fn mail_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let mail: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::Mail)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = MAIL
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(mail, expected);
+}
+
+/// Recovery sessions cannot open mail: 403 on every mail route, before any id is
+/// looked at.
+#[tokio::test]
+async fn recovery_sessions_get_403_on_every_mail_route() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let mut a = s.client();
+    let r = a
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": common::ADMIN_EMAIL, "password": common::ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let (_, table) = routes(&s.state);
+    for r in table.iter().filter(|r| r.access == Access::Mail) {
+        let res = a
+            .send(r.method.clone(), &common::concrete(r.path, "1"), None, &[])
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{} {} answered {}",
+            r.method,
+            r.path,
+            res.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_route_is_in_the_openapi_document_and_vice_versa() {
+    use utoipa::OpenApi;
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let mut documented = BTreeSet::new();
+    for (path, item) in doc["paths"].as_object().unwrap() {
+        for method in item.as_object().unwrap().keys() {
+            documented.insert((method.to_uppercase(), path.clone()));
+        }
+    }
+    let registered: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.path != "/openapi.json")
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    assert_eq!(registered, documented);
+}
+
+#[tokio::test]
+async fn every_non_public_route_refuses_anonymous_requests() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    // Check before and after setup: setup routes answer 401 before, 409 after.
+    for phase in ["before setup", "after setup"] {
+        if phase == "after setup" {
+            s.set_up().await;
+        }
+        for r in table.iter().filter(|r| r.access != Access::Public) {
+            let mut c = s.client();
+            let body = (r.method != Method::GET).then(|| json!({}));
+            let res = c
+                .send(
+                    r.method.clone(),
+                    &common::concrete(r.path, "1"),
+                    body.as_ref(),
+                    &[],
+                )
+                .await;
+            let ok = match r.access {
+                Access::SetupSession => {
+                    matches!(res.status, StatusCode::UNAUTHORIZED | StatusCode::CONFLICT)
+                }
+                _ => res.status == StatusCode::UNAUTHORIZED && res.code() == "unauthenticated",
+            };
+            assert!(
+                ok,
+                "{phase}: {} {} answered {} {}",
+                r.method, r.path, res.status, res.body
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_forged_session_cookie_is_rejected_everywhere() {
+    let s = TestServer::new();
+    s.set_up().await;
+    let (_, table) = routes(&s.state);
+    for r in table.iter().filter(|r| {
+        matches!(
+            r.access,
+            Access::SignedIn | Access::Administrator | Access::Mail
+        )
+    }) {
+        let mut c = s.client();
+        c.cookies
+            .insert("__Host-wemailit_session".into(), "A".repeat(43));
+        let res = c
+            .send(r.method.clone(), &common::concrete(r.path, "1"), None, &[])
+            .await;
+        assert_eq!(
+            res.status,
+            StatusCode::UNAUTHORIZED,
+            "{} {}",
+            r.method,
+            r.path
+        );
+    }
+}
+
+/// Signed-in people who are not administrators get 403 on every administrator route.
+#[tokio::test]
+async fn non_administrators_get_403_on_every_admin_route() {
+    let s = TestServer::new();
+    s.set_up().await;
+    s.add_user("user@example.com", common::USER_PASSWORD).await;
+    let mut u = s.client();
+    assert_eq!(
+        u.login("user@example.com", common::USER_PASSWORD)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let (_, table) = routes(&s.state);
+    let admin_routes: Vec<_> = table
+        .iter()
+        .filter(|r| r.access == Access::Administrator)
+        .collect();
+    assert!(admin_routes.len() >= 8);
+    for r in admin_routes {
+        let body = (r.method != Method::GET).then(|| json!({}));
+        let res = u
+            .send(
+                r.method.clone(),
+                &common::concrete(r.path, "1"),
+                body.as_ref(),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            (res.status, res.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{} {} answered {}",
+            r.method,
+            r.path,
+            res.body
+        );
+    }
+    // Nothing was changed or recorded by the refused calls.
+    let mut a = s.client();
+    a.login(common::ADMIN_EMAIL, common::ADMIN_PASSWORD).await;
+    let log = a.get("/api/v1/admin/audit-log?limit=200").await.json();
+    assert!(!log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["action"].as_str().unwrap().starts_with("settings.")));
+}
+
+/// Every response under `/api/v1` from the fully built application comes from the
+/// classified route table: listed routes, wrong methods and unknown paths alike.
+#[tokio::test]
+async fn every_api_response_of_the_full_app_is_classified() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let mut paths: Vec<String> = table
+        .iter()
+        .map(|r| common::concrete(r.path, "1"))
+        .collect();
+    paths.extend(["/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/admin/x/y"].map(String::from));
+    // The single sign-on routes and unknown paths below their prefix.
+    paths.extend(
+        [
+            "/auth/oidc/example-sso/start",
+            "/auth/oidc/example-sso/callback",
+            "/auth/oidc/nope",
+            "/auth/oidc/x/y/z",
+        ]
+        .map(String::from),
+    );
+    for phase in ["before setup", "after setup"] {
+        if phase == "after setup" {
+            s.set_up().await;
+        }
+        for path in &paths {
+            for method in [
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::PATCH,
+            ] {
+                let mut c = s.client();
+                let body = (method != Method::GET).then(|| json!({}));
+                let res = c.send(method.clone(), path, body.as_ref(), &[]).await;
+                assert_ne!(
+                    res.status,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "{phase}: {method} {path}: {}",
+                    res.body
+                );
+            }
+        }
+    }
+}
+
+/// A route mounted under `/api/v1` outside the route table (so without an access
+/// class) is refused by the application-wide check.
+#[tokio::test]
+async fn a_route_outside_the_table_is_refused() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+    let rogue = axum::Router::new()
+        .route("/api/v1/rogue", axum::routing::get(|| async { "secret" }))
+        .route(
+            "/auth/oidc/rogue",
+            axum::routing::get(|| async { "secret" }),
+        )
+        .route("/elsewhere", axum::routing::get(|| async { "fine" }))
+        .layer(axum::middleware::from_fn(
+            wemailit_server::api::require_classified,
+        ));
+    let res = rogue
+        .clone()
+        .oneshot(
+            Request::get("/auth/oidc/rogue")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let res = rogue
+        .clone()
+        .oneshot(Request::get("/api/v1/rogue").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let res = rogue
+        .oneshot(Request::get("/elsewhere").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+}

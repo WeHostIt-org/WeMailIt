@@ -1,0 +1,59 @@
+# WeMailIt Documentation
+
+WeMailIt is an email client for Windows, Linux and the web, built for Mailcow servers.
+
+> **Early development.** Today a WeMailIt web server can be set up in the browser.
+> People sign in with a WeMailIt account, with their mail account (Mailbox Login) or
+> with single sign-on (which does not open mail yet),
+> with two-step verification (an authenticator app code) where required; the
+> web client then shows **their own mail**, synced by the server when they press Sync,
+> they can **search it**, **download attachments** and **write, reply to and forward messages**. Changing mail (moving,
+> deleting, flags) is not available yet. The desktop app still shows built-in sample
+> mail and cannot send.
+
+## Pages
+
+- [The Mail Window](mail-window.md): layout, reading and searching your mail, Sync,
+  writing and sending messages, theme and density, keyboard shortcuts.
+- [Install](install.md): run the web client with Docker, or build the desktop app.
+- [First Time Setup](first-time-setup.md): the setup code, the web setup wizard for a new
+  server, and the desktop app's first run.
+- [Signing In](signing-in.md): the web client's sign-in page, signing out, and the
+  administrator recovery page; two-step verification and Account Security.
+- [Sign-In Administration](sign-in.md): sign-in methods, sessions, the administrator
+  recovery sign-in, two-step verification policy and resets, single sign-on providers, links, re-link and added people, the master key, and backing up the server data.
+- [Mail sync](mail-sync.md): what the mail engine's IMAP sync supports today, and what
+  it does not.
+- [Sending mail](sending.md): what happens when you send (SMTP, attachments, Bcc, the
+  Sent folder, limits, results), and what is not supported yet.
+- [Development](development.md): set up a development environment, run checks,
+  update the API contract.
+
+## What Works Today
+
+| Feature | Status |
+|---|---|
+| Web client in Docker (mail window, health check) | Available |
+| Web server setup wizard, sign-in with local accounts, sign-out, administrator recovery sign-in (see [Sign-In](sign-in.md)) | Available |
+| Mailbox Login: sign in with your mail account, mailbox added automatically (see [Sign-In](sign-in.md#mailbox-login)) | Available |
+| Administrator settings | Two-step verification and single sign-on (change or remove the provider, remove one link, re-link, add people) have pages (Administration); the rest is API only |
+| Two-step verification in the web client: authenticator app codes, recovery codes, trusted browsers, Account Security, administrator policy and resets (see [Signing In](signing-in.md#two-step-verification) and [Sign-In](sign-in.md#two-step-verification)) | Available |
+| Passkeys and security keys | Planned |
+| Self-registration | Planned (settings can be saved) |
+| Single Sign-On (OpenID Connect) sign-in (see [Sign-In](sign-in.md#single-sign-on)); mail for single sign-on sessions | Sign-in available; mail planned |
+| Desktop app on Windows (first run, mail window with sample data) | Builds from source |
+| Desktop app on Linux | Not yet tested |
+| Mail window: folders, threaded list, reading pane, theme, density | Available |
+| Reading your own mail in the web client (manual Sync; see [The Mail Window](mail-window.md)) | Available |
+| Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; loading remote images and a plain-text switch planned |
+| Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
+| Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
+| Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server; desktop app planned |
+| Reading real mail in the desktop app | Planned |
+| Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |
+| Writing, replying and forwarding in the web client (see [The Mail Window](mail-window.md#writing-and-sending)) | Available |
+| Drafts saved on the server, forwarding the original's attachments | Planned |
+| Writing and sending in the desktop app | Planned |
+| Filters and vacation replies (ManageSieve) | Planned |
+| Calendars and contacts (SOGo CalDAV/CardDAV) | Planned |
+| Account setup from an email address (Mailcow autoconfig) | Planned |

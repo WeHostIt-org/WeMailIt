@@ -1,0 +1,436 @@
+//! Versioned schema migrations.
+//!
+//! `PRAGMA user_version` holds the number of applied migrations. Each entry of
+//! [`MIGRATIONS`] runs once, in order, inside a transaction. Never edit an existing
+//! entry; append a new one.
+
+use rusqlite::Connection;
+
+use crate::error::{Error, Result};
+
+/// The migrations, oldest first.
+pub(super) const MIGRATIONS: &[&str] = &[
+    // 1: accounts, folders with sync state, messages, conversations, references,
+    //    cached bodies.
+    r"
+CREATE TABLE accounts (
+    id            INTEGER PRIMARY KEY,
+    config_json   TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL
+);
+
+CREATE TABLE folders (
+    id             INTEGER PRIMARY KEY,
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    path           TEXT    NOT NULL,
+    name           TEXT    NOT NULL,
+    delimiter      TEXT,
+    role           TEXT,
+    selectable     INTEGER NOT NULL,
+    uidvalidity    INTEGER,
+    uidnext        INTEGER,
+    highestmodseq  INTEGER,
+    last_synced_at INTEGER,
+    UNIQUE (account_id, path)
+);
+
+CREATE TABLE conversations (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    subject_key TEXT    NOT NULL
+);
+CREATE INDEX conversations_subject ON conversations (account_id, subject_key);
+
+CREATE TABLE messages (
+    id                INTEGER PRIMARY KEY,
+    account_id        INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder_id         INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    conversation_id   INTEGER NOT NULL REFERENCES conversations(id),
+    uid               INTEGER NOT NULL,
+    modseq            INTEGER,
+    seen              INTEGER NOT NULL,
+    answered          INTEGER NOT NULL,
+    flagged           INTEGER NOT NULL,
+    deleted           INTEGER NOT NULL,
+    draft             INTEGER NOT NULL,
+    keywords_json     TEXT    NOT NULL,
+    date              INTEGER,
+    internal_date     INTEGER,
+    subject           TEXT,
+    from_json         TEXT    NOT NULL,
+    to_json           TEXT    NOT NULL,
+    cc_json           TEXT    NOT NULL,
+    message_id_header TEXT,
+    in_reply_to_json  TEXT    NOT NULL,
+    references_json   TEXT    NOT NULL,
+    size              INTEGER NOT NULL,
+    has_attachments   INTEGER NOT NULL,
+    snippet           TEXT,
+    UNIQUE (folder_id, uid)
+);
+CREATE INDEX messages_conversation ON messages (conversation_id);
+CREATE INDEX messages_message_id ON messages (account_id, message_id_header);
+
+CREATE TABLE message_refs (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    ref        TEXT    NOT NULL
+);
+CREATE INDEX message_refs_ref ON message_refs (account_id, ref);
+CREATE INDEX message_refs_message ON message_refs (message_id);
+
+CREATE TABLE message_bodies (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    raw        BLOB    NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+",
+    // 2: ids are never reused. `INTEGER PRIMARY KEY` hands out max(id) + 1, so
+    //    after a delete the next account (folder, message, conversation) got the id
+    //    of the deleted one, and anything still holding the old id (a queued sync,
+    //    secrets keyed by id) acted on the new one. `AUTOINCREMENT` keeps a
+    //    high-water mark in `sqlite_sequence` instead. SQLite cannot add it to an
+    //    existing table, so every table is rebuilt (the documented 12-step
+    //    procedure; foreign keys are off while migrations run and checked before
+    //    commit). The body cache gains its account, size and last use, for the
+    //    per-account quota.
+    r"
+CREATE TABLE accounts_new (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    config_json   TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL
+);
+INSERT INTO accounts_new (id, config_json, created_at)
+    SELECT id, config_json, created_at FROM accounts;
+
+CREATE TABLE folders_new (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    path           TEXT    NOT NULL,
+    name           TEXT    NOT NULL,
+    delimiter      TEXT,
+    role           TEXT,
+    selectable     INTEGER NOT NULL,
+    uidvalidity    INTEGER,
+    uidnext        INTEGER,
+    highestmodseq  INTEGER,
+    last_synced_at INTEGER,
+    UNIQUE (account_id, path)
+);
+INSERT INTO folders_new (id, account_id, path, name, delimiter, role, selectable,
+                         uidvalidity, uidnext, highestmodseq, last_synced_at)
+    SELECT id, account_id, path, name, delimiter, role, selectable,
+           uidvalidity, uidnext, highestmodseq, last_synced_at FROM folders;
+
+CREATE TABLE conversations_new (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    subject_key TEXT    NOT NULL
+);
+INSERT INTO conversations_new (id, account_id, subject_key)
+    SELECT id, account_id, subject_key FROM conversations;
+
+CREATE TABLE messages_new (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id        INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    folder_id         INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    conversation_id   INTEGER NOT NULL REFERENCES conversations(id),
+    uid               INTEGER NOT NULL,
+    modseq            INTEGER,
+    seen              INTEGER NOT NULL,
+    answered          INTEGER NOT NULL,
+    flagged           INTEGER NOT NULL,
+    deleted           INTEGER NOT NULL,
+    draft             INTEGER NOT NULL,
+    keywords_json     TEXT    NOT NULL,
+    date              INTEGER,
+    internal_date     INTEGER,
+    subject           TEXT,
+    from_json         TEXT    NOT NULL,
+    to_json           TEXT    NOT NULL,
+    cc_json           TEXT    NOT NULL,
+    message_id_header TEXT,
+    in_reply_to_json  TEXT    NOT NULL,
+    references_json   TEXT    NOT NULL,
+    size              INTEGER NOT NULL,
+    has_attachments   INTEGER NOT NULL,
+    snippet           TEXT,
+    UNIQUE (folder_id, uid)
+);
+INSERT INTO messages_new (id, account_id, folder_id, conversation_id, uid, modseq, seen,
+                          answered, flagged, deleted, draft, keywords_json, date,
+                          internal_date, subject, from_json, to_json, cc_json,
+                          message_id_header, in_reply_to_json, references_json, size,
+                          has_attachments, snippet)
+    SELECT id, account_id, folder_id, conversation_id, uid, modseq, seen,
+           answered, flagged, deleted, draft, keywords_json, date,
+           internal_date, subject, from_json, to_json, cc_json,
+           message_id_header, in_reply_to_json, references_json, size,
+           has_attachments, snippet FROM messages;
+
+CREATE TABLE message_refs_new (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL,
+    ref        TEXT    NOT NULL
+);
+INSERT INTO message_refs_new (message_id, account_id, ref)
+    SELECT message_id, account_id, ref FROM message_refs;
+
+CREATE TABLE message_bodies_new (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    raw        BLOB    NOT NULL,
+    size       INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    used_at    INTEGER NOT NULL
+);
+INSERT INTO message_bodies_new (message_id, account_id, raw, size, fetched_at, used_at)
+    SELECT b.message_id, m.account_id, b.raw, length(b.raw), b.fetched_at, b.fetched_at
+    FROM message_bodies b JOIN messages m ON m.id = b.message_id;
+
+DROP TABLE message_bodies;
+DROP TABLE message_refs;
+DROP TABLE messages;
+DROP TABLE conversations;
+DROP TABLE folders;
+DROP TABLE accounts;
+
+ALTER TABLE accounts_new RENAME TO accounts;
+ALTER TABLE folders_new RENAME TO folders;
+ALTER TABLE conversations_new RENAME TO conversations;
+ALTER TABLE messages_new RENAME TO messages;
+ALTER TABLE message_refs_new RENAME TO message_refs;
+ALTER TABLE message_bodies_new RENAME TO message_bodies;
+
+CREATE INDEX conversations_subject ON conversations (account_id, subject_key);
+CREATE INDEX messages_conversation ON messages (conversation_id);
+CREATE INDEX messages_message_id ON messages (account_id, message_id_header);
+CREATE INDEX message_refs_ref ON message_refs (account_id, ref);
+CREATE INDEX message_refs_message ON message_refs (message_id);
+CREATE INDEX message_bodies_lru ON message_bodies (account_id, used_at);
+",
+    // 3: owners. Every account belongs to exactly one owner (tenant); accounts from
+    //    before owners existed belong to the desktop app's local owner. Lookups by
+    //    owner use `accounts_owner`. `send_keys` remembers idempotency keys of
+    //    `send_message` per account for a bounded time.
+    r"
+ALTER TABLE accounts ADD COLUMN owner TEXT NOT NULL DEFAULT 'local';
+CREATE INDEX accounts_owner ON accounts (owner, id);
+
+CREATE TABLE send_keys (
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    key            TEXT    NOT NULL,
+    state          TEXT    NOT NULL CHECK (state IN ('pending', 'sent', 'unknown')),
+    report_json    TEXT,
+    sent_copy_json TEXT,
+    created_at     INTEGER NOT NULL,
+    PRIMARY KEY (account_id, key)
+);
+CREATE INDEX send_keys_created ON send_keys (created_at);
+",
+    // 4: local search. `message_search` is an FTS5 index over every stored
+    //    message: subject, people (names and addresses of sender and recipients)
+    //    and body (the preview text, plus the text of the cached body when there
+    //    is one). It is contentless (`content = ''`): it keeps only the index, no
+    //    copy of the text; `contentless_delete` lets a row be replaced or deleted.
+    //    Its rowid is `messages.id`. `message_search_source` computes a row from
+    //    the stored message, and the triggers keep the index in step with every
+    //    write: new mail, changed metadata or preview, body cached or evicted,
+    //    deleted messages, folders and accounts. `message_bodies.search_text` is
+    //    the plain text of a cached body (bounded; NULL until it was extracted).
+    //    Existing messages are indexed here; bodies cached before this version
+    //    become searchable once they are opened again.
+    r"
+ALTER TABLE message_bodies ADD COLUMN search_text TEXT;
+
+CREATE VIEW message_search_source AS
+SELECT m.id AS id,
+       COALESCE(m.subject, '') AS subject,
+       (SELECT COALESCE(group_concat(
+                  COALESCE(json_extract(p.value, '$.name'), '') || ' ' ||
+                  COALESCE(json_extract(p.value, '$.address'), ''), ' '), '')
+          FROM (SELECT value FROM json_each(m.from_json)
+                UNION ALL SELECT value FROM json_each(m.to_json)
+                UNION ALL SELECT value FROM json_each(m.cc_json)) p) AS people,
+       COALESCE(m.snippet, '') ||
+         COALESCE(' ' || (SELECT b.search_text FROM message_bodies b
+                          WHERE b.message_id = m.id), '') AS body
+FROM messages m;
+
+CREATE VIRTUAL TABLE message_search USING fts5(
+    subject, people, body,
+    content = '',
+    contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+INSERT INTO message_search (rowid, subject, people, body)
+    SELECT id, subject, people, body FROM message_search_source;
+
+CREATE TRIGGER message_search_insert AFTER INSERT ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_update
+AFTER UPDATE OF subject, from_json, to_json, cc_json, snippet ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM message_search WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER message_search_body_insert AFTER INSERT ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_update
+AFTER UPDATE OF search_text ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_delete AFTER DELETE ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source
+        WHERE id = old.message_id;
+END;
+",
+    // 5: the search index gets an `account` column holding one token per row,
+    //    `a<account id>`, so a search narrows to the searcher's accounts inside
+    //    the FTS query itself (`account : ("a1" OR "a2") AND {subject people
+    //    body} : (...)`): rows of other accounts are never joined, counted or
+    //    sorted. The table, its source view and its triggers are rebuilt and
+    //    every stored message is indexed again (the index is contentless, so it
+    //    cannot be altered in place). A message never changes account.
+    r"
+DROP TRIGGER message_search_insert;
+DROP TRIGGER message_search_update;
+DROP TRIGGER message_search_delete;
+DROP TRIGGER message_search_body_insert;
+DROP TRIGGER message_search_body_update;
+DROP TRIGGER message_search_body_delete;
+DROP TABLE message_search;
+DROP VIEW message_search_source;
+
+CREATE VIEW message_search_source AS
+SELECT m.id AS id,
+       COALESCE(m.subject, '') AS subject,
+       (SELECT COALESCE(group_concat(
+                  COALESCE(json_extract(p.value, '$.name'), '') || ' ' ||
+                  COALESCE(json_extract(p.value, '$.address'), ''), ' '), '')
+          FROM (SELECT value FROM json_each(m.from_json)
+                UNION ALL SELECT value FROM json_each(m.to_json)
+                UNION ALL SELECT value FROM json_each(m.cc_json)) p) AS people,
+       COALESCE(m.snippet, '') ||
+         COALESCE(' ' || (SELECT b.search_text FROM message_bodies b
+                          WHERE b.message_id = m.id), '') AS body,
+       'a' || m.account_id AS account
+FROM messages m;
+
+CREATE VIRTUAL TABLE message_search USING fts5(
+    subject, people, body, account,
+    content = '',
+    contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+INSERT INTO message_search (rowid, subject, people, body, account)
+    SELECT id, subject, people, body, account FROM message_search_source;
+
+CREATE TRIGGER message_search_insert AFTER INSERT ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_update
+AFTER UPDATE OF subject, from_json, to_json, cc_json, snippet, account_id ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM message_search WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER message_search_body_insert AFTER INSERT ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_update
+AFTER UPDATE OF search_text ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_delete AFTER DELETE ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = old.message_id;
+END;
+",
+];
+
+/// Brings the schema up to date.
+pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
+    migrate_to(conn, MIGRATIONS.len())
+}
+
+/// Applies the migrations up to version `target` (tests start from old versions).
+///
+/// Foreign keys are switched off while migrations run (a table rebuild drops and
+/// renames tables, which would otherwise cascade deletes), and every migration
+/// checks them with `PRAGMA foreign_key_check` before it commits.
+pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let current = usize::try_from(current)
+        .map_err(|_| Error::Store(format!("invalid schema version {current}")))?;
+    if current > MIGRATIONS.len() {
+        return Err(Error::Store(format!(
+            "database schema version {current} is newer than this engine supports ({})",
+            MIGRATIONS.len()
+        )));
+    }
+    if current >= target {
+        return Ok(());
+    }
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let result = apply(conn, current, target);
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    result
+}
+
+fn apply(conn: &mut Connection, current: usize, target: usize) -> Result<()> {
+    for (index, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        let violations: i64 =
+            tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })?;
+        if violations > 0 {
+            return Err(Error::Store(format!(
+                "migration {} would leave {violations} broken reference(s); not applied",
+                index + 1
+            )));
+        }
+        let version =
+            i64::try_from(index + 1).map_err(|_| Error::Store("too many migrations".into()))?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+        tracing::info!(version = index + 1, "applied store migration");
+    }
+    Ok(())
+}

@@ -29,3 +29,140 @@ variables:
   SECRET_DETECTION_ENABLED: 'true'
 secret_detection:
   stage: secret-detection
+
+# ---------------------------------------------------------------------------
+# WeMailIt project checks (added on top of the security templates above).
+# Job names use a "rust:"/"web:"/"desktop:" prefix so they never collide with
+# Auto DevOps job names.
+# ---------------------------------------------------------------------------
+
+.rust:
+  image: rust:1-trixie
+  variables:
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
+    CARGO_TERM_COLOR: always
+  cache:
+    key:
+      files: [Cargo.lock]
+    paths: [.cargo-home/registry, target/]
+  before_script:
+    # rust-toolchain.toml pins the channel and components; this installs them.
+    - rustup show active-toolchain
+
+rust:fmt:
+  extends: .rust
+  stage: test
+  cache: []
+  script:
+    - cargo fmt --all -- --check
+
+# The desktop crate needs WebKitGTK and a built web UI on Linux; it is checked
+# in desktop:linux instead.
+rust:clippy:
+  extends: .rust
+  stage: test
+  script:
+    - cargo clippy --workspace --exclude wemailit-desktop --all-targets --locked -- -D warnings
+
+rust:test:
+  extends: .rust
+  stage: test
+  script:
+    - cargo test --workspace --exclude wemailit-desktop --locked
+
+# The HTML mail helper process's containment on Linux, as an unprivileged
+# user like the container's (UID 10001, no capabilities, no-new-privileges):
+# crates/wemailit-server/tests/html_worker.rs proves the start-up self-check,
+# RLIMIT_DATA ending an allocation with SIGABRT, a real-sized newsletter
+# showing at the smallest allowed memory limit, no inherited descriptors, the
+# CPU limit ending a worker whose parent was killed, and the worker being
+# non-dumpable with oom_score_adj 1000. rust:test runs the same tests as root;
+# this job runs them as the user the image runs as. NOT proven here: the
+# built image itself with the compose.yaml settings (read_only filesystem),
+# since this pipeline does not run Docker. Each failing test says what it
+# means in its message below.
+rust:linux-containment:
+  extends: .rust
+  stage: test
+  script:
+    - cargo test --locked -p wemailit-server --test html_worker --no-run 2>&1 | tee build.log
+    - TESTS=$(grep -o 'target/debug/deps/html_worker-[0-9a-f]*' build.log | head -n 1)
+    - test -n "$TESTS" || { echo "could not find the html_worker test binary in the build output" >&2; exit 1; }
+    - echo "kernel $(uname -r); core_pattern '$(cat /proc/sys/kernel/core_pattern)'; running as UID 10001 without capabilities"
+    - |
+      setpriv --reuid=10001 --regid=10001 --clear-groups \
+        --inh-caps=-all --bounding-set=-all --no-new-privs \
+        env HOME=/tmp TMPDIR=/tmp "$TESTS" --nocapture \
+        || { echo "FAILED: the HTML mail helper process's Linux containment does not hold for an unprivileged user; the failing test's message above says which part" >&2; exit 1; }
+
+# The release server must not contain the engine's test hooks (the
+# `test-support` feature, which trusts test certificates). The marker string is
+# defined only by test-support code (wemailit_core::TEST_SUPPORT); the server
+# also refuses to start if it is present.
+rust:release-has-no-test-code:
+  extends: .rust
+  stage: test
+  script:
+    - cargo build --release --locked -p wemailit-server
+    - test -f target/release/wemailit-server
+    - |
+      if grep -a -q 'WEMAILIT-TEST-SUPPORT-BUILD-7c1e' target/release/wemailit-server; then
+        echo "the release server contains test-support code" >&2
+        exit 1
+      fi
+    # The misbehaving HTML worker of the containment tests needs test-support
+    # (required-features), so a release build never makes it; and the hidden
+    # html-worker subcommand is not in the help.
+    - test ! -e target/release/wemailit-test-html-worker
+    - |
+      if target/release/wemailit-server --help | grep -q 'html-worker'; then
+        echo "the help shows the internal html-worker subcommand" >&2
+        exit 1
+      fi
+
+.web:
+  image: node:24-trixie-slim
+  variables:
+    COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  cache:
+    key:
+      files: [web/pnpm-lock.yaml]
+    paths: [web/.pnpm-store]
+  before_script:
+    - corepack enable
+    - cd web
+    - pnpm config set store-dir .pnpm-store
+    - pnpm install --frozen-lockfile
+
+web:check:
+  extends: .web
+  stage: test
+  script:
+    - pnpm lint
+    - pnpm format:check
+    - pnpm typecheck
+    - pnpm test
+
+web:build:
+  extends: .web
+  stage: build
+  script:
+    - pnpm build
+  artifacts:
+    paths: [web/dist]
+    expire_in: 1 week
+
+desktop:linux:
+  extends: .rust
+  stage: test
+  needs: ["web:build"]
+  before_script:
+    - apt-get update
+    - >
+      apt-get install -y --no-install-recommends
+      libwebkit2gtk-4.1-dev libxdo-dev libssl-dev
+      libayatana-appindicator3-dev librsvg2-dev
+    - rustup show active-toolchain
+  script:
+    - cargo clippy -p wemailit-desktop --all-targets --locked -- -D warnings
+    - cargo test -p wemailit-desktop --locked

@@ -1,0 +1,876 @@
+/**
+ * The second step of a sign-in (`/auth/two-step/*`), after the password was accepted:
+ * the code prompt, a recovery code instead, the required set-up, and saving recovery
+ * codes. Follows views 1 to 3 and 6 of design/mockups/two-step-verification.html.
+ *
+ * Nothing opens mail before the server answers with a session. Codes, the setup key and
+ * the recovery codes are kept in this component's state only.
+ */
+
+import { useCallback, useEffect, useRef, useState, type ReactNode, type SubmitEvent } from "react";
+
+import { useClients } from "../api/clientsContext.ts";
+import { ApiError, type PendingSignIn, type SessionUser, type TwoStepSetup } from "../api/types.ts";
+import { Icon } from "../ui/Icon.tsx";
+import {
+  OneTimeCodeField,
+  RecoveryCodeField,
+  RecoveryCodesBlock,
+  SetupScan,
+  WhoLine,
+} from "./parts.tsx";
+import { useFocusOn, useLock } from "./hooks.ts";
+import { LostDisclosure } from "./proof.tsx";
+import { useProof } from "./useProof.tsx";
+import {
+  CODE_ERRORS,
+  codeFormError,
+  firstFactorLine,
+  LOCK_HELP,
+  lockedMessage,
+  NETWORK_ERROR,
+  normaliseRecoveryCode,
+  RECOVERY_ERRORS,
+} from "./text.ts";
+
+interface TwoStepPageProps {
+  pending: PendingSignIn;
+  host: string;
+  /** The session is open: show the mail window. */
+  onSignedIn: (user: SessionUser) => void;
+  /** Back to the sign-in page (signed out, or the pending sign-in ended). */
+  onRestart: () => void;
+}
+
+type View =
+  | { kind: "loading" }
+  | { kind: "code" }
+  | { kind: "recovery" }
+  | { kind: "scan"; setup: TwoStepSetup }
+  | { kind: "codes"; codes: string[]; reason: "set_up" | "none_left" }
+  /** Stage `codes` after the last recovery code: make new ones first. */
+  | { kind: "noneLeft" }
+  /** Signed in with a recovery code; some are left. */
+  | { kind: "afterRecovery"; user: SessionUser; left: number }
+  /** New codes made after a recovery code sign-in (Account Security's route). */
+  | { kind: "renewed"; user: SessionUser; codes: string[] }
+  | { kind: "done"; user: SessionUser }
+  | { kind: "expired" }
+  | { kind: "failed"; message: string };
+
+function initialView(pending: PendingSignIn): View {
+  if (pending.stage === "code") return { kind: "code" };
+  if (pending.stage === "codes" && pending.codesReason === "none_left") return { kind: "noneLeft" };
+  return { kind: "loading" };
+}
+
+export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: TwoStepPageProps) {
+  const { twoStep, account } = useClients();
+  const [pending, setPending] = useState(initial);
+  const [view, setView] = useState<View>(() => initialView(initial));
+  const [lockSeconds, lock] = useLock();
+  // Its only proof is for Make New Codes right after signing in with a recovery code.
+  const proof = useProof(account, true);
+  const recovery = pending.kind === "recovery";
+  const started = useRef(false);
+
+  const fail = useCallback((err: unknown) => {
+    setView({
+      kind: "failed",
+      message: err instanceof ApiError && err.status !== 0 ? err.message : NETWORK_ERROR,
+    });
+  }, []);
+
+  /** After `wrong_step`: ask the server where the sign-in stands and continue there. */
+  const resync = useCallback(async () => {
+    try {
+      const fresh = await twoStep.getPending();
+      if (!fresh) {
+        setView({ kind: "expired" });
+        return;
+      }
+      started.current = false;
+      setPending(fresh);
+      setView(initialView(fresh));
+    } catch (err: unknown) {
+      fail(err);
+    }
+  }, [twoStep, fail]);
+
+  // Stages that need the server first: the set-up key, or codes after a reload.
+  useEffect(() => {
+    if (view.kind !== "loading" || started.current) return;
+    started.current = true;
+    const load = async () => {
+      if (pending.stage === "set_up") {
+        const result = await twoStep.startSetup();
+        if (result.kind === "ok") setView({ kind: "scan", setup: result.setup });
+        else if (result.kind === "expired") setView({ kind: "expired" });
+        else await resync();
+      } else {
+        const result = await twoStep.newRecoveryCodes();
+        if (result.kind === "ok")
+          setView({ kind: "codes", codes: result.codes, reason: pending.codesReason ?? "set_up" });
+        else if (result.kind === "expired") setView({ kind: "expired" });
+        else await resync();
+      }
+    };
+    load().catch(fail);
+  }, [view.kind, pending, twoStep, resync, fail]);
+
+  const signOut = async () => {
+    try {
+      await twoStep.cancel();
+    } catch {
+      // Ended on the server or not: the sign-in page is the right place now.
+    }
+    onRestart();
+  };
+
+  const makeNewCodes = async () => {
+    try {
+      const result = await twoStep.newRecoveryCodes();
+      if (result.kind === "ok")
+        setView({ kind: "codes", codes: result.codes, reason: "none_left" });
+      else if (result.kind === "expired") setView({ kind: "expired" });
+      else await resync();
+    } catch (err: unknown) {
+      fail(err);
+    }
+  };
+
+  const finish = async (after: "done" | "mail") => {
+    try {
+      const result = await twoStep.finish();
+      if (result.kind === "ok") {
+        if (after === "done") setView({ kind: "done", user: result.user });
+        else onSignedIn(result.user);
+      } else if (result.kind === "expired") setView({ kind: "expired" });
+      else await resync();
+    } catch (err: unknown) {
+      fail(err);
+    }
+  };
+
+  /** "Make New Codes" after signing in with a recovery code: Account Security's route. */
+  const renewSignedIn = async (user: SessionUser) => {
+    try {
+      const result = await proof.run("make new recovery codes", () => account.newRecoveryCodes());
+      if (result?.kind === "ok") setView({ kind: "renewed", user, codes: result.codes });
+    } catch (err: unknown) {
+      fail(err);
+    }
+  };
+
+  const who = (sub: string) => (
+    <WhoLine name={pending.user.name} email={pending.user.email} sub={sub} />
+  );
+  const firstFactor = firstFactorLine(pending);
+  const recoveryCodeLine = firstFactor.replace("Password Accepted", "Recovery Code Accepted");
+  const signOutFoot = (lead: string) => (
+    <div className="row">
+      {lead}
+      <button
+        type="button"
+        className="link-btn"
+        onClick={() => {
+          void signOut();
+        }}
+      >
+        <Icon name="signOut" size="sm" />
+        Sign Out
+      </button>
+    </div>
+  );
+  const lockedHelp = <p className="help">{LOCK_HELP}</p>;
+
+  let card: ReactNode;
+  switch (view.kind) {
+    case "loading":
+      card = (
+        <AuthCard title="Two-Step Verification" host={host} recovery={recovery} focusKey="loading">
+          <p className="help" role="status">
+            Loading…
+          </p>
+        </AuthCard>
+      );
+      break;
+    case "code":
+      card = (
+        <AuthCard
+          title="Enter Your Code"
+          host={host}
+          recovery={recovery}
+          focusKey="code"
+          who={who(firstFactor)}
+          foot={signOutFoot(recovery ? "Not now?" : "Wrong account or not now?")}
+        >
+          <CodePrompt
+            pending={pending}
+            locked={lockSeconds}
+            lockedHelp={lockedHelp}
+            onLock={lock}
+            onSignedIn={onSignedIn}
+            onExpired={() => {
+              setView({ kind: "expired" });
+            }}
+            onWrongStep={() => {
+              void resync();
+            }}
+            onUseRecovery={() => {
+              setView({ kind: "recovery" });
+            }}
+          />
+          {recovery && <LostDisclosure email={pending.user.email} />}
+        </AuthCard>
+      );
+      break;
+    case "recovery":
+      card = (
+        <AuthCard
+          title="Use A Recovery Code"
+          host={host}
+          recovery={recovery}
+          focusKey="recovery"
+          who={who(firstFactor)}
+          foot={signOutFoot(recovery ? "Not now?" : "Wrong account or not now?")}
+        >
+          <RecoveryCodePrompt
+            locked={lockSeconds}
+            lockedHelp={lockedHelp}
+            onLock={lock}
+            onResult={(user, left) => {
+              if (user === null) setView({ kind: "noneLeft" });
+              else if (recovery) onSignedIn(user);
+              else setView({ kind: "afterRecovery", user, left });
+            }}
+            onExpired={() => {
+              setView({ kind: "expired" });
+            }}
+            onWrongStep={() => {
+              void resync();
+            }}
+            onUseApp={() => {
+              setView({ kind: "code" });
+            }}
+          />
+          <p className="help">
+            Lost your app and your codes? Ask your administrator to reset two-step verification for
+            your account.
+          </p>
+        </AuthCard>
+      );
+      break;
+    case "afterRecovery": {
+      const { user, left } = view;
+      card = (
+        <AuthCard
+          title="Signed In With A Recovery Code"
+          host={host}
+          recovery={recovery}
+          focusKey="after"
+          who={who(recoveryCodeLine)}
+        >
+          {left > 3 ? (
+            <>
+              <div className="callout ok">
+                <Icon name="checkCircle" />
+                <div>
+                  <p>
+                    <strong>Signed in. That code is now used up.</strong>
+                  </p>
+                  <p>You have {left} recovery codes left.</p>
+                </div>
+              </div>
+              <p className="help">
+                Lost your phone? After signing in, replace your authenticator app in Account
+                Security.
+              </p>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    onSignedIn(user);
+                  }}
+                >
+                  Continue To Mail
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    void renewSignedIn(user);
+                  }}
+                >
+                  Make New Codes
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="callout warn">
+                <Icon name="alert" />
+                <div>
+                  <p>
+                    <strong>
+                      Only {left} recovery code{left === 1 ? "" : "s"} left.
+                    </strong>
+                  </p>
+                  <p>Make new codes now, so you are not locked out if you use them up.</p>
+                </div>
+              </div>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    void renewSignedIn(user);
+                  }}
+                >
+                  Make New Codes
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    onSignedIn(user);
+                  }}
+                >
+                  Remind Me Later
+                </button>
+              </div>
+            </>
+          )}
+        </AuthCard>
+      );
+      break;
+    }
+    case "noneLeft":
+      card = (
+        <AuthCard
+          title="Signed In With A Recovery Code"
+          host={host}
+          recovery={recovery}
+          focusKey="none-left"
+          who={who(recoveryCodeLine)}
+          foot={signOutFoot("Not now?")}
+        >
+          <div className="callout bad">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>That was your last recovery code.</strong>
+              </p>
+              <p>
+                Make new codes before you continue. Your authenticator app, if you still have it,
+                keeps working.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-block"
+            onClick={() => {
+              void makeNewCodes();
+            }}
+          >
+            Make New Codes
+          </button>
+        </AuthCard>
+      );
+      break;
+    case "scan":
+      card = (
+        <AuthCard
+          eyebrow="Step 1 Of 2"
+          title="Set Up Two-Step Verification"
+          host={host}
+          recovery={recovery}
+          focusKey="scan"
+          who={who(firstFactor)}
+          foot={signOutFoot("You cannot open mail until this is set up.")}
+        >
+          <RequiredCallout pending={pending} />
+          <SetupScan
+            setup={view.setup}
+            idPrefix="en"
+            locked={lockSeconds !== null}
+            lockedHelp={lockedHelp}
+            onVerify={async (code) => {
+              try {
+                const result = await twoStep.confirmSetup(code);
+                switch (result.kind) {
+                  case "ok":
+                    setView({ kind: "codes", codes: result.recoveryCodes, reason: "set_up" });
+                    return null;
+                  case "invalid":
+                    return CODE_ERRORS.wrong;
+                  case "alreadyUsed":
+                    return CODE_ERRORS.used;
+                  case "throttled":
+                    lock(result.retryAfterSeconds);
+                    return lockedMessage(result.retryAfterSeconds);
+                  case "expired":
+                    setView({ kind: "expired" });
+                    return null;
+                  case "wrongStep":
+                    await resync();
+                    return null;
+                }
+              } catch {
+                return NETWORK_ERROR;
+              }
+            }}
+          />
+        </AuthCard>
+      );
+      break;
+    case "codes": {
+      const afterSetUp = view.reason === "set_up";
+      card = (
+        <AuthCard
+          eyebrow={afterSetUp ? "Step 2 Of 2" : undefined}
+          title={afterSetUp ? "Save Your Recovery Codes" : "Your New Recovery Codes"}
+          host={host}
+          recovery={recovery}
+          focusKey={`codes-${view.reason}`}
+          who={who(afterSetUp ? firstFactor : recoveryCodeLine)}
+          foot={afterSetUp ? signOutFoot("You cannot open mail until this is set up.") : undefined}
+        >
+          {afterSetUp ? (
+            <div className="callout ok">
+              <Icon name="checkCircle" />
+              <div>
+                <p>
+                  <strong>Authenticator app added.</strong> One more step.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="callout warn">
+              <Icon name="alert" />
+              <div>
+                <p>
+                  <strong>Your old recovery codes no longer work.</strong> Replace the saved copy
+                  with these.
+                </p>
+              </div>
+            </div>
+          )}
+          <p className="lede-sm">
+            If you lose your phone, each code signs you in once instead of a code from the app. Keep
+            them somewhere safe, such as your password manager or on paper. They are not shown
+            again.
+          </p>
+          <RecoveryCodesBlock
+            codes={view.codes}
+            account={pending.user.email}
+            host={host}
+            submitLabel={afterSetUp ? "Continue" : "Continue To Mail"}
+            onSaved={() => finish(afterSetUp ? "done" : "mail")}
+          />
+        </AuthCard>
+      );
+      break;
+    }
+    case "renewed": {
+      const { user, codes } = view;
+      card = (
+        <AuthCard
+          title="Your New Recovery Codes"
+          host={host}
+          recovery={recovery}
+          focusKey="renewed"
+          who={who(recoveryCodeLine)}
+        >
+          <div className="callout warn">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>Your old recovery codes no longer work.</strong> Replace the saved copy with
+                these.
+              </p>
+            </div>
+          </div>
+          <RecoveryCodesBlock
+            codes={codes}
+            account={pending.user.email}
+            host={host}
+            submitLabel="Continue To Mail"
+            onSaved={() => {
+              onSignedIn(user);
+            }}
+          />
+        </AuthCard>
+      );
+      break;
+    }
+    case "done": {
+      const { user } = view;
+      card = (
+        <AuthCard
+          title="Two-Step Verification Is On"
+          host={host}
+          recovery={recovery}
+          focusKey="done"
+          who={who(firstFactor.replace("Password Accepted", "Two-Step Verification On"))}
+        >
+          <span className="done-mark">
+            <Icon name="check" />
+          </span>
+          <p className="lede-sm">
+            From now on WeMailIt asks for a code from your app after your password. Keep your
+            recovery codes safe.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary btn-block"
+            onClick={() => {
+              onSignedIn(user);
+            }}
+          >
+            {recovery ? "Continue" : "Continue To Mail"}
+          </button>
+        </AuthCard>
+      );
+      break;
+    }
+    case "expired":
+      card = (
+        <AuthCard title="Sign In Again" host={host} recovery={recovery} focusKey="expired">
+          <div className="callout warn">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <strong>This sign-in has ended.</strong> It waits a few minutes for the second step,
+                or it was ended in another tab. Sign in again with your password.
+              </p>
+            </div>
+          </div>
+          <button type="button" className="btn btn-primary btn-block" onClick={onRestart}>
+            Sign In Again
+          </button>
+        </AuthCard>
+      );
+      break;
+    case "failed":
+      card = (
+        <AuthCard
+          title="Something Went Wrong"
+          host={host}
+          recovery={recovery}
+          focusKey="failed"
+          foot={signOutFoot("Not now?")}
+        >
+          <p className="signin-error" role="alert">
+            <Icon name="alert" size="sm" />
+            {view.message}
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary btn-block"
+            onClick={() => {
+              void resync();
+            }}
+          >
+            Try Again
+          </button>
+        </AuthCard>
+      );
+      break;
+  }
+
+  return (
+    <main className="signin-page twostep-page" id="main">
+      <div className={view.kind === "scan" ? "auth-wrap wide" : "auth-wrap"}>{card}</div>
+      {proof.dialog}
+    </main>
+  );
+}
+
+function RequiredCallout({ pending }: { pending: PendingSignIn }) {
+  const opens =
+    pending.kind === "recovery"
+      ? "the recovery session starts when you are done."
+      : "your mail opens when you are done.";
+  return (
+    <div className="callout">
+      <Icon name="shield" />
+      <div>
+        {pending.requiredFor === "you" ? (
+          <p>
+            <strong>You chose this during setup.</strong> Set up two-step verification now; {opens}
+          </p>
+        ) : (
+          <p>
+            <strong>Required on this server.</strong> This server requires two-step verification for{" "}
+            {pending.requiredFor === "everyone" ? "everyone" : "administrators"}. Set it up now;{" "}
+            {opens}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface AuthCardProps {
+  title: string;
+  eyebrow?: string | undefined;
+  host: string;
+  /** The recovery sign-in: labelled as such. */
+  recovery: boolean;
+  /** The heading takes the focus whenever this changes (a new step). */
+  focusKey: string;
+  who?: ReactNode;
+  foot?: ReactNode;
+  children: ReactNode;
+}
+
+/** The sign-in card of the two-step screens (the sign-in page's card family). */
+function AuthCard({
+  title,
+  eyebrow,
+  host,
+  recovery,
+  focusKey,
+  who,
+  foot,
+  children,
+}: AuthCardProps) {
+  const titleRef = useFocusOn<HTMLHeadingElement>(focusKey);
+  return (
+    <section className="auth" aria-labelledby="twostep-title">
+      <div className="signin-brand">
+        <Icon name="logo" size="lg" />
+        <span>WeMailIt</span>
+        {recovery && <span className="tag tag-warn">Recovery Sign-In</span>}
+      </div>
+      {eyebrow && <p className="auth-eyebrow">{eyebrow}</p>}
+      <h1 className="auth-title" id="twostep-title" tabIndex={-1} ref={titleRef}>
+        {title}
+      </h1>
+      <p className="host">{host}</p>
+      {who}
+      <div className="auth-body">{children}</div>
+      {foot && <div className="auth-foot">{foot}</div>}
+    </section>
+  );
+}
+
+interface PromptProps {
+  locked: number | null;
+  lockedHelp: ReactNode;
+  onLock: (seconds: number) => void;
+  onExpired: () => void;
+  onWrongStep: () => void;
+}
+
+function CodePrompt({
+  pending,
+  locked,
+  lockedHelp,
+  onLock,
+  onSignedIn,
+  onExpired,
+  onWrongStep,
+  onUseRecovery,
+}: PromptProps & {
+  pending: PendingSignIn;
+  onSignedIn: (user: SessionUser) => void;
+  onUseRecovery: () => void;
+}) {
+  const { twoStep } = useClients();
+  const [code, setCode] = useState("");
+  const [trust, setTrust] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const isLocked = locked !== null;
+
+  const submit = async (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy || isLocked) return;
+    const local = codeFormError(code);
+    if (local) {
+      setError(local);
+      inputRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await twoStep.submitCode(code, trust);
+      switch (result.kind) {
+        case "ok":
+          onSignedIn(result.user);
+          return;
+        case "invalid":
+          setError(CODE_ERRORS.wrong);
+          break;
+        case "alreadyUsed":
+          setError(CODE_ERRORS.used);
+          break;
+        case "throttled":
+          onLock(result.retryAfterSeconds);
+          setError(lockedMessage(result.retryAfterSeconds));
+          break;
+        case "expired":
+          onExpired();
+          return;
+        case "wrongStep":
+          onWrongStep();
+          return;
+      }
+    } catch {
+      setError(NETWORK_ERROR);
+    } finally {
+      setBusy(false);
+    }
+    setCode("");
+    inputRef.current?.focus();
+  };
+
+  const shownError = isLocked ? lockedMessage(locked) : error;
+  return (
+    <form
+      className="auth-form"
+      noValidate
+      aria-label="Enter Your Code"
+      onSubmit={(e) => {
+        void submit(e);
+      }}
+    >
+      <OneTimeCodeField
+        id="tsv-otp"
+        value={code}
+        inputRef={inputRef}
+        disabled={isLocked}
+        onChange={(v) => {
+          setCode(v);
+        }}
+        help="Open your authenticator app and enter the code shown for WeMailIt."
+        error={shownError}
+      />
+      {isLocked && lockedHelp}
+      {pending.trustBrowserOffered && (
+        <div className="check">
+          <input
+            type="checkbox"
+            id="tsv-trust"
+            checked={trust}
+            disabled={isLocked}
+            aria-describedby="tsv-trust-help"
+            onChange={(e) => {
+              setTrust(e.target.checked);
+            }}
+          />
+          <label htmlFor="tsv-trust">Trust This Browser For 30 Days</label>
+          <p className="help" id="tsv-trust-help">
+            Skips the code on this browser, not the password. Do not choose this on a shared
+            computer.
+          </p>
+        </div>
+      )}
+      <button type="submit" className="btn btn-primary btn-block" disabled={busy || isLocked}>
+        {busy ? "Checking…" : "Verify"}
+      </button>
+      <div className="row-links">
+        <button type="button" className="link-btn" disabled={isLocked} onClick={onUseRecovery}>
+          Use A Recovery Code Instead
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function RecoveryCodePrompt({
+  locked,
+  lockedHelp,
+  onLock,
+  onResult,
+  onExpired,
+  onWrongStep,
+  onUseApp,
+}: PromptProps & {
+  onResult: (user: SessionUser | null, left: number) => void;
+  onUseApp: () => void;
+}) {
+  const { twoStep } = useClients();
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const isLocked = locked !== null;
+
+  const submit = async (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy || isLocked) return;
+    const value = normaliseRecoveryCode(code);
+    if (!value) {
+      setError(RECOVERY_ERRORS.empty);
+      inputRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await twoStep.submitRecoveryCode(value);
+      switch (result.kind) {
+        case "ok":
+          onResult(result.user, result.recoveryCodesLeft);
+          return;
+        case "invalid":
+        case "alreadyUsed":
+          setError(RECOVERY_ERRORS.wrong);
+          break;
+        case "throttled":
+          onLock(result.retryAfterSeconds);
+          setError(lockedMessage(result.retryAfterSeconds));
+          break;
+        case "expired":
+          onExpired();
+          return;
+        case "wrongStep":
+          onWrongStep();
+          return;
+      }
+    } catch {
+      setError(NETWORK_ERROR);
+    } finally {
+      setBusy(false);
+    }
+    inputRef.current?.focus();
+  };
+
+  const shownError = isLocked ? lockedMessage(locked) : error;
+  return (
+    <form
+      className="auth-form"
+      noValidate
+      aria-label="Use A Recovery Code"
+      onSubmit={(e) => {
+        void submit(e);
+      }}
+    >
+      <RecoveryCodeField
+        id="tsv-rc"
+        value={code}
+        inputRef={inputRef}
+        disabled={isLocked}
+        onChange={(v) => {
+          setCode(v);
+          setError(null);
+        }}
+        error={shownError}
+      />
+      {isLocked && lockedHelp}
+      <button type="submit" className="btn btn-primary btn-block" disabled={busy || isLocked}>
+        {busy ? "Checking…" : "Verify"}
+      </button>
+      <div className="row-links">
+        <button type="button" className="link-btn" onClick={onUseApp}>
+          Use Authenticator App Instead
+        </button>
+      </div>
+    </form>
+  );
+}

@@ -1,0 +1,332 @@
+//! The uniform error body and the handler error type.
+
+use axum::{
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::settings::FieldError;
+
+/// Machine-readable error codes. The UI should branch on these, not on messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    /// No such endpoint, or (mail routes) no such account, folder, conversation or
+    /// message for the signed-in person: another person's id reads exactly like one
+    /// that does not exist (404).
+    NotFound,
+    /// The body is not valid JSON or does not match the schema (400). `fields` names
+    /// the offending field when known. Submitted values are never echoed.
+    InvalidBody,
+    /// The body is not `application/json` (415).
+    UnsupportedMediaType,
+    /// The body is larger than 64 KiB, or, for `POST
+    /// /mail/accounts/{accountId}/send`, larger than `maxRequestBytes` from `GET
+    /// /mail/limits` (413).
+    PayloadTooLarge,
+    /// The request is well-formed but some values are not acceptable (422); see
+    /// `fields`.
+    ValidationFailed,
+    /// No valid session: sign in (401).
+    Unauthenticated,
+    /// Wrong email address or password, or the account cannot sign in this way (401).
+    /// Deliberately the same for unknown accounts.
+    InvalidCredentials,
+    /// Signed in, but not allowed (403).
+    Forbidden,
+    /// Missing or wrong `X-CSRF-Token`, or a cross-site request (403).
+    CsrfRejected,
+    /// Too many attempts, or the server is too busy checking passwords right now; see
+    /// `retryAfterSeconds` and the `Retry-After` header (429).
+    RateLimited,
+    /// The server has not been set up yet (409).
+    SetupRequired,
+    /// Setup is already complete; setup endpoints refuse (409).
+    SetupCompleted,
+    /// No valid setup session: enter the setup code (401).
+    SetupSessionRequired,
+    /// Wrong setup code (401).
+    InvalidSetupCode,
+    /// Wrong setup code, and that was the fifth: a new code has been printed to the
+    /// server log (401).
+    SetupCodeReplaced,
+    /// This sign-in method is turned off (403).
+    MethodDisabled,
+    /// The feature exists in the API but is not implemented in this version (501).
+    NotAvailableYet,
+    /// The change conflicts with other settings (409).
+    Conflict,
+    /// A sync started by this person is still running; wait for it (409).
+    SyncInProgress,
+    /// The mail server no longer accepts the stored mailbox password (it was
+    /// probably changed). The stored password has been deleted; sign in with the
+    /// Mail Account again to store the new one (422; `401 unauthenticated` instead
+    /// when the session itself came from Mailbox Login and was ended). Sending
+    /// answers it, before anything is read or contacted, when no mailbox password
+    /// is stored for the account (deleted earlier, or because the administrator
+    /// changed the mail server it was checked against); nothing is deleted then.
+    MailAuthenticationFailed,
+    /// The mail server could not be reached or answered unexpectedly (502).
+    /// Details are only in the server log.
+    MailServerUnavailable,
+    /// The mail server did not answer in time (504).
+    MailServerTimeout,
+    /// The message (or, downloading an attachment, the attachment) is larger than
+    /// this server downloads, or (sending) a message or
+    /// attachment is larger than the limits from `GET /mail/limits` or than the
+    /// mail server accepts (413). Nothing was sent.
+    MessageTooLarge,
+    /// Sending: the mail server refused every recipient, so nothing was sent
+    /// (422). `fields` has one entry per refused recipient: `field` is its place
+    /// in the request (`to[0]`, `cc[1]`, `bcc[2]` …), `code` the SMTP reply code
+    /// (e.g. `"550"`) and `message` the mail server's short reason.
+    RecipientsRefused,
+    /// Downloading an attachment: two other downloads of this person, or as many
+    /// as the server allows at once, are running; nothing was changed (429).
+    /// Sending: another message of this person is being sent, the server is
+    /// sending as many messages as it allows at once, or the mail connections are
+    /// busy (429). Nothing was sent by this request; retrying it with the same
+    /// idempotency key after `retryAfterSeconds` is safe.
+    MailBusy,
+    /// Sending: the connection to the mail server broke after the whole message
+    /// was handed over, so it **may have been sent** (502). Do not send it again:
+    /// repeating the request with the same idempotency key returns this answer
+    /// again and never sends.
+    SendOutcomeUnknown,
+    /// Sending: the outgoing mail server rejected the sign-in (SMTP `535`), so
+    /// nothing was sent (422). Unlike `mail_authentication_failed`, the stored
+    /// password is kept and no session is ended: the outgoing server may require a
+    /// permission the mailbox password alone does not give. A temporary failure
+    /// (`454` and other `4xx`, `534`) is `mail_server_unavailable` instead.
+    SendSignInRejected,
+    /// Two-step verification: the code or recovery code is not right (422). The
+    /// same answer for every kind of wrong code. Counts towards the account's
+    /// lock (`rate_limited` after 5 in a row).
+    InvalidCode,
+    /// Two-step verification: the code is right but was already used; wait for
+    /// the next one (422). Counts towards the lock like a wrong code.
+    CodeAlreadyUsed,
+    /// This change needs a fresh "Confirm It Is You" (`POST /account/confirm`)
+    /// in this session (403).
+    ConfirmRequired,
+    /// Two-step verification: the request does not fit the sign-in's current
+    /// stage, or no set-up was started (409).
+    WrongStep,
+    /// Two-step verification cannot be turned off: the policy requires it for
+    /// this person (403).
+    TwoStepRequired,
+    /// Something went wrong on the server (500). Details are only in the server log.
+    Internal,
+}
+
+/// Error body returned by every API endpoint.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiError {
+    /// Machine-readable error code.
+    pub code: ErrorCode,
+    /// Human-readable message.
+    pub message: String,
+    /// Field-level problems (`validation_failed`, sometimes `invalid_body`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<FieldError>>,
+    /// Seconds to wait before retrying (`rate_limited`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<i64>,
+}
+
+/// The error type of every handler.
+#[derive(Debug)]
+pub enum AppError {
+    /// An error the client should see.
+    Api {
+        /// HTTP status.
+        status: StatusCode,
+        /// The body.
+        body: ApiError,
+    },
+    /// An unexpected failure. Logged; the client sees a generic 500.
+    Internal(anyhow::Error),
+}
+
+impl AppError {
+    /// An error with a status, code and message.
+    pub fn new(status: StatusCode, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::Api {
+            status,
+            body: ApiError {
+                code,
+                message: message.into(),
+                fields: None,
+                retry_after_seconds: None,
+            },
+        }
+    }
+
+    /// 422 with field errors.
+    pub fn validation(fields: Vec<FieldError>) -> Self {
+        Self::Api {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            body: ApiError {
+                code: ErrorCode::ValidationFailed,
+                message: "Some values need attention.".to_owned(),
+                fields: Some(fields),
+                retry_after_seconds: None,
+            },
+        }
+    }
+
+    /// 429 with a retry hint.
+    pub fn rate_limited(retry_after: i64) -> Self {
+        Self::Api {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            body: ApiError {
+                code: ErrorCode::RateLimited,
+                message: "Too many attempts. Wait and try again.".to_owned(),
+                fields: None,
+                retry_after_seconds: Some(retry_after.max(1)),
+            },
+        }
+    }
+
+    /// 401 `unauthenticated`.
+    pub fn unauthenticated() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthenticated,
+            "Sign in to continue.",
+        )
+    }
+
+    /// 401 `invalid_credentials`, identical for every cause.
+    pub fn invalid_credentials() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::InvalidCredentials,
+            "The email address or password is incorrect.",
+        )
+    }
+
+    /// 403 `csrf_rejected`.
+    pub fn csrf() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::CsrfRejected,
+            "The request was refused because it did not come from this site. Reload the page and try again.",
+        )
+    }
+
+    /// 409 `setup_completed`.
+    pub fn setup_completed() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::SetupCompleted,
+            "This server is already set up.",
+        )
+    }
+
+    /// 422 `invalid_code`, identical for every wrong code.
+    pub fn invalid_code() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::InvalidCode,
+            "That code is not right.",
+        )
+    }
+
+    /// 422 `code_already_used`.
+    pub fn code_already_used() -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::CodeAlreadyUsed,
+            "That code was already used. Wait for the next one.",
+        )
+    }
+
+    /// 403 `confirm_required`.
+    pub fn confirm_required() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            ErrorCode::ConfirmRequired,
+            "Confirm it is you first.",
+        )
+    }
+
+    /// 409 `wrong_step`.
+    pub fn wrong_step() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::WrongStep,
+            "This step does not fit the sign-in's current stage. Reload the page.",
+        )
+    }
+
+    /// 409 `setup_required`.
+    pub fn setup_required() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            ErrorCode::SetupRequired,
+            "This server has not been set up yet.",
+        )
+    }
+}
+
+impl From<crate::password::HashError> for AppError {
+    fn from(err: crate::password::HashError) -> Self {
+        match err {
+            crate::password::HashError::Busy => Self::Api {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                body: ApiError {
+                    code: ErrorCode::RateLimited,
+                    message: "The server is busy. Wait a moment and try again.".to_owned(),
+                    fields: None,
+                    retry_after_seconds: Some(crate::password::BUSY_RETRY_AFTER),
+                },
+            },
+            crate::password::HashError::Failed(e) => Self::Internal(e),
+        }
+    }
+}
+
+impl From<anyhow::Error> for AppError {
+    fn from(err: anyhow::Error) -> Self {
+        Self::Internal(err)
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Api { status, body } => {
+                let retry = body.retry_after_seconds;
+                let mut res = (status, Json(body)).into_response();
+                if let Some(secs) = retry {
+                    if let Ok(v) = HeaderValue::from_str(&secs.to_string()) {
+                        res.headers_mut().insert(header::RETRY_AFTER, v);
+                    }
+                }
+                res
+            }
+            Self::Internal(err) => {
+                // Errors built in this crate never include secrets or request bodies.
+                tracing::error!(error = %format!("{err:#}"), "request failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ApiError {
+                        code: ErrorCode::Internal,
+                        message: "Something went wrong on the server.".to_owned(),
+                        fields: None,
+                        retry_after_seconds: None,
+                    }),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+/// Handler result.
+pub type ApiResult<T> = Result<T, AppError>;

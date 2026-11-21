@@ -1,0 +1,942 @@
+/**
+ * What the UI needs from the WeMailIt server for First Time Setup, sign-in and reading
+ * mail.
+ *
+ * Components depend on these interfaces only. `http.ts` implements them over `/api/v1`
+ * (the only module that knows URLs, status codes, error bodies and the CSRF header);
+ * `fake.ts` is an in-memory server for tests and for UI development without a server.
+ *
+ * The server's contract is `api/openapi.json`. The request types marked "wire" below are
+ * sent exactly as they are, so they mirror the contract's schemas field for field;
+ * `contract.test.ts` checks them (and the fake's answers) against `api/openapi.json`.
+ *
+ * Secrets (passwords, the client secret, the Mailcow API key, the Setup Code) are
+ * passed through these calls and never kept anywhere else than in component state.
+ */
+
+/** A request the server could not answer, or answered with an unexpected status. */
+export class ApiError extends Error {
+  /** HTTP status, or 0 when the server could not be reached at all. */
+  readonly status: number;
+  /** Machine-readable code from the server's error body, when there is one. */
+  readonly code: string | undefined;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** One problem with one field of a request (wire: `FieldError`). */
+export interface FieldProblem {
+  /** Path in the request body, e.g. `signInMethods.singleSignOn.providers[0].issuer`. */
+  field: string;
+  /** Machine-readable reason, e.g. `required`, `policy`, `invalid`. */
+  code: string;
+  /** Human-readable explanation. */
+  message: string;
+}
+
+// ---------------------------------------------------------------- setup
+
+export interface SetupStatus {
+  /** True until an administrator has finished First Time Setup. */
+  setupRequired: boolean;
+}
+
+export type SetupSessionResult =
+  | { kind: "ok" }
+  /** The code is wrong. */
+  | { kind: "invalid" }
+  /** That was the fifth wrong code; the server has printed a new one in its log. */
+  | { kind: "replaced" }
+  /** Too many attempts from this address; wait before trying again. */
+  | { kind: "throttled"; retryAfterSeconds: number }
+  /** Setup was finished by someone else in the meantime. */
+  | { kind: "alreadyComplete" };
+
+/** Answer of a check (detect settings, test a provider) the server cannot do yet. */
+export type CheckResult =
+  /** The server cannot do this yet; `message` is its explanation. */
+  | { kind: "notAvailable"; message: string }
+  /** The server refused the input; `message` says what is wrong. */
+  | { kind: "invalid"; message: string };
+
+/** Wire: `SsoProviderType`. */
+export type SsoProviderType = "authentik" | "keycloak" | "entra_id" | "google" | "generic";
+
+/** Wire: `TestSsoRequest`. */
+export interface SsoTestRequest {
+  type: SsoProviderType;
+  /** Omit for Google. */
+  issuer?: string;
+}
+
+/** Wire: `TransportSecurity`. */
+export type TransportSecurity = "tls" | "starttls";
+
+/** Wire: `Endpoint`. */
+export interface Endpoint {
+  host: string;
+  port: number;
+  security: TransportSecurity;
+}
+
+/** Wire: `MailServerInput`. */
+export type MailServerInput =
+  | { kind: "mailcow"; host: string; apiKey?: string | null; privateNetwork?: boolean }
+  | {
+      kind: "other";
+      imap: Endpoint;
+      smtp: Endpoint;
+      sieveHost?: string | null;
+      davUrl?: string | null;
+      /**
+       * The administrator states that the mail servers are on a private network (host
+       * names may resolve to private addresses). The server's default is `false`; the
+       * web client never sends it.
+       */
+      privateNetwork?: boolean;
+    };
+
+/** Wire: `TwoStepPolicy`. */
+export type TwoStepPolicy = "administrators_only" | "everyone" | "optional";
+
+/** Wire: `NewPeoplePolicy`. */
+export type NewPeoplePolicy = "create_automatically" | "administrator_added_only";
+
+/** Wire: `SsoProviderInput` (as sent during setup: no `id`). */
+export interface SsoProviderInput {
+  type: SsoProviderType;
+  buttonName: string;
+  /** Omit for Google. */
+  issuer?: string;
+  clientId: string;
+  clientSecret: string;
+  scopes: string[];
+  emailClaim?: string;
+  adminGroup?: string | null;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+}
+
+/** Wire: `SignInMethodsInput`. */
+export interface SignInMethodsInput {
+  localAccounts: {
+    enabled: boolean;
+    selfRegistration: boolean;
+    selfRegistrationDomains: string[];
+    twoStepPolicy: TwoStepPolicy;
+  };
+  mailboxLogin: {
+    enabled: boolean;
+    server: "mail_server" | "custom";
+    customImap?: Endpoint | null;
+    allowedDomains: string[];
+    autoAddMailbox: boolean;
+  };
+  singleSignOn: {
+    enabled: boolean;
+    providers: SsoProviderInput[];
+  };
+}
+
+/** Wire: `Language`. */
+export type Language = "en-US" | "en-GB" | "de" | "es" | "fr" | "nl";
+
+/** Wire: `Theme`. */
+export type Theme = "system" | "light" | "dark";
+
+/** Wire: `SetupCompleteRequest`, the body of `POST /setup/complete`. */
+export interface SetupCompleteRequest {
+  general: { language: Language; theme: Theme };
+  administrator: {
+    name: string;
+    email: string;
+    password: string;
+    twoStepAtFirstSignIn: boolean;
+  };
+  /** null: the step was skipped; add it later. */
+  mailServer: MailServerInput | null;
+  signInMethods: SignInMethodsInput;
+}
+
+export type CompleteSetupResult =
+  /** Saved; the administrator is now signed in. */
+  | { kind: "ok"; user: SessionUser }
+  /** Saved; the administrator must set up two-step verification before the session opens. */
+  | { kind: "twoStep"; pending: PendingSignIn }
+  /** The setup session ended (or the page lost it): enter the Setup Code again. */
+  | { kind: "sessionExpired" }
+  /** Someone else finished setup in the meantime. */
+  | { kind: "alreadyComplete" }
+  /** The server refused some values; `fields` says which (may be empty). */
+  | { kind: "invalid"; message: string; fields: FieldProblem[] };
+
+export interface SetupClient {
+  getStatus(): Promise<SetupStatus>;
+  /** Exchanges the Setup Code for a setup session (a cookie plus a CSRF token in memory). */
+  startSession(setupCode: string): Promise<SetupSessionResult>;
+  detectMailServer(host: string): Promise<CheckResult>;
+  testSso(request: SsoTestRequest): Promise<CheckResult>;
+  complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
+  /** The redirect URL to register at an identity provider for a provider slug. */
+  ssoRedirectUrl(slug: string): string;
+}
+
+// ---------------------------------------------------------------- auth
+
+/** "notAvailable": turned on by the administrator, but this server cannot do it yet. */
+export type MethodAvailability = "on" | "off" | "notAvailable";
+
+export interface SsoButton {
+  /** The provider's slug. */
+  id: string;
+  /** Shown as "Sign In With <name>". */
+  name: string;
+  available: boolean;
+}
+
+export interface SignInMethods {
+  local: MethodAvailability;
+  mailbox: MethodAvailability;
+  /** Mailbox Login is limited to these domains; empty means any. */
+  mailboxDomains: string[];
+  sso: SsoButton[];
+}
+
+/** Wire: `SessionMethod`. How the first factor of a sign-in was done. */
+export type SessionMethod = "local_accounts" | "mailbox_login" | "single_sign_on" | "recovery";
+
+/** Wire: `SecondStep`. What the second step of a sign-in was. */
+export type SecondStep = "none" | "code" | "recovery_code" | "trusted_browser";
+
+export interface SessionUser {
+  name: string;
+  email: string;
+  administrator: boolean;
+  /** Signed in with the administrator recovery sign-in (a short session). */
+  recovery: boolean;
+  twoStepEnabled: boolean;
+  method: SessionMethod;
+  secondStep: SecondStep;
+}
+
+export type LoginKind = "local" | "mailbox";
+
+/** Wire: `PendingStage`. */
+export type PendingStage = "code" | "set_up" | "codes";
+
+/**
+ * Wire: `PendingSignInResponse` without its CSRF token (kept by the HTTP client). The
+ * password was accepted; a second step is needed before a session opens.
+ */
+export interface PendingSignIn {
+  /** code: enter a code; set_up: required enrolment; codes: save recovery codes. */
+  stage: PendingStage;
+  user: { name: string; email: string };
+  method: SessionMethod;
+  kind: "standard" | "recovery";
+  /** The administrator allows trusted browsers and this is not the recovery sign-in. */
+  trustBrowserOffered: boolean;
+  /** Why set-up is required (stage `set_up`). */
+  requiredFor: "administrators" | "everyone" | "you" | null;
+  /** At stage `codes`: after enrolment, or the last recovery code was used. */
+  codesReason: "set_up" | "none_left" | null;
+  expiresAt: number;
+}
+
+export type LoginResult =
+  | { kind: "ok"; user: SessionUser }
+  /** The password was right; a second step is needed (`202`). */
+  | { kind: "twoStep"; pending: PendingSignIn }
+  | { kind: "invalid" }
+  | { kind: "throttled"; retryAfterSeconds: number }
+  /** The method is off, or this server cannot do it yet. */
+  | { kind: "notAvailable" };
+
+export interface AuthClient {
+  getMethods(): Promise<SignInMethods>;
+  /** The signed-in person, or null when nobody is signed in. */
+  getSession(): Promise<SessionUser | null>;
+  login(kind: LoginKind, email: string, password: string): Promise<LoginResult>;
+  /**
+   * Starts single sign-on with a provider (its slug): leaves the page for the identity
+   * provider. The browser comes back to `/`, or to `/?sso=failed` when it did not work.
+   */
+  startSso(slug: string): void;
+  /** The administrator recovery sign-in (works even when Local Accounts is off). */
+  recover(email: string, password: string): Promise<LoginResult>;
+  logout(): Promise<void>;
+  /** Changes the signed-in person's WeMailIt password; other sessions end. */
+  changePassword(currentPassword: string, newPassword: string): Promise<ChangePasswordResult>;
+}
+
+export type ChangePasswordResult =
+  | { kind: "ok"; user: SessionUser }
+  /** `fields` name `currentPassword` (code `incorrect`) or `newPassword` (policy). */
+  | { kind: "invalid"; fields: FieldProblem[] }
+  | { kind: "throttled"; retryAfterSeconds: number };
+
+// ---------------------------------------------------------------- two-step verification
+
+/** Wire: `TwoStepSetupResponse`. The setup key is a secret: keep it in component state only. */
+export interface TwoStepSetup {
+  /** Base32, 32 characters, no spaces. */
+  setupKey: string;
+  otpauthUri: string;
+  account: string;
+  issuer: string;
+  algorithm: "SHA1";
+  digits: 6;
+  period: 30;
+  expiresAt: number;
+}
+
+/**
+ * Answers to a code or recovery code. `expired`: the pending sign-in (or the session) is
+ * gone, sign in again; `wrongStep`: the request does not fit the current stage.
+ */
+export type CodeProblem =
+  | { kind: "invalid" }
+  | { kind: "alreadyUsed" }
+  | { kind: "throttled"; retryAfterSeconds: number }
+  | { kind: "wrongStep" }
+  | { kind: "expired" };
+
+export type PendingResult<T> = ({ kind: "ok" } & T) | { kind: "wrongStep" } | { kind: "expired" };
+
+export type PendingCodeResult = { kind: "ok"; user: SessionUser } | CodeProblem;
+
+export type RecoveryCodeResult =
+  /** Signed in; `user` is null when no codes are left: make new ones, then finish. */
+  { kind: "ok"; recoveryCodesLeft: number; user: SessionUser | null } | CodeProblem;
+
+export type SetupConfirmResult = { kind: "ok"; recoveryCodes: string[] } | CodeProblem;
+
+/**
+ * The half-finished sign-in after the password (`/auth/two-step/*`). It is not a session:
+ * nothing else works until it is finished. Recovery codes and setup keys returned here are
+ * secrets: show them, never store them.
+ */
+export interface TwoStepClient {
+  /** The pending sign-in, or null when there is none (or it expired). */
+  getPending(): Promise<PendingSignIn | null>;
+  submitCode(code: string, trustBrowser: boolean): Promise<PendingCodeResult>;
+  submitRecoveryCode(code: string): Promise<RecoveryCodeResult>;
+  startSetup(): Promise<PendingResult<{ setup: TwoStepSetup }>>;
+  confirmSetup(code: string): Promise<SetupConfirmResult>;
+  newRecoveryCodes(): Promise<PendingResult<{ codes: string[] }>>;
+  /** After the codes were saved: opens the session. */
+  finish(): Promise<PendingResult<{ user: SessionUser }>>;
+  /** Ends the pending sign-in (Sign Out). */
+  cancel(): Promise<void>;
+}
+
+// ---------------------------------------------------------------- account security
+
+export interface TrustedBrowser {
+  id: string;
+  label: string;
+  createdAt: number;
+  expiresAt: number;
+  lastUsedAt: number | null;
+  thisBrowser: boolean;
+}
+
+export interface SessionEntry {
+  id: string;
+  label: string;
+  current: boolean;
+  kind: "standard" | "recovery";
+  method: SessionMethod;
+  secondStep: SecondStep;
+  createdAt: number;
+  lastSeenAt: number;
+  clientIp: string | null;
+}
+
+export type ConfirmKind = "password" | "code" | "mailbox_password" | "unavailable";
+
+/** Wire: `AccountSecurityResponse`. */
+export interface AccountSecurity {
+  user: { name: string; email: string; role: "administrator" | "user" };
+  session: { method: SessionMethod; kind: "standard" | "recovery" };
+  policy: TwoStepPolicy;
+  twoStep: {
+    enabled: boolean;
+    enabledAt: number | null;
+    lastUsedAt: number | null;
+    /** The policy requires it for this person: it cannot be turned off. */
+    required: boolean;
+    /** False e.g. after single sign-on when the administrator does not ask then. */
+    askedAfterThisSignIn: boolean;
+    recoveryCodesLeft: number | null;
+    trustedBrowsersAllowed: boolean;
+    trustedBrowsers: TrustedBrowser[];
+  };
+  password: { kind: "wemailit" | "mailbox" | "single_sign_on"; changedAt: number | null };
+  /** The current session first, then the newest. */
+  sessions: SessionEntry[];
+  confirm: { kind: ConfirmKind; confirmedUntil: number | null };
+}
+
+export type ConfirmResult =
+  | { kind: "ok"; confirmedUntil: number }
+  /** The password is not right. */
+  | { kind: "incorrect" }
+  /** This account cannot confirm here (single sign-on). */
+  | { kind: "unavailable" }
+  | Exclude<CodeProblem, { kind: "wrongStep" }>;
+
+/** An action that needs a fresh "Confirm It Is You" (`403 confirm_required`). */
+export type ProofResult<T> = ({ kind: "ok" } & T) | { kind: "confirmRequired" };
+
+export type AccountSetupConfirmResult =
+  /** `recoveryCodes` is null when the app was replaced (the codes did not change). */
+  { kind: "ok"; recoveryCodes: string[] | null } | CodeProblem;
+
+/**
+ * The signed-in person's own security settings (`/account/*`). Other failures throw an
+ * `ApiError` whose message can be shown.
+ */
+export interface AccountClient {
+  security(): Promise<AccountSecurity>;
+  confirm(proof: { password: string } | { code: string }): Promise<ConfirmResult>;
+  /** Turning on, or replacing the authenticator app. */
+  startSetup(): Promise<ProofResult<{ setup: TwoStepSetup }>>;
+  confirmSetup(code: string): Promise<AccountSetupConfirmResult>;
+  newRecoveryCodes(): Promise<ProofResult<{ codes: string[] }>>;
+  /** `required`: the policy requires two-step verification for this person. */
+  disable(): Promise<ProofResult<object> | { kind: "required" }>;
+  forgetTrustedBrowser(id: string): Promise<void>;
+  /** How many were forgotten. */
+  forgetTrustedBrowsers(): Promise<number>;
+  /**
+   * Needs a fresh proof only in a Mailbox Login session of someone who also has a
+   * WeMailIt password.
+   */
+  signOutSession(id: string): Promise<ProofResult<object>>;
+  /** Every session but this one; `signedOut`: how many. Proof: as `signOutSession`. */
+  signOutOtherSessions(): Promise<ProofResult<{ signedOut: number }>>;
+}
+
+// ---------------------------------------------------------------- administrator
+
+export type SignsInWith = "local_accounts" | "mailbox_login" | "single_sign_on";
+
+export interface TwoStepPerson {
+  id: string;
+  name: string;
+  email: string;
+  role: "administrator" | "user";
+  signsInWith: SignsInWith;
+  enabled: boolean;
+  enabledAt: number | null;
+  required: boolean;
+  resetAt: number | null;
+  resetBy: string | null;
+  you: boolean;
+}
+
+/** Wire: the settings part of `TwoStepAdminResponse` (also the body of `PUT /admin/two-step`). */
+export interface TwoStepSettings {
+  policy: TwoStepPolicy;
+  askAfterMailboxLogin: boolean;
+  askAfterSingleSignOn: boolean;
+  allowTrustedBrowsers: boolean;
+}
+
+export interface TwoStepAdmin extends TwoStepSettings {
+  people: TwoStepPerson[];
+}
+
+export type ResetTwoStepResult =
+  | { kind: "ok" }
+  | { kind: "confirmRequired" }
+  /** Your own: use Account Security. */
+  | { kind: "self" }
+  | { kind: "notFound" };
+
+/** Wire: `SsoLinkStatus`. */
+export type SsoLinkStatus = "linked" | "not_linked" | "relink_allowed";
+
+/** Wire: `RelinkBlock`: why Allow Re-Link is not offered. */
+export type RelinkBlock = "administrator" | "password";
+
+/** Wire: `SsoPerson`. Times are Unix seconds. */
+export interface SsoPerson {
+  id: string;
+  name: string;
+  email: string;
+  role: "administrator" | "user";
+  status: SsoLinkStatus;
+  linkedAt: number | null;
+  relinked: boolean;
+  /** The link was made by a re-link in the last 7 days: the page shows "Re-Linked". */
+  relinkedRecently: boolean;
+  unlinkedAt: number | null;
+  relinkCancelledAt: number | null;
+  relinkCancelledBy: string | null;
+  relinkAllowedAt: number | null;
+  relinkAllowedBy: string | null;
+  relinkExpiresAt: number | null;
+  lastSignInAt: number | null;
+  relinkBlocked: RelinkBlock | null;
+}
+
+/** Wire: `SsoProviderPeople`: one provider (never its client secret) and its people. */
+export interface SsoProviderPeople {
+  id: string;
+  slug: string;
+  type: SsoProviderType;
+  buttonName: string;
+  issuer: string;
+  clientId: string;
+  clientSecretSet: boolean;
+  redirectUri: string | null;
+  redirectPath: string;
+  scopes: string[];
+  emailClaim: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
+  issuerChangedAt: number | null;
+  clientIdChangedAt: number | null;
+  people: SsoPerson[];
+  /** People an administrator added who have not signed in yet. */
+  invitations: SsoInvitation[];
+  /** The settings as they are now, opaque; Change Provider sends it back as `version`. */
+  version: string;
+  /** The administrator viewing the page signed in with this provider. */
+  yourSession: boolean;
+}
+
+/** Wire: `SsoInvitationView`: a person added who has not signed in yet. */
+export interface SsoInvitation {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: number;
+  /** Email address of the administrator who added them. */
+  createdBy: string;
+  expiresAt: number;
+}
+
+/** Wire: `SingleSignOnAdminResponse`. */
+export interface SingleSignOnAdmin {
+  enabled: boolean;
+  allowAdministrators: boolean;
+  relinkDays: number;
+  providers: SsoProviderPeople[];
+}
+
+/** Wire: `ProviderChangeInput`: the Change Provider form. */
+export interface ProviderChange {
+  type: SsoProviderType;
+  buttonName: string;
+  /** Null for Google (fixed issuer). */
+  issuer: string | null;
+  clientId: string;
+  /** Only when replacing the stored secret; never read back. */
+  clientSecret?: string;
+  scopes: string[];
+  emailClaim: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
+  allowAdministrators: boolean;
+  removeIdentityLinks?: boolean;
+  /** The provider's `version` when the form was opened: a change saved meanwhile is refused. */
+  version?: string;
+}
+
+/** Wire: `ProviderChangeEffects`: what saving would do, from the server. */
+export interface ProviderChangeEffects {
+  issuerChanged: boolean;
+  issuerSpellingOnly: boolean;
+  clientIdChanged: boolean;
+  emailClaimChanged: boolean;
+  linksRemoved: number;
+  people: { name: string; email: string }[];
+  relinksCancelled: string[];
+  invitationsCancelled: string[];
+  clientSecretNeeded: boolean;
+  confirmRequired: boolean;
+}
+
+export type ChangeProviderResult =
+  | { kind: "ok"; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  /** The change removes links and was not acknowledged. */
+  | { kind: "linksAtRisk" }
+  /** Someone else changed the provider after the form was opened; nothing was saved. */
+  | { kind: "stale"; message: string }
+  | { kind: "invalid"; fields: FieldProblem[] }
+  | { kind: "notFound" };
+
+export type CheckProviderResult =
+  | { kind: "ok"; effects: ProviderChangeEffects }
+  | { kind: "invalid"; fields: FieldProblem[] }
+  | { kind: "notFound" };
+
+export type AddPersonResult =
+  | { kind: "ok"; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  | { kind: "invalid"; fields: FieldProblem[] }
+  /** `message` says why (for example the provider creates accounts automatically). */
+  | { kind: "refused"; message: string }
+  | { kind: "notFound" };
+
+export type RelinkResult =
+  | { kind: "ok"; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  /** The person cannot be (or is no longer) allowed or cancelled; `message` says why. */
+  | { kind: "refused"; message: string }
+  | { kind: "notFound" };
+
+export type RemoveProviderResult = RelinkResult | { kind: "linksAtRisk" };
+
+export type RelinkAllResult =
+  | { kind: "ok"; allowed: number; leftOut: number; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  | { kind: "notFound" };
+
+export interface AdminClient {
+  twoStep(): Promise<TwoStepAdmin>;
+  saveTwoStep(settings: TwoStepSettings): Promise<ProofResult<{ admin: TwoStepAdmin }>>;
+  resetTwoStep(userId: string, reason: string | null): Promise<ResetTwoStepResult>;
+  /** The Single Sign-On page: providers (read-only) and their people. */
+  singleSignOn(): Promise<SingleSignOnAdmin>;
+  /** Needs a fresh proof. */
+  allowRelink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Needs no proof: it only takes access away. */
+  cancelRelink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Everyone not linked who can be; needs a fresh proof. */
+  allowRelinkAll(providerId: string): Promise<RelinkAllResult>;
+  /** Change one provider; the secret only when `clientSecret` is given. */
+  changeProvider(providerId: string, change: ProviderChange): Promise<ChangeProviderResult>;
+  /** What saving `change` would do (nothing is saved, no secret is sent). */
+  checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult>;
+  /**
+   * Needs a fresh proof; `refused`: it is the only way left to sign in; `linksAtRisk`:
+   * it has links and `removeIdentityLinks` was false (send true once the person agreed), or
+   * the people linked now are not exactly `expectedLinkedPeople` (the ids the person agreed
+   * would lose their link).
+   */
+  removeProvider(
+    providerId: string,
+    removeIdentityLinks: boolean,
+    expectedLinkedPeople?: string[],
+  ): Promise<RemoveProviderResult>;
+  /** One person's link to one provider; needs a fresh proof. */
+  removeLink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Only for providers set to "Only People An Administrator Has Added"; needs a fresh proof. */
+  addPerson(providerId: string, name: string, email: string): Promise<AddPersonResult>;
+  /** Needs no proof: it only takes access away. */
+  cancelPerson(providerId: string, invitationId: string): Promise<RelinkResult>;
+}
+
+// ---------------------------------------------------------------- mail
+
+/**
+ * Wire: the mail routes under `/mail` (access class "mail": the signed-in person's own
+ * mail only). Ids are opaque strings; dates are Unix seconds.
+ */
+export interface MailAccountWire {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+/** Wire: `MailFolderRole`. */
+export type MailFolderRoleWire =
+  "inbox" | "sent" | "drafts" | "trash" | "junk" | "archive" | "all" | "flagged";
+
+/** Wire: `MailFolderView`. */
+export interface MailFolderWire {
+  id: string;
+  accountId: string;
+  name: string;
+  delimiter?: string | null;
+  role?: MailFolderRoleWire | null;
+  selectable: boolean;
+  totalCount: number;
+  unreadCount: number;
+  lastSyncedAt?: number | null;
+}
+
+/** Wire: `MailAddressView`. */
+export interface MailAddressWire {
+  name?: string | null;
+  address: string;
+}
+
+/** Wire: `ConversationSummaryView`. */
+export interface ConversationSummaryWire {
+  id: string;
+  subject?: string | null;
+  participants: MailAddressWire[];
+  messageCount: number;
+  unreadCount: number;
+  flagged: boolean;
+  hasAttachments: boolean;
+  latestDate?: number | null;
+  snippet?: string | null;
+}
+
+/** Wire: `ConversationPageView`. */
+export interface ConversationPageWire {
+  items: ConversationSummaryWire[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** Wire: `SearchResultView`: a conversation a search found. */
+export interface SearchResultWire extends ConversationSummaryWire {
+  accountId: string;
+  /** Folder of the newest matching message. */
+  folderId: string;
+}
+
+/** Wire: `SearchPageView`, the newest matching conversation first. */
+export interface SearchPageWire {
+  items: SearchResultWire[];
+  /** Every conversation that matches. */
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** Wire: `SearchRequest`, the JSON body of `POST /mail/search`. */
+export interface SearchParamsWire {
+  /** Plain words, at most 200 characters and 10 words. */
+  q: string;
+  accountId?: string;
+  /** Only this folder; without one, every folder except Junk and Trash. */
+  folderId?: string;
+  offset: number;
+  limit: number;
+}
+
+/** Wire: `MailMessageView` (metadata only). */
+export interface MailMessageWire {
+  id: string;
+  folderId: string;
+  date?: number | null;
+  subject?: string | null;
+  from: MailAddressWire[];
+  to: MailAddressWire[];
+  cc: MailAddressWire[];
+  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean };
+  hasAttachments: boolean;
+  snippet?: string | null;
+  size: number;
+}
+
+/** Wire: `ConversationView`. */
+export interface ConversationWire {
+  id: string;
+  accountId: string;
+  messages: MailMessageWire[];
+}
+
+/** Wire: `MailAttachmentView`. */
+export interface MailAttachmentWire {
+  /** Position among the message's attachments (0-based): the download route's `index`. */
+  index: number;
+  /** The sender's: show as text only. */
+  filename?: string | null;
+  contentType: string;
+  size: number;
+  inline: boolean;
+}
+
+/** Wire: `MessageHtmlView`: whether the HTML part can be shown, and what was left out. */
+export interface MessageHtmlWire {
+  /**
+   * `ready`: the frame document shows the sanitised HTML. Otherwise it shows the text
+   * with a notice (too large, too complex, took too long, could not be made safe, or the
+   * server was busy).
+   */
+  status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
+  /** Remote images not loaded (always blocked). */
+  remoteImagesBlocked: number;
+  /** Other images left out (missing, unsupported or too large). */
+  imagesRemoved: number;
+}
+
+/**
+ * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
+ * some, and `html` how it can be shown (in the sandboxed frame, from `htmlUrl`).
+ */
+export interface MessageBodyWire {
+  messageId: string;
+  text?: string | null;
+  hasHtml: boolean;
+  html?: MessageHtmlWire | null;
+  attachments: MailAttachmentWire[];
+}
+
+export type SyncResult =
+  /** Finished within the request. */
+  | { kind: "completed"; newMessages: number; failedFolders: number; partial: boolean }
+  /** Still running on the server; load the lists again later. */
+  | { kind: "running" }
+  /** A sync of this person is already running. */
+  | { kind: "busy" }
+  /** Too many syncs; wait. */
+  | { kind: "throttled"; retryAfterSeconds: number }
+  /** The mail server refused or could not be reached; `message` says which, in plain words. */
+  | { kind: "failed"; message: string };
+
+/** Wire: `MailLimitsView`. All sizes are bytes. */
+export interface MailLimits {
+  /** Subject, text and HTML (UTF-8) plus every attachment (decoded) together. */
+  maxMessageBytes: number;
+  maxAttachmentBytes: number;
+  maxAttachments: number;
+  /** To, Cc and Bcc together. */
+  maxRecipients: number;
+  /** The whole send request body (JSON, attachments as base64). */
+  maxRequestBytes: number;
+}
+
+/** Wire: `AddressInput`. */
+export interface AddressInputWire {
+  name?: string | null;
+  address: string;
+}
+
+/** Wire: `AttachmentInput`. */
+export interface AttachmentInputWire {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+}
+
+/** Wire: `SendMessageRequest`, the body of `POST /mail/accounts/{accountId}/send`. */
+export interface SendRequestWire {
+  /** Made once per press of Send; reused only for automatic retries of that press. */
+  idempotencyKey: string;
+  from?: AddressInputWire | null;
+  to: AddressInputWire[];
+  cc: AddressInputWire[];
+  bcc: AddressInputWire[];
+  subject: string;
+  /** Always sent, also with `html`. */
+  text: string;
+  html?: string | null;
+  attachments: AttachmentInputWire[];
+  link?: { kind: "reply" | "forward"; messageId: string } | null;
+}
+
+/** Wire: `SentCopyStatus`. */
+export type SentCopyStatus = "saved" | "no_sent_folder" | "failed" | "pending" | "unknown";
+
+/** Wire: `SentCopyView`. */
+export interface SentCopyWire {
+  status: SentCopyStatus;
+  folderId?: string | null;
+  messageId?: string | null;
+}
+
+/** Wire: `RejectedRecipientView`. */
+export interface RejectedRecipientWire {
+  address: string;
+  code: number;
+  reason: string;
+}
+
+/** A recipient the server refused when it refused every recipient (nothing was sent). */
+export interface RefusedRecipient {
+  /** Where it came from in the request: `to[0]`, `cc[1]`, `bcc[2]` … */
+  field: string;
+  /** The SMTP reply code, e.g. "550". */
+  code: string;
+  reason: string;
+}
+
+/**
+ * What one send attempt came to. Only `sent` and `unknown` mean something may have gone
+ * out; `busy` and `ambiguous` may be retried automatically with the same key; every other
+ * kind means nothing was sent.
+ */
+export type SendResult =
+  | {
+      kind: "sent";
+      messageId: string;
+      accepted: string[];
+      rejected: RejectedRecipientWire[];
+      sentCopy: SentCopyWire;
+      replayed: boolean;
+    }
+  /** `502 send_outcome_unknown`: it may have been sent. Never resend. */
+  | { kind: "unknown" }
+  /** The request may or may not have reached the server (network failure, proxy error). */
+  | { kind: "ambiguous" }
+  /** `429 mail_busy`: nothing sent; retrying with the same key is safe. */
+  | { kind: "busy"; retryAfterSeconds: number }
+  /** `429 rate_limited`: too many messages or recipients in a short time. */
+  | { kind: "throttled"; retryAfterSeconds: number }
+  /** `422 recipients_refused`: every recipient was refused. */
+  | { kind: "refused"; recipients: RefusedRecipient[] }
+  /** `422 validation_failed` (or `400 invalid_body`). */
+  | { kind: "invalid"; fields: FieldProblem[] }
+  /** `413`: over the limits, or the mail server refused the size. */
+  | { kind: "tooLarge" }
+  /** `422 send_sign_in_rejected`: the outgoing server refused the sign-in. */
+  | { kind: "signInRejected" }
+  /** `502 mail_server_unavailable` / `504`: the mail server could not be used. */
+  | { kind: "unavailable"; message: string }
+  /** Anything else (session ended, account gone …); `message` can be shown as it is. */
+  | { kind: "failed"; message: string };
+
+/**
+ * Reading the signed-in person's mail. Failures other than the sync and send outcomes
+ * above throw an `ApiError` whose message can be shown as it is.
+ */
+export interface MailClient {
+  limits(): Promise<MailLimits>;
+  /** Never throws: a network failure is `{ kind: "ambiguous" }`. */
+  send(accountId: string, request: SendRequestWire): Promise<SendResult>;
+  /** The Sent copy of an earlier send by its key; null when the server no longer knows it. */
+  sentCopy(accountId: string, idempotencyKey: string): Promise<SentCopyWire | null>;
+  accounts(): Promise<MailAccountWire[]>;
+  folders(accountId: string): Promise<MailFolderWire[]>;
+  conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+  ): Promise<ConversationPageWire>;
+  conversation(conversationId: string): Promise<ConversationWire>;
+  /**
+   * Searches the stored mail. Throws an `ApiError` whose message can be shown as it is
+   * (too many words, too broad, too many searches…).
+   */
+  search(params: SearchParamsWire): Promise<SearchPageWire>;
+  body(messageId: string): Promise<MessageBodyWire>;
+  /**
+   * The address of the message's frame document (sanitised HTML, or its text), to be used
+   * only as the `src` of the sandboxed frame. null: this client cannot serve one (the
+   * fake API), so the text is shown instead.
+   */
+  htmlUrl(messageId: string): string | null;
+  /**
+   * The bytes of one attachment (`index` from `MailAttachmentWire`). Throws an `ApiError`
+   * whose message can be shown as it is (too large, busy, gone…).
+   */
+  attachment(messageId: string, index: number): Promise<Blob>;
+  syncAccount(accountId: string): Promise<SyncResult>;
+}
+
+export interface ApiClients {
+  setup: SetupClient;
+  auth: AuthClient;
+  mail: MailClient;
+  twoStep: TwoStepClient;
+  account: AccountClient;
+  admin: AdminClient;
+}

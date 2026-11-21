@@ -1,0 +1,247 @@
+/**
+ * Mail domain model used by the UI.
+ *
+ * These types describe what the interface shows, independent of where the data comes
+ * from: built-in sample data (`sampleSource.ts`) or the WeMailIt server's mail routes
+ * (`serverSource.ts`).
+ *
+ * Dates are `Date` objects; sizes are bytes.
+ */
+
+/** Identity colour slot for an account (maps to `--color-account-N`). */
+export type AccountColor = 1 | 2;
+
+/** Tag colour (maps to `--tag-<color>-bg/fg`). */
+export type TagColor = "cyan" | "green" | "blue" | "amber" | "pink";
+
+/** Avatar colour slot (maps to `--avatar-N-bg/fg`); 6 is neutral. */
+export type AvatarColor = 1 | 2 | 3 | 4 | 5 | 6;
+
+export type ServerKind = "mailcow" | "imap";
+
+export interface Account {
+  id: string;
+  /** Display name of the account owner. */
+  name: string;
+  address: string;
+  serverKind: ServerKind;
+  color: AccountColor;
+}
+
+export type FolderRole = "inbox" | "drafts" | "sent" | "archive" | "junk" | "trash" | "custom";
+
+export interface Folder {
+  id: string;
+  accountId: string;
+  name: string;
+  role: FolderRole;
+  /** Parent folder for nested folders, if any. */
+  parentId?: string;
+  /** Messages in the folder, as reported by the server. */
+  totalCount: number;
+  unreadCount: number;
+}
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: TagColor;
+  /** Conversations carrying this tag. */
+  conversationCount: number;
+}
+
+/** Messages a Mailcow server's spam filter is holding for an account. */
+export interface Quarantine {
+  accountId: string;
+  heldCount: number;
+}
+
+export interface Person {
+  name: string;
+  address: string;
+  avatarColor: AvatarColor;
+}
+
+export interface Attachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  from: Person;
+  to: Person[];
+  cc: Person[];
+  date: Date;
+  unread: boolean;
+  /**
+   * Plain-text body. Blank lines separate paragraphs; lines starting "- " form lists.
+   * null: not loaded with the conversation; the reading pane asks `MailSource.getBody`.
+   */
+  bodyText: string | null;
+  /** Start of the text, shown while the message is collapsed and its body not loaded. */
+  snippet?: string;
+  /** Plain-text signature, shown muted under the body. */
+  signature?: string;
+  attachments: Attachment[];
+}
+
+/**
+ * How a message's HTML part can be shown. The HTML itself never reaches the app: the
+ * server sanitises it into a document that only a sandboxed frame loads.
+ */
+export interface MessageHtml {
+  /**
+   * `ready`: the sanitised document can be shown. Otherwise the text is shown with a
+   * notice saying why.
+   */
+  status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
+  /** The frame document's address; null when the source cannot serve one (the fake API). */
+  src: string | null;
+  /** Remote images not loaded (always blocked). */
+  remoteImagesBlocked: number;
+  /** Other images left out (missing, unsupported or too large). */
+  imagesRemoved: number;
+}
+
+/**
+ * A message body loaded on its own: plain text, and how its HTML can be shown (only in a
+ * sandboxed frame, never in the app's page).
+ */
+export interface MessageBody {
+  /** null: the message has no text. This is also what Reply and Forward quote. */
+  text: string | null;
+  /** The message also (or only) has an HTML part. */
+  hasHtml: boolean;
+  /** How the HTML part can be shown; null without one. */
+  html: MessageHtml | null;
+  attachments: Attachment[];
+}
+
+/** A thread as shown in the message list (no message bodies). */
+export interface Conversation {
+  id: string;
+  accountId: string;
+  folderId: string;
+  subject: string;
+  /** People in the thread other than the mailbox owner, most relevant first. */
+  participants: Person[];
+  /** Date of the newest message. */
+  lastDate: Date;
+  snippet: string;
+  messageCount: number;
+  unread: boolean;
+  flagged: boolean;
+  hasAttachments: boolean;
+  tagIds: string[];
+}
+
+export interface Contact {
+  name: string;
+  address: string;
+  avatarColor: AvatarColor;
+  role?: string;
+  phone?: string;
+  /** IANA time zone, used to show the contact's local time. */
+  timeZone?: string;
+  groups: string[];
+}
+
+export interface AgendaItem {
+  id: string;
+  title: string;
+  start: Date;
+  end: Date;
+  location?: string;
+  accountId: string;
+}
+
+/** Connection state as the status bar shows it. */
+export interface SourceStatus {
+  /**
+   * "sample": no server is involved, everything shown is built-in sample data.
+   * "server": mail stored by the WeMailIt server, which syncs it with the mail server.
+   */
+  state: "sample" | "connected" | "offline" | "server";
+  server: string;
+  serverKind: ServerKind;
+  protocolDetail: string;
+  /** Empty when not known. */
+  tls: string;
+  lastSync: Date | null;
+  storageUsedBytes: number;
+  /** 0 when not known; storage is then not shown. */
+  storageQuotaBytes: number;
+}
+
+/** Everything the folder pane and chrome need, loaded once. */
+export interface MailboxOverview {
+  /** The mailbox owner, shown as the account avatar. */
+  owner: Person;
+  accounts: Account[];
+  folders: Folder[];
+  tags: Tag[];
+  quarantine: Quarantine[];
+  flaggedCount: number;
+  status: SourceStatus;
+}
+
+/** What the message list is showing. */
+export type MailboxView =
+  | { kind: "unified-inbox" }
+  | { kind: "flagged" }
+  | { kind: "folder"; folderId: string }
+  | { kind: "tag"; tagId: string }
+  | { kind: "quarantine"; accountId: string };
+
+export type ListFilter = "all" | "unread" | "flagged" | "attachments";
+export type ListSort = "newest" | "oldest";
+
+export interface ConversationQuery {
+  view: MailboxView;
+  filter: ListFilter;
+  sort: ListSort;
+}
+
+/** A search of the mail, from the search box. */
+export interface SearchQuery {
+  /** What the person typed: plain words. */
+  text: string;
+  /**
+   * Search only this folder. Without one, every folder except Junk and Trash is searched;
+   * those are searched only from inside them.
+   */
+  folderId?: string;
+  filter: ListFilter;
+  sort: ListSort;
+}
+
+/** What a search found. */
+export interface SearchResults {
+  /** The matching conversations, filtered and sorted as asked. */
+  conversations: Conversation[];
+  /**
+   * Every matching conversation before the filter. More than `returned` when the source
+   * returns only the newest ones (the server: `SEARCH_PAGE_SIZE`).
+   */
+  total: number;
+  /** How many the source returned before the filter. */
+  returned: number;
+}
+
+export function sameView(a: MailboxView, b: MailboxView): boolean {
+  switch (a.kind) {
+    case "unified-inbox":
+    case "flagged":
+      return b.kind === a.kind;
+    case "folder":
+      return b.kind === "folder" && b.folderId === a.folderId;
+    case "tag":
+      return b.kind === "tag" && b.tagId === a.tagId;
+    case "quarantine":
+      return b.kind === "quarantine" && b.accountId === a.accountId;
+  }
+}

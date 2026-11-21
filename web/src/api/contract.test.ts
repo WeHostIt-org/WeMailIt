@@ -1,0 +1,1062 @@
+/**
+ * Contract check: the web client and the fake server against `api/openapi.json`, the
+ * contract the real server generates and tests (crates/wemailit-server/tests/openapi.rs).
+ *
+ * The test drives the real HTTP client (`http.ts`) against the fake server through every
+ * flow the UI uses, records each request and answer, and checks that
+ *
+ * - every request uses a path and method the contract has,
+ * - every request body matches the operation's schema (unknown fields fail, as on the
+ *   server, which rejects them),
+ * - every answer's status is listed for the operation and its body matches that
+ *   response's schema (strictly: no fields the server would not send).
+ *
+ * So when the server's API changes and `api/openapi.json` is regenerated, this fails until
+ * `http.ts`, `types.ts` and `fake.ts` are updated to match. A small JSON Schema subset is
+ * implemented here (the keywords utoipa emits), to avoid a dependency.
+ */
+
+import { describe, expect, it } from "vitest";
+
+import specText from "../../../api/openapi.json?raw";
+import {
+  buildCompleteRequest,
+  initialWebState,
+  newProvider,
+  type WebSetupState,
+} from "../setup/web/model.ts";
+import {
+  FAKE_ADMIN,
+  FAKE_SSO_PROVIDER_ID,
+  FAKE_LIMITS,
+  FAKE_MAILBOX,
+  FAKE_UNKNOWN_OUTCOME,
+  FAKE_SETUP_CODE,
+  FAKE_USER,
+  FakeServer,
+  type Exchange,
+} from "./fake.ts";
+import type { MailServerInput } from "./types.ts";
+
+type Schema = Record<string, unknown>;
+
+interface Spec {
+  paths: Record<string, Record<string, Operation>>;
+  components: { schemas: Record<string, Schema> };
+}
+
+interface Operation {
+  requestBody?: { content: Record<string, { schema: Schema }> };
+  responses: Record<string, { content?: Record<string, { schema: Schema }> }>;
+}
+
+const spec = JSON.parse(specText) as Spec;
+
+function resolve(schema: Schema): Schema {
+  const ref = schema.$ref;
+  if (typeof ref !== "string") return schema;
+  const name = ref.replace("#/components/schemas/", "");
+  const target = spec.components.schemas[name];
+  if (!target) throw new Error(`Unknown schema ${ref}`);
+  return resolve(target);
+}
+
+function typeOf(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value === "number") return Number.isInteger(value) ? "integer" : "number";
+  return typeof value;
+}
+
+/** Problems with `value` against `schema`; empty when it matches. */
+function check(value: unknown, schemaIn: Schema, path: string, strict: boolean): string[] {
+  const schema = resolve(schemaIn);
+  if (Array.isArray(schema.oneOf)) {
+    const matching = (schema.oneOf as Schema[]).filter(
+      (s) => check(value, s, path, strict).length === 0,
+    );
+    return matching.length === 1
+      ? []
+      : [`${path}: matches ${String(matching.length)} of the oneOf alternatives`];
+  }
+  const problems: string[] = [];
+  if (schema.type !== undefined) {
+    const allowed = Array.isArray(schema.type)
+      ? (schema.type as string[])
+      : [schema.type as string];
+    const actual = typeOf(value);
+    if (!allowed.includes(actual) && !(actual === "integer" && allowed.includes("number")))
+      return [`${path}: expected ${allowed.join("|")}, got ${actual}`];
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value))
+    problems.push(`${path}: ${JSON.stringify(value)} is not one of ${JSON.stringify(schema.enum)}`);
+  if (typeof value === "number") {
+    if (typeof schema.minimum === "number" && value < schema.minimum)
+      problems.push(`${path}: below minimum`);
+    if (typeof schema.maximum === "number" && value > schema.maximum)
+      problems.push(`${path}: above maximum`);
+  }
+  if (Array.isArray(value) && schema.items)
+    value.forEach((item, i) => {
+      problems.push(...check(item, schema.items as Schema, `${path}[${String(i)}]`, strict));
+    });
+  if (typeOf(value) === "object") {
+    const object = value as Record<string, unknown>;
+    const properties = (schema.properties ?? {}) as Record<string, Schema>;
+    for (const name of (schema.required ?? []) as string[])
+      if (!(name in object)) problems.push(`${path}.${name}: required`);
+    for (const [name, v] of Object.entries(object)) {
+      const property = properties[name];
+      if (property) problems.push(...check(v, property, `${path}.${name}`, strict));
+      else if (schema.properties && (strict || schema.additionalProperties === false))
+        problems.push(`${path}.${name}: not in the contract`);
+    }
+  }
+  return problems;
+}
+
+/** The contract's path for a concrete one: `/mail/folders/f1/conversations?limit=1` →
+ * `/mail/folders/{folderId}/conversations`. */
+function templateOf(concrete: string): string {
+  const path = concrete.split("?")[0] ?? concrete;
+  if (spec.paths[path]) return path;
+  const segments = path.split("/");
+  const match = Object.keys(spec.paths).find((template) => {
+    const parts = template.split("/");
+    return (
+      parts.length === segments.length &&
+      parts.every((p, i) => (p.startsWith("{") && p.endsWith("}")) || p === segments[i])
+    );
+  });
+  return match ?? path;
+}
+
+function operation(exchange: Exchange): Operation {
+  const op = spec.paths[templateOf(exchange.path)]?.[exchange.method.toLowerCase()];
+  if (!op) throw new Error(`${exchange.method} ${exchange.path} is not in api/openapi.json`);
+  return op;
+}
+
+/** Every problem with one recorded exchange. */
+function problemsWith(exchange: Exchange): string[] {
+  const op = operation(exchange);
+  const where = `${exchange.method} ${exchange.path}`;
+  const problems: string[] = [];
+  const requestSchema = op.requestBody?.content["application/json"]?.schema;
+  if (requestSchema)
+    problems.push(...check(exchange.request, requestSchema, `${where} request`, true));
+  else if (exchange.request !== undefined) problems.push(`${where}: sends a body it does not take`);
+  const response = op.responses[String(exchange.status)];
+  if (!response) return [...problems, `${where}: status ${String(exchange.status)} not listed`];
+  const responseSchema = response.content?.["application/json"]?.schema;
+  if (responseSchema)
+    problems.push(
+      ...check(exchange.response, responseSchema, `${where} ${String(exchange.status)}`, true),
+    );
+  else if (exchange.response !== undefined)
+    problems.push(`${where} ${String(exchange.status)}: has a body the contract does not list`);
+  return problems;
+}
+
+function expectContract(fake: FakeServer) {
+  expect(fake.exchanges.length).toBeGreaterThan(0);
+  expect(fake.exchanges.flatMap(problemsWith)).toEqual([]);
+}
+
+/** A wizard state with every section filled in. */
+function fullState(): WebSetupState {
+  const s = initialWebState();
+  return {
+    ...s,
+    setupCode: FAKE_SETUP_CODE,
+    codeVerified: true,
+    admin: {
+      name: "Ada Admin",
+      email: "ada@example.test",
+      password: "correct horse battery",
+      confirm: "correct horse battery",
+      twoStep: true,
+    },
+    mail: { ...s.mail, mailcowHost: "mail.example.test", apiKey: "key-1" },
+    local: { ...s.local, selfRegistration: true, selfRegDomains: "example.test" },
+    mailbox: { ...s.mailbox, domains: ["example.test"] },
+    sso: {
+      ...s.sso,
+      providers: [
+        {
+          ...newProvider(1, "authentik"),
+          name: "Example SSO",
+          issuer: "https://sso.example.test/application/o/wemailit/",
+          clientId: "wemailit",
+          clientSecret: "secret-1",
+          adminGroup: "admins",
+        },
+        { ...newProvider(2, "google"), name: "Google", clientId: "g", clientSecret: "s" },
+        {
+          ...newProvider(3, "entra_id"),
+          name: "Entra",
+          issuer: "https://login.example.test/tenant/v2.0",
+          clientId: "e",
+          clientSecret: "s",
+          newPeople: "administrator_added_only",
+        },
+      ],
+    },
+  };
+}
+
+describe("contract with api/openapi.json", () => {
+  it("has every path the client and the fake use", () => {
+    for (const path of [
+      "/setup/status",
+      "/setup/session",
+      "/setup/mail-server/detect",
+      "/setup/sso/test",
+      "/setup/complete",
+      "/auth/methods",
+      "/auth/login",
+      "/auth/recovery",
+      "/auth/session",
+      "/auth/logout",
+      "/mail/accounts",
+      "/mail/accounts/{accountId}/folders",
+      "/mail/accounts/{accountId}/sync",
+      "/mail/folders/{folderId}/conversations",
+      "/mail/conversations/{conversationId}",
+      "/mail/messages/{messageId}/body",
+      "/mail/messages/{messageId}/attachments/{index}",
+      "/mail/limits",
+      "/mail/search",
+      "/mail/accounts/{accountId}/send",
+      "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+      "/auth/password",
+      "/auth/two-step",
+      "/auth/two-step/code",
+      "/auth/two-step/recovery-code",
+      "/auth/two-step/setup",
+      "/auth/two-step/setup/confirm",
+      "/auth/two-step/recovery-codes",
+      "/auth/two-step/finish",
+      "/auth/two-step/cancel",
+      "/account/security",
+      "/account/confirm",
+      "/account/two-step/setup",
+      "/account/two-step/setup/confirm",
+      "/account/two-step/recovery-codes",
+      "/account/two-step/disable",
+      "/account/trusted-browsers",
+      "/account/trusted-browsers/{browserId}",
+      "/account/sessions",
+      "/account/sessions/{sessionId}",
+      "/admin/two-step",
+      "/admin/two-step/people/{userId}/reset",
+      "/admin/single-sign-on",
+      "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
+      "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
+      "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
+      "/admin/single-sign-on/providers/{providerId}",
+      "/admin/single-sign-on/providers/{providerId}/check",
+      "/admin/single-sign-on/providers/{providerId}/remove",
+      "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+      "/admin/single-sign-on/providers/{providerId}/invitations",
+      "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+    ])
+      expect(spec.paths[path], path).toBeDefined();
+  });
+
+  it("the only mail routes that change anything are sync and send", () => {
+    const mail = Object.entries(spec.paths)
+      .filter(([path]) => path.startsWith("/mail/"))
+      .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
+      .filter((route) => !route.startsWith("GET "));
+    // Search is a POST only so its words travel in the body, not the URL; it
+    // changes nothing.
+    expect(mail.sort()).toEqual([
+      "POST /mail/accounts/{accountId}/send",
+      "POST /mail/accounts/{accountId}/sync",
+      "POST /mail/folders/{folderId}/sync",
+      "POST /mail/search",
+    ]);
+  });
+
+  it("sending: every request and answer matches, and HTML is never echoed", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    expect(await mail.limits()).toEqual(FAKE_LIMITS);
+    const base = {
+      to: [{ name: "Test Sender", address: "sender@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Hello",
+      text: "Plain text",
+      html: "<p>Html-Marker-7Q</p>",
+      attachments: [{ filename: "a.txt", contentType: "text/plain", contentBase64: "aGk=" }],
+    };
+    const sent = await mail.send(accountId, {
+      ...base,
+      idempotencyKey: "k1",
+      from: { name: "Me", address: FAKE_MAILBOX.email },
+      link: { kind: "reply", messageId: "m1" },
+    });
+    expect(sent).toMatchObject({ kind: "sent", replayed: false, sentCopy: { status: "saved" } });
+    expect(await mail.send(accountId, { ...base, idempotencyKey: "k1" })).toMatchObject({
+      kind: "sent",
+      replayed: true,
+    });
+    expect(fake.transmitted).toHaveLength(1);
+    expect(await mail.sentCopy(accountId, "k1")).toMatchObject({ status: "saved" });
+    expect(await mail.sentCopy(accountId, "never-used")).toBeNull();
+    // Partly and wholly refused, unknown outcome and its repeat.
+    expect(
+      await mail.send(accountId, {
+        ...base,
+        idempotencyKey: "k2",
+        cc: [{ address: "refuse-1@example.test" }],
+      }),
+    ).toMatchObject({ kind: "sent", rejected: [{ address: "refuse-1@example.test", code: 550 }] });
+    expect(
+      await mail.send(accountId, {
+        ...base,
+        idempotencyKey: "k3",
+        to: [{ address: "refuse@x.test" }],
+      }),
+    ).toEqual({
+      kind: "refused",
+      recipients: [{ field: "to[0]", code: "550", reason: "No such user here" }],
+    });
+    const unknown = { ...base, idempotencyKey: "k4", to: [{ address: FAKE_UNKNOWN_OUTCOME }] };
+    expect(await mail.send(accountId, unknown)).toEqual({ kind: "unknown" });
+    expect(await mail.send(accountId, unknown)).toEqual({ kind: "unknown" });
+    expect(fake.transmitted).toHaveLength(3);
+    // Field errors, limits, and every kind of trouble.
+    expect(
+      await mail.send(accountId, {
+        ...base,
+        idempotencyKey: "k5",
+        to: [{ address: "not an address" }],
+        from: { address: "someone@else.test" },
+        link: { kind: "forward", messageId: "not-mine" },
+      }),
+    ).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "from.address" }, { field: "to[0].address" }, { field: "link.messageId" }],
+    });
+    fake.nextSends.push(
+      "busy",
+      "throttled",
+      "unavailable",
+      "signInRejected",
+      "tooLarge",
+      "noStoredPassword",
+    );
+    const kinds = [];
+    for (let i = 0; i < 6; i++)
+      kinds.push((await mail.send(accountId, { ...base, idempotencyKey: `t${String(i)}` })).kind);
+    expect(kinds).toEqual([
+      "busy",
+      "throttled",
+      "unavailable",
+      "signInRejected",
+      "tooLarge",
+      "failed",
+    ]);
+    fake.sentCopyMode = "pending";
+    expect(await mail.send(accountId, { ...base, idempotencyKey: "k6" })).toMatchObject({
+      sentCopy: { status: "pending" },
+    });
+    expect(await mail.sentCopy(accountId, "k6")).toMatchObject({ status: "pending" });
+    expect(await mail.sentCopy(accountId, "k6")).toMatchObject({ status: "saved" });
+    expect(await mail.send("not-mine", { ...base, idempotencyKey: "k7" })).toMatchObject({
+      kind: "failed",
+    });
+    expectContract(fake);
+    for (const e of fake.exchanges)
+      expect(JSON.stringify(e.response ?? null)).not.toContain("Html-Marker-7Q");
+  });
+
+  it("sending: a lost answer is retried with the same key and never sends twice", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await fake.mail.accounts())[0]?.id ?? "";
+    const request = {
+      idempotencyKey: "press-1",
+      to: [{ address: "sender@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "",
+      text: "x",
+      attachments: [],
+    };
+    fake.nextSends.push("lost");
+    expect(await fake.mail.send(accountId, request)).toEqual({ kind: "ambiguous" });
+    expect(await fake.mail.send(accountId, request)).toMatchObject({
+      kind: "sent",
+      replayed: true,
+    });
+    expect(fake.transmitted).toHaveLength(1);
+    expectContract(fake);
+  });
+
+  it("mailbox sign-in and reading mail: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    expect(await auth.login("mailbox", FAKE_MAILBOX.email, "wrong password")).toEqual({
+      kind: "invalid",
+    });
+    // A disallowed domain and an administrator get the same answer.
+    expect(await auth.login("mailbox", "someone@elsewhere.test", FAKE_MAILBOX.password)).toEqual({
+      kind: "invalid",
+    });
+    expect(await auth.login("mailbox", FAKE_ADMIN.email, FAKE_ADMIN.password)).toEqual({
+      kind: "invalid",
+    });
+    const signedIn = await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    expect(signedIn).toMatchObject({ kind: "ok", user: { administrator: false } });
+    expect(fake.sent("/auth/login").at(-1)).toEqual({
+      email: FAKE_MAILBOX.email,
+      password: FAKE_MAILBOX.password,
+      method: "mailbox_login",
+    });
+    const accounts = await mail.accounts();
+    expect(accounts).toHaveLength(1);
+    const accountId = accounts[0]?.id ?? "";
+    const before = await mail.folders(accountId);
+    const inbox = before.find((f) => f.role === "inbox")?.id ?? "";
+    expect((await mail.conversations(inbox, { offset: 0, limit: 50 })).items).toEqual([]);
+    expect(await mail.syncAccount(accountId)).toMatchObject({ kind: "completed" });
+    const page = await mail.conversations(inbox, { offset: 0, limit: 50 });
+    const conversation = await mail.conversation(page.items[0]?.id ?? "");
+    for (const m of conversation.messages) await mail.body(m.id);
+    // The frame document is loaded by the sandboxed frame, not fetched: its address is
+    // the contract's path, and only GET is offered.
+    const framed = new FakeServer({ htmlFrames: true }).mail.htmlUrl("m/2");
+    expect(framed).toBe("/api/v1/mail/messages/m%2F2/html");
+    expect(Object.keys(spec.paths["/mail/messages/{messageId}/html"] ?? {})).toEqual(["get"]);
+    expect(mail.htmlUrl("m2")).toBeNull();
+    await expect(mail.conversations(inbox, { offset: 0, limit: 0 })).rejects.toThrow();
+    await expect(mail.body("not-mine")).rejects.toMatchObject({ status: 404 });
+    await expect(mail.folders("not-mine")).rejects.toMatchObject({ status: 404 });
+    // Attachments: the bytes (not JSON), too large, busy, missing and foreign alike.
+    const numbers = page.items.find((c) => c.hasAttachments)?.id ?? "";
+    const withFiles = (await mail.conversation(numbers)).messages[0]?.id ?? "";
+    const listed = (await mail.body(withFiles)).attachments;
+    expect(listed.map((a) => a.index)).toEqual([0, 1, 2]);
+    const file = await mail.attachment(withFiles, 0);
+    expect(file.type).toBe("application/octet-stream");
+    expect(file.size).toBe(listed[0]?.size);
+    await expect(mail.attachment(withFiles, 1)).rejects.toMatchObject({ status: 413 });
+    fake.nextDownloads.push("busy", "unavailable");
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+    });
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 502 });
+    await expect(mail.attachment(withFiles, 3)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.attachment("not-mine", 0)).rejects.toMatchObject({ status: 404 });
+    await auth.logout();
+    await expect(mail.accounts()).rejects.toMatchObject({ status: 401 });
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 401 });
+    // The recovery sign-in cannot open mail.
+    await auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await expect(mail.accounts()).rejects.toMatchObject({ status: 403 });
+    await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+    // Bodies are text and the HTML status: nothing in any answer is HTML to render.
+    for (const e of fake.exchanges.filter((x) => x.path.endsWith("/body") && x.status === 200))
+      expect(Object.keys(e.response as object).sort()).toEqual([
+        "attachments",
+        "hasHtml",
+        "html",
+        "messageId",
+        "text",
+      ]);
+  });
+
+  it("a server with Mailbox Login off answers method_disabled", async () => {
+    const fake = new FakeServer({
+      signIn: { local: true, mailbox: false, mailboxDomains: [], sso: [] },
+    });
+    expect(await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password)).toEqual({
+      kind: "notAvailable",
+    });
+    expectContract(fake);
+  });
+
+  it("first-time setup: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup, auth } = fake;
+    await setup.getStatus();
+    await auth.getMethods();
+    await setup.complete(buildCompleteRequest(fullState(), "system")); // 401, no session
+    await setup.startSession("WRONG-CODE-0000");
+    await setup.startSession(FAKE_SETUP_CODE);
+    await setup.detectMailServer("mail.example.test");
+    await setup.detectMailServer("not a host");
+    await setup.testSso({ type: "google" });
+    await setup.testSso({ type: "keycloak", issuer: "https://sso.example.test/realms/x" });
+    await setup.testSso({ type: "generic", issuer: "http://insecure.example.test" });
+    const bad = fullState();
+    await setup.complete(
+      buildCompleteRequest({ ...bad, admin: { ...bad.admin, password: "short" } }, "light"),
+    );
+    // The administrator is required to set up two-step verification: 202, a pending sign-in.
+    const result = await setup.complete(buildCompleteRequest(fullState(), "dark"));
+    expect(result).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "set_up", requiredFor: "administrators", kind: "standard" },
+    });
+    await setup.startSession(FAKE_SETUP_CODE); // 409 after setup
+    expect(await auth.getSession()).toBeNull(); // 401: no session before the second step
+    expect(await fake.twoStep.getPending()).toMatchObject({ stage: "set_up" });
+    await fake.twoStep.cancel();
+    expect(await fake.twoStep.getPending()).toBeNull();
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      200, 200, 401, 401, 200, 501, 422, 501, 501, 422, 422, 202, 409, 401, 200, 204, 401,
+    ]);
+  });
+
+  it("first-time setup with two-step verification optional signs in at once", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    await fake.setup.startSession(FAKE_SETUP_CODE);
+    const s = fullState();
+    const request = buildCompleteRequest(
+      { ...s, admin: { ...s.admin, twoStep: false }, local: { ...s.local, twoStep: "optional" } },
+      "system",
+    );
+    expect(await fake.setup.complete(request)).toMatchObject({ kind: "ok" });
+    expectContract(fake);
+  });
+
+  it("two-step verification at sign-in: set-up, code, trusted browser, every answer matches", async () => {
+    const fake = new FakeServer({
+      start: "signedOut",
+      twoStep: { policy: "administrators_only" },
+    });
+    const { auth, twoStep } = fake;
+    const email = FAKE_ADMIN.email;
+    // Required set-up at the first sign-in.
+    const first = await auth.login("local", email, FAKE_ADMIN.password);
+    expect(first).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "set_up", requiredFor: "administrators" },
+    });
+    expect(await auth.getSession()).toBeNull();
+    expect(await twoStep.getPending()).toMatchObject({ stage: "set_up" });
+    expect(await twoStep.submitCode("123456", false)).toEqual({ kind: "wrongStep" });
+    expect(await twoStep.newRecoveryCodes()).toEqual({ kind: "wrongStep" });
+    const started = await twoStep.startSetup();
+    expect(started).toMatchObject({ kind: "ok", setup: { digits: 6, period: 30 } });
+    if (started.kind === "ok") {
+      expect(started.setup.otpauthUri).toMatch(/^otpauth:\/\/totp\//);
+      expect(started.setup.otpauthUri).toContain(started.setup.setupKey);
+    }
+    expect(await twoStep.confirmSetup("000000")).toEqual({ kind: "invalid" });
+    const confirmed = await twoStep.confirmSetup(fake.codeFor(email, { setup: true }));
+    expect(confirmed).toMatchObject({ kind: "ok" });
+    if (confirmed.kind === "ok") expect(confirmed.recoveryCodes).toHaveLength(10);
+    expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "set_up" });
+    expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" }); // after a reload
+    const finished = await twoStep.finish();
+    expect(finished).toMatchObject({
+      kind: "ok",
+      user: { email, twoStepEnabled: true, secondStep: "code" },
+    });
+    await auth.logout();
+
+    // The code prompt; a used code is refused; trusting the browser.
+    fake.now += 30;
+    expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "code", trustBrowserOffered: true, method: "local_accounts" },
+    });
+    expect(await twoStep.submitCode("000000", false)).toEqual({ kind: "invalid" });
+    const code = fake.codeFor(email);
+    expect(await twoStep.submitCode(code, true)).toMatchObject({ kind: "ok" });
+    await auth.logout();
+    expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "ok",
+      user: { secondStep: "trusted_browser" },
+    });
+    await auth.logout();
+    expectContract(fake);
+  });
+
+  it("two-step verification at sign-in: recovery codes, lock, replay and expiry", async () => {
+    const fake = new FakeServer({
+      start: "signedOut",
+      twoStep: {
+        policy: "optional",
+        enabledFor: [FAKE_ADMIN.email],
+        recoveryCodesLeft: 1,
+        allowTrustedBrowsers: false,
+      },
+    });
+    const { auth, twoStep } = fake;
+    const email = FAKE_ADMIN.email;
+    const last = fake.recoveryCodesOf(email)[0] ?? "";
+    expect(await auth.login("local", email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "twoStep",
+      pending: { stage: "code", trustBrowserOffered: false },
+    });
+    // Five wrong codes, then a lock shared by codes and recovery codes.
+    for (let i = 0; i < 5; i++)
+      expect(await twoStep.submitRecoveryCode("AAAAA-AAAAA")).toEqual({ kind: "invalid" });
+    expect(await twoStep.submitCode(fake.codeFor(email), false)).toMatchObject({
+      kind: "throttled",
+    });
+    fake.now += 30;
+    // Any case, dashes or spaces: the client sends the normalised form.
+    const signedIn = await twoStep.submitRecoveryCode(last);
+    expect(signedIn).toEqual({ kind: "ok", recoveryCodesLeft: 0, user: null });
+    expect(await twoStep.getPending()).toMatchObject({ stage: "codes", codesReason: "none_left" });
+    expect(await twoStep.newRecoveryCodes()).toMatchObject({ kind: "ok" });
+    expect(await twoStep.finish()).toMatchObject({
+      kind: "ok",
+      user: { secondStep: "recovery_code" },
+    });
+    await auth.logout();
+
+    // The same code twice in one time step: the second is "already used".
+    fake.now += 30;
+    await auth.login("local", email, FAKE_ADMIN.password);
+    const code = fake.codeFor(email);
+    expect(await twoStep.submitCode(code, false)).toMatchObject({ kind: "ok" });
+    await auth.logout();
+    await auth.login("local", email, FAKE_ADMIN.password);
+    expect(await twoStep.submitCode(code, false)).toEqual({ kind: "alreadyUsed" });
+
+    // A pending sign-in ends after 5 minutes.
+    fake.now += 301;
+    expect(await twoStep.getPending()).toBeNull();
+    expect(await twoStep.submitCode(fake.codeFor(email), false)).toEqual({ kind: "expired" });
+    expectContract(fake);
+  });
+
+  it("the recovery sign-in asks for the second step too", async () => {
+    const fake = new FakeServer({
+      start: "signedOut",
+      twoStep: { policy: "administrators_only", enabledFor: [FAKE_ADMIN.email] },
+    });
+    expect(await fake.auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password)).toMatchObject({
+      kind: "twoStep",
+      pending: { kind: "recovery", stage: "code", trustBrowserOffered: false },
+    });
+    expect(await fake.twoStep.submitCode(fake.codeFor(FAKE_ADMIN.email), false)).toMatchObject({
+      kind: "ok",
+      user: { recovery: true },
+    });
+    expectContract(fake);
+  });
+
+  it("account security: proof, set-up, codes, browsers, sessions, password", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const { account, auth } = fake;
+    await auth.getSession(); // the session's CSRF token, as at start-up
+    const email = FAKE_ADMIN.email;
+    const before = await account.security();
+    expect(before).toMatchObject({
+      user: { email, role: "administrator" },
+      twoStep: { enabled: false, required: false },
+      password: { kind: "wemailit" },
+      confirm: { kind: "password", confirmedUntil: null },
+    });
+    expect(before.sessions[0]).toMatchObject({ current: true });
+    expect(before.sessions.length).toBeGreaterThan(2);
+    // A WeMailIt session signs out others without a proof.
+    const others = before.sessions.filter((s) => !s.current);
+    expect(await account.signOutSession(others[0]?.id ?? "")).toEqual({ kind: "ok" });
+    expect(await account.signOutOtherSessions()).toEqual({
+      kind: "ok",
+      signedOut: others.length - 1,
+    });
+    // Without a fresh proof: 403 confirm_required.
+    expect(await account.startSetup()).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: "wrong password" })).toEqual({ kind: "incorrect" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await account.startSetup()).toMatchObject({ kind: "ok" });
+    expect(await account.confirmSetup("000000")).toEqual({ kind: "invalid" });
+    const on = await account.confirmSetup(fake.codeFor(email, { setup: true }));
+    expect(on).toMatchObject({ kind: "ok" });
+    if (on.kind === "ok") expect(on.recoveryCodes).toHaveLength(10);
+    // Replacing the app keeps the codes.
+    expect(await account.startSetup()).toMatchObject({ kind: "ok" });
+    fake.now += 30;
+    expect(await account.confirmSetup(fake.codeFor(email, { setup: true }))).toEqual({
+      kind: "ok",
+      recoveryCodes: null,
+    });
+    expect(await account.newRecoveryCodes()).toMatchObject({ kind: "ok" });
+    expect(await account.security()).toMatchObject({
+      twoStep: { enabled: true, recoveryCodesLeft: 10 },
+    });
+    expect(await account.forgetTrustedBrowsers()).toBe(0);
+    // With two-step verification on, only a code (or a recovery code) confirms.
+    expect((await account.security()).confirm.kind).toBe("code");
+    fake.now += 400;
+    expect(await account.disable()).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toEqual({
+      kind: "incorrect",
+    });
+    expect(await account.confirm({ code: fake.recoveryCodesOf(email)[0] ?? "" })).toMatchObject({
+      kind: "ok",
+    });
+    expect(await account.disable()).toEqual({ kind: "ok" });
+    expect(await auth.changePassword("wrong password", "a new long password")).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "currentPassword" }],
+    });
+    expect(await auth.changePassword(FAKE_ADMIN.password, "a new long password")).toMatchObject({
+      kind: "ok",
+      user: { email },
+    });
+    expectContract(fake);
+  });
+
+  it("account security: the policy keeps two-step verification on", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      twoStep: { policy: "administrators_only", enabledFor: [FAKE_ADMIN.email] },
+    });
+    const { account } = fake;
+    await fake.auth.getSession();
+    expect(await account.security()).toMatchObject({
+      twoStep: { enabled: true, required: true },
+      confirm: { kind: "code" },
+    });
+    await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) });
+    expect(await account.disable()).toEqual({ kind: "required" });
+    expectContract(fake);
+  });
+
+  it("administration: settings need a proof; reset needs one and refuses yourself", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      twoStep: { policy: "optional", enabledFor: [FAKE_ADMIN.email, FAKE_USER.email] },
+    });
+    const { admin, account } = fake;
+    await fake.auth.getSession();
+    const before = await admin.twoStep();
+    expect(before).toMatchObject({ policy: "optional", allowTrustedBrowsers: true });
+    const me = before.people.find((p) => p.you);
+    const other = before.people.find((p) => p.email === FAKE_USER.email);
+    expect(me?.email).toBe(FAKE_ADMIN.email);
+    expect(other).toMatchObject({ enabled: true, role: "user" });
+    const settings = {
+      policy: "everyone" as const,
+      askAfterMailboxLogin: true,
+      askAfterSingleSignOn: false,
+      allowTrustedBrowsers: false,
+    };
+    expect(await admin.saveTwoStep(settings)).toEqual({ kind: "confirmRequired" });
+    expect(await admin.resetTwoStep(other?.id ?? "", null)).toEqual({ kind: "confirmRequired" });
+    // Two-step verification is on for the administrator: a code confirms.
+    expect(await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) })).toMatchObject({
+      kind: "ok",
+    });
+    expect(await admin.saveTwoStep(settings)).toMatchObject({
+      kind: "ok",
+      admin: { policy: "everyone", allowTrustedBrowsers: false },
+    });
+    expect(await admin.resetTwoStep(me?.id ?? "", null)).toEqual({ kind: "self" });
+    expect(await admin.resetTwoStep("no-such-person", null)).toEqual({ kind: "notFound" });
+    expect(await admin.resetTwoStep(other?.id ?? "", "lost phone, confirmed by call")).toEqual({
+      kind: "ok",
+    });
+    const after = await admin.twoStep();
+    expect(after.people.find((p) => p.id === other?.id)).toMatchObject({
+      enabled: false,
+      required: true,
+      resetBy: FAKE_ADMIN.name,
+    });
+    expectContract(fake);
+  });
+
+  it("administration: single sign-on people; allowing re-link needs a proof, cancelling does not", async () => {
+    const fake = new FakeServer({ start: "signedIn", singleSignOn: { people: "mixed" } });
+    const { admin, account } = fake;
+    await fake.auth.getSession();
+    const page = await admin.singleSignOn();
+    const provider = page.providers[0];
+    expect(provider).toMatchObject({ id: FAKE_SSO_PROVIDER_ID, clientSecretSet: true });
+    expect(JSON.stringify(page)).not.toMatch(/subject/i);
+    const pid = provider?.id ?? "";
+    const jamie = provider?.people.find((p) => p.name === "Jamie Ross");
+    const priya = provider?.people.find((p) => p.name === "Priya Nair");
+    const casey = provider?.people.find((p) => p.name === "Casey Ford");
+    expect(casey).toMatchObject({ status: "not_linked", relinkBlocked: "administrator" });
+    expect(await admin.allowRelink(pid, jamie?.id ?? "")).toEqual({ kind: "confirmRequired" });
+    expect(await admin.allowRelinkAll(pid)).toEqual({ kind: "confirmRequired" });
+    // Cancelling needs no proof.
+    expect(await admin.cancelRelink(pid, priya?.id ?? "")).toMatchObject({ kind: "ok" });
+    expect(await admin.cancelRelink(pid, priya?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await admin.allowRelink(pid, casey?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await admin.allowRelink("no-such-provider", jamie?.id ?? "")).toEqual({
+      kind: "notFound",
+    });
+    const one = await admin.allowRelink(pid, jamie?.id ?? "");
+    expect(
+      one.kind === "ok" && one.page.providers[0]?.people.find((p) => p.id === jamie?.id),
+    ).toMatchObject({ status: "relink_allowed", relinkAllowedBy: FAKE_ADMIN.email });
+    expect(await admin.allowRelinkAll(pid)).toMatchObject({ kind: "ok", allowed: 2, leftOut: 1 });
+    expectContract(fake);
+  });
+
+  it("administration: change provider, remove link, add person and remove provider", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      singleSignOn: { people: "mixed", newPeople: "administrator_added_only", invitations: 1 },
+    });
+    const { admin, account } = fake;
+    await fake.auth.getSession();
+    const page = await admin.singleSignOn();
+    const provider = page.providers[0];
+    if (!provider) throw new Error("no provider");
+    expect(provider).toMatchObject({ emailClaim: "email", privateNetwork: false });
+    expect(provider.invitations).toHaveLength(1);
+    const pid = provider.id;
+    const lee = provider.people.find((p) => p.name === "Lee Chen");
+    expect(lee).toMatchObject({ status: "linked", relinkedRecently: true });
+    const base = {
+      type: provider.type,
+      buttonName: provider.buttonName,
+      issuer: provider.issuer,
+      clientId: provider.clientId,
+      scopes: provider.scopes,
+      emailClaim: provider.emailClaim,
+      newPeople: provider.newPeople,
+      requireVerifiedEmail: provider.requireVerifiedEmail,
+      privateNetwork: provider.privateNetwork,
+      allowAdministrators: page.allowAdministrators,
+    };
+    // The dry run: nothing saved, never a secret.
+    const moved = { ...base, issuer: "https://sso.example.test/realms/new" };
+    expect(await admin.checkProvider(pid, moved)).toMatchObject({
+      kind: "ok",
+      effects: { issuerChanged: true, linksRemoved: 3, clientSecretNeeded: true },
+    });
+    expect(
+      await admin.checkProvider(pid, { ...base, issuer: "http://x.example.test" }),
+    ).toMatchObject({ kind: "invalid" });
+    expect(await admin.changeProvider(pid, moved)).toMatchObject({ kind: "invalid" });
+    const withSecret = { ...moved, clientSecret: "test-only-secret" };
+    expect(await admin.changeProvider(pid, withSecret)).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.changeProvider(pid, { ...withSecret, removeIdentityLinks: true })).toEqual({
+      kind: "confirmRequired",
+    });
+    expect(await admin.changeProvider("no-such-provider", base)).toEqual({ kind: "notFound" });
+    // Cancelling an added person needs no proof.
+    const invitation = provider.invitations[0];
+    expect(await admin.cancelPerson(pid, invitation?.id ?? "")).toMatchObject({ kind: "ok" });
+    expect(await admin.cancelPerson(pid, invitation?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await admin.removeLink(pid, lee?.id ?? "")).toEqual({ kind: "confirmRequired" });
+    expect(await admin.addPerson(pid, "Morgan Diaz", "morgan.diaz@example.test")).toEqual({
+      kind: "confirmRequired",
+    });
+    // Links are never removed unless agreed to: the 409 comes before the proof.
+    expect(await admin.removeProvider(pid, false)).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.removeProvider(pid, true)).toEqual({ kind: "confirmRequired" });
+
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    const unlinked = await admin.removeLink(pid, lee?.id ?? "");
+    expect(
+      unlinked.kind === "ok" && unlinked.page.providers[0]?.people.find((p) => p.id === lee?.id),
+    ).toMatchObject({ status: "not_linked" });
+    expect(await admin.removeLink(pid, lee?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await admin.addPerson(pid, "", "morgan.diaz@example.test")).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "name", code: "required" }],
+    });
+    const added = await admin.addPerson(pid, "Morgan Diaz", "morgan.diaz@example.test");
+    expect(added.kind === "ok" && added.page.providers[0]?.invitations).toMatchObject([
+      { name: "Morgan Diaz", email: "morgan.diaz@example.test", createdBy: FAKE_ADMIN.email },
+    ]);
+    // A form opened before someone else saved is refused, nothing saved.
+    expect(
+      await admin.changeProvider(pid, { ...base, buttonName: "Company SSO", version: "stale" }),
+    ).toMatchObject({ kind: "stale", message: expect.stringContaining("someone else") as string });
+    const renamed = await admin.changeProvider(pid, {
+      ...base,
+      buttonName: "Company SSO",
+      version: provider.version,
+    });
+    expect(renamed).toMatchObject({ kind: "ok" });
+    expect(renamed.kind === "ok" && renamed.page.providers[0]?.version).not.toBe(provider.version);
+    expect(await admin.changeProvider(pid, { ...base, version: provider.version })).toMatchObject({
+      kind: "stale",
+    });
+    expect(await admin.removeProvider(pid, false)).toEqual({ kind: "linksAtRisk" });
+    // Only for exactly the people linked now.
+    const linkedNow = (await admin.singleSignOn()).providers[0]?.people
+      .filter((p) => p.status === "linked")
+      .map((p) => p.id);
+    expect(linkedNow?.length).toBeGreaterThan(0);
+    expect(await admin.removeProvider(pid, true, [])).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.removeProvider(pid, true, [...(linkedNow ?? []), "someone-else"])).toEqual({
+      kind: "linksAtRisk",
+    });
+    expect(await admin.removeProvider(pid, true, linkedNow)).toMatchObject({
+      kind: "ok",
+      page: { providers: [] },
+    });
+    for (const e of fake.exchanges)
+      expect(JSON.stringify(e.response)).not.toContain("test-only-secret");
+    for (const body of fake.sent(`/admin/single-sign-on/providers/${pid}/check`))
+      expect(body).not.toHaveProperty("clientSecret");
+    expectContract(fake);
+  });
+
+  it("setup code replacement: malformed codes do not count, then checks pause", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    await setup.startSession("not a code"); // 401, not counted
+    for (let i = 0; i < 5; i++) await setup.startSession("AAAA-AAAA-AAAA");
+    await setup.startSession(FAKE_SETUP_CODE); // 429: paused after the replacement
+    fake.now += 60;
+    await setup.startSession(FAKE_SETUP_CODE);
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([401, 401, 401, 401, 401, 401, 429, 200]);
+    expect(fake.exchanges[5]?.response).toMatchObject({ code: "setup_code_replaced" });
+  });
+
+  it("other wizard shapes match the request schema", () => {
+    const s = fullState();
+    const shapes: WebSetupState[] = [
+      { ...s, mail: { ...s.mail, skipped: true }, mailbox: { ...s.mailbox, on: false } },
+      {
+        ...s,
+        mail: {
+          ...s.mail,
+          kind: "other",
+          imapHost: "imap.example.test",
+          smtpHost: "smtp.example.test",
+          sieveHost: "imap.example.test",
+          davUrl: "https://dav.example.test/",
+        },
+        mailbox: { ...s.mailbox, hostMode: "other", otherHost: "imap.example.test" },
+        sso: { ...s.sso, on: false },
+      },
+      { ...s, mail: { ...s.mail, apiKey: "" }, local: { ...s.local, on: false } },
+      { ...s, mail: { ...s.mail, privateNetwork: true } },
+    ];
+    const schema = spec.paths["/setup/complete"]?.post?.requestBody?.content["application/json"]
+      ?.schema as Schema;
+    for (const shape of shapes)
+      expect(check(buildCompleteRequest(shape, "system"), schema, "request", true)).toEqual([]);
+  });
+
+  it("the private-network statement is in the mail server input, and the wizard sends it", () => {
+    const schema = spec.components.schemas.MailServerInput as Schema;
+    const endpoint = { host: "10.0.0.5", port: 993, security: "tls" } as const;
+    const inputs: MailServerInput[] = [
+      { kind: "mailcow", host: "mail.example.test", privateNetwork: true },
+      { kind: "other", imap: endpoint, smtp: endpoint, privateNetwork: false },
+    ];
+    for (const input of inputs) expect(check(input, schema, "input", true)).toEqual([]);
+    // Off unless the administrator ticks it on the Mail Server step.
+    const s = fullState();
+    expect(buildCompleteRequest(s, "system").mailServer).toMatchObject({ privateNetwork: false });
+    const ticked = { ...s, mail: { ...s.mail, privateNetwork: true } };
+    const request = buildCompleteRequest(ticked, "system");
+    expect(request.mailServer).toMatchObject({ privateNetwork: true });
+    expect(check(request.mailServer, schema, "input", true)).toEqual([]);
+  });
+
+  it("sign-in, throttling, recovery and sign-out: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, setup } = fake;
+    await setup.getStatus();
+    await auth.getSession(); // 401
+    await auth.getMethods();
+    await auth.logout(); // 401
+    for (let i = 0; i < 6; i++) await auth.login("local", FAKE_USER.email, "wrong password");
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await auth.getSession();
+    await auth.logout();
+    await auth.recover(FAKE_USER.email, FAKE_USER.password); // not an administrator
+    await auth.recover(FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await setup.startSession(FAKE_SETUP_CODE); // 409
+    expectContract(fake);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      200, 401, 200, 401, 401, 401, 401, 401, 401, 429, 200, 200, 204, 401, 200, 409,
+    ]);
+  });
+
+  it("search: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    const page = await mail.search({ q: "quarterly numb", offset: 0, limit: 100 });
+    expect(page).toMatchObject({ total: 1, offset: 0, limit: 100 });
+    expect(page.items[0]).toMatchObject({ id: "c2", accountId: "a1", folderId: "f1" });
+    expect(
+      await mail.search({ q: "welcome", accountId: "a1", folderId: "f1", offset: 0, limit: 1 }),
+    ).toMatchObject({ total: 1 });
+    expect((await mail.search({ q: "OR NEAR", offset: 0, limit: 10 })).total).toBe(0);
+    const refused = (params: Parameters<typeof mail.search>[0]) =>
+      mail.search(params).then(
+        () => null,
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      );
+    expect(await refused({ q: "a ".repeat(11), offset: 0, limit: 10 })).toBe(
+      "Use at most 200 characters and 10 words.",
+    );
+    expect(await refused({ q: "  ", offset: 0, limit: 10 })).toBe("Enter something to search for.");
+    expect(await refused({ q: "x", folderId: "not-mine", offset: 0, limit: 10 })).toMatch(
+      /no longer available/,
+    );
+    fake.failingSearch = true;
+    expect(await refused({ q: "x", offset: 0, limit: 10 })).toMatch(/Other searches/);
+    expectContract(fake);
+    expect(fake.exchanges.slice(-7).map((e) => e.status)).toEqual([
+      200, 200, 200, 422, 422, 404, 429,
+    ]);
+    // The words travel in a JSON body, never in the URL.
+    const searches = fake.exchanges.filter((e) => e.path.startsWith("/mail/search"));
+    expect(searches).toHaveLength(7);
+    for (const e of searches) {
+      expect(e.method).toBe("POST");
+      expect(e.path).toBe("/mail/search");
+    }
+    expect(searches[1]?.request).toEqual({
+      q: "welcome",
+      accountId: "a1",
+      folderId: "f1",
+      offset: 0,
+      limit: 1,
+    });
+  });
+
+  it("a server with Local Accounts off answers method_disabled", async () => {
+    const fake = new FakeServer({
+      signIn: { local: false, mailbox: true, mailboxDomains: [], sso: [] },
+    });
+    await fake.auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    await fake.auth.getMethods();
+    expectContract(fake);
+    expect(fake.exchanges[0]?.status).toBe(403);
+  });
+
+  it("the checker itself catches drift", () => {
+    const schema = spec.paths["/auth/login"]?.post?.requestBody?.content["application/json"]
+      ?.schema as Schema;
+    expect(check({ email: "a", password: "b" }, schema, "r", true)).toEqual([]);
+    expect(
+      check({ email: "a", password: "b", method: "mailbox_login" }, schema, "r", true),
+    ).toEqual([]);
+    expect(check({ email: "a", password: "b", method: "local" }, schema, "r", true)).toEqual([
+      'r.method: "local" is not one of ["local_accounts","mailbox_login"]',
+    ]);
+    expect(check({ email: "a", password: "b", server: "x" }, schema, "r", true)).toEqual([
+      "r.server: not in the contract",
+    ]);
+    expect(check({ email: "a" }, schema, "r", true)).toEqual(["r.password: required"]);
+    const error = spec.components.schemas.ApiError as Schema;
+    expect(check({ code: "too_many_attempts", message: "x" }, error, "e", true)).toHaveLength(1);
+  });
+});

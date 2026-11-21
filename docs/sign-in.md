@@ -1,0 +1,1167 @@
+# Sign-In
+
+This page covers how people sign in to the WeMailIt web server, how the
+administrator gets back in when something breaks, and where the server keeps its data.
+For the first start, see [First Time Setup](first-time-setup.md); for what people see on
+the sign-in page, see [Signing In](signing-in.md).
+
+> **What works today.** Local accounts with passwords, Mailbox Login, Single Sign-On
+> (OpenID Connect), sessions, the sign-in page, the recovery sign-in page, reading and
+> sending your own mail ([Sending Mail](sending.md)) and the administrator settings
+> API. There are no settings pages in the web UI yet, and people who sign in with
+> Single Sign-On cannot open mail yet; see [Not Available Yet](#not-available-yet).
+
+## Sign-In Methods
+
+An administrator chooses the methods during setup and can change them later. At least
+one method must stay on.
+
+| Method | What it means | Status |
+|---|---|---|
+| **Local Accounts** (on by default) | People sign in with an email address and a WeMailIt password. Options: self-registration (off by default, optionally limited to listed domains) and the two-step verification policy (`administrators_only`, `everyone`, `optional`). | Password sign-in and [two-step verification](#two-step-verification) work. Self-registration is not available yet. |
+| **Mailbox Login** (on by default) | People sign in with their mailbox address and mail password, checked against the configured mail server or another IMAP server. Options: allowed domains, and "add the mailbox automatically" (on by default). | Works; see [Mailbox Login](#mailbox-login). Available only when the IMAP server it checks with is configured. |
+| **Single Sign-On** | Buttons for OpenID Connect providers: Authentik, Keycloak, Microsoft Entra ID, Google, or any other ("Generic"). Up to 10 providers. | Works; see [Single Sign-On](#single-sign-on). Needs `WEMAILIT_PUBLIC_URL`. People signed in this way cannot open mail yet. |
+
+For each Single Sign-On provider you enter a button name, the issuer URL (Google's is
+fixed), the client id and client secret, the scopes (default `openid email profile`),
+the claim that holds the email address (default `email`; `preferred_username` for Entra
+ID), an optional administrator group (stored only: single sign-on never makes anyone an
+administrator), whether new people are created automatically or
+must be added by an administrator first, and whether the email address must be
+verified (on by default). The provider's redirect URL is
+`https://<your server>/auth/oidc/<slug>/callback`, where the slug comes from the button
+name when the provider is first saved and never changes afterwards.
+
+**Email addresses.** Addresses are compared after trimming and lowercasing **ASCII
+letters only** (`Dana@Example.COM` is `dana@example.com`). Other letters are never
+folded: Unicode case rules would turn some characters into different ASCII ones (the
+Kelvin sign `K`, U+212A, becomes `k`), so one address could name another person.
+Domains must be ASCII. A local part with non-ASCII letters is accepted only when it has
+no capital letters (`ünal@example.org` works, `Ünal@example.org` is refused as not a
+valid address, not read as `ünal@…`). Earlier versions lowercased with Unicode rules,
+so stored addresses are already in that form and keep matching when typed in lower
+case; someone who used to type capital non-ASCII letters must type them in lower case
+now. Single sign-on creates and re-links people only with ASCII addresses
+(`email_not_ascii`).
+
+The sign-in page asks the server which methods to show (`GET /api/v1/auth/methods`).
+That answer is public and contains only what a sign-in page needs: which methods are
+on, whether they work in this version, provider button names, and the domains allowed
+for Mailbox Login and self-registration. It never contains client ids, secrets or
+server addresses.
+
+## Mailbox Login
+
+A Mailbox Login is `POST /api/v1/auth/login` with `"method": "mailbox_login"`; the
+sign-in page sends it when **Mail Account** is chosen. WeMailIt asks the mail server
+whether the password is right by logging in over IMAP, and keeps no WeMailIt password
+for the person.
+
+**Which server checks the password.** Only the IMAP server the administrator
+configured: the Mail Server's (the default) or the custom IMAP server set for Mailbox
+Login. Never a host taken from the email address or the request. The connection must
+use TLS (implicit TLS or STARTTLS) with a valid certificate, and goes through the mail
+engine's [connection policy](#mail-servers-and-the-connection-policy).
+
+**Order of checks.**
+
+1. Setup must be complete (`409`), and Mailbox Login on (`403 method_disabled`).
+2. The **same limits as a WeMailIt password sign-in** ([below](#wrong-passwords-and-lockouts)),
+   with the same keys: a locked or throttled attempt gets `429` and **the mail server
+   is not contacted**.
+3. The address must be valid and at an allowed domain, and a password given; otherwise
+   the uniform failure below, without contacting any server.
+4. At most 2 checks running or waiting per client address (`429` "The server is busy"
+   beyond that), then a free slot among the Mailbox Login checks running server-wide
+   (`WEMAILIT_MAILBOX_LOGIN_CONCURRENCY`, default 4; waiting at most 5 seconds, else
+   `429`). Checks use their own pool of 8 mail server connections, separate from sync.
+5. The IMAP login, within 15 seconds.
+
+**Every failure looks the same:** `401 invalid_credentials` with the same body, for a
+wrong password, an unknown mailbox, a disallowed domain, a malformed address, the mail
+server being unreachable or too slow, and a mailbox whose WeMailIt person is an
+administrator or disabled. No WeMailIt account is looked up until the mail server has
+accepted the password, so the time taken does not reveal whether a WeMailIt account
+exists. The real cause is in the server log, without the address or password.
+
+**What counts as a guess.** Once the password has been sent to the mail server, the
+attempt counts against the limits like a wrong WeMailIt password, unless the mail
+server clearly said it could not check it:
+
+| Outcome | Counts |
+|---|---|
+| `NO [AUTHENTICATIONFAILED]`, `NO [ALERT]` or a `NO` with no response code | yes (wrong password) |
+| No answer within the time limit after the password was sent, or the connection dropped then | yes (the mail server may have checked it) |
+| Any other `NO` (for example `NO [UNAVAILABLE]`, `[SERVERBUG]`), `BAD`, an unexpected reply | no (recorded as `auth.mailbox_check_unavailable`) |
+| A failure before the password was sent: name lookup, connection, TLS, greeting | no (recorded as `auth.mailbox_check_unavailable`) |
+| Busy (`429`), or the limit on people created reached | no |
+
+For SMTP (used when sending), only `535` is a wrong password; `454`, `534` and other
+`4xx` replies are temporary failures (`502 mail_server_unavailable`) and never delete a
+stored password. Even a `535` from the outgoing server only fails that send
+(`422 send_sign_in_rejected`): the stored password is kept and no session ends, because
+the outgoing server may need a permission the mailbox password alone does not give.
+Only a refusal by the IMAP server (sign-in, sync, message download) deletes it.
+
+**A limit on people created.** Mailbox Login creates at most
+`WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` people (default 1000). Beyond that, a mailbox whose
+person does not exist yet gets the uniform `401`, recorded as
+`auth.mailbox_people_limit`; people already created keep signing in.
+
+**Mailbox Login and WeMailIt accounts.** The sign-in page (the client) chooses the
+method; the server never tries the other password. People are matched by email address:
+a successful Mailbox Login signs in the person with that address, or creates one with
+the role **user**. If that person is an **administrator**, the sign-in is refused (the
+uniform `401`): administrators always sign in with their WeMailIt password, so whoever
+controls the mail server cannot become a WeMailIt administrator. A person who has both
+a WeMailIt password and a mailbox can use either; the session records which.
+
+**What is stored, and when.** Nothing for a failed attempt. After a successful one,
+when "add the mailbox automatically" is on **and** the password was checked by the Mail
+Server (not a custom IMAP server, whose sending side WeMailIt does not know), the
+mailbox is added to the person's mail and the mailbox password is stored encrypted (see
+[Stored Mailbox Passwords](#stored-mailbox-passwords)). If the mailbox was added before,
+only its stored password is replaced. Adding it runs for at most 8 seconds before the
+sign-in answers; it then finishes in the background, and a failure is logged without
+undoing the sign-in.
+
+**When the mailbox password changes.** The mail server does not tell WeMailIt. The next
+sync or message download that the mail server refuses with the stored password deletes
+**that** stored password and ends the person's Mailbox Login sessions that started
+before it was stored; the request answers `401` for a Mailbox Login session (the person
+signs in again with the new password, which stores it again), or
+`422 mail_authentication_failed` for a session started with a WeMailIt password, which
+stays signed in. Each stored password has a version: if the person signed in again
+with a new password while the refused request was still running, the newer password
+and the session that stored it are kept. This is recorded in the audit log as
+`mail.password_rejected`.
+
+### Whose Mail a Session Opens
+
+Whoever controls the server that checks Mailbox Login passwords could otherwise sign in
+as anyone. So a Mailbox Login session can only open mail from the server that checked
+its password:
+
+- Each Mailbox Login session records the IMAP server that checked the password (its
+  security, host and port). The session sees only that person's mail accounts whose
+  IMAP server is that same server. Other accounts, and the mail cached from them,
+  answer `404` exactly like ids that do not exist, and such a session cannot add an
+  account at another IMAP server. The same holds for sending: such a session sends
+  only from those accounts, cannot see what became of sends from the others (their
+  Sent-copy outcomes), and a reply or forward cannot refer to a message in them (the
+  same answer as for a message that does not exist).
+- A session started with a WeMailIt password sees, and sends from, all of that
+  person's accounts.
+- A single sign-on session cannot open or send mail yet (`403` on every mail route,
+  the sending limits included). A recovery session cannot either. When SSO gets mail, its
+  sessions will get the accounts the person adds themselves, like WeMailIt password
+  sessions.
+- **When the checking server changes** (Mailbox Login set to a custom IMAP server or
+  back, the custom server changed, or the Mail Server changed while Mailbox Login uses
+  it), in the same transaction as the change: every Mailbox Login session ends, and
+  every stored mailbox password checked by the old server is deleted. The Mail Server
+  changing also deletes the passwords stored for it. Recorded as `mail.trust_withdrawn`
+  with `mailboxSessionsEnded` and `mailPasswordsDeleted`. Accounts at the old server
+  stop syncing and sending (no password, and the connection policy no longer allows
+  the server; a send answers `422 mail_authentication_failed` without contacting any
+  server);
+  their cached mail stays in `mail.db` but is not shown to sessions checked elsewhere.
+  An automatically added mailbox at the new server is a new account; the old one is
+  left untouched.
+
+A recovery session cannot change any of this (see [Recovery Sign-In](#recovery-sign-in)).
+
+### Stored Mailbox Passwords
+
+Mailbox passwords are stored in the `mail_secrets` table of `server.db`, one row per
+person, mail account and kind of password:
+
+- Encrypted with the master key (AES-256-GCM). The associated data names the owner,
+  account and kind (`mail_account_secret/owner/user:<id>/account/<id>/<kind>`), so an
+  encrypted value copied to another row, person or account does not decrypt.
+- Each row records the id of the key that encrypted it; changing the master key
+  re-encrypts them at start with the other stored secrets.
+- Written only after the mail server accepted the password, and only for an existing,
+  active person.
+- Deleted:
+  - when the mail account is removed (all of the account's rows, in one transaction);
+  - when the person is deleted (the rows reference the person) or disabled (a database
+    trigger);
+  - when the mail server refuses the stored password, if it is still the version
+    that was refused (see above);
+  - when the server that checks Mailbox Login passwords or the Mail Server changes,
+    for the passwords checked by or stored for the old one (see
+    [Whose Mail a Session Opens](#whose-mail-a-session-opens)).
+- Each row also records the IMAP server it was checked against and a version number.
+
+The mail itself (accounts, folders, messages, cached message text) is in a separate
+file, `mail.db`, which never contains passwords. See [Data and Backups](#data-and-backups).
+
+### Mail Servers and the Connection Policy
+
+The server's mail engine connects only to the mail servers the administrator configured:
+exactly the (host, port) pairs of the Mail Server's IMAP and SMTP side and of Mailbox
+Login's custom IMAP server. On top of that, it refuses loopback, private and other
+internal addresses, with two exceptions: a configured host given as an IP address may
+be exactly that address, and a configured host **name** may resolve to a private
+address only when the administrator stated that the mail server is on a private network
+(**This Mail Server Is On A Private Network** in First Time Setup, or
+`"privateNetwork": true` on the Mail Server through the API; default off; see
+[Install](install.md#mail-limits)). Cloud metadata addresses are always refused, also
+when a host is given as one (such a host is not even saved: `validation_failed`,
+`not_allowed`). The
+list is rebuilt at start and whenever the Mail Server or the sign-in settings change,
+so mail accounts stop reaching a server the administrator removed.
+
+## Single Sign-On
+
+Single Sign-On uses OpenID Connect with the authorization code flow (with PKCE). Each
+provider gets a **Sign In With …** button on the sign-in page.
+
+### Setting Up a Provider
+
+1. Set `WEMAILIT_PUBLIC_URL` to the address people use (for example
+   `https://webmail.example.com`). The redirect URL is made from it and from nothing
+   else. Without it the buttons show as not available and the start address refuses.
+2. At the identity provider, create a confidential web client (an "OAuth2/OpenID
+   provider" in Authentik, a "confidential client" in Keycloak, a "web" app
+   registration in Entra ID) and register this **redirect URI**:
+
+   ```text
+   https://webmail.example.com/auth/oidc/<slug>/callback
+   ```
+
+   First Time Setup shows the exact address for each provider. The slug comes from the
+   button name when the provider is first saved and never changes.
+3. In WeMailIt, enter the issuer URL, client id and client secret (during setup, or
+   with `PUT /api/v1/admin/settings/sign-in`). The client secret is stored encrypted
+   and never shown again; the settings only say `clientSecretSet`.
+
+WeMailIt reads `<issuer>/.well-known/openid-configuration`. The `issuer` in it must
+be the configured issuer exactly (only a `/` after a bare host name may differ), the
+provider must support the `code` response type and `S256` PKCE if it lists them, and
+every endpoint must be `https`. The client secret is sent with HTTP Basic
+authentication, or in the form when the provider lists only `client_secret_post`.
+
+### What Happens When Someone Signs In
+
+1. The button opens `/auth/oidc/<slug>/start`. The server creates a random `state`,
+   `nonce` and PKCE verifier, keeps them for 10 minutes in server memory under the
+   hash of a random token, and puts the token in its own cookie
+   (`__Host-wemailit_oidc`, `HttpOnly`, `Secure`, `SameSite=Lax`, so it comes back
+   when the provider sends the browser back). Nothing else reads that cookie.
+2. The provider sends the browser to `/auth/oidc/<slug>/callback`. The server removes
+   the stored record first, so it can be used once only, even if two requests race.
+   Then it checks the `state`, exchanges the code (with the verifier and the client
+   secret) for an ID token and checks the token:
+   - its signature, with the provider's published keys (RS256, RS384, RS512, PS256,
+     ES256 or ES384; `none` and HMAC are refused), the key chosen by `kid`;
+   - `iss` is exactly the issuer; `aud` contains the client id (with several
+     audiences, `azp` must be the client id);
+   - `exp`, `iat` and `nbf`, allowing 60 seconds of clock difference;
+   - `nonce` is the one from step 1.
+3. Only the ID token is used. Access and refresh tokens are dropped, and nothing from
+   the provider is stored except the link described below.
+4. The browser goes to `/` signed in (or to the second step, see below). Anything that
+   goes wrong sends it to `/?sso=failed`, and the sign-in page says "Single sign-on did
+   not work". The reason is never shown to the browser; it is in the audit log.
+
+### Who Gets Signed In
+
+People are found by the provider's **subject** (`sub`), together with the provider,
+its issuer and its client id. **Never by email address.**
+
+- **Known subject.** The linked person signs in.
+- **New subject.** A new person (role **user**) is created and linked, but only when
+  all of these hold:
+  - the provider is set to create new people automatically;
+  - the token has an email address in the configured claim, and it is ASCII only;
+  - with "require verified email" on (the default), `email_verified` is `true`. That
+    claim vouches only for the standard `email` claim, so when the provider is set to
+    read another claim (for example `preferred_username`), the `email` claim must hold
+    the same address (case aside), otherwise the sign-in is refused
+    (`email_claim_unverified`);
+  - **no person has that email address yet**;
+  - fewer than `WEMAILIT_SSO_MAX_PEOPLE` people (default 1000) were created this way.
+
+  **Microsoft Entra ID.** The Entra preset reads `preferred_username` and Entra usually
+  sends no `email_verified`. So with "require verified email" on (the default), nobody
+  new can sign in through Entra; and even where a token does say `email_verified`, it
+  is refused unless its `email` claim equals `preferred_username`. Either turn
+  "require verified email" off for Entra, and only if the addresses in your tenant are
+  managed by your organisation (then `preferred_username` is used as it is), or set the
+  email claim to `email` if your tenant sends a verified `email`.
+- **The address belongs to an existing person.** The sign-in is refused. WeMailIt
+  never links a provider identity to an existing account (WeMailIt password, Mailbox
+  Login or administrator), so whoever controls the identity provider cannot take over
+  an account by giving an identity that address. The one exception is a person an
+  administrator allowed to **re-link** (see [Re-Linking People](#re-linking-people)).
+- **"Only People An Administrator Has Added".** Nobody new is created automatically.
+  People already linked sign in as usual; anyone else is let in only if an
+  administrator added them first on the Single Sign-On page (see
+  [Adding People](#adding-people)); otherwise the sign-in is refused (`not_added`).
+- A person created by Single Sign-On cannot use Mailbox Login, so a mailbox password
+  cannot take over the person either.
+
+**Administrators.** Single sign-on never makes anyone an administrator; the
+administrator group setting is stored but not used. An identity linked to an
+administrator is refused unless **Allow Administrators** is on
+(`singleSignOn.allowAdministrators`, off by default). Turning it on needs a fresh
+"Confirm It Is You"; turning it off ends administrators' single sign-on sessions.
+
+**Second step.** After the provider, two-step verification applies as set in **Ask
+after single sign-on** (off by default; see [Two-Step Verification](#two-step-verification)).
+
+**Mail.** A single sign-on session cannot open or send mail yet (`403` on every mail
+route).
+
+### Changing a Provider
+
+- **Changing the issuer or the client id** ends every single sign-on session and
+  deletes that provider's identity links. Nobody is deleted: their mail, contacts and
+  settings stay. But they **cannot sign in with single sign-on until an administrator
+  allows them to re-link** on the Single Sign-On page (see
+  [Re-Linking People](#re-linking-people)). Changing the issuer back does not bring the
+  links back. The change also cancels every outstanding re-link permission for that
+  provider. Sign-ins that were in progress fail. A new issuer also needs the client
+  secret again.
+- Because of that, `PUT /api/v1/admin/settings/sign-in` refuses such a change with
+  `409 conflict` while the provider has identity links; the message says how many it
+  would remove, and nothing is saved. Send it again with
+  `"singleSignOn": { ..., "removeIdentityLinks": true }` to go ahead. The web client
+  does this on the [Change Provider](#change-provider) form, after a warning that names
+  the people who lose their link.
+- Adding or removing only a trailing `/` on the issuer is not a change: the links and
+  sessions stay (the stored links follow the new spelling). The stored issuer does
+  change, so the provider's outstanding re-link permissions and added people are
+  cancelled; the Change Provider form says so before saving.
+- **Removing a provider** deletes its identity links too (they could never match
+  again), so it is refused with the same `409 conflict` while the provider has links,
+  until it is sent with `"removeIdentityLinks": true`. Its people stay, but cannot be
+  re-linked to another provider (re-link is only for a person whose link to that same
+  provider was removed): they sign in another way. Removing a provider also cancels
+  its re-link permissions and forgets its link history.
+- Removing a provider, or turning Single Sign-On off, ends the sessions signed in
+  through it. Removing a provider ends the administrator's own session too when they
+  signed in with that provider (the Remove Provider dialog says so first); turning
+  Single Sign-On off keeps the administrator's own session.
+- **"Confirm It Is You"** (`403 confirm_required` otherwise; nothing is saved) is needed
+  to change a provider's **issuer** (a trailing `/` alone does not count), **client
+  id**, **email claim**, **require verified email** or **who gets in**, to turn its
+  **private network** setting on, to turn **Allow Administrators** on, to change the
+  two-step policy, to **add** or **remove** a provider, to turn **Mailbox Login** on, and
+  to change the server that checks Mailbox Login passwords (another custom IMAP server,
+  or switching between that and the Mail Server; while Mailbox Login uses the Mail
+  Server, `PUT /api/v1/admin/settings/mail-server` asks for it too when the change gives
+  Mailbox Login another IMAP server), as these decide who can get in as whom, whose
+  mail a sign-in opens and where the server connects. Turning Mailbox Login off, or
+  changing only its allowed domains, does not ask. The server makes this decision in
+  one place for every route that saves sign-in settings (`PUT
+  /api/v1/admin/settings/sign-in` and the Single Sign-On page's routes), checked after
+  the `409` for links. First Time Setup saves providers without it: there is no
+  session to confirm yet.
+- Changing the email claim also cancels every outstanding re-link permission for that
+  provider. Changing the issuer, client id, email claim or who gets in cancels the
+  provider's added people who have not signed in yet.
+
+### The Single Sign-On Page
+
+Administrators open it from the account menu: **Administration**, then **Single
+Sign-On** in the side navigation (next to Two-Step Verification). It shows:
+
+- **Provider**: issuer, client id, whether a client secret is set (the secret itself is
+  never shown or sent to the browser), the redirect URI with a Copy button, Who Gets
+  In, Require Verified Email, Private Network, and Allow Administrators (a server
+  setting, the same for every provider). **Change Provider** opens the provider form.
+- **People**: everyone who signs in with that provider, or whose link to it was
+  removed and who has no link to any provider, with their status (**Linked**, with a
+  **Re-Linked** tag for 7 days after a re-link; **Not Linked**; or **Re-Link Allowed**
+  with the days left) and their last single sign-on sign-in, then the people added who
+  have not signed in yet (**Added · Not Signed In Yet**, with the days left and who
+  added them). Disabled people are not listed. Each row has its action: **Remove
+  Link**, **Allow Re-Link**, **Cancel Re-Link** or **Cancel** (an added person).
+  **Add Person** is in the card's header while the provider is set to "Only People An
+  Administrator Has Added".
+- A notice at the top while anyone is **Not Linked**, saying how many people cannot
+  sign in and why.
+
+### Change Provider
+
+The form has the provider's settings as stored: Provider Type (it only changes the
+help on the page, except Google, which uses its fixed issuer), Button Name, Client ID,
+Issuer Or Discovery URL, Client Secret, the Redirect URI (read-only, with Copy; it
+never changes, also when the button name does), Scopes, This Provider Is On A Private
+Network, Email Claim, Who Gets In, Require A Verified Email Address and Allow
+Administrators To Sign In With Single Sign-On (a server setting, the same for every
+provider). Nothing changes until **Save**.
+
+- **The client secret** is never shown. It shows **Set** and **Replace Secret**; a new
+  secret is sent only when one is typed there (**Show** and **Hide** reveal what was
+  typed; **Keep Current Secret** closes the field). A new issuer needs it again.
+- **What saving will do** comes from the server, which checks the form as it is typed
+  without saving anything and never receives the secret for that check
+  (`POST .../providers/{providerId}/check`): the notes under Issuer, Client ID and Email
+  Claim (how many links a new issuer or client id removes, whose re-link permissions and
+  added people are cancelled, "Only the "/" at the end changed. Links stay.") and the
+  line by Save (whether saving removes links or asks "Confirm It Is You").
+- **Field errors** come from the server's checks, under each field, with a summary at
+  the top; nothing is saved. Only two are checked in the browser, because the server
+  cannot see them: an empty email claim, and an open new-secret field left empty.
+- **Saving** (`PUT .../providers/{providerId}`) takes one of three paths. A change that
+  touches nobody's access saves at once. A change of who can get in (email claim,
+  require verified email, who gets in, turning Allow Administrators on) or turning
+  Private Network on asks "Confirm It Is You" first. A change that removes links (a new
+  issuer or client id while people are linked) is answered `409` until it is
+  acknowledged (`removeIdentityLinks: true`): the page shows the warning with the real
+  count and the people who lose their link, the administrator ticks "I Understand…",
+  then "Confirm It Is You", then it is saved. Recorded as `sso.provider_changed`.
+- **Someone else's change.** The page sends back the provider's `version` from when
+  the form was opened. When the provider (or Allow Administrators) was changed since,
+  by another administrator or in another tab, nothing is saved (`409 conflict`): the
+  form says "This provider was changed by someone else after you opened the form, so
+  nothing was saved. Close the form and open Change Provider again to see the current
+  settings." `PUT /api/v1/admin/settings/sign-in` takes the same check: each existing
+  provider in `singleSignOn.providers` may carry its `version` from `GET
+  /api/v1/admin/single-sign-on`, and a stale one refuses the whole save (`409`) before
+  anything else is checked. Without `version` a provider is saved as sent. The web
+  page always sends `version`; an API client that leaves it out (here or on `PUT
+  .../providers/{providerId}`) gets no protection against a change saved meanwhile.
+- A `409` that is about links carries `fields: [{ "field": "removeIdentityLinks",
+  "code": "links_at_risk" }]`, so it is never mistaken for the others.
+
+**Remove Provider**, at the bottom of the form, shows how many people lose their link
+and who, which re-link permissions and added people are cancelled, for the only
+provider that single sign-on is turned off, and, when the administrator signed in with
+this provider, "You are signed out too, because you signed in with …". It needs the
+acknowledgement while people are linked, then "Confirm It Is You"
+(`POST .../providers/{providerId}/remove`). The page always asks first with
+`removeIdentityLinks: false`; when the server answers that links would go, it loads who
+is linked now, and only when that is exactly the people the box was ticked for does it
+send `true`, with their ids as `expectedLinkedPeople`. The server compares those ids
+with who is linked inside the removal itself and answers `409` (field
+`expectedLinkedPeople`, code `links_at_risk`) when they differ, so a link made between
+the check and the removal is never removed unagreed. The web page always sends
+`expectedLinkedPeople` with `true`; an API client that sends `true` without it removes
+whoever is linked at that moment, with no such check. If someone linked in the meantime,
+the dialog shows the new count and people and asks for the tick again; nothing was
+removed. It ends that provider's
+sessions (the administrator's own too, when it came from this provider), deletes its
+links, re-link permissions and added people, and deletes no person. When it is the only provider single sign-on is turned off, and
+when single sign-on is the only sign-in method that is on, removal is refused (`409`:
+turn on another method first). Recorded as `sso.provider_removed`.
+
+### Removing a Link
+
+**Remove Link** on a linked person's row asks "Confirm It Is You", then shows a dialog
+with their address, when they were linked and their last sign-in
+(`POST .../providers/{providerId}/people/{userId}/remove-link`). It removes that one
+link and keeps it in the link history, so the person shows **Not Linked** and can be
+allowed to re-link (see [Re-Linking People](#re-linking-people)). Their sessions and
+sign-ins in progress through that provider end now. Nobody is deleted. Recorded as
+`sso.link_removed` (provider, person, sessions ended).
+
+- An administrator cannot remove their own link (`409`: "You cannot remove your own
+  link. Ask another administrator.").
+- The removed identity (provider, issuer, client id and subject) is remembered. With
+  "Create An Account Automatically", the same account at the provider is not made a new
+  person, whatever address it now sends: the sign-in is refused (`link_removed`).
+  Otherwise, an identity whose address changed at the provider would come straight back
+  as a new person and undo the removal. A new link of the identity clears it: the
+  person re-linking with a permission, or an added person's sign-in. Allowing a re-link
+  alone does not, so a permission that is cancelled or expires unused leaves the
+  identity refused. Removing the provider forgets it. A person deleted takes it with them.
+
+### Adding People
+
+For a provider set to "Only People An Administrator Has Added", **Add Person** asks
+"Confirm It Is You", then a name and an email address
+(`POST .../providers/{providerId}/invitations`). Not from the recovery sign-in.
+
+- Nobody is created now. The next time someone signs in through that provider with
+  that address, and the provider says it is **verified**, WeMailIt creates their
+  account (role **user**; added people are never administrators) and links it. The
+  rules are those of re-linking: the standard **`email` claim** with `email_verified`
+  exactly `true` (whatever claim the provider is set to read), **ASCII only** as sent,
+  equal to the added address; the provider's issuer and client id must still be the
+  ones it was added under; and `WEMAILIT_SSO_MAX_PEOPLE` applies.
+- It works **once** and lapses after **7 days**; **Cancel** on the row withdraws it
+  without asking to confirm. Changing the provider's issuer, client id, email claim or
+  who gets in, removing the provider, or anyone getting that address (for example
+  someone created another way) cancels it.
+- The address must be plain ASCII, valid, not anyone's address already (use Allow
+  Re-Link for a person whose link was removed) and not already added; the dialog shows
+  the server's message under the field.
+- When a second step is asked after single sign-on, setting up two-step verification
+  needs a person, so the provider sign-in creates a **provisional person** and link
+  that **claim** the invitation. A provisional person is not a person yet: it is not
+  listed on the administration pages, does not count as linked, and nobody can sign in
+  to it any other way (no password, no Mailbox Login, no other provider account, no
+  re-link). Only finishing the second step makes them a person and uses the invitation
+  up (`sso.person_joined`). The same account signing in again in another browser
+  continues as the same provisional person; another account with the address finds
+  the invitation claimed (`not_added`) while that sign-in is open.
+- If the second step is cancelled, abandoned (its pending sign-in expires after 15
+  minutes) or refused, the provisional person is deleted, at once or by the clean-up
+  within a minute, and the invitation is usable again until it lapses. **Deleting a
+  provisional person is not a permanent delete of a real user**: it never had a
+  session, mail, contacts or settings, and nobody could ever sign in to it. **Cancel**
+  on the added person's row, or a provider change that cancels added people, also
+  deletes a provisional person and ends its pending sign-in.
+- A claim does not outlive the invitation for long: it ends 30 minutes (twice the
+  15-minute set-up time, enough to set up the second step and save the recovery codes)
+  after the invitation's own expiry, however often the person signs in again. After
+  that the sign-in is refused (`not_added`), the provisional person is deleted and the
+  invitation goes. Until then a claimed invitation stays on the page, even past its
+  expiry date, and **Cancel** works on it.
+- Recorded as `sso.person_added`, `sso.person_add_cancelled` and `sso.person_joined`
+  (written when they sign in; the actor is the new person, with who added them).
+
+### Re-Linking People
+
+After an issuer or client id change, the people whose link was removed are **Not
+Linked**. An administrator can choose **Allow Re-Link** for one person, or **Allow
+Re-Link For All Not Linked** for everyone it can apply to. Both ask "Confirm It Is
+You" first, then a dialog that says exactly what will happen. Neither works from the
+recovery sign-in (`403 forbidden`).
+
+What it does: the **next time** that person signs in through the provider, and the
+provider says their email address is **verified** and it matches the email address of
+their WeMailIt account, WeMailIt links that sign-in to the existing account. After
+that they sign in as usual. When a second step is asked after single sign-on, the link
+is made only when the second step is done, in the same step that opens the session;
+until then nothing is linked and the permission is not used, so a sign-in abandoned
+at the second step changes nothing.
+
+The risk, in plain words: **whoever signs in at the provider with that email address
+gets that WeMailIt account.** Only allow it if you trust the provider to confirm
+email addresses. The rules that limit the risk:
+
+- It works **once**, and lapses after **7 days**. It can be cancelled on the page until
+  then (**Cancel Re-Link** does not ask to confirm: it only takes access away).
+- The email must be **verified**, and it is always the standard **`email` claim**:
+  the token must carry `email_verified` exactly `true` (even when the provider's
+  "Require Verified Email" is off), and the address is read from `email` whatever
+  claim the provider is set to read (`email_verified` says nothing about other
+  claims). A token without an `email` claim never re-links anyone. The address must
+  be ASCII only.
+- It is tied to the provider's **current issuer and client id**. Another change of
+  either, or of the provider's email claim, cancels it.
+- It only applies to people **created by single sign-on** whose **link to this
+  provider was removed**, with **no WeMailIt password**, **not disabled** and **linked
+  to no provider** (someone linked to another provider signs in with that one).
+  Disabling the person, or the person becoming linked to any provider, cancels it.
+  People never linked to the provider are not listed for it and cannot be allowed.
+- **Administrators** only while **Allow Administrators** is on, checked when it is
+  allowed and again when it is used. With it off their row shows the action disabled,
+  and the bulk action leaves them out.
+- A provider identity already linked to someone else is never moved: that sign-in goes
+  to the person it is linked to, and the permission stays unused.
+- The sign-in still goes through the usual checks afterwards (disabled people,
+  administrators, the second step if one is asked). When the second step is done,
+  every rule above is checked again (single sign-on still on, the provider's issuer
+  and client id unchanged, the permission still there, the person's address, not
+  linked); if any fails, the sign-in is refused and the code entered is not used up.
+  Two sign-ins waiting for their second step with the same permission cannot both
+  finish: the first one uses it.
+- Allowing, cancelling and using it are recorded in the audit log (below). Nobody is
+  ever deleted.
+
+The permission is a record on the server (the person, the provider, its issuer and
+client id, who allowed it and when it expires). Expired permissions are removed by the
+server's regular clean-up.
+
+**People unlinked before this version.** Whose link to which provider was removed is
+recorded only since re-linking was added. For people unlinked before, the upgrade adds
+that record only where the provider is certain: exactly one provider exists, the
+person was created by single sign-on after it was added and is linked to no provider,
+and the audit log records no provider removal (the date shown is the provider's last
+change). Anyone else unlinked before cannot be re-linked: they are not listed. There is
+no way yet to link them by hand.
+
+### Connections to the Provider
+
+The server makes three kinds of requests: the discovery document, the signing keys
+and the token request. All of them:
+
+- use `https` only, with certificates checked against the system's trust store;
+- go only to public addresses. The server resolves the name, checks every address and
+  then checks the address it actually connected to. Private, loopback and link-local
+  addresses are refused, unless the provider is set with `"privateNetwork": true`
+  (default off; **This Provider Is On A Private Network** on the Change Provider form,
+  where turning it on asks "Confirm It Is You"): then only the issuer's own host and
+  port may be private.
+  Cloud metadata addresses (such as `169.254.169.254` or `fd00:ec2::254`, also inside
+  IPv6 forms that carry them: IPv4-mapped, NAT64 `64:ff9b::/96`, and the local-use
+  NAT64 prefix `64:ff9b:1::/48` in any RFC 6052 layout) are always refused, also when
+  the issuer names one directly and on a private network; such an issuer is not even
+  saved (`validation_failed`, `not_allowed`);
+- do not follow redirects, wait at most 10 seconds, and read at most 256 KiB;
+- run at most 8 at a time.
+
+The discovery document and the keys are kept for an hour. A failed discovery is
+remembered for 10 seconds, and only one discovery request per provider runs at a
+time, so a burst of starts asks the provider once. A token signed with an unknown key
+fetches the keys again, at most once a minute.
+
+### Limits and Audit
+
+Both addresses are limited to 30 requests per minute per client address. At most 20
+sign-ins started from one client address are kept in progress (a newer one drops the
+oldest). A start sent by a page on another site (`Sec-Fetch-Site: cross-site`) is
+refused (`cross_site_start`), so another site cannot start sign-ins in someone's
+browser; a typed address, a link from WeMailIt itself, and browsers that do not send
+the header go ahead.
+
+A session already open in the browser stays until the new sign-in has finished
+(including its second step, if one is asked); only then is it replaced. A sign-in that
+fails or is abandoned leaves it as it was.
+
+The audit log records `auth.signed_in` (with `method: single_sign_on`, the provider
+and whether the person was created), `auth.second_step_required`, and
+`auth.sso_refused` with the provider and a reason class: for example
+`state_invalid`, `code_refused`, `token_signature`, `token_audience`, `token_time`,
+`email_unverified`, `email_claim_unverified`, `email_not_ascii`, `account_exists`,
+`administrator`, `people_limit`, `settings_changed` (single sign-on was turned off, or
+the provider's issuer or client id changed or it was removed, while the sign-in was in
+progress; checked again in the transaction that signs the person in),
+`provider_address_refused`, `cross_site_start` or `link_removed` (an identity whose
+link an administrator removed); `relink_unavailable` (with `secondStep: true`) when a
+re-link waiting for its second step can no longer be made; and `not_added` (with
+`secondStep: true`) when an added person's invitation was cancelled while their
+second step was open.
+Setting up or changing providers is recorded with the settings (`issuerChanged`,
+`clientIdChanged`, `identityLinksRemoved`, `identityLinksMoved`,
+`providerRulesChanged`). Re-linking is recorded as `sso.relink_allowed` (with the
+provider, the person and the expiry; the bulk action writes **one** entry with
+`bulk: true`, how many were allowed and left out, and up to 200 of their addresses,
+so it cannot push older entries out of the capped log), `sso.relink_cancelled` and
+`sso.relinked` (when the person signed in and was linked again, written with the
+session; the `auth.signed_in` entry then has `relinked: true`). The Single Sign-On page
+also records `sso.provider_changed` and `sso.provider_removed` (with the same details as
+a settings change), `sso.link_removed`, `sso.person_added`, `sso.person_add_cancelled`
+and `sso.person_joined` (the `auth.signed_in` entry then has `added: true`); a sign-in
+refused because nobody added that address is `not_added`. Secrets and tokens are never
+recorded.
+
+## Passwords
+
+- At least 12 characters, at most 256, and not the email address.
+- Stored only as Argon2id hashes (19 MiB memory, 2 passes, 1 lane). Hashes made with
+  older parameters are upgraded at the next successful sign-in.
+- Changing your password signs out all your other sessions, ends pending sign-ins and
+  forgets trusted browsers.
+
+## Sessions
+
+Signing in sets a session cookie (`__Host-wemailit_session`; `HttpOnly`, `Secure`,
+`SameSite=Lax`). The server stores only a hash of it.
+
+| | Ends after no activity for | Ends at the latest after |
+|---|---|---|
+| Normal session | 12 hours | 7 days |
+| Recovery session | 15 minutes | 1 hour |
+
+Each person can have at most 20 sessions; signing in again beyond that ends the
+oldest. Signing in replaces the session the browser already had. Signing out ends the
+session on the server, not only in the browser. People see their sessions (browser, address,
+how they signed in, last activity) in **Account Security** and can sign out one or all
+others; the list never contains tokens.
+
+Requests that change something must come from the WeMailIt page itself: the server
+checks the `Origin` and `Sec-Fetch-Site` headers and a per-session `X-CSRF-Token`
+header.
+
+## Wrong Passwords and Lockouts
+
+Wrong passwords get the same answer (`401 invalid_credentials`), after the same amount
+of work, whether or not the account exists. Every refusal by a limit is
+`429 rate_limited` with a `Retry-After` header, and looks the same for real and
+unknown email addresses.
+
+| Limit | Value |
+|---|---|
+| Sign-in attempts per client address | 60 per minute |
+| Failed sign-ins per client address | 30 per 15 minutes |
+| Failed sign-ins for one email address **from one client address** | after 5 in a row: that address is locked out of that account for 30 seconds, doubling with each further failure up to 15 minutes; forgotten after a day without failures |
+| Password checks per email address from addresses that never signed in to it | 20 at once, then one more every 3 minutes (about 20 per hour) |
+| Password checks for sign-ins from addresses that never signed in to that account, whole server | 300 per minute |
+
+**Attempts are counted when they start.** The failure limits (the lock for one email
+address from one client address, the failed sign-ins per client address, and the
+per-account budget) count an attempt as failed **as it starts**, in the same step as
+the check, and give it back on success or when the password was never checked. So
+parallel requests see each other: with one guess left before a lock, a burst of
+parallel guesses gets one check and `429` for the rest. This applies to WeMailIt
+password sign-in, recovery sign-in and Mailbox Login. An attempt cut short (for
+example the client disconnects) stays counted.
+
+**Email addresses are compared normalised**: case is ignored and a `+tag` before the
+`@` is removed, so `Ada+x@Example.com` and `ada@example.com` share one set of limits.
+
+**Locks are per address, so an attacker cannot lock you out.** Wrong passwords from
+one place lock out only that place. Someone guessing your password from elsewhere does
+not stop you signing in from your usual addresses. A client address that has signed in
+to an account successfully is remembered for that account for 30 days (in memory). It
+skips the per-account and server-wide limits for that account. It is still subject to
+its own lock and the per-address limits.
+
+**Guessing from many addresses is still limited.** Each email address has a slow
+budget of password checks for addresses it has not seen before. When it runs out, new
+addresses get `429` until it refills. This is recorded in the audit log as
+`auth.account_throttled`. The server-wide ceiling stops one botnet from making the
+server check thousands of passwords per minute.
+
+What this means in practice: if someone attacks your account from many addresses,
+signing in from a new address (say, a new phone network) can be refused for a few
+minutes. Signing in from where you signed in before keeps working. The administrator
+also has the [recovery sign-in](#recovery-sign-in), which has its own limits.
+
+**Changing your password** (`POST /auth/password`) is limited per person, not per
+address. After 5 wrong current passwords in a row, password changes are locked for 30
+seconds, doubling up to 15 minutes. Failed sign-ins by others never block it.
+
+**Busy server.** Checking a password takes real work (Argon2id), so the server checks
+only a few at a time and keeps a short queue:
+
+| Kind of check | At once | Waiting at most |
+|---|---|---|
+| Sign-in | 2 | 8 requests |
+| Recovery sign-in | 1 | 2 requests |
+| Signed-in work: password changes, setup, upgrading old hashes | 1 | 16 requests |
+
+A request that finds its queue full, or waits more than 5 seconds, is answered at once
+with `429 rate_limited` and `Retry-After: 2` ("The server is busy"). Each kind has its
+own capacity, so a flood of sign-in attempts cannot block recovery sign-ins or password
+changes.
+
+IPv6 clients are counted per /64 network and also per /48 network with eight times the
+limit, so a client with many /64s cannot multiply its limits.
+
+Counters are kept in memory: they reset when the server restarts (see
+[Known limitations](#known-limitations)). Run one WeMailIt server per data directory.
+
+## Recovery Sign-In
+
+If the administrator cannot sign in normally (for example Local Accounts was turned
+off and the single sign-on provider is down), use the recovery sign-in: open `/recovery` on the server (for example `https://webmail.example.com/recovery`).
+The page asks for the administrator's email address and password. Without a browser,
+use the API; the request works like `POST /api/v1/auth/login` (see `api/openapi.json`):
+
+```text
+POST /api/v1/auth/recovery   {"email": "...", "password": "..."}
+```
+
+- It works **only for administrators**, with their WeMailIt password, and **even when
+  Local Accounts is off**.
+- With two-step verification on (or required), it asks for the second step too: a
+  code or a recovery code (or setting it up). It never trusts the browser. If both
+  are lost, see [Resetting Someone's Two-Step Verification](#resetting-someones-two-step-verification).
+- It is not linked from the sign-in page; the last step of setup shows the address.
+- It gives a short recovery session (15 minutes idle, 1 hour at most), long enough to
+  fix the sign-in settings through the administrator settings API (there are no
+  settings pages yet).
+- It is limited much more strictly: 10 attempts per 15 minutes per client address;
+  after 3 failures for an email address from one client address, that address is
+  locked for 1 minute, doubling up to 1 hour; each email address has a budget of 10
+  checks from addresses it has not seen before, refilling one every 6 minutes.
+- Its limits and lock are separate from normal sign-in, and it has its own capacity
+  for password checks. So an attacker hammering normal sign-in does not lock it.
+  However, an attacker who guesses at the recovery sign-in for your email address can
+  slow your use of it from a new address, as described above.
+- Every failed attempt, every lockout and every recovery sign-in is recorded in the
+  audit log.
+- **It cannot change whose mail can be read.** From a recovery session the server
+  refuses (`403 forbidden`) changing the Mail Server (including removing it) and
+  changing Mailbox Login, except turning Mailbox Login off. It can still repair Local
+  Accounts and Single Sign-On, which is what it is for. To change the Mail Server or
+  Mailbox Login, sign in normally afterwards. Why refuse rather than ask for the
+  password again: the recovery session was opened with that same password moments
+  ago, so asking again would prove nothing; a stolen administrator password would
+  pass both. Refusing keeps the recovery sign-in, which works even with Local Accounts
+  off, from becoming a way to read people's mail.
+
+## Two-Step Verification
+
+People can add a second step to their sign-in: a 6-digit code from an authenticator
+app (TOTP, RFC 6238: SHA-1, 6 digits, 30-second steps, the codes of the step before and
+after are accepted too), or one of ten single-use recovery codes. There are no text
+message or email codes. Passkeys and security keys are not available yet. How it looks
+for people: [Signing In](signing-in.md#two-step-verification).
+
+### Policy And Settings
+
+In the web client, **Administration** (menu under your initials) has a
+**Two-Step Verification** page; the API is `GET`/`PUT /api/v1/admin/two-step`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| **Require Two-Step Verification** | Administrators Only | Who must set it up: `administrators_only`, `everyone`, or `optional` (anyone may turn it on). Also in the sign-in settings as `localAccounts.twoStepPolicy`. |
+| Ask after Mailbox Login | On | Ask for the code after a mailbox password. Off: Mail Account sign-ins skip the second step, and the policy does not apply to them. |
+| Ask after single sign-on | Off | Ask for the code after single sign-on (the identity provider usually asks its own). |
+| Trust This Browser For 30 Days | Allowed | Lets people skip the code in one browser for 30 days. Turning it off forgets every trusted browser at once. |
+
+The second step is always asked after a WeMailIt password and on the recovery sign-in.
+A stricter policy takes effect at each person's **next sign-in**: they must set it up
+before they get a session (there is no grace period). Sessions already open are not
+ended. Changing the policy or these settings needs a fresh "Confirm It Is You" and is
+recorded in the audit log (`settings.two_step.updated`, with the policy before and
+after). People cannot turn it off while the policy requires it for them.
+
+The page lists everyone with how they sign in, whether it is on, whether it is
+required, and the last reset.
+
+### Resetting Someone's Two-Step Verification
+
+When someone lost both their phone and their recovery codes, any administrator can
+reset them, including another administrator, but not themselves. **Reset** (or `POST
+/api/v1/admin/two-step/people/{userId}/reset` with an optional `reason`) turns it off,
+deletes their authenticator secret, recovery codes and trusted browsers, and signs
+them out everywhere. If the policy requires it, they set it up again at their next
+sign-in. It needs a fresh "Confirm It Is You" and is recorded in the audit log
+(`two_step.reset`: who, whom, the reason).
+
+If the only administrator is locked out, run on the server (it works on the data
+directory while the server is running):
+
+```sh
+docker compose exec wemailit wemailit-server reset-two-step dana@example.com --reason "lost phone"
+```
+
+It does the same as a reset, with the actor `server command` in the audit log. It
+needs no master key. Then sign in with the password (on `/recovery` if Local
+Accounts is off) and set it up again.
+
+### What Is Stored, And How
+
+| What | Stored as |
+|---|---|
+| Authenticator secret (160 random bits) | AES-256-GCM with the master key; the associated data names the person, so a secret cannot be moved to another person's row. Shown once, as the setup key and QR code, and never returned again. A secret that is not confirmed with a code expires (15 minutes) and never passes a sign-in. |
+| Last accepted time step | Per person; a code of that step or earlier is refused as "already used". |
+| Recovery codes (10 × 50 random bits, `XXXXX-XXXXX`) | HMAC-SHA256 with a random server key (itself encrypted with the master key) and the person's id. A fast keyed hash is enough: the codes are random, not chosen by people, so there is nothing to guess offline without the key. Each is deleted when used; **Make New Codes** replaces all. |
+| Trusted browser | A 256-bit random token in its own cookie (`__Host-wemailit_trusted`, `HttpOnly`, `Secure`, `SameSite=Strict`), stored as SHA-256 with the person, browser name and a fixed 30-day end. At most 10 per person. It replaces only the code, only for that person, and only while the administrator allows it; never on the recovery sign-in. Forgotten on password change, on reset, when it is turned on or off, and when the authenticator app is replaced. |
+| Pending sign-in | A 256-bit token in its own cookie (`__Host-wemailit_pending`, `SameSite=Strict`), stored as SHA-256, for 5 minutes (15 while setting it up). It is not a session: it opens nothing but the second step. |
+
+### Sign-In With Two Steps
+
+1. The password is checked as before (same throttles, same uniform answer).
+2. If a second step is needed, the answer is `202` with a pending sign-in, and no
+   session exists yet. For Mailbox Login, the mailbox is not added and its password is
+   not stored until the second step is done: it waits in server memory (lost on
+   restart, so the person simply signs in again).
+3. The code, a recovery code, or (when required) setting it up opens the session,
+   with a new token. The session records the second step separately from how the
+   password was checked. A session already open in that browser stays until then,
+   and is replaced only when the new one opens.
+
+**Turning it on**, at a sign-in or from Account Security, and **replacing the app**
+end every other session and every other pending sign-in of that person, and forget
+their trusted browsers: whatever was signed in before the second step existed (or
+with the old app) has to sign in again.
+
+A sign-in that can no longer finish (it ended or expired meanwhile, or, for Mailbox
+Login, the server that checks the passwords changed) is refused before the code or
+recovery code is checked, so the code is not used up and no attempt is counted.
+
+Codes and recovery codes share one lock per **account**: after 5 wrong in a row it
+waits 30 seconds, doubling up to 15 minutes. Each attempt is counted before the code
+is checked, so parallel guesses do not get extra tries. Someone who does not know the
+password cannot reach this lock, so it cannot be used to lock people out. "Already
+used" codes count as wrong. Locks are recorded in the audit log (`two_step.locked`).
+
+### Confirm It Is You
+
+Setting up or replacing the app, new recovery codes, turning it off, and the
+administrator's two-step settings, policy and resets need a proof made in the same
+session within the last 5 minutes (`POST /api/v1/account/confirm`), otherwise `403
+confirm_required`. What confirms depends on the person and the session:
+
+| | Confirms with |
+|---|---|
+| Two-step verification on (any session) | A code from the app, or a recovery code (used up). Never the password alone. |
+| Off; WeMailIt or recovery session | The WeMailIt password |
+| Off; Mail Account session of someone who also has a WeMailIt password | The WeMailIt password |
+| Off; Mail Account session, no WeMailIt password | The mailbox password (checked by the mail server that checked it at sign-in) |
+| Off; single sign-on session | Cannot confirm (`409 conflict`) |
+
+The web client's dialog takes the 6-digit code; a recovery code is accepted by the API
+only for now.
+
+A Mail Account session of someone who also has a WeMailIt password proves only the
+mailbox password, so signing out other sessions from it (Account Security) also needs
+a fresh proof with the WeMailIt password (or the code, when two-step verification is
+on). Other sessions sign out without one.
+
+### Password Changes And Mailbox Passwords
+
+Changing a WeMailIt password ends every other session and pending sign-in and forgets
+the trusted browsers; the new session for the browser that changed it keeps its second
+step. When the mail server rejects a stored mailbox password ("password rejected"),
+the person's Mail Account sessions from before it end as before; their pending
+sign-ins end with them, and two-step verification itself is not changed.
+
+## Administrator Settings and Audit Log
+
+Administrators can read and change the general settings, the sign-in methods and the
+mail server under `/api/v1/admin/settings/...`, and read the audit log at
+`/api/v1/admin/audit-log`. Changes are checked with the same rules as setup.
+
+The single sign-on people and re-link permissions are under
+`/api/v1/admin/single-sign-on` (administrators only): `GET` lists each provider
+(never its client secret, and no subjects) with its people; `POST
+.../providers/{providerId}/people/{userId}/allow-relink` and `POST
+.../providers/{providerId}/allow-relink-all` need a fresh "Confirm It Is You" (the
+second skips people it cannot apply to and answers how many were allowed and left
+out); `POST .../people/{userId}/cancel-relink` needs none. One provider is changed with
+`PUT .../providers/{providerId}` (checked first, without saving, with `POST
+.../providers/{providerId}/check`) and removed with `POST .../providers/{providerId}/remove`;
+`POST .../people/{userId}/remove-link` removes one link; `POST
+.../providers/{providerId}/invitations` adds a person and `POST
+.../invitations/{invitationId}/cancel` cancels that (no proof). All of them need a fresh
+"Confirm It Is You" except the check and the cancellations, as described in
+[Change Provider](#change-provider), [Removing a Link](#removing-a-link) and
+[Adding People](#adding-people). The web client shows them on the
+[Single Sign-On page](#the-single-sign-on-page).
+
+**Secrets are write-only.** The SSO client secrets and the Mailcow API key are never
+sent back; the settings only say whether one is set (`clientSecretSet`,
+`apiKeySet`). To keep a secret, leave it out of the update; to replace it, send the new
+value; to remove the Mailcow API key, send `null`.
+
+**Changing where a secret is sent requires the secret again.** If you change an SSO
+provider's issuer URL, or the Mailcow host, the stored secret would otherwise be sent to
+the new address. So the update must include the secret again (or, for the Mailcow key,
+`null`). Otherwise it is refused with `422` naming the field (`clientSecret` or
+`apiKey`, code `resend_required`). The audit log records the change
+(`issuerChanged`, `hostChanged`).
+
+**Host names.** Mail server host names are lowercased, and a trailing dot is removed;
+IP addresses are written in their standard form. Names that look like numbers but are
+not valid addresses (for example `0x7f.1` or `127.1`) are refused. The mail engine also
+checks every address it connects to (its connection policy refuses loopback, private
+and other internal addresses unless allowed), so a host name that resolves to an
+internal address is stopped there.
+
+**Turning a sign-in method off ends its sessions.** Turning Local Accounts off ends
+every session signed in with a WeMailIt password. The same applies to Mailbox Login,
+and to Single Sign-On or one removed SSO provider. Changing an SSO provider's issuer or
+client id ends every single sign-on session and deletes that provider's identity links
+until an administrator allows those people to re-link (see
+[Changing a Provider](#changing-a-provider)). Two kinds of session are kept:
+recovery sessions, and the session of the administrator making the change, except when
+removing a provider ends the administrator's own session from that provider. The
+number of sessions ended is in the audit entry (`sessionsRevoked`).
+
+**Recovery sessions may change providers.** A recovery session can change and remove
+providers (with "Confirm It Is You", as any session): the recovery sign-in is meant for
+when the single sign-on provider is down or misconfigured, and repairing or removing
+that provider is what it is for. It still cannot add people, allow re-links or change
+Mailbox Login (except turning it off).
+
+The audit log records: setup code accepted or replaced, setup completed, sign-ins,
+recovery sign-ins and failures, lockouts, account budget refusals, password changes,
+settings changes, two-step verification turned on, off or reset, recovery codes used
+or replaced, code locks, "Confirm It Is You", sessions signed out from Account
+Security, single sign-on re-link allowed, cancelled and used, single sign-on providers
+changed or removed, links removed, people added, cancelled and joined, and re-encryption
+after a key change. It never contains passwords,
+secrets or tokens.
+
+Events caused by requests without a session (failed recovery sign-ins, lockouts) have
+the actor `anonymous`. What the request named, such as the typed email address, is kept
+in `details.target`. Control characters are replaced by `?` and the text is cut to 100
+characters. Repeats of the same event for the same target within 15 minutes update one
+entry (`details.count`, `details.lastAt`, `details.lastClientIp`) instead of adding
+new ones.
+
+The audit log is kept within limits, checked on every write and at start:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Most entries kept (at least `1000`); the oldest are deleted first. Anonymous entries may use at most half, so they cannot push out administrator actions. |
+| `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Entries older than this are deleted; `0` keeps entries until the row limit is reached |
+
+## Behind a Reverse Proxy
+
+Run WeMailIt behind a reverse proxy that terminates TLS. Then:
+
+- Set `WEMAILIT_PUBLIC_URL` to the address people use, e.g.
+  `https://webmail.example.com`. Unsafe requests must come from exactly this origin.
+  Without it, the server compares the `Origin` header with the `Host` header, so the
+  proxy must pass `Host` through unchanged.
+- Set `WEMAILIT_TRUSTED_PROXIES` to the proxy's address (or CIDR range) so the server
+  uses the client address from `X-Forwarded-For` for rate limits and the audit log.
+  Without it, `X-Forwarded-For` is ignored and every request seems to come from the
+  proxy, so all clients share one set of per-address limits. One attacker could then
+  use them up for everyone.
+
+The server protects against getting this wrong:
+
+- With an `https://` `WEMAILIT_PUBLIC_URL` and no `WEMAILIT_TRUSTED_PROXIES`, it
+  **refuses to start**. An https public URL means TLS ends at a proxy, and every
+  supported setup has one, so this combination is always a mistake. The local quick
+  start (no public URL) and `http://` development URLs are not affected.
+- Listening on a non-loopback address without trusted proxies logs a warning at start.
+- The first request that arrives from a private or loopback address with a forwarding
+  header (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`), while that address is not
+  trusted, logs one warning naming the address.
+- Each trusted range that covers a whole private block or more (IPv4 `/16` or
+  shorter, IPv6 `/48` or shorter) logs a warning at start.
+
+The `compose.yaml` in the repository trusts exactly `10.252.57.1`, the gateway of its
+own `wemailit` network, which is where a reverse proxy on the same machine connecting
+to `127.0.0.1:8080` arrives from. Other layouts are in
+[Install: Reverse Proxy Layouts](install.md#reverse-proxy-layouts).
+
+The cookies are `Secure` and the server sends `Strict-Transport-Security`, so the site
+must be served over `https://`. Chrome, Edge and Firefox also accept these cookies on
+`http://localhost` and `http://127.0.0.1`; Safari does not. Unsafe requests with an
+`http://` `Origin` are refused, except from `localhost` and loopback addresses (or
+with `WEMAILIT_INSECURE_DEV_COOKIES`); the scheme, host and port must all match.
+
+## Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_DATA_DIR` | `data` (`/var/lib/wemailit` in the image) | Server database and generated master key |
+| `WEMAILIT_SECRET_KEY` | unset | Master key: base64 of 32 random bytes |
+| `WEMAILIT_SECRET_KEY_FILE` | unset | File containing the master key (e.g. a Docker secret). Set this or `WEMAILIT_SECRET_KEY`, not both. |
+| `WEMAILIT_SECRET_KEY_PREVIOUS` | unset | Older master keys, comma-separated, used only to decrypt during a key change |
+| `WEMAILIT_SECRET_KEY_PREVIOUS_FILE` | unset | File with older master keys, one per line |
+| `WEMAILIT_PUBLIC_URL` | unset | Public origin, e.g. `https://webmail.example.com` |
+| `WEMAILIT_TRUSTED_PROXIES` | unset (set in `compose.yaml`) | Comma-separated proxy IP addresses or CIDR ranges. Required with an `https://` public URL. |
+| `WEMAILIT_AUDIT_MAX_ROWS` | `100000` | Audit log size limit; see [above](#administrator-settings-and-audit-log) |
+| `WEMAILIT_AUDIT_RETENTION_DAYS` | `365` | Audit log retention; `0` = no age limit |
+| `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, server-wide (1–64) |
+| `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people Single Sign-On creates (1–1000000); see [Who Gets Signed In](#who-gets-signed-in) |
+| `WEMAILIT_MAIL_*` | see [Install](install.md#mail-limits) | Mail engine limits |
+| `WEMAILIT_INSECURE_DEV_COOKIES` | `false` | **Local development only.** Drops `Secure` from cookies (and the `__Host-` prefix) and turns off HSTS so sign-in works over plain `http://` on another host name. Never set it on a server others use. |
+
+The other variables (`WEMAILIT_BIND`, `WEMAILIT_WEB_DIR`, `WEMAILIT_LOG`,
+`WEMAILIT_LOG_FORMAT`) are listed in [Install](install.md#configuration). There is no
+setting to turn off CSRF checks, rate limits or password rules.
+
+### The Master Key
+
+The master key encrypts the stored secrets (SSO client secrets, the Mailcow API key,
+mailbox passwords) with AES-256-GCM, and keys the setup code hash and the CSRF tokens. If no key is
+configured, the server generates one on first start and saves it as
+`<data dir>/secret.key` (readable only by the server's user on Linux), and logs a
+warning saying so.
+
+To generate a key yourself: `openssl rand -base64 32`.
+
+**Changing the key.** Set the new key as `WEMAILIT_SECRET_KEY` (or `_FILE`) and the old
+one as `WEMAILIT_SECRET_KEY_PREVIOUS` (or `_FILE`), and restart. The server
+re-encrypts every stored secret with the new key and records this in the audit log.
+After that the old key is no longer needed; remove it at the next restart. People stay
+signed in, but pages that were open before the restart must be reloaded, because the
+CSRF tokens are derived from the key.
+
+If the server finds a secret encrypted with a key it does not have, it refuses to start
+instead of losing the secret. Restore the right key, or remove the data directory and
+set up again.
+
+## Data and Backups
+
+The data directory contains:
+
+| File | Contents |
+|---|---|
+| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, single sign-on identity links (provider, issuer, client id, subject), settings, encrypted secrets (including mailbox passwords), audit log |
+| `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. |
+| `secret.key` | The generated master key, if you did not configure one |
+| `.gitignore` | Created with a new data directory so it is never committed by accident |
+
+**Back up the database and the key together.** The database alone is useless for the
+encrypted secrets, and anyone with both can decrypt them, so keep backups as private
+as the server. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, back up
+that key separately.
+
+To back up, either stop the server and copy the directory, or copy a consistent
+snapshot while it runs:
+
+```sh
+sqlite3 /var/lib/wemailit/server.db ".backup '/backup/server.db'"
+sqlite3 /var/lib/wemailit/mail.db ".backup '/backup/mail.db'"
+```
+
+`mail.db` holds people's mail, so protect its backups like the mail server's. It can
+be left out of a backup: after a restore without it, people press Sync to fetch their
+mail again, but mailboxes added automatically are then missing until each person signs
+in with their Mail Account again. Restore `server.db` and `mail.db` from the same time
+when you can.
+
+With Docker Compose the data lives in the named volume `wemailit-data`. The container's
+filesystem is otherwise read-only.
+
+## Known Limitations
+
+- **A person cannot be disabled from the Single Sign-On page.** Remove Link ends one
+  wrong link and its sessions, but the person stays able to sign in another way they
+  have. A re-link still waiting for its second step is stopped by cancelling the
+  permission.
+- **People unlinked before re-linking existed** may not be listed for re-link (see
+  [Re-Linking People](#re-linking-people)), and there is no way yet to link an existing
+  person to a provider identity by hand.
+- **An added person's first sign-in holds the invitation while its second step is
+  open** (see [Adding People](#adding-people)): another account at the provider with
+  the same verified address is refused until that sign-in is finished, cancelled or
+  expired (at most 15 minutes). A provisional person counts towards
+  `WEMAILIT_SSO_MAX_PEOPLE` while it exists.
+- **The Change Provider form edits one provider.** Adding another provider, testing the
+  connection and the administrators group are not on the page (see
+  [Not Available Yet](#not-available-yet)).
+- **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
+  memory** (at most 1000 such sign-ins) so that nothing is stored before the second
+  step. It is dropped (and its memory wiped) when the sign-in finishes, fails, is
+  cancelled, or is ended by a password change, a reset, turning two-step verification
+  on, or an administrator's settings change; a sign-in that simply expires is swept
+  within a minute. A restart drops it too: the mailbox is then not added automatically
+  for that sign-in; signing in again adds it.
+- **Rate limit state resets on restart.** Locks, budgets, counters and remembered
+  client addresses are kept in memory. Restarting the server clears them, so an
+  attacker who can make the server restart gets a fresh set of attempts. Each table
+  is capped at 100 000 entries; when one is full, expired entries are removed first,
+  then those closest to expiring.
+- **Someone who can write to the database can roll back a secret.** Secrets are
+  encrypted and tied to their name, but not to a version. Someone with write access to
+  `server.db` but without the key can replace a secret with an older encrypted value
+  of the same secret (for example from a backup). The server cannot tell. Protect the
+  database as carefully as the key.
+- **A key passed as an environment variable stays in the process environment.** With
+  `WEMAILIT_SECRET_KEY` (or `_PREVIOUS`), the key remains readable to anyone who can
+  inspect the process (for example `/proc/<pid>/environ` as the same user, or
+  `docker inspect`). Prefer `WEMAILIT_SECRET_KEY_FILE` with a Docker secret or a file
+  readable only by the server's user.
+
+- **A deleted or disabled person's mail stays in `mail.db`.** Their stored mailbox
+  passwords are deleted at once, so nothing more is fetched, but the mail already
+  synced is not purged from `mail.db` yet.
+- **Mail from an earlier Mail Server stays in `mail.db`.** After the Mail Server (or
+  the server that checks Mailbox Login passwords) changes, accounts at the old server
+  stop syncing and are hidden from Mailbox Login sessions checked elsewhere, but their
+  synced mail is not purged yet.
+
+## Not Available Yet
+
+- Settings pages in the web UI other than Two-Step Verification, Single Sign-On and
+  Account Security (use the administrator settings API).
+- On the Single Sign-On page: **Add Another Provider** (a second provider is added
+  through the administrator settings API), **Test Connection** for a provider, and the
+  **Administrators Group** setting. None of them is shown yet.
+- Mail for people signed in with Single Sign-On (their sessions get `403` on mail).
+- Linking an existing person to a single sign-on identity by hand (only re-linking
+  people whose link was removed, see [Re-Linking People](#re-linking-people)). Adding
+  someone new in advance works for providers set to "Only People An Administrator Has
+  Added" (see [Adding People](#adding-people)).
+- Using the administrator group from the provider (the setting is stored only).
+- "Confirm It Is You" by signing in with the provider again: a single sign-on session
+  without two-step verification cannot confirm yet.
+- Adding or removing mail accounts yourself, changing stored mail (moving, flagging,
+  deleting) and downloading attachments (the mail API only reads, syncs and sends).
+- Detecting mail server settings and testing an SSO provider during setup (the server
+  answers `501 not_available_yet`). A provider is first contacted when someone presses
+  its button.
+- Passkeys and security keys for two-step verification.
+- Self-registration, and adding more users through the web
+  (people who use Mailbox Login are created when they first sign in).

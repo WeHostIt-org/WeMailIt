@@ -1,0 +1,154 @@
+# Mail Sync
+
+This page describes what WeMailIt's mail engine can do with your mailbox today. The
+web server runs the engine: people who sign in to the web client see their own mail,
+sync it with the **Sync** button and send from it (see
+[The Mail Window](mail-window.md#your-mail-in-the-web-client) and
+[Sending Mail](sending.md)); stored mail cannot be changed yet. The desktop app is not
+connected to the engine yet.
+
+## What It Does
+
+- **Connects securely.** WeMailIt connects to your IMAP server with TLS (port 993) or
+  STARTTLS (port 143). It checks the server's certificate against your system's trusted
+  certificates and refuses unencrypted connections. If a server on port 143 does not
+  offer STARTTLS, WeMailIt refuses to connect rather than send your password in clear
+  text.
+- **Signs in** with your email address (or a separate login name) and password.
+- **Finds your folders**, including which one is Sent, Drafts, Trash, Junk and Archive.
+  Mailcow tells clients this directly. For other servers WeMailIt guesses from common
+  folder names (for example "Sent Items" or "Papierkorb").
+- **Keeps a local copy** of each folder's message list: sender, recipients, subject,
+  date, flags (read, flagged, answered, draft), size, whether there are attachments,
+  and a short preview of the text. Full messages are downloaded only when you open
+  them, and are then kept locally, up to 512 MB per account by default (the messages
+  opened longest ago are removed from the local copy first and downloaded again when
+  needed).
+- **Stays up to date efficiently.** Each sync downloads only new messages and the
+  changes since the last sync: messages read or flagged elsewhere, and messages deleted
+  elsewhere. On Mailcow (Dovecot) this uses the CONDSTORE and QRESYNC extensions, so a
+  sync of an unchanged folder costs almost nothing. Servers without them still work;
+  WeMailIt then checks the flags of all messages in the folder on each sync.
+- **Groups messages into conversations**, also across folders: your reply in *Sent*
+  appears in the same conversation as the message in *Inbox*. Conversations are found
+  from the reply information mail programs add to messages, and only when the
+  subject matches too (ignoring "Re:", "AW:", "Fwd:" and mailing list tags). Replies
+  without that information are matched by subject, but only if the sender already
+  takes part in the conversation. Two existing conversations are only combined into
+  one if the sender of the message linking them takes part in both; otherwise the
+  message joins the conversation it replies to, and the others stay as they are.
+- **Keeps Junk and Trash separate.** Messages in *Junk* and in *Trash* are grouped
+  into their own conversations and never appear inside a conversation of another
+  folder, and the other way round. A spam or phishing message that pretends to be a
+  reply to one of your real conversations stays in *Junk*. A message you delete
+  therefore starts a separate conversation in *Trash*. A folder named like a junk or
+  trash folder (for example "Spam") is treated as one even if the server does not
+  mark it, as long as no other folder is marked that way.
+- **Reads all common message formats**: plain text and HTML, international character
+  sets, encoded subjects and file names, and lists attachments.
+- **Opening a message does not mark it as read** on the server.
+- **Keeps a search index** of the local copy, so you can search your synced mail (see
+  [Searching](mail-window.md#searching)). It holds each message's subject, sender and
+  recipient names and addresses, its preview, and the text of messages you opened (up
+  to 64 KB of text each, while the full message is kept locally). The index is kept
+  up to date with every sync, deletion and removal of a full message, and is built for
+  existing mail when the server is upgraded. Searching never contacts the mail server:
+  IMAP SEARCH is not used yet.
+
+## Protection Against Broken or Hostile Servers
+
+WeMailIt treats what a mail server sends as untrusted, so a broken or malicious
+server cannot crash it, fill its memory or make it lose mail:
+
+- **Very large or malformed responses are rejected.** A single opened message may be
+  up to 64 MB by default (the limit can be set up to 256 MB); larger messages are not
+  downloaded. Everything else the server sends is limited much more tightly. When
+  the server sends something WeMailIt cannot read, the sync of that folder fails with
+  an error and is retried on the next sync. Nothing is skipped and nothing is deleted
+  locally because of it.
+- **Deeply nested messages are still synced.** If the structure of a message is
+  nested too deeply to read safely (some spam is built that way), WeMailIt stores the
+  message without its attachment information instead of failing.
+- **A server that stops answering is cut off.** Each request to the server has a
+  time limit, so a stalled or extremely slow server cannot block your account.
+  Downloads of large messages are allowed as long as data keeps arriving at a
+  reasonable speed (about 32 KB per second or more). A whole sync stops taking on
+  new work after 10 minutes and is cut off after 20: what was synced is kept, the
+  folders it did not reach are reported as postponed, and the next sync continues
+  where it stopped.
+- **A folder is never emptied by mistake.** If the server claims a folder has
+  messages but cannot list any of them, WeMailIt keeps its local copy and reports
+  an error instead. A folder list without *Inbox* (for example an empty one) or with
+  more than 10 000 folders is refused, and the local folders are kept.
+- **Floods are bounded.** A server that sends huge amounts of flag data, or answers
+  requests for new messages with nothing, cannot keep a sync busy: the excess is
+  dropped and the flags are fully checked again on the next sync.
+- **Removing an account is final.** Syncs of the account that are still running are
+  stopped, its passwords are deleted first, and an account added later never takes
+  over anything of the removed one.
+- **Very long reply chains are shortened.** For threading, WeMailIt remembers the
+  first message and the latest 50 messages a message refers to.
+
+## On a Shared WeMailIt Server
+
+When several people use one WeMailIt server:
+
+- **Your mail stays yours.** Every account belongs to the person who added it. Nobody
+  else can see, sync, open, reply to or remove it, and asking for someone else's
+  folder or message looks exactly like asking for one that does not exist.
+- **A Mail Account session sees only mail from the server that checked it.** If you
+  signed in with your Mail Account, you see only your accounts on the IMAP server that
+  checked your password. When the administrator changes that server, Mail Account
+  sessions end and stored mailbox passwords are deleted, so nobody who controls a new
+  server can open mail synced from the old one. See
+  [Whose Mail a Session Opens](sign-in.md#whose-mail-a-session-opens).
+- **Only the configured mail servers.** The WeMailIt web server connects only to the
+  mail servers the administrator configured (the Mail Server, and Mailbox Login's
+  custom IMAP server), each only on its own configured port. It refuses addresses
+  inside its own network and cloud metadata services, unless the administrator named
+  the mail server by such an address, or stated that the named mail server is on a
+  private network (for example a Mailcow next to WeMailIt). See
+  [Sign-In](sign-in.md#mail-servers-and-the-connection-policy).
+- **Mailboxes come from Mailbox Login.** In the web client a mailbox is added when its
+  owner signs in with their Mail Account (if the administrator allows it). There is no
+  other way to add, change or remove one yet.
+- **Fair use.** By default each person can have up to 20 accounts. Sync is one at a
+  time per person (pressing Sync while one runs says it is busy) and at most 20 times
+  in 5 minutes. Each person has up to 4 connections to mail servers at once, and the
+  whole server up to 64. Mailbox Login password checks have their own 8 connections,
+  so sign-in keeps working while syncs are busy. The administrator can change these
+  limits (see [Install](install.md#mail-limits)).
+- **Error messages are short.** They say what kind of problem happened (for example
+  "Could not connect to the mail server.") but not technical details; the
+  administrator finds those in the server log.
+
+## Your Password
+
+Passwords are never written to the local mail store (`mail.db`), to logs or to error
+messages. On the web server the mailbox password from your Mail Account sign-in is
+stored encrypted with the server's master key, bound to you and that mailbox (see
+[Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
+stops accepting it (only a clear "wrong password" answer counts; a temporary failure
+does not), it is deleted and you are asked to sign in again. The desktop app
+does not store passwords yet; storing them in your system's keychain comes later.
+
+## Not Supported Yet
+
+- Showing any of this in the desktop app.
+- Syncing automatically in the background; press Sync in the web client.
+- Sending mail: see [Sending mail](sending.md) (engine only, too).
+- Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.
+- Searching on the mail server (IMAP SEARCH), for mail that is not synced yet. Only the
+  local copy is searched.
+- Changing anything on the server: marking as read, flagging, moving or deleting.
+- Showing HTML messages: the web client shows the plain-text version only.
+- Downloading attachment contents (the list of attachments is available).
+- Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
+- Very large mailboxes are synced from the oldest message on, with no way yet to start
+  from recent mail only. This works but can take a while for tens of thousands of
+  messages. WeMailIt keeps at most 250 000 messages per account by default (the
+  oldest first); beyond that, new messages are not downloaded until messages are
+  deleted on the server, and the sync report says the limit was reached.
+- Conversations are not split again if messages are deleted.
+- A conversation whose subject changes part-way (someone edits the subject of a
+  reply) continues as a new conversation.
