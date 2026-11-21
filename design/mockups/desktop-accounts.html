@@ -1,0 +1,1758 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Desktop Accounts Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as design/mockups/single-sign-on-people.html,
+   first-time-setup.html and web/src/styles/tokens.css (WeManageIt
+   "Graphite"). Tokens added for these screens are grouped under
+   "Desktop accounts" at the end.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  /* Avatars (tag pairs) */
+  --avatar-1-bg: #e0f4f7; --avatar-1-fg: #005f6f;
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --rail-btn: 40px;
+  --topbar-h: 48px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --dot-size: 8px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --search-w: 360px;
+  --toast-w: 460px;
+  --strip-h: 40px;                       /* mockup-only control strip */
+  --notes-w: 340px;                      /* mockup-only review notes column */
+  --color-scrim: rgba(23, 32, 39, 0.38);
+  --z-menu: 10;
+  --z-toast: 20;
+  --z-dialog: 30;
+
+  /* Desktop accounts (new) */
+  --app-min-w: 800px;                    /* the desktop window's minimum width (tauri.conf.json) */
+  --app-min-h: 560px;                    /* the desktop window's minimum height */
+  --settings-nav-w: 184px;               /* Settings side navigation */
+  --settings-stack: 720px;               /* below this page content width the side navigation becomes a row (reference value; container queries cannot read variables) */
+  --card-narrow: 560px;                  /* below this card width, rows stack (reference value) */
+  --kv-label-w: 140px;                   /* account details label column */
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --popover-w: 320px;                    /* sync chip notice */
+  --mw-frame-h: 300px;                   /* main window strip frame */
+  --start-w: 480px;                      /* start-up problem card */
+  --spin-duration: 900ms;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --avatar-1-bg: #12303a; --avatar-1-fg: #6fe3f5;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; }
+input, select { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-secondary:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost.danger { color: var(--color-danger); }
+.btn-ghost.danger:hover { background: var(--color-danger-soft); color: var(--color-danger); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); background: var(--color-surface-raised); color: var(--color-danger); }
+.btn-danger:hover { background: var(--color-danger-soft); }
+.btn-danger:disabled { color: var(--color-text-faint); border-color: var(--color-border); background: var(--color-surface-raised); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.link-btn:disabled { color: var(--color-text-faint); text-decoration: none; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+
+/* ---------- Form fields (as first-time-setup.html) ---------- */
+.stack { display: grid; gap: var(--space-7); }
+.fields { display: grid; gap: var(--space-7); }
+.fields.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.span-all { grid-column: 1 / -1; }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field.narrow { max-width: var(--field-max); }
+.field > label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input, .select {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input:disabled, .select:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input.mono { font-family: var(--font-mono); }
+.input[aria-invalid="true"], .select[aria-invalid="true"] { border-color: var(--color-danger); }
+.input-row { display: flex; gap: var(--space-4); align-items: center; }
+.input-row .input { flex: 1; min-width: 0; }
+.with-btn { position: relative; display: flex; }
+.with-btn .input { padding-right: calc(var(--field-sm) / 2 + var(--space-4)); }
+.with-btn .reveal {
+  position: absolute; right: var(--space-1); top: var(--space-1); bottom: var(--space-1);
+  padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.with-btn .reveal:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.with-btn .reveal:disabled { color: var(--color-text-faint); background: none; }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.help:empty { display: none; }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); }
+.check .help, .check .error { grid-column: 2; margin-top: var(--space-2); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.sub-head.in-grid { margin-bottom: calc(-1 * var(--space-3)); }
+.card {
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-7);
+}
+
+/* Callouts and results (as first-time-setup.html) */
+.callout {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.result {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.result .icon { margin-top: var(--space-1); }
+.result.ok { background: var(--color-success-soft); color: var(--color-text); }
+.result.ok .icon, .result.ok strong { color: var(--color-success); }
+.result.bad { background: var(--color-danger-soft); }
+.result.bad .icon, .result.bad strong { color: var(--color-danger); }
+.result.busy { background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.results { display: grid; gap: var(--space-3); }
+
+/* Detected settings table (as first-time-setup.html) */
+.detected { border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden; }
+.detected-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-5) var(--space-6); background: var(--color-success-soft); font-size: var(--font-size-sm); }
+.detected-head .icon { color: var(--color-success); }
+.detected-head strong { color: var(--color-success); font-weight: var(--font-weight-semibold); }
+.detected-head .spacer { flex: 1; }
+.detected-head .src { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+table.endpoints { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.endpoints th, .endpoints td { text-align: left; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.endpoints th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); }
+.endpoints td.svc { font-weight: var(--font-weight-medium); white-space: nowrap; }
+.endpoints td.addr { font-family: var(--font-mono); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.endpoints td.sec { color: var(--color-text-muted); white-space: nowrap; }
+.endpoints .ok-dot { display: inline-block; width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); margin-right: var(--space-3); }
+
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+
+/* =====================================================================
+   STAGE AND VIEWS (as single-sign-on-people.html)
+   ===================================================================== */
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view.full { grid-template-columns: minmax(0, 1fr); }
+.view-main { min-width: 0; }
+.view-main.plain { overflow: auto; position: relative; }
+
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes-group .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.notes code { font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+
+/* =====================================================================
+   APP SHELL (as single-sign-on-people.html), Settings selected on the rail
+   ===================================================================== */
+.view-main.shell-host { overflow: auto; position: relative; }
+.shell {
+  display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  grid-template-areas: "rail top" "rail page";
+}
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; container: page / inline-size; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-6); }
+.page-head > div { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+/* Settings side navigation (same item style as the Administration navigation) */
+.settings-layout { display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.settings-nav { position: sticky; top: var(--space-0); }
+.settings-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.settings-nav ul { display: grid; gap: var(--space-1); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.menu-item:hover { background: var(--color-surface-hover); }
+.menu-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+
+@container page (max-width: 720px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .settings-nav { position: static; }
+  .settings-nav .sub-head { display: none; }
+  .settings-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .settings-nav .menu-item { width: auto; border: var(--border-width) solid var(--color-border); }
+  .settings-nav .menu-item[aria-current="page"] { box-shadow: none; border-color: var(--color-accent); }
+}
+
+/* Account cards (set-card as single-sign-on-people.html) */
+.set-card { container: card / inline-size; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-4); align-items: center; padding: var(--space-7); }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.indent { padding-left: calc(var(--space-7) + var(--avatar-md) + var(--space-6)); }
+.acct-note { padding-right: var(--space-7); padding-bottom: var(--space-6); }
+.kv-row {
+  display: grid; grid-template-columns: var(--kv-label-w) minmax(0, 1fr); column-gap: var(--space-6); row-gap: var(--space-1);
+  align-items: center;
+  padding-top: var(--space-4); padding-bottom: var(--space-4); padding-right: var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.kv-row dt { color: var(--color-text-muted); }
+.kv-row dd { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.kv-row dd .mono { overflow-wrap: anywhere; min-width: 0; }
+.kv-row .faint { color: var(--color-text-muted); }
+.acct-acts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding-top: var(--space-5); padding-bottom: var(--space-5); padding-right: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.acct-acts .spacer { flex: 1; }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.empty .btn { margin-top: var(--space-4); }
+
+@container card (max-width: 560px) {
+  .set-head { grid-template-columns: var(--avatar-md) minmax(0, 1fr); }
+  .set-head > .head-act { grid-column: 2; justify-self: start; }
+  .indent { padding-left: var(--space-7); }
+  .kv-row { grid-template-columns: minmax(0, 1fr); }
+  .acct-acts .spacer { display: none; }
+}
+
+/* Add Account form */
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.form-foot .meta { flex: 1; min-width: 0; display: inline-flex; align-items: flex-start; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.form-foot .meta .icon { margin-top: var(--space-1); }
+.form-foot .meta.bad { color: var(--color-danger); font-weight: var(--font-weight-medium); }
+.server-block { padding: var(--space-7); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+
+/* Dialog and toast (as single-sign-on-people.html) */
+.scrim { position: fixed; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.scrim.inline { position: absolute; }
+.dialog { margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-list .keep .icon { color: var(--color-success); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.dlg-meta { margin-top: var(--space-6); display: flex; align-items: flex-start; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-meta .icon { margin-top: var(--space-1); }
+.acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.dialog .mock-note { margin-top: var(--space-5); }
+.toast {
+  position: fixed; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8);
+  margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7));
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: start;
+  padding: var(--space-5) var(--space-4) var(--space-5) var(--space-6);
+  background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+
+/* =====================================================================
+   MAIN WINDOW STRIP (only the affected part of main-window.html)
+   ===================================================================== */
+.mw-wrap { padding: var(--space-9) var(--space-10) var(--space-10); display: grid; gap: var(--space-9); }
+.mw-cap { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: var(--space-4); margin-bottom: var(--space-4); }
+.mw-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.mw-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.mw-frame {
+  position: relative; overflow: hidden;
+  display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  height: var(--mw-frame-h); min-width: var(--app-min-w);
+  border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg);
+  background: var(--color-bg-app);
+}
+.mw-frame .rail { grid-area: 1 / 1 / 3 / 2; }
+.mw-frame .topbar { grid-area: 1 / 2 / 2 / 3; min-width: var(--space-0); }
+.mw-rest { grid-area: 2 / 2 / 3 / 3; display: grid; place-items: center; color: var(--color-text-muted); font-size: var(--font-size-sm); font-style: italic; background: var(--color-surface); }
+.search {
+  flex: 0 1 var(--search-w); min-width: 0;
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.chip-wrap { position: relative; }
+.sync-chip {
+  display: inline-flex; align-items: center; gap: var(--space-3);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+  padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.sync-chip .icon { color: var(--color-success); }
+.sync-chip.warn { background: var(--color-warning-soft); color: var(--color-warning-text); font-weight: var(--font-weight-medium); }
+.sync-chip.warn .icon { color: var(--color-warning-text); }
+.popover {
+  position: absolute; z-index: var(--z-menu); top: calc(100% + var(--space-3)); right: var(--space-0);
+  width: var(--popover-w);
+  padding: var(--space-6) var(--space-7) var(--space-7);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.popover h3 { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-warning-text); }
+.popover p { margin-top: var(--space-3); color: var(--color-text-muted); }
+.popover p b { color: var(--color-text); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.popover .acts { margin-top: var(--space-6); justify-content: flex-start; }
+
+/* =====================================================================
+   START-UP PROBLEM (as web/src/setup/setup.css .start-message)
+   ===================================================================== */
+.start-message { min-height: 100%; display: grid; place-items: center; padding: var(--space-10) var(--space-7); background: var(--color-bg-app); }
+.start-card {
+  width: var(--start-w); max-width: 100%;
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-5);
+  padding: var(--space-9) var(--space-8) var(--space-8);
+  background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg);
+}
+.start-card__icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-danger-soft); color: var(--color-danger); }
+.start-card h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.start-card h1:focus { outline: none; }
+.start-card__text { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.start-card__detail { font-family: var(--font-mono); font-size: var(--font-size-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.start-card__path { align-self: stretch; display: grid; gap: var(--space-2); }
+.start-card__path span { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.start-card__path code { display: block; padding: var(--space-3) var(--space-4); border-radius: var(--radius-xs); background: var(--color-surface-sunken); color: var(--color-text); overflow-wrap: anywhere; }
+.start-card__acts { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-2); }
+
+/* =====================================================================
+   NARROW WINDOW (800 px)
+   ===================================================================== */
+.narrow-wrap { display: flex; flex-direction: column; align-items: center; gap: var(--space-9); padding: var(--space-9) var(--space-7) var(--space-10); min-width: fit-content; }
+.narrow-intro { width: var(--app-min-w); max-width: 100%; font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.narrow-col { flex: none; }
+.narrow-frame {
+  position: relative; overflow: auto;
+  width: calc(var(--app-min-w) + 2 * var(--border-width)); height: calc(var(--app-min-h) + 2 * var(--border-width));
+  border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg);
+  background: var(--color-bg-app);
+}
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } svg.icon.spin { animation: none; } }
+</style>
+</head>
+<body>
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/><circle cx="7.8" cy="11.5" r=".9"/><circle cx="10.5" cy="7.6" r=".9"/><circle cx="15" cy="8" r=".9"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 24 24"><path d="m4 20 11-11M13 7l4 4"/><path d="M18 3v3M16.5 4.5h3M20 9v2M19 10h2M10 3v2M9 4h2"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="accounts" aria-pressed="true">1 Accounts</button>
+    <button type="button" data-view="add" aria-pressed="false">2 Add Account</button>
+    <button type="button" data-view="fail" aria-pressed="false">3 Could Not Add</button>
+    <button type="button" data-view="password" aria-pressed="false">4 Change Password</button>
+    <button type="button" data-view="server" aria-pressed="false">5 Server Settings</button>
+    <button type="button" data-view="remove" aria-pressed="false">6 Remove Account</button>
+    <button type="button" data-view="startup" aria-pressed="false">7 Start-Up Problem</button>
+    <button type="button" data-view="narrow" aria-pressed="false">8 Narrow Window</button>
+  </div>
+  <span class="note">Static mockup: nothing is saved or sent; all names and addresses are fictional.</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Accounts ===================== -->
+  <section class="view fill" data-view="accounts" aria-label="Settings, Accounts">
+    <div class="view-main shell-host" id="accountsHost"></div>
+    <aside class="notes" aria-labelledby="n-acc-h">
+      <h2 class="notes-h" id="n-acc-h">About This View</h2>
+      <p class="notes-p">Settings in the desktop app, opened with the Settings button at the bottom of the rail. Accounts is selected; Appearance holds the theme and density that already exist. Nothing else is in Settings yet.</p>
+      <p class="notes-p">Three accounts, one in each state. The buttons work: Add Account opens view 2; Change Password, Server Settings and Remove Account open their dialogs. Remove all three to reach the empty state.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-acc">Accounts</span>
+          <div class="segmented" role="group" aria-labelledby="c-acc" data-ctl="acc-state">
+            <button type="button" data-v="three" aria-pressed="true">Three Accounts</button>
+            <button type="button" data-v="empty" aria-pressed="false">No Accounts</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Recommended Choices</h3>
+        <ol class="decisions">
+          <li><b>Passwords are saved in Windows Credential Manager, one entry per account.</b><span class="rec">An account with a separate sending password has a second entry. Passwords are never written to the mail database, to logs or to error messages.</span></li>
+          <li><b>Adding an account or changing a password always checks with the mail server first.</b><span class="rec">WeMailIt signs in to the incoming server and the outgoing server. If either check fails, nothing is saved and the form says what to fix.</span></li>
+          <li><b>Removing an account never deletes anything on the mail server.</b><span class="rec">It removes the account, its saved passwords and its downloaded mail from this computer only.</span></li>
+          <li><b>Certificate checks cannot be skipped.</b><span class="rec">There is no switch for it anywhere. Unencrypted connections are refused too: only TLS and STARTTLS are offered.</span></li>
+          <li><b>Detect Settings tries the common Mailcow layout.</b><span class="rec"><code>mail.&lt;domain&gt;</code>, IMAP on 993 with TLS, SMTP on 587 with STARTTLS. The result is only confirmed when WeMailIt signs in on Add Account.</span></li>
+          <li><b>"Password Needed" only after a clear "wrong password" answer.</b><span class="rec">A temporary failure shows "Cannot Connect" instead. After a clear refusal the saved password is removed, so WeMailIt does not keep trying it and lock the mailbox.</span></li>
+          <li><b>Not part of this mockup:</b><span class="rec">background sync and its settings, notifications, the tray icon, updates, and "Set As Default Mail App".</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>"Connected" means the last sync or check worked.</b> WeMailIt only connects when Sync is pressed, when an account is added, and on Save And Check.</li>
+          <li><b>Per-account name.</b> "Sent As" shows the name from Add Account. Changing it is not drawn; it would be a third button or a field in Server Settings.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Add Account ===================== -->
+  <section class="view fill" data-view="add" aria-label="Add Account" hidden>
+    <div class="view-main shell-host" id="addHost"></div>
+    <aside class="notes" aria-labelledby="n-add-h">
+      <h2 class="notes-h" id="n-add-h">About This View</h2>
+      <p class="notes-p">The same fields, order and labels as the Add Mail Account step of the desktop First Time Setup, as a page inside Settings. Detect Settings, Enter Settings Manually, Show and Add Account work.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-add">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-add" data-ctl="add-state">
+            <button type="button" data-v="blank" aria-pressed="true">Empty</button>
+            <button type="button" data-v="detecting" aria-pressed="false">Looking Up</button>
+            <button type="button" data-v="detected" aria-pressed="false">Detected</button>
+            <button type="button" data-v="notdetected" aria-pressed="false">Not Detected</button>
+            <button type="button" data-v="manual" aria-pressed="false">Manual</button>
+            <button type="button" data-v="checking" aria-pressed="false">Checking</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>Add Account does the real check.</b> It signs in to the incoming server, then checks sending on the outgoing server. Only when both work is anything saved.</li>
+          <li><b>While it checks</b> the button says "Checking The Mail Server…" and is disabled, the fields are locked, and Cancel stops the check. Nothing is saved.</li>
+          <li><b>Detect Settings is optional.</b> Add Account without it uses the same Mailcow layout, or the manual settings when they are open.</li>
+          <li><b>Calendars and contacts</b>: the First Time Setup checkbox "Also Sync Calendars And Contacts" is left out here, since the app has no calendar or contact sync to switch on.</li>
+          <li><b>After adding</b>, mail is downloaded the next time Sync is pressed in the mail window.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Could Not Add ===================== -->
+  <section class="view fill" data-view="fail" aria-label="Add Account, Could Not Add" hidden>
+    <div class="view-main shell-host" id="failHost"></div>
+    <aside class="notes" aria-labelledby="n-fail-h">
+      <h2 class="notes-h" id="n-fail-h">About This View</h2>
+      <p class="notes-p">View 2 after Add Account, when the check fails. Each message sits where the problem is and says what to do next. Next to the buttons: "Nothing was saved."</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-fail">What Went Wrong</span>
+          <div class="segmented" role="group" aria-labelledby="c-fail" data-ctl="fail-state">
+            <button type="button" data-v="password" aria-pressed="true">Wrong Password</button>
+            <button type="button" data-v="notfound" aria-pressed="false">Name Not Found</button>
+            <button type="button" data-v="refused" aria-pressed="false">Connection Refused</button>
+            <button type="button" data-v="timeout" aria-pressed="false">Timed Out</button>
+            <button type="button" data-v="cert" aria-pressed="false">Certificate</button>
+            <button type="button" data-v="plain" aria-pressed="false">No Encryption</button>
+            <button type="button" data-v="wait" aria-pressed="false">Asked To Wait</button>
+            <button type="button" data-v="smtp" aria-pressed="false">Sending Password</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Where Each Message Goes</h3>
+        <ol class="decisions">
+          <li><b>Wrong email address or password:</b> under Password. The server does not say which one is wrong, so neither does WeMailIt.</li>
+          <li><b>Cannot reach the server</b> (name not found, refused, timed out), <b>certificate</b> and <b>no encryption</b>: the server settings open, and the message is under the incoming server.</li>
+          <li><b>Certificate:</b> WeMailIt will not connect, and the message says there is no way to skip the check. It points at the server name, the usual cause.</li>
+          <li><b>Asked to wait:</b> next to the buttons, since nothing in the form is wrong.</li>
+          <li><b>Sending password:</b> reading mail worked, the outgoing server refused the password (SMTP 535). An "Outgoing Password" field appears under Password. Sending servers that refuse are not proof the mailbox password is wrong (as in docs/sending.md).</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Change Password ===================== -->
+  <section class="view fill" data-view="password" aria-label="Change Password" hidden>
+    <div class="view-main shell-host" id="pwHost"></div>
+    <aside class="notes" aria-labelledby="n-pw-h">
+      <h2 class="notes-h" id="n-pw-h">About This View</h2>
+      <p class="notes-p">For an account whose password was changed on the mail server. Opened from Change Password on the account card, or from the notice under the sync chip in the mail window.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-pww">Where</span>
+          <div class="segmented" role="group" aria-labelledby="c-pww" data-ctl="pw-where">
+            <button type="button" data-v="dialog" aria-pressed="true">Dialog</button>
+            <button type="button" data-v="page" aria-pressed="false">Accounts Page</button>
+            <button type="button" data-v="main" aria-pressed="false">Main Window</button>
+          </div>
+        </div>
+        <div class="ctl" id="pwStateCtl"><span class="ctl-l" id="c-pws">Dialog State</span>
+          <div class="segmented" role="group" aria-labelledby="c-pws" data-ctl="pw-state">
+            <button type="button" data-v="ready" aria-pressed="true">Ready</button>
+            <button type="button" data-v="diff" aria-pressed="false">Separate Sending Password</button>
+            <button type="button" data-v="checking" aria-pressed="false">Checking</button>
+            <button type="button" data-v="password" aria-pressed="false">Wrong Password</button>
+            <button type="button" data-v="smtp" aria-pressed="false">Sending Refused</button>
+            <button type="button" data-v="timeout" aria-pressed="false">Cannot Reach</button>
+            <button type="button" data-v="cert" aria-pressed="false">Certificate</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>Save And Check signs in with the new password before saving it.</b> On any failure the saved password is not changed, and the dialog says so.</li>
+          <li><b>The outgoing password is optional.</b> Left unticked, the same password is used for sending.</li>
+          <li><b>Main window:</b> only the top bar is drawn. The sync chip says "Password Needed"; pressing it shows the notice with Change Password, which opens this dialog over the mail window.</li>
+          <li><b>The other accounts keep syncing.</b> Only the account that needs a password is skipped.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Server Settings ===================== -->
+  <section class="view fill" data-view="server" aria-label="Server Settings" hidden>
+    <div class="view-main shell-host" id="srvHost"></div>
+    <aside class="notes" aria-labelledby="n-srv-h">
+      <h2 class="notes-h" id="n-srv-h">About This View</h2>
+      <p class="notes-p">Incoming and outgoing host, port and security for an existing account. Try changing the IMAP Host and choosing Save And Check.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-srv">Step</span>
+          <div class="segmented" role="group" aria-labelledby="c-srv" data-ctl="srv-state">
+            <button type="button" data-v="ready" aria-pressed="true">Edit</button>
+            <button type="button" data-v="confirm" aria-pressed="false">Incoming Server Changed</button>
+            <button type="button" data-v="checking" aria-pressed="false">Checking</button>
+            <button type="button" data-v="cert" aria-pressed="false">Could Not Check</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Recommended Choices</h3>
+        <ol class="decisions">
+          <li><b>The same IMAP host name counts as the same server.</b><span class="rec">Changing only the port or security, or only the outgoing server, keeps the downloaded mail.</span></li>
+          <li><b>A new incoming server asks first, then checks.</b><span class="rec">If the check fails, nothing changes and the downloaded mail stays. Only after a successful check is it removed; it is downloaded again from the new server on the next Sync.</span></li>
+          <li><b>Save And Check uses the saved password.</b><span class="rec">A wrong password shows the same message as in view 4, with Change Password.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Remove Account ===================== -->
+  <section class="view fill" data-view="remove" aria-label="Remove Account" hidden>
+    <div class="view-main shell-host" id="rmHost"></div>
+    <aside class="notes" aria-labelledby="n-rm-h">
+      <h2 class="notes-h" id="n-rm-h">About This View</h2>
+      <p class="notes-p">Remove Account on family@example.net. Cancel has the focus when the dialog opens, and Enter or Escape keep the account. The destructive button is outlined in red.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>Removing is final on this computer</b>: a sync still running for the account is stopped and its saved passwords are deleted first (as in docs/mail-sync.md).</li>
+          <li><b>Nothing on the mail server changes.</b> The dialog says so in a line of its own.</li>
+          <li><b>No typed confirmation.</b> Everything removed can be brought back by adding the account again.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Start-Up Problem ===================== -->
+  <section class="view fill" data-view="startup" aria-label="Start-Up Problem" hidden>
+    <div class="view-main plain" id="startHost"></div>
+    <aside class="notes" aria-labelledby="n-st-h">
+      <h2 class="notes-h" id="n-st-h">About This View</h2>
+      <p class="notes-p">The whole window when WeMailIt cannot start normally, in the style of the web client's "Cannot Reach The Server" start message. No rail and no mail window behind it.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-st">Problem</span>
+          <div class="segmented" role="group" aria-labelledby="c-st" data-ctl="st-state">
+            <button type="button" data-v="db" aria-pressed="true">Mail Database</button>
+            <button type="button" data-v="cred" aria-pressed="false">Credential Manager</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Recommended Choices</h3>
+        <ol class="decisions">
+          <li><b>WeMailIt never deletes or replaces the mail database by itself.</b><span class="rec">Try Again only tries to open it again. Open Folder opens it in File Explorer, for a backup or a manual fix.</span></li>
+          <li><b>Offer "Open Without Passwords" when Credential Manager cannot be reached.</b><span class="rec">The downloaded mail does not depend on Credential Manager, so it could still be read, with Sync and sending off until the passwords are back. Not drawn as a promise: the desktop app is not connected to the mail engine yet, so this needs confirming first.</span></li>
+          <li><b>"WeMailIt Is Already Running" is not a screen.</b><span class="rec">Starting WeMailIt a second time brings the open window forward, restored if it was minimised, and the second copy quits.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Notes</h3>
+        <ol class="decisions">
+          <li><b>The folder path</b> assumes Tauri's app data folder for <code>org.wehostit.wemailit</code>. The real path is whatever the app uses.</li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Narrow Window ===================== -->
+  <section class="view full" data-view="narrow" aria-labelledby="v-narrow-h" hidden>
+    <div class="narrow-wrap">
+      <div class="narrow-intro">
+        <h1 class="notes-h" id="v-narrow-h">Narrow Window (800 × 560 px, The App's Minimum Size)</h1>
+        <p>Views 1 and 2 at the smallest window size, each in its own scrolling frame. The Settings side navigation becomes a row of links above the page; account details and the form keep their layout. There is no phone view: the desktop window cannot be made narrower.</p>
+      </div>
+      <div class="narrow-col"><div class="mw-cap"><b>1 · Accounts</b><span>Three accounts</span></div><div class="narrow-frame" id="nAccounts"></div></div>
+      <div class="narrow-col"><div class="mw-cap"><b>2 · Add Account</b><span>Settings detected</span></div><div class="narrow-frame" id="nAdd"></div></div>
+    </div>
+  </section>
+
+</main>
+
+<!-- Live dialog (opened from view 1) -->
+<div class="scrim" id="scrim" hidden>
+  <div class="dialog" id="dialog" role="dialog" aria-modal="true"><div id="dlgBody"></div></div>
+</div>
+<!-- Toast -->
+<div class="toast" id="toast" role="status" hidden>
+  <svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg>
+  <div id="toastText"></div>
+  <button type="button" class="icon-btn" id="toastClose" aria-label="Dismiss"><svg class="icon sm" aria-hidden="true"><use href="#i-x"/></svg></button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function errLine(id, msg) { return '<p class="error" id="' + id + '" role="alert">' + icon('i-alert', 'sm') + '<span>' + msg + '</span></p>'; }
+  var MASK = 'xxxxxxxxxxxx'; /* masked placeholder value for filled password fields, never a real password */
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+
+  /* ---------- Toast ---------- */
+  var toastTimer;
+  function toast(msg) { $('#toastText').textContent = msg; $('#toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, 8000); }
+  function hideToast() { $('#toast').hidden = true; }
+  $('#toastClose').addEventListener('click', hideToast);
+
+  /* ---------- Focus trap (as the other mockups) ---------- */
+  function trapTab(e, box) {
+    if (e.key !== 'Tab' || !box) return;
+    var f = $$('button:not([disabled]), input:not([disabled]), select:not([disabled])', box).filter(function (x) { return x.offsetParent !== null; });
+    if (!f.length) return;
+    var first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+
+  /* ---------- Live dialog ---------- */
+  var scrim = $('#scrim'), dialog = $('#dialog'), lastFocus = null;
+  function openDlg(mount, wide) {
+    if (scrim.hidden) lastFocus = document.activeElement;
+    var body = $('#dlgBody'); body.innerHTML = '';
+    var host = document.createElement('div'); body.appendChild(host);
+    dialog.classList.toggle('wide', !!wide);
+    scrim.hidden = false;
+    var labelId = mount(host);
+    dialog.setAttribute('aria-labelledby', labelId);
+    var f = host.querySelector('[data-autofocus]') || host.querySelector('input:not([disabled]):not([type="checkbox"])') || document.getElementById(labelId);
+    if (f) f.focus();
+  }
+  function closeDlg() {
+    scrim.hidden = true; $('#dlgBody').innerHTML = '';
+    if (lastFocus && document.body.contains(lastFocus)) lastFocus.focus();
+  }
+  scrim.addEventListener('click', function (e) { if (e.target.closest('[data-dlg-close]')) closeDlg(); });
+  scrim.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDlg(); return; }
+    trapTab(e, dialog);
+  });
+
+  /* ---------- Show / hide password ---------- */
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-reveal]'); if (!b) return;
+    var inp = document.getElementById(b.getAttribute('data-reveal')); if (!inp) return;
+    var show = inp.type === 'password';
+    inp.type = show ? 'text' : 'password';
+    b.textContent = show ? 'Hide' : 'Show';
+    b.setAttribute('aria-pressed', String(show));
+  });
+
+  /* ---------- View switch ---------- */
+  var onEnter = {};
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+    hideToast();
+    if (!scrim.hidden) closeDlg();
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    if (onEnter[v]) onEnter[v]();
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+
+  /* Mockup segmented controls in the notes column */
+  var ctlHandlers = {};
+  function pressSeg(name, v) {
+    $$('[data-ctl="' + name + '"]').forEach(function (g) {
+      $$('button', g).forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-ctl] button'); if (!b) return;
+    var name = b.parentElement.getAttribute('data-ctl'), v = b.getAttribute('data-v');
+    pressSeg(name, v);
+    if (ctlHandlers[name]) ctlHandlers[name](v);
+  });
+
+  /* =====================================================================
+     DATA (invented names, example.com addresses)
+     ===================================================================== */
+  var ACCTS = [
+    { id: 'a1', email: 'dana@example.com', name: 'Dana Reyes', kind: 'Mailcow', imap: 'mail.example.com', imapSec: '993 · TLS', smtp: 'mail.example.com', smtpSec: '587 · STARTTLS', st: 'ok', last: 'Today, 10:32' },
+    { id: 'a2', email: 'dana.reyes@example.org', name: 'Dana Reyes', kind: 'Mailcow', imap: 'mail.example.org', imapSec: '993 · TLS', smtp: 'mail.example.org', smtpSec: '587 · STARTTLS', st: 'pw', last: 'Yesterday, 17:05' },
+    { id: 'a3', email: 'family@example.net', name: 'Reyes Family', kind: 'IMAP', imap: 'imap.example.net', imapSec: '993 · TLS', smtp: 'smtp.example.net', smtpSec: '465 · TLS', st: 'down', last: '18 November 2026' }
+  ];
+  function copyAccts() { return ACCTS.map(function (a) { return Object.assign({}, a); }); }
+  function byId(list, id) { return list.filter(function (a) { return a.id === id; })[0]; }
+  var IMAP_OPTS = ['993 · TLS', '143 · STARTTLS'];
+  var SMTP_OPTS = ['465 · TLS', '587 · STARTTLS'];
+  function opts(list, sel) { return list.map(function (o) { return '<option' + (o === sel ? ' selected' : '') + '>' + o + '</option>'; }).join(''); }
+
+  /* =====================================================================
+     SHELL
+     ===================================================================== */
+  function navHtml() {
+    return '<nav class="settings-nav" aria-label="Settings">' +
+      '<p class="sub-head">Settings</p><ul>' +
+        '<li><button type="button" class="menu-item" data-act="nav-accounts" aria-current="page">' + icon('i-mail', 'sm') + 'Accounts</button></li>' +
+        '<li><button type="button" class="menu-item" data-act="nav-appearance">' + icon('i-palette', 'sm') + 'Appearance</button></li>' +
+      '</ul></nav>';
+  }
+  function shellHtml(m) {
+    return '<div class="shell"' + (m.inert ? ' inert' : '') + '>' +
+      '<aside class="rail" aria-label="Modules">' +
+        '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div>' +
+        '<nav aria-label="Modules"><ul>' +
+          ['Mail:i-mail', 'Calendar:i-calendar', 'Contacts:i-contacts', 'Tasks:i-tasks', 'Notes:i-notes'].map(function (x) {
+            x = x.split(':'); return '<li><button type="button" class="rail-btn" data-act="mail" aria-label="' + x[0] + '" title="' + x[0] + '">' + icon(x[1], 'lg') + '</button></li>';
+          }).join('') +
+        '</ul></nav><div class="rail-spacer"></div>' +
+        '<button type="button" class="rail-btn" aria-current="page" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button>' +
+      '</aside>' +
+      '<header class="topbar">' +
+        '<button type="button" class="btn btn-ghost" data-act="mail">' + icon('i-chevron-left', 'sm') + 'Back To Mail</button>' +
+        '<span class="sep" aria-hidden="true"></span><span class="title">Settings</span><span class="spacer"></span>' +
+        '<button type="button" class="account-btn" data-act="menu" aria-label="Account: Dana Reyes" title="Dana Reyes"><span class="avatar av-1">DR</span></button>' +
+      '</header>' +
+      '<div class="page"><div class="settings-layout">' + navHtml() + '<div class="page-inner">' + m.content + '</div></div></div>' +
+    '</div>' + (m.overlay || '');
+  }
+  function overlay(pre, inner, wide) {
+    return '<div class="scrim inline"><div class="dialog' + (wide ? ' wide' : '') + '" role="dialog" aria-modal="false" aria-labelledby="' + pre + '-title" id="' + pre + '-dlg">' + inner + '</div></div>';
+  }
+
+  /* =====================================================================
+     ACCOUNTS PAGE
+     ===================================================================== */
+  function statusTag(a) {
+    if (a.st === 'ok') return '<span class="tag tag-on">' + icon('i-check', 'sm') + 'Connected</span>';
+    if (a.st === 'pw') return '<span class="tag tag-warn">' + icon('i-key', 'sm') + 'Password Needed</span>';
+    return '<span class="tag tag-bad">' + icon('i-alert', 'sm') + 'Cannot Connect</span>';
+  }
+  function accountCard(a, pre) {
+    var h = pre + '-' + a.id;
+    var note = '';
+    if (a.st === 'pw') note = '<div class="acct-note indent"><div class="callout warn">' + icon('i-key') + '<div><p><strong>The mail server no longer accepts the saved password.</strong> It was refused on today\'s sync at 10:32. Mail already downloaded is still here. Enter the new password to sync this account again.</p></div></div></div>';
+    if (a.st === 'down') note = '<div class="acct-note indent"><div class="callout bad">' + icon('i-alert') + '<div><p><strong>Could not reach ' + a.imap + ' on today\'s sync at 10:32.</strong> It may be a short outage: press Sync again later. If it keeps happening, check the Server Settings.</p></div></div></div>';
+    function row(k, v) { return '<div class="kv-row indent"><dt>' + k + '</dt><dd>' + v + '</dd></div>'; }
+    return '<section class="set-card" aria-labelledby="' + h + '-h">' +
+      '<header class="set-head"><span class="set-icon' + (a.st === 'ok' ? ' on' : '') + '">' + icon('i-mail') + '</span>' +
+        '<div><h2 class="set-title" id="' + h + '-h" tabindex="-1">' + a.email + '</h2><p class="set-desc">Sent As ' + a.name + ' · ' + a.kind + '</p></div>' +
+        '<span class="head-act">' + statusTag(a) + '</span></header>' +
+      note +
+      '<dl>' +
+        row('Incoming (IMAP)', '<span class="mono">' + a.imap + '</span><span class="faint">Port ' + a.imapSec + '</span>') +
+        row('Outgoing (SMTP)', '<span class="mono">' + a.smtp + '</span><span class="faint">Port ' + a.smtpSec + '</span>') +
+        row('Last Synced', a.last + (a.st === 'pw' ? '<span class="faint">Today\'s sync was refused.</span>' : a.st === 'down' ? '<span class="faint">Today\'s sync could not connect.</span>' : '')) +
+      '</dl>' +
+      '<div class="acct-acts indent">' +
+        '<button type="button" class="btn ' + (a.st === 'pw' ? 'btn-primary' : 'btn-secondary') + '" data-act="password" data-id="' + a.id + '" id="' + h + '-pw" aria-label="Change Password For ' + a.email + '">' + icon('i-key', 'sm') + 'Change Password</button>' +
+        '<button type="button" class="btn btn-secondary" data-act="server" data-id="' + a.id + '" id="' + h + '-srv" aria-label="Server Settings For ' + a.email + '">' + icon('i-server', 'sm') + 'Server Settings</button>' +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="btn btn-ghost danger" data-act="remove" data-id="' + a.id + '" id="' + h + '-rm" aria-label="Remove Account ' + a.email + '">' + icon('i-trash', 'sm') + 'Remove Account</button>' +
+      '</div>' +
+    '</section>';
+  }
+  function accountsContent(m) {
+    var list = m.accounts, pre = m.pre, body;
+    if (!list.length) {
+      body = '<section class="set-card" aria-labelledby="' + pre + '-empty-h"><div class="empty">' +
+        '<span class="empty-icon">' + icon('i-mail', 'lg') + '</span>' +
+        '<h2 id="' + pre + '-empty-h">No Mail Accounts Yet</h2>' +
+        '<p>Add a mail account to read and send its mail in WeMailIt. Your password is checked with the mail server and saved in Windows Credential Manager.</p>' +
+        '<button type="button" class="btn btn-primary" data-act="add" id="' + pre + '-add-empty">' + icon('i-plus', 'sm') + 'Add Account</button>' +
+      '</div></section>';
+    } else {
+      body = list.map(function (a) { return accountCard(a, pre); }).join('');
+    }
+    return '<p class="crumbs">Settings</p>' +
+      '<div class="page-head"><div><h1 class="page-title" id="' + pre + '-h" tabindex="-1">Accounts</h1>' +
+        '<p class="lede">The mail accounts on this computer. WeMailIt syncs them when you press Sync in the mail window.</p></div>' +
+        (list.length ? '<button type="button" class="btn btn-primary" data-act="add" id="' + pre + '-add">' + icon('i-plus', 'sm') + 'Add Account</button>' : '') +
+      '</div>' +
+      '<div class="page-sections">' + body + '</div>';
+  }
+
+  /* =====================================================================
+     ADD ACCOUNT FORM
+     st.phase: blank | detecting | detected | notdetected | manual | checking | fail
+     st.fail:  password | notfound | refused | timeout | cert | plain | wait | smtp
+     ===================================================================== */
+  var SERVER_FAILS = { notfound: 1, refused: 1, timeout: 1, cert: 1, plain: 1 };
+  function detectedTable(host) {
+    return '<div class="detected">' +
+      '<div class="detected-head">' + icon('i-check-circle') + '<strong>Mailcow Server Detected</strong><span class="spacer"></span><span class="src">Found at ' + host + '. Checked when you add the account.</span></div>' +
+      '<table class="endpoints"><thead><tr><th scope="col">Service</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>' +
+      '<tr><td class="svc"><span class="ok-dot" aria-hidden="true"></span>IMAP</td><td class="addr">' + host + ':993</td><td class="sec">TLS</td></tr>' +
+      '<tr><td class="svc"><span class="ok-dot" aria-hidden="true"></span>SMTP</td><td class="addr">' + host + ':587</td><td class="sec">STARTTLS</td></tr>' +
+      '</tbody></table></div>';
+  }
+  function serverFailHtml(f, host) {
+    var t = {
+      notfound: ['Could Not Find ' + host + '.', 'No server with this name was found. Check the spelling of the server name, or ask your mail provider for it.'],
+      refused: [host + ' Refused The Connection.', 'Nothing accepted mail connections on port 993. Check the port and security below, or ask your mail provider which settings to use.'],
+      timeout: [host + ' Did Not Answer.', 'Check that this computer is connected to the internet, then try again. A VPN or firewall can also block mail connections.'],
+      cert: ['WeMailIt Will Not Connect To ' + host + '.', 'The server\'s certificate could not be verified, so WeMailIt cannot be sure this is your mail server. There is no way to skip this check.', 'Check that the server name is exactly the one your mail provider gives, for example mail.example.com rather than example.com. If it is right, the certificate may have expired: tell whoever runs the server.'],
+      plain: [host + ' Offers No Encrypted Connection.', 'On port 143 the server did not offer STARTTLS, so WeMailIt did not send your password. Choose 993 · TLS, or ask your mail provider for encrypted settings.']
+    }[f];
+    return '<div class="callout bad span-all" id="add-srv-err" role="alert">' + icon(f === 'cert' ? 'i-lock' : 'i-alert') + '<div><p><strong>' + t[0] + '</strong> ' + t[1] + '</p>' + (t[2] ? '<p>' + t[2] + '</p>' : '') + '</div></div>';
+  }
+  function addFormHtml(pre, st) {
+    var p = st.phase, f = p === 'fail' ? st.fail : '';
+    var v = st.vals || {};
+    var email = v.email != null ? v.email : (p === 'blank' ? '' : 'dana@example.com');
+    var domain = (email.split('@')[1] || 'example.com');
+    var host = 'mail.' + domain;
+    var busy = p === 'checking', lock = busy ? ' disabled' : '';
+    var detected = p === 'detected' || p === 'checking' || (p === 'fail' && !SERVER_FAILS[f]);
+    var manual = st.manual || p === 'manual' || p === 'notdetected' || !!SERVER_FAILS[f];
+    var pwFilled = p === 'checking' || p === 'fail' || p === 'manual';
+    var pwVal = v.pw != null ? v.pw : (pwFilled ? MASK : '');
+    var emailErr = st.emailErr;
+
+    /* status area under the email address */
+    var status = '';
+    if (p === 'detecting') status = '<div class="result busy">' + icon('i-loader', 'sm spin') + '<div>Looking up settings for ' + esc(email) + '…</div></div>';
+    else if (p === 'notdetected') status = '<div class="result bad">' + icon('i-alert', 'sm') + '<div><strong>No Settings Found.</strong> WeMailIt tried the usual Mailcow layout for ' + esc(domain) + ' and found no mail server there. Enter the settings below.</div></div>';
+    else if (f === 'smtp') status = '<div class="results"><div class="result ok">' + icon('i-check-circle', 'sm') + '<div><strong>Incoming Mail (IMAP):</strong> signed in to ' + host + '.</div></div>' +
+      '<div class="result bad">' + icon('i-alert', 'sm') + '<div><strong>Outgoing Mail (SMTP):</strong> ' + host + ' did not accept the password for sending.</div></div></div>';
+    else if (detected) status = detectedTable(host);
+
+    /* manual server settings */
+    var imapHost = '', smtpHost = '';
+    if (SERVER_FAILS[f] || detected) { imapHost = host; smtpHost = host; }
+    else if (p === 'manual') { imapHost = 'imap.' + domain; smtpHost = 'smtp.' + domain; }
+    var imapSec = f === 'plain' ? '143 · STARTTLS' : '993 · TLS';
+    var srvInvalid = !!SERVER_FAILS[f];
+    var manualBlock = '<div class="server-block" id="' + pre + '-manual"' + (manual ? '' : ' hidden') + '><div class="fields two">' +
+      '<p class="sub-head in-grid span-all">Incoming Mail</p>' +
+      '<div class="field"><label for="' + pre + '-imap">IMAP Host</label><input class="input mono" id="' + pre + '-imap" type="text" spellcheck="false" placeholder="imap.example.org" value="' + imapHost + '"' + lock + (srvInvalid ? ' aria-invalid="true" aria-describedby="add-srv-err"' : '') + '></div>' +
+      '<div class="field"><label for="' + pre + '-imapsec">IMAP Port And Security</label><select class="select" id="' + pre + '-imapsec"' + lock + (f === 'plain' || f === 'refused' ? ' aria-invalid="true" aria-describedby="add-srv-err"' : '') + '>' + opts(IMAP_OPTS, imapSec) + '</select></div>' +
+      (srvInvalid ? serverFailHtml(f, host) : '') +
+      '<p class="sub-head in-grid span-all">Outgoing Mail</p>' +
+      '<div class="field"><label for="' + pre + '-smtp">SMTP Host</label><input class="input mono" id="' + pre + '-smtp" type="text" spellcheck="false" placeholder="smtp.example.org" value="' + smtpHost + '"' + lock + '></div>' +
+      '<div class="field"><label for="' + pre + '-smtpsec">SMTP Port And Security</label><select class="select" id="' + pre + '-smtpsec"' + lock + '>' + opts(SMTP_OPTS, '587 · STARTTLS') + '</select></div>' +
+      '<p class="help span-all">Connections without TLS or STARTTLS are not offered. The server\'s certificate is always checked.</p>' +
+    '</div></div>';
+
+    var pwInvalid = f === 'password';
+    var foot;
+    if (busy) foot = '<span class="meta" role="status">' + icon('i-loader', 'sm spin') + '<span>Signing in to ' + host + ', then checking that it can send. Nothing is saved yet.</span></span>';
+    else if (p === 'fail') foot = '<span class="meta bad" role="status">' + icon('i-alert', 'sm') + '<span>Nothing was saved.</span></span>';
+    else foot = '<span class="meta">Nothing is saved until the mail server accepts the password.</span>';
+
+    return '<p class="crumbs">Settings · Accounts</p>' +
+      '<div class="page-head"><div><h1 class="page-title" id="' + pre + '-h" tabindex="-1">Add Account</h1>' +
+      '<p class="lede">Enter your email address and WeMailIt looks up the server settings for you.</p></div></div>' +
+      '<form class="card" style="margin-top: var(--space-8)" data-form="add" novalidate aria-labelledby="' + pre + '-h"' + (busy ? ' aria-busy="true"' : '') + '><div class="stack">' +
+        '<div class="field narrow"><label for="' + pre + '-name">Your Name</label>' +
+          '<input class="input" id="' + pre + '-name" type="text" autocomplete="name" value="' + esc(v.name != null ? v.name : 'Dana Reyes') + '" aria-describedby="' + pre + '-name-h"' + lock + '>' +
+          '<p class="help" id="' + pre + '-name-h">Shown to people who receive your mail.</p></div>' +
+        '<div class="field"><label for="' + pre + '-email">Email Address</label>' +
+          '<div class="input-row" style="max-width: calc(var(--field-max) + var(--field-sm) + var(--space-9))">' +
+            '<input class="input" id="' + pre + '-email" type="email" autocomplete="username" value="' + esc(email) + '" placeholder="name@example.com"' + lock + (emailErr ? ' aria-invalid="true" aria-describedby="' + pre + '-email-err"' : '') + '>' +
+            '<button type="button" class="btn btn-secondary" data-act="detect"' + (busy || p === 'detecting' ? ' disabled' : '') + '>' + icon('i-wand', 'sm') + 'Detect Settings</button>' +
+          '</div>' + (emailErr ? errLine(pre + '-email-err', 'Enter a full email address, such as name@example.com.') : '') + '</div>' +
+        (status ? '<div role="status" aria-live="polite">' + status + '</div>' : '<div role="status" aria-live="polite" hidden></div>') +
+        '<div class="field narrow"><label for="' + pre + '-pw">Password</label>' +
+          '<div class="with-btn"><input class="input" id="' + pre + '-pw" type="password" autocomplete="current-password" value="' + esc(pwVal) + '" aria-describedby="' + (pwInvalid ? pre + '-pw-err ' : '') + pre + '-pw-h"' + (pwInvalid ? ' aria-invalid="true"' : '') + lock + '>' +
+          '<button type="button" class="reveal" data-reveal="' + pre + '-pw" aria-pressed="false"' + lock + '>Show</button></div>' +
+          (pwInvalid ? errLine(pre + '-pw-err', 'The mail server did not accept this email address and password. Check both, or use an app password if your mail provider gives you one.') : '') +
+          '<p class="help" id="' + pre + '-pw-h">Your mailbox password or an app password. Stored in Windows Credential Manager.</p></div>' +
+        (f === 'smtp' ?
+          '<div class="field narrow"><label for="' + pre + '-opw">Outgoing Password</label>' +
+            '<div class="with-btn"><input class="input" id="' + pre + '-opw" type="password" autocomplete="off" aria-invalid="true" aria-describedby="' + pre + '-opw-err ' + pre + '-opw-h" data-autofocus>' +
+            '<button type="button" class="reveal" data-reveal="' + pre + '-opw" aria-pressed="false">Show</button></div>' +
+            errLine(pre + '-opw-err', 'Reading mail works with your password, but the outgoing server (SMTP) did not accept it. If your mail server uses a separate password for sending, enter it here.') +
+            '<p class="help" id="' + pre + '-opw-h">Only for sending. Also stored in Windows Credential Manager.</p></div>' : '') +
+        '<div><button type="button" class="link-btn" data-act="manual" aria-expanded="' + manual + '" aria-controls="' + pre + '-manual"' + lock + '>Enter Settings Manually</button></div>' +
+        manualBlock +
+        (f === 'wait' ? '<div class="callout warn" role="alert">' + icon('i-alert') + '<div><p><strong>The Mail Server Is Asking WeMailIt To Wait.</strong> Too many sign-in attempts were made in a short time. Wait a few minutes, then choose Add Account again.</p></div></div>' : '') +
+      '</div>' +
+      '<div class="form-foot">' + foot +
+        '<button type="button" class="btn btn-secondary" data-act="cancel">Cancel</button>' +
+        '<button type="submit" class="btn btn-primary"' + (busy ? ' disabled' : '') + '>' + (busy ? icon('i-loader', 'sm spin') + 'Checking The Mail Server…' : icon('i-plus', 'sm') + 'Add Account') + '</button>' +
+      '</div>' +
+      '<p class="mock-note" role="status" data-note style="margin-top: var(--space-5)"></p>' +
+      '</form>';
+  }
+
+  /* =====================================================================
+     DIALOGS
+     ===================================================================== */
+  /* Change Password. st.phase: ready | checking | fail; st.fail: password | smtp | timeout | cert; st.diff */
+  function pwDlgHtml(pre, a, st) {
+    var busy = st.phase === 'checking', f = st.phase === 'fail' ? st.fail : '', lock = busy ? ' disabled' : '';
+    var diff = st.diff || f === 'smtp';
+    var filled = busy || !!f;
+    var bad = f === 'password';
+    var srv = '';
+    if (f === 'timeout') srv = '<div class="callout bad" role="alert">' + icon('i-alert') + '<div><p><strong>Could Not Reach ' + a.imap + '.</strong> The new password could not be checked, so it was not saved. Check that this computer is connected to the internet, then try again.</p></div></div>';
+    if (f === 'cert') srv = '<div class="callout bad" role="alert">' + icon('i-lock') + '<div><p><strong>WeMailIt Will Not Connect To ' + a.imap + '.</strong> The server\'s certificate could not be verified. There is no way to skip this check. Check the server name in Server Settings.</p></div></div>';
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Change Password</h2>' +
+      '<p class="dlg-text">For <b>' + a.email + '</b>. WeMailIt checks the new password with ' + a.imap + ' before saving it.</p>' +
+      '<form data-form="pw" novalidate><div class="dlg-body">' +
+        '<div class="field"><label for="' + pre + '-npw">New Password</label>' +
+          '<div class="with-btn"><input class="input" id="' + pre + '-npw" type="password" autocomplete="current-password" value="' + (filled ? MASK : '') + '"' + lock + (bad ? ' aria-invalid="true" aria-describedby="' + pre + '-npw-err"' : '') + '>' +
+          '<button type="button" class="reveal" data-reveal="' + pre + '-npw" aria-pressed="false"' + lock + '>Show</button></div>' +
+          (bad ? errLine(pre + '-npw-err', 'The mail server did not accept this password. Check it and try again.') : '') + '</div>' +
+        '<div class="check"><input type="checkbox" id="' + pre + '-diff" data-pw-diff' + (diff ? ' checked' : '') + lock + '><label for="' + pre + '-diff">Use A Different Password For Sending</label>' +
+          (f === 'smtp' ? errLine(pre + '-diff-err', 'Reading mail works with the new password, but the outgoing server (SMTP) did not accept it. Enter the password for sending below.') : '<p class="help">Only if your mail server uses a separate password for sending.</p>') + '</div>' +
+        '<div class="field" data-pw-out' + (diff ? '' : ' hidden') + '><label for="' + pre + '-opw">Outgoing Password</label>' +
+          '<div class="with-btn"><input class="input" id="' + pre + '-opw" type="password" autocomplete="off" value="' + (busy && st.diff ? MASK : '') + '"' + lock + (f === 'smtp' ? ' aria-invalid="true" aria-describedby="' + pre + '-diff-err" data-autofocus' : '') + '>' +
+          '<button type="button" class="reveal" data-reveal="' + pre + '-opw" aria-pressed="false"' + lock + '>Show</button></div></div>' +
+        srv +
+        '<p class="help">Saved in Windows Credential Manager in place of the old one.</p>' +
+      '</div>' +
+      (busy ? '<p class="dlg-meta" role="status">' + icon('i-loader', 'sm spin') + '<span>Signing in to ' + a.imap + ', then checking that it can send.</span></p>' : '') +
+      (f ? '<p class="dlg-meta" role="status">' + icon('i-info', 'sm') + '<span>Nothing was changed. The saved password stays as it was.</span></p>' : '') +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button>' +
+        '<button type="submit" class="btn btn-primary"' + (busy ? ' disabled' : '') + '>' + (busy ? icon('i-loader', 'sm spin') + 'Checking The Mail Server…' : 'Save And Check') + '</button></div>' +
+      '</form><p class="mock-note" role="status" data-note></p>';
+  }
+  /* Server Settings. st.phase: ready | checking | fail; st.imap overrides the host */
+  function srvDlgHtml(pre, a, st) {
+    var busy = st.phase === 'checking', f = st.phase === 'fail', lock = busy ? ' disabled' : '';
+    var imap = st.imap || a.imap;
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Server Settings</h2>' +
+      '<p class="dlg-text">For <b>' + a.email + '</b>. WeMailIt checks the servers with the saved password before saving.</p>' +
+      '<form data-form="srv" novalidate><div class="dlg-body"><div class="fields two">' +
+        '<p class="sub-head in-grid span-all">Incoming Mail</p>' +
+        '<div class="field"><label for="' + pre + '-imap">IMAP Host</label><input class="input mono" id="' + pre + '-imap" type="text" spellcheck="false" value="' + esc(imap) + '" data-orig="' + a.imap + '"' + lock + (f ? ' aria-invalid="true" aria-describedby="' + pre + '-err"' : '') + '></div>' +
+        '<div class="field"><label for="' + pre + '-imapsec">IMAP Port And Security</label><select class="select" id="' + pre + '-imapsec"' + lock + '>' + opts(IMAP_OPTS, a.imapSec) + '</select></div>' +
+        (f ? '<div class="callout bad span-all" id="' + pre + '-err" role="alert">' + icon('i-lock') + '<div><p><strong>WeMailIt Will Not Connect To ' + esc(imap) + '.</strong> The server\'s certificate could not be verified. There is no way to skip this check. Check that the server name is exactly the one your mail provider gives.</p></div></div>' : '') +
+        '<p class="sub-head in-grid span-all">Outgoing Mail</p>' +
+        '<div class="field"><label for="' + pre + '-smtp">SMTP Host</label><input class="input mono" id="' + pre + '-smtp" type="text" spellcheck="false" value="' + a.smtp + '"' + lock + '></div>' +
+        '<div class="field"><label for="' + pre + '-smtpsec">SMTP Port And Security</label><select class="select" id="' + pre + '-smtpsec"' + lock + '>' + opts(SMTP_OPTS, a.smtpSec) + '</select></div>' +
+        '<p class="help span-all">Connections without TLS or STARTTLS are not offered. The server\'s certificate is always checked.</p>' +
+      '</div>' +
+      '<div class="callout">' + icon('i-info') + '<div><p>The mail already downloaded for this account is kept only if the incoming server stays the same. Changing the IMAP host removes it from this computer; it is downloaded again on the next Sync.</p></div></div>' +
+      '</div>' +
+      (busy ? '<p class="dlg-meta" role="status">' + icon('i-loader', 'sm spin') + '<span>Signing in to ' + esc(imap) + ', then checking ' + a.smtp + '.</span></p>' : '') +
+      (f ? '<p class="dlg-meta" role="status">' + icon('i-info', 'sm') + '<span>Nothing was changed. The downloaded mail is still here.</span></p>' : '') +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close>Cancel</button>' +
+        '<button type="submit" class="btn btn-primary"' + (busy ? ' disabled' : '') + '>' + (busy ? icon('i-loader', 'sm spin') + 'Checking The Mail Server…' : 'Save And Check') + '</button></div>' +
+      '</form><p class="mock-note" role="status" data-note></p>';
+  }
+  function li(ic, t, cls) { return '<li' + (cls ? ' class="' + cls + '"' : '') + '>' + icon(ic, 'sm') + '<span>' + t + '</span></li>'; }
+  function srvConfirmHtml(pre, a, newHost) {
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Changing The Incoming Server Removes Downloaded Mail For This Account</h2>' +
+      '<p class="dlg-text">The IMAP host for <b>' + a.email + '</b> changes from <b>' + a.imap + '</b> to <b>' + esc(newHost) + '</b>.</p>' +
+      '<ul class="dlg-list">' +
+        li('i-trash', 'The mail downloaded to this computer for this account is removed.') +
+        li('i-refresh', 'It is downloaded again from the new server the next time you press Sync.') +
+        li('i-check', 'Nothing is deleted on either mail server.', 'keep') +
+        li('i-check', 'WeMailIt checks the new server first. If the check fails, nothing changes.', 'keep') +
+      '</ul>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close data-srv-back data-autofocus>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" data-srv-go>Change Server And Check</button></div>' +
+      '<p class="mock-note" role="status" data-note></p>';
+  }
+  function rmDlgHtml(pre, a) {
+    return '<h2 class="dlg-title" id="' + pre + '-title" tabindex="-1">Remove ' + a.email + '?</h2>' +
+      '<p class="dlg-text">This removes the account from this computer.</p>' +
+      '<ul class="dlg-list">' +
+        li('i-trash', 'Its downloaded mail is removed from this computer.') +
+        li('i-key', 'Its saved password is removed from Windows Credential Manager.') +
+        li('i-check', 'Nothing is deleted on the mail server. Your mail stays there.', 'keep') +
+        li('i-check', 'You can add the account again later. Its mail is downloaded again when you press Sync.', 'keep') +
+      '</ul>' +
+      '<div class="acts"><button type="button" class="btn btn-secondary" data-dlg-close data-autofocus>Cancel</button>' +
+        '<button type="button" class="btn btn-danger" data-rm-go>' + icon('i-trash', 'sm') + 'Remove Account</button></div>' +
+      '<p class="mock-note" role="status" data-note></p>';
+  }
+
+  /* =====================================================================
+     VIEW 1: ACCOUNTS (live)
+     ===================================================================== */
+  var acc = { pre: 'v1', accounts: copyAccts() };
+  function renderAccounts(focusId) {
+    var host = $('#accountsHost'), pg = $('.page', host), keep = pg ? pg.scrollTop : 0;
+    host.innerHTML = shellHtml({ content: accountsContent(acc) });
+    $('.page', host).scrollTop = keep;
+    if (focusId) { var el = document.getElementById(focusId); if (el) el.focus(); }
+  }
+  function commonAct(a) {
+    if (a === 'mail') { toast('In the product, this returns to the mail window.'); return true; }
+    if (a === 'menu') { toast('In the product, this opens the account menu (not drawn here).'); return true; }
+    if (a === 'nav-accounts') { toast('You are on Accounts.'); return true; }
+    if (a === 'nav-appearance') { toast('In the product, this opens Appearance: theme and density, as in First Time Setup.'); return true; }
+    return false;
+  }
+  $('#accountsHost').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+    var a = b.getAttribute('data-act'), id = b.getAttribute('data-id'), ac = id && byId(acc.accounts, id);
+    if (commonAct(a)) return;
+    if (a === 'add') { setView('add'); return; }
+    if (a === 'password') livePassword(ac);
+    else if (a === 'server') liveServer(ac);
+    else if (a === 'remove') liveRemove(ac);
+  });
+  function livePassword(ac) {
+    var st = { phase: 'ready', diff: false };
+    openDlg(function (dh) {
+      function render(focus) {
+        dh.innerHTML = pwDlgHtml('lp', ac, st);
+        if (focus) { var f = $('[data-autofocus]', dh) || $('#lp-npw', dh); if (f) f.focus(); }
+      }
+      dh.addEventListener('change', function (e) {
+        if (e.target.hasAttribute('data-pw-diff')) { st.diff = e.target.checked; $('[data-pw-out]', dh).hidden = !st.diff; }
+      });
+      dh.addEventListener('submit', function (e) {
+        e.preventDefault();
+        if (!$('#lp-npw', dh).value) { st.phase = 'fail'; st.fail = 'password'; render(true); return; }
+        st.phase = 'checking'; render(false); $('#lp-title', dh).focus();
+        setTimeout(function () {
+          closeDlg();
+          ac.st = 'ok'; ac.last = 'Today, 10:32';
+          renderAccounts('v1-' + ac.id + '-pw');
+          toast('Password saved for ' + ac.email + '. Press Sync in the mail window to download new mail.');
+        }, 900);
+      });
+      render(false);
+      return 'lp-title';
+    });
+  }
+  function liveServer(ac) {
+    var st = { phase: 'ready' };
+    openDlg(function (dh) {
+      function render() { dh.innerHTML = srvDlgHtml('ls', ac, st); }
+      function check(newHost) {
+        st.phase = 'checking'; st.imap = newHost; dialog.classList.add('wide'); render(); $('#ls-title', dh).focus();
+        setTimeout(function () {
+          closeDlg();
+          var changed = newHost !== ac.imap;
+          ac.imap = newHost; ac.st = 'ok';
+          if (changed) ac.last = 'Not Synced Yet';
+          renderAccounts('v1-' + ac.id + '-srv');
+          toast(changed ? 'Server settings saved for ' + ac.email + '. Its downloaded mail was removed; press Sync to download it from ' + newHost + '.' : 'Server settings saved for ' + ac.email + '. The downloaded mail was kept.');
+        }, 900);
+      }
+      dh.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var v = $('#ls-imap', dh).value.trim() || ac.imap;
+        if (v !== ac.imap) {
+          dialog.classList.remove('wide');
+          dh.innerHTML = srvConfirmHtml('lc', ac, v);
+          dialog.setAttribute('aria-labelledby', 'lc-title');
+          $('[data-autofocus]', dh).focus();
+          $('[data-srv-go]', dh).addEventListener('click', function () { dialog.setAttribute('aria-labelledby', 'ls-title'); check(v); });
+          return;
+        }
+        check(v);
+      });
+      render();
+      return 'ls-title';
+    }, true);
+  }
+  function liveRemove(ac) {
+    openDlg(function (dh) {
+      dh.innerHTML = rmDlgHtml('lr', ac);
+      $('[data-rm-go]', dh).addEventListener('click', function () {
+        acc.accounts = acc.accounts.filter(function (x) { return x !== ac; });
+        closeDlg();
+        renderAccounts(acc.accounts.length ? 'v1-h' : 'v1-add-empty');
+        toast(ac.email + ' was removed from this computer. Nothing was deleted on the mail server.');
+      });
+      return 'lr-title';
+    });
+  }
+  ctlHandlers['acc-state'] = function (v) { acc.accounts = v === 'empty' ? [] : copyAccts(); renderAccounts(); };
+  renderAccounts();
+
+  /* =====================================================================
+     VIEW 2: ADD ACCOUNT (live)
+     ===================================================================== */
+  var add = { phase: 'blank', manual: false, vals: {} };
+  var addTimer;
+  function grab(host, st, pre) {
+    var n = $('#' + pre + '-name', host), em = $('#' + pre + '-email', host), pw = $('#' + pre + '-pw', host);
+    if (n) st.vals.name = n.value;
+    if (em) st.vals.email = em.value;
+    if (pw) st.vals.pw = pw.value;
+  }
+  function renderAdd(focusSel) {
+    var host = $('#addHost');
+    host.innerHTML = shellHtml({ content: addFormHtml('v2', add) });
+    if (focusSel) { var el = $(focusSel, host); if (el) el.focus(); }
+  }
+  function setAddState(v) {
+    clearTimeout(addTimer);
+    add = { phase: v, manual: v === 'manual', vals: {} };
+    if (v === 'blank') add.vals = { email: '', pw: '' };
+    renderAdd();
+  }
+  $('#addHost').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+    var a = b.getAttribute('data-act');
+    if (commonAct(a)) return;
+    if (a === 'cancel') {
+      if (add.phase === 'checking') { clearTimeout(addTimer); grab($('#addHost'), add, 'v2'); add.phase = 'detected'; renderAdd('#v2-h'); toast('Check stopped. Nothing was saved.'); return; }
+      $('[data-note]', $('#addHost')).textContent = 'In the product, this returns to Accounts without saving anything.';
+      return;
+    }
+    if (a === 'manual') {
+      grab($('#addHost'), add, 'v2');
+      var open = b.getAttribute('aria-expanded') !== 'true';
+      b.setAttribute('aria-expanded', String(open));
+      $('#v2-manual').hidden = !open;
+      add.manual = open;
+      return;
+    }
+    if (a === 'detect') {
+      grab($('#addHost'), add, 'v2');
+      var em = (add.vals.email || '').trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { add.emailErr = true; renderAdd('#v2-email'); return; }
+      add.emailErr = false; add.phase = 'detecting'; pressSeg('add-state', 'detecting'); renderAdd();
+      addTimer = setTimeout(function () { add.phase = 'detected'; pressSeg('add-state', 'detected'); renderAdd('#v2-pw'); }, 800);
+    }
+  });
+  $('#addHost').addEventListener('submit', function (e) {
+    e.preventDefault();
+    grab($('#addHost'), add, 'v2');
+    var em = (add.vals.email || '').trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { add.emailErr = true; renderAdd('#v2-email'); return; }
+    add.emailErr = false;
+    add.phase = 'checking'; pressSeg('add-state', 'checking'); renderAdd('#v2-h');
+    addTimer = setTimeout(function () {
+      toast('In the product, ' + em + ' is added and Settings → Accounts lists it. Press Sync in the mail window to download its mail.');
+      add.phase = 'detected'; pressSeg('add-state', 'detected'); renderAdd('#v2-h');
+    }, 1400);
+  });
+  ctlHandlers['add-state'] = setAddState;
+  setAddState('blank');
+
+  /* =====================================================================
+     VIEW 3: COULD NOT ADD
+     ===================================================================== */
+  var failState = 'password';
+  function renderFail(focus) {
+    var host = $('#failHost');
+    host.innerHTML = shellHtml({ content: addFormHtml('v3', { phase: 'fail', fail: failState, vals: {} }) });
+    if (focus) {
+      var t = failState === 'password' ? '#v3-pw' : failState === 'smtp' ? '#v3-opw' : '#v3-h';
+      var el = $(t, host); if (el) el.focus();
+    }
+  }
+  $('#failHost').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-act]'); if (!b || b.disabled) return;
+    var a = b.getAttribute('data-act');
+    if (commonAct(a)) return;
+    var note = $('[data-note]', $('#failHost'));
+    if (a === 'cancel') note.textContent = 'In the product, this returns to Accounts. Nothing was saved.';
+    else if (a === 'manual') { var open = b.getAttribute('aria-expanded') !== 'true'; b.setAttribute('aria-expanded', String(open)); $('#v3-manual').hidden = !open; }
+    else if (a === 'detect') note.textContent = 'Detect Settings works as in view 2.';
+  });
+  $('#failHost').addEventListener('submit', function (e) {
+    e.preventDefault();
+    $('[data-note]', $('#failHost')).textContent = 'In the product, Add Account checks again with what is in the form now.';
+  });
+  ctlHandlers['fail-state'] = function (v) { failState = v; renderFail(true); };
+  onEnter.fail = function () { renderFail(false); };
+  renderFail(false);
+
+  /* =====================================================================
+     VIEW 4: CHANGE PASSWORD
+     ===================================================================== */
+  var pw = { where: 'dialog', state: 'ready' };
+  var pwAccts = copyAccts();
+  function mainStripHtml() {
+    return '<div class="mw-wrap"><div>' +
+      '<div class="mw-cap"><b>Main Window · Top Bar Only</b><span>The rest of the window is unchanged and not drawn.</span></div>' +
+      '<div class="mw-frame">' +
+        '<aside class="rail" aria-label="Modules">' +
+          '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div>' +
+          '<ul><li><button type="button" class="rail-btn" aria-current="page" aria-label="Mail" title="Mail">' + icon('i-mail', 'lg') + '</button></li>' +
+          '<li><button type="button" class="rail-btn" aria-label="Calendar" title="Calendar">' + icon('i-calendar', 'lg') + '</button></li></ul>' +
+        '</aside>' +
+        '<header class="topbar">' +
+          '<button type="button" class="btn btn-primary" data-mw="other">' + icon('i-pen') + 'New Message</button>' +
+          '<div class="search" role="search">' + icon('i-search') + '<label class="visually-hidden" for="mw-q">Search All Mail</label><input id="mw-q" type="search" placeholder="Search Mail, Contacts and Events"></div>' +
+          '<span class="spacer"></span>' +
+          '<div class="chip-wrap">' +
+            '<button type="button" class="sync-chip warn" data-mw="chip" aria-expanded="true" aria-controls="mw-pop">' + icon('i-key', 'sm') + '<span>Password Needed</span></button>' +
+            '<div class="popover" id="mw-pop" role="region" aria-labelledby="mw-pop-h">' +
+              '<h3 id="mw-pop-h">' + icon('i-key', 'sm') + 'Password Needed</h3>' +
+              '<p>The mail server no longer accepts the saved password for <b>dana.reyes@example.org</b>. Your other accounts synced at 10:32. Mail already downloaded is still here.</p>' +
+              '<div class="acts"><button type="button" class="btn btn-primary" data-mw="change">' + icon('i-key', 'sm') + 'Change Password</button>' +
+              '<button type="button" class="btn btn-ghost" data-mw="sync">' + icon('i-refresh', 'sm') + 'Sync Again</button></div>' +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="icon-btn" data-mw="other" aria-label="Theme" title="Theme">' + icon('i-moon') + '</button>' +
+          '<button type="button" class="account-btn" data-mw="other" aria-label="Account: Dana Reyes"><span class="avatar av-1">DR</span></button>' +
+        '</header>' +
+        '<div class="mw-rest">Folder pane, message list and reading pane as in main-window.html</div>' +
+      '</div>' +
+      '<p class="mock-note" role="status" data-note style="margin-top: var(--space-5)"></p>' +
+    '</div></div>';
+  }
+  function renderPw(focus) {
+    var host = $('#pwHost');
+    $('#pwStateCtl').hidden = pw.where !== 'dialog';
+    if (pw.where === 'main') { host.innerHTML = mainStripHtml(); return; }
+    var a2 = byId(pwAccts, 'a2');
+    var st = { phase: 'ready', diff: false };
+    if (pw.state === 'diff') st.diff = true;
+    else if (pw.state === 'checking') st.phase = 'checking';
+    else if (pw.state !== 'ready') { st.phase = 'fail'; st.fail = pw.state; }
+    var m = { content: accountsContent({ pre: 'v4', accounts: pwAccts }) };
+    if (pw.where === 'dialog') { m.inert = true; m.overlay = overlay('v4d', pwDlgHtml('v4d', a2, st)); }
+    host.innerHTML = shellHtml(m);
+    if (pw.where === 'page') { var pg = $('.page', host); var card = $('#v4-a2-h', host); if (pg && card) pg.scrollTop = card.closest('.set-card').offsetTop - 24; }
+    if (focus && pw.where === 'dialog') { var f = $('#v4d-dlg [data-autofocus]', host) || (st.fail === 'password' ? $('#v4d-npw', host) : $('#v4d-title', host)); if (f) f.focus(); }
+  }
+  $('#pwHost').addEventListener('click', function (e) {
+    var mw = e.target.closest('[data-mw]');
+    if (mw) {
+      var k = mw.getAttribute('data-mw'), note = $('[data-note]', $('#pwHost'));
+      if (k === 'change') { pw.where = 'dialog'; pw.state = 'ready'; pressSeg('pw-where', 'dialog'); pressSeg('pw-state', 'ready'); renderPw(true); }
+      else if (k === 'chip') note.textContent = 'In the product, pressing the chip opens and closes this notice.';
+      else if (k === 'sync') note.textContent = 'In the product, this syncs again. This account is skipped until its password is changed.';
+      else note.textContent = 'Unchanged from the main window mockup.';
+      return;
+    }
+    var b = e.target.closest('[data-act]');
+    if (b && !b.disabled) {
+      var a = b.getAttribute('data-act');
+      if (commonAct(a)) return;
+      if (a === 'password' && b.getAttribute('data-id') === 'a2') { pw.where = 'dialog'; pw.state = 'ready'; pressSeg('pw-where', 'dialog'); pressSeg('pw-state', 'ready'); renderPw(true); return; }
+      toast('Works as in view 1.');
+      return;
+    }
+    var note2 = $('#v4d-dlg [data-note]', $('#pwHost'));
+    if (!note2) return;
+    if (e.target.closest('[data-dlg-close]')) note2.textContent = 'In the product, the dialog closes and nothing changes.';
+  });
+  $('#pwHost').addEventListener('change', function (e) {
+    if (!e.target.hasAttribute('data-pw-diff')) return;
+    var out = $('#v4d-dlg [data-pw-out]', $('#pwHost')); if (out) out.hidden = !e.target.checked;
+  });
+  $('#pwHost').addEventListener('submit', function (e) {
+    e.preventDefault();
+    pw.state = 'checking'; pressSeg('pw-state', 'checking'); renderPw(true);
+    $('#v4d-dlg [data-note]', $('#pwHost')).textContent = 'In the product, the dialog closes when the check works, and the account shows Connected. Pick a failure in the notes to see it.';
+  });
+  $('#pwHost').addEventListener('keydown', function (e) { trapTab(e, $('#v4d-dlg')); });
+  ctlHandlers['pw-where'] = function (v) { pw.where = v; renderPw(true); };
+  ctlHandlers['pw-state'] = function (v) { pw.state = v; renderPw(true); };
+  onEnter.password = function () { renderPw(true); };
+  renderPw(false);
+
+  /* =====================================================================
+     VIEW 5: SERVER SETTINGS
+     ===================================================================== */
+  var srv = 'ready';
+  var srvAcct = byId(ACCTS, 'a1');
+  function renderSrv(focus) {
+    var host = $('#srvHost'), inner, wide = true, pre = 'v5d';
+    if (srv === 'confirm') { inner = srvConfirmHtml(pre, srvAcct, 'imap.example.com'); wide = false; }
+    else if (srv === 'checking') inner = srvDlgHtml(pre, srvAcct, { phase: 'checking', imap: 'imap.example.com' });
+    else if (srv === 'cert') inner = srvDlgHtml(pre, srvAcct, { phase: 'fail', imap: 'imap.example.com' });
+    else inner = srvDlgHtml(pre, srvAcct, { phase: 'ready' });
+    host.innerHTML = shellHtml({ inert: true, content: accountsContent({ pre: 'v5', accounts: copyAccts() }), overlay: overlay(pre, inner, wide) });
+    if (focus) { var f = $('#v5d-dlg [data-autofocus]', host) || $('#v5d-title', host); if (f) f.focus(); }
+  }
+  $('#srvHost').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = ($('#v5d-imap', $('#srvHost')) || {}).value;
+    srv = v && v.trim() !== srvAcct.imap ? 'confirm' : 'checking';
+    pressSeg('srv-state', srv); renderSrv(true);
+    if (srv === 'checking') $('#v5d-dlg [data-note]', $('#srvHost')).textContent = 'Same server: no confirmation. In the product, the dialog closes when the check works and the downloaded mail is kept.';
+  });
+  $('#srvHost').addEventListener('click', function (e) {
+    var note = $('#v5d-dlg [data-note]', $('#srvHost')); if (!note) return;
+    if (e.target.closest('[data-srv-go]')) { srv = 'checking'; pressSeg('srv-state', 'checking'); renderSrv(true); $('#v5d-dlg [data-note]', $('#srvHost')).textContent = 'In the product, the dialog closes when the check works. Pick Could Not Check in the notes to see a failure.'; }
+    else if (e.target.closest('[data-srv-back]')) note.textContent = 'In the product, this goes back to Server Settings with the new host still typed in, unsaved.';
+    else if (e.target.closest('[data-dlg-close]')) note.textContent = 'In the product, the dialog closes and nothing changes.';
+  });
+  $('#srvHost').addEventListener('keydown', function (e) { trapTab(e, $('#v5d-dlg')); });
+  ctlHandlers['srv-state'] = function (v) { srv = v; renderSrv(true); };
+  onEnter.server = function () { renderSrv(true); };
+  renderSrv(false);
+
+  /* =====================================================================
+     VIEW 6: REMOVE ACCOUNT
+     ===================================================================== */
+  function renderRm(focus) {
+    var host = $('#rmHost');
+    host.innerHTML = shellHtml({ inert: true, content: accountsContent({ pre: 'v6', accounts: copyAccts() }), overlay: overlay('v6d', rmDlgHtml('v6d', byId(ACCTS, 'a3'))) });
+    var pg = $('.page', host), card = $('#v6-a3-h', host);
+    if (pg && card) pg.scrollTop = card.closest('.set-card').offsetTop - 24;
+    if (focus) $('#v6d-dlg [data-autofocus]', host).focus();
+  }
+  $('#rmHost').addEventListener('click', function (e) {
+    var note = $('#v6d-dlg [data-note]', $('#rmHost')); if (!note) return;
+    if (e.target.closest('[data-rm-go]')) note.textContent = 'In the product, the dialog closes, the card disappears and a notice says nothing was deleted on the mail server. Try it in view 1.';
+    else if (e.target.closest('[data-dlg-close]')) note.textContent = 'In the product, the dialog closes and the account stays.';
+  });
+  $('#rmHost').addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { var n = $('#v6d-dlg [data-note]', $('#rmHost')); if (n) n.textContent = 'In the product, Escape closes the dialog and the account stays.'; return; }
+    trapTab(e, $('#v6d-dlg'));
+  });
+  onEnter.remove = function () { renderRm(true); };
+  renderRm(false);
+
+  /* =====================================================================
+     VIEW 7: START-UP PROBLEM
+     ===================================================================== */
+  var startState = 'db';
+  function renderStart(focus) {
+    var inner;
+    if (startState === 'db') {
+      inner = '<section class="start-card" aria-labelledby="st-h">' +
+        '<span class="start-card__icon">' + icon('i-database', 'lg') + '</span>' +
+        '<h1 id="st-h" tabindex="-1">WeMailIt Could Not Open Its Mail Database</h1>' +
+        '<p class="start-card__text">Your downloaded mail and account settings are kept in a database on this computer. WeMailIt could not open it, so it shows nothing else until it can. Nothing has been deleted.</p>' +
+        '<p class="start-card__text">Another program, such as a backup or antivirus tool, may be using it, or the disk may be full. Close that program or free some space, then try again.</p>' +
+        '<div class="start-card__path"><span>Folder</span><code>C:\\Users\\dana\\AppData\\Roaming\\org.wehostit.wemailit</code></div>' +
+        '<p class="start-card__detail">The database file is locked by another program.</p>' +
+        '<div class="start-card__acts"><button type="button" class="btn btn-primary" data-st="retry">' + icon('i-refresh', 'sm') + 'Try Again</button>' +
+        '<button type="button" class="btn btn-secondary" data-st="folder">' + icon('i-folder', 'sm') + 'Open Folder</button></div>' +
+        '<p class="mock-note" role="status" data-note></p>' +
+      '</section>';
+    } else {
+      inner = '<section class="start-card" aria-labelledby="st-h">' +
+        '<span class="start-card__icon">' + icon('i-key', 'lg') + '</span>' +
+        '<h1 id="st-h" tabindex="-1">WeMailIt Could Not Reach Windows Credential Manager</h1>' +
+        '<p class="start-card__text">Your mail passwords are saved in Windows Credential Manager, so WeMailIt cannot sign in to your mail servers until it can reach it.</p>' +
+        '<p class="start-card__text">This is usually brief, for example just after Windows starts. Try again in a moment. If it keeps happening, restart this computer.</p>' +
+        '<p class="start-card__detail">Credential Manager did not answer.</p>' +
+        '<div class="start-card__acts"><button type="button" class="btn btn-primary" data-st="retry">' + icon('i-refresh', 'sm') + 'Try Again</button></div>' +
+        '<p class="mock-note" role="status" data-note></p>' +
+      '</section>';
+    }
+    $('#startHost').innerHTML = '<main class="start-message">' + inner + '</main>';
+    if (focus) $('#st-h').focus();
+  }
+  $('#startHost').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-st]'); if (!b) return;
+    $('[data-note]', $('#startHost')).textContent = b.getAttribute('data-st') === 'folder'
+      ? 'In the product, this opens the folder in File Explorer.'
+      : 'In the product, WeMailIt tries again; if it works, the mail window opens.';
+  });
+  ctlHandlers['st-state'] = function (v) { startState = v; renderStart(true); };
+  onEnter.startup = function () { renderStart(true); };
+  renderStart(false);
+
+  /* =====================================================================
+     VIEW 8: NARROW WINDOW
+     ===================================================================== */
+  function renderNarrow() {
+    $('#nAccounts').innerHTML = shellHtml({ content: accountsContent({ pre: 'n1', accounts: copyAccts() }) });
+    $('#nAdd').innerHTML = shellHtml({ content: addFormHtml('n2', { phase: 'detected', vals: { pw: MASK } }) });
+  }
+  ['#nAccounts', '#nAdd'].forEach(function (s) {
+    $(s).addEventListener('click', function (e) {
+      if (e.target.closest('[data-reveal]')) return;
+      var b = e.target.closest('[data-act], button[type="submit"]'); if (b) toast('Works as in views 1 and 2.');
+    });
+    $(s).addEventListener('submit', function (e) { e.preventDefault(); });
+  });
+  renderNarrow();
+
+  /* ---------- Start on the view in the address, if any ---------- */
+  var start = (location.hash || '').replace('#', '');
+  if ($('.view[data-view="' + start + '"]')) setView(start);
+})();
+</script>
+</body>
+</html>
