@@ -441,6 +441,51 @@ ON CONFLICT (user_id, provider_id) DO UPDATE SET
 
 DELETE FROM sso_identities WHERE provider_id NOT IN (SELECT public_id FROM sso_providers);
 ",
+    // People an administrator added for a provider set to "Only People An
+    // Administrator Has Added" (`sso_invitations`): nobody is created until they
+    // sign in. Each invitation names one provider with the issuer and client id it
+    // had at the time, lasts 7 days and works once. The triggers delete
+    // invitations when the provider's issuer, client id, email claim or who gets
+    // in changes, when the provider is removed, and when any person gets the
+    // invited address.
+    r"
+CREATE TABLE sso_invitations (
+    id INTEGER PRIMARY KEY,
+    public_id TEXT NOT NULL UNIQUE,
+    provider_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_by_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    UNIQUE (provider_id, email)
+) STRICT;
+CREATE INDEX sso_invitations_by_email ON sso_invitations (email);
+CREATE INDEX sso_invitations_by_expiry ON sso_invitations (expires_at);
+
+CREATE TRIGGER sso_invitations_provider_changed
+AFTER UPDATE OF issuer, client_id, email_claim, new_people ON sso_providers
+WHEN OLD.issuer IS NOT NEW.issuer OR OLD.client_id IS NOT NEW.client_id
+  OR OLD.email_claim IS NOT NEW.email_claim OR OLD.new_people IS NOT NEW.new_people
+BEGIN
+    DELETE FROM sso_invitations WHERE provider_id = NEW.public_id;
+END;
+CREATE TRIGGER sso_invitations_provider_removed AFTER DELETE ON sso_providers
+BEGIN
+    DELETE FROM sso_invitations WHERE provider_id = OLD.public_id;
+END;
+CREATE TRIGGER sso_invitations_person_created AFTER INSERT ON users
+BEGIN
+    DELETE FROM sso_invitations WHERE email = NEW.email;
+END;
+CREATE TRIGGER sso_invitations_person_renamed AFTER UPDATE OF email ON users
+BEGIN
+    DELETE FROM sso_invitations WHERE email = NEW.email;
+END;
+",
 ];
 
 /// Limits on the audit log, applied whenever an entry is written and at start-up.
@@ -736,6 +781,7 @@ pub fn purge_expired(conn: &Connection, now: i64) -> Result<()> {
         params![now],
     )?;
     delete_expired_relink_allowances(conn, now)?;
+    delete_expired_sso_invitations(conn, now)?;
     Ok(())
 }
 
@@ -2613,6 +2659,281 @@ pub fn complete_relink(
         ],
     )?;
     Ok(Ok(provider))
+}
+
+/// Removes one person's link to one provider (an administrator's "Remove
+/// Link"). `sso_link_history` keeps their last sign-in and when the link was
+/// removed, so the person shows as not linked and can be allowed to re-link.
+/// Ends their sessions and pending sign-ins through that provider. Returns
+/// `None` when they have no link to it (nothing changed), otherwise how many
+/// sessions ended.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn remove_sso_link(
+    conn: &Connection,
+    provider_id: &str,
+    user_id: i64,
+    now: i64,
+) -> Result<Option<usize>> {
+    conn.execute(
+        "INSERT INTO sso_link_history (user_id, provider_id, last_sign_in_at, unlinked_at)
+         SELECT user_id, provider_id, last_used_at, ?3 FROM sso_identities
+          WHERE provider_id = ?1 AND user_id = ?2
+         ON CONFLICT (user_id, provider_id) DO UPDATE SET
+             last_sign_in_at = COALESCE(excluded.last_sign_in_at, last_sign_in_at),
+             unlinked_at = excluded.unlinked_at,
+             relink_cancelled_at = NULL,
+             relink_cancelled_by = NULL",
+        params![provider_id, user_id, now],
+    )?;
+    let removed = conn.execute(
+        "DELETE FROM sso_identities WHERE provider_id = ?1 AND user_id = ?2",
+        params![provider_id, user_id],
+    )?;
+    if removed == 0 {
+        return Ok(None);
+    }
+    Ok(Some(delete_user_method_sessions(
+        conn,
+        user_id,
+        &session_method_sso(provider_id),
+    )?))
+}
+
+/// The people linked to a provider (name and email address), by name: who loses
+/// their link when its issuer or client id changes or it is removed.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_linked_people(conn: &Connection, provider_id: &str) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT u.name, u.email FROM sso_identities i JOIN users u ON u.id = i.user_id
+          WHERE i.provider_id = ?1 ORDER BY u.name COLLATE NOCASE, u.id",
+    )?;
+    let rows = stmt
+        .query_map(params![provider_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The names of the people with an unexpired permission to re-link to a
+/// provider, by name.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_relink_names(conn: &Connection, provider_id: &str, now: i64) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT u.name FROM sso_relink_allowances a JOIN users u ON u.id = a.user_id
+          WHERE a.provider_id = ?1 AND a.expires_at > ?2 ORDER BY u.name COLLATE NOCASE, u.id",
+    )?;
+    let rows = stmt
+        .query_map(params![provider_id, now], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+// ---------------------------------------------------------------------------
+// Single sign-on invitations ("Add Person")
+// ---------------------------------------------------------------------------
+
+/// How long an invitation to sign in once through single sign-on lasts.
+pub const SSO_INVITATION_SECONDS: i64 = 7 * 24 * 3600;
+
+/// An unexpired invitation: a person an administrator added for a provider set
+/// to "Only People An Administrator Has Added", who has not signed in yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoInvitation {
+    /// Public id (for "Cancel").
+    pub public_id: String,
+    /// Provider public id.
+    pub provider_id: String,
+    /// Name the person gets.
+    pub name: String,
+    /// The address the provider must send, verified, in the `email` claim.
+    pub email: String,
+    /// Email address of the administrator who added them.
+    pub created_by: String,
+    /// When.
+    pub created_at: i64,
+    /// Until when it can be used.
+    pub expires_at: i64,
+}
+
+const INVITATION_COLS: &str =
+    "public_id, provider_id, name, email, created_by, created_at, expires_at";
+
+fn invitation_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SsoInvitation> {
+    Ok(SsoInvitation {
+        public_id: r.get(0)?,
+        provider_id: r.get(1)?,
+        name: r.get(2)?,
+        email: r.get(3)?,
+        created_by: r.get(4)?,
+        created_at: r.get(5)?,
+        expires_at: r.get(6)?,
+    })
+}
+
+/// Why an invitation was not recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvitationRefused {
+    /// A person already has this address.
+    EmailTaken,
+    /// An unexpired invitation for this address exists on this provider.
+    AlreadyAdded,
+}
+
+/// Deletes expired invitations. Returns how many.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_expired_sso_invitations(conn: &Connection, now: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "DELETE FROM sso_invitations WHERE expires_at <= ?1",
+        params![now],
+    )?)
+}
+
+/// A provider's unexpired invitations, by name.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_invitations(
+    conn: &Connection,
+    provider_id: &str,
+    now: i64,
+) -> Result<Vec<SsoInvitation>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {INVITATION_COLS} FROM sso_invitations
+          WHERE provider_id = ?1 AND expires_at > ?2 ORDER BY name COLLATE NOCASE, id"
+    ))?;
+    let rows = stmt
+        .query_map(params![provider_id, now], invitation_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Records an invitation for `email` (normalised, ASCII, checked by the
+/// caller) to sign in once through `provider` within [`SSO_INVITATION_SECONDS`],
+/// under its current issuer and client id. Refused when a person has the address
+/// or an unexpired invitation for it exists on this provider. Returns the
+/// invitation.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn add_sso_invitation(
+    conn: &Connection,
+    provider: &StoredProvider,
+    public_id: &str,
+    email: &str,
+    name: &str,
+    by: &User,
+    now: i64,
+) -> Result<std::result::Result<SsoInvitation, InvitationRefused>> {
+    let taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1)",
+        params![email],
+        |r| r.get(0),
+    )?;
+    if taken {
+        return Ok(Err(InvitationRefused::EmailTaken));
+    }
+    conn.execute(
+        "DELETE FROM sso_invitations WHERE provider_id = ?1 AND email = ?2 AND expires_at <= ?3",
+        params![provider.public_id, email, now],
+    )?;
+    let inserted = conn.execute(
+        "INSERT INTO sso_invitations (public_id, provider_id, issuer, client_id, email, name,
+                                      created_by, created_by_user_id, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (provider_id, email) DO NOTHING",
+        params![
+            public_id,
+            provider.public_id,
+            provider.issuer,
+            provider.client_id,
+            email,
+            name,
+            by.email,
+            by.id,
+            now,
+            now + SSO_INVITATION_SECONDS
+        ],
+    )?;
+    if inserted == 0 {
+        return Ok(Err(InvitationRefused::AlreadyAdded));
+    }
+    Ok(Ok(SsoInvitation {
+        public_id: public_id.to_owned(),
+        provider_id: provider.public_id.clone(),
+        name: name.to_owned(),
+        email: email.to_owned(),
+        created_by: by.email.clone(),
+        created_at: now,
+        expires_at: now + SSO_INVITATION_SECONDS,
+    }))
+}
+
+/// Cancels a provider's unexpired invitation. Returns it, or `None` when there
+/// is no such invitation on this provider (used, expired or cancelled).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn cancel_sso_invitation(
+    conn: &Connection,
+    provider_id: &str,
+    public_id: &str,
+    now: i64,
+) -> Result<Option<SsoInvitation>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "DELETE FROM sso_invitations
+                  WHERE provider_id = ?1 AND public_id = ?2 AND expires_at > ?3
+                 RETURNING {INVITATION_COLS}"
+            ),
+            params![provider_id, public_id, now],
+            invitation_from_row,
+        )
+        .optional()?)
+}
+
+/// Uses up the invitation a single sign-on callback matched (inside the
+/// caller's transaction, which then creates the person): the unexpired
+/// invitation for `email` on the provider of `id`, recorded under the issuer and
+/// client id of `id` (the provider's current ones, read again by the caller in
+/// the same transaction). Compare and delete: it is deleted exactly once even
+/// when two sign-ins race for it. Returns it, or `None` (nothing changed).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn take_sso_invitation(
+    conn: &Connection,
+    id: &SsoIdentity<'_>,
+    email: &str,
+    now: i64,
+) -> Result<Option<SsoInvitation>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "DELETE FROM sso_invitations
+                  WHERE provider_id = ?1 AND issuer = ?2 AND client_id = ?3 AND email = ?4
+                    AND expires_at > ?5
+                 RETURNING {INVITATION_COLS}"
+            ),
+            params![id.provider_id, id.issuer, id.client_id, email, now],
+            invitation_from_row,
+        )
+        .optional()?)
 }
 
 // ---------------------------------------------------------------------------

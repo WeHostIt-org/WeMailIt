@@ -253,6 +253,12 @@ describe("contract with api/openapi.json", () => {
       "/admin/single-sign-on/providers/{providerId}/people/{userId}/allow-relink",
       "/admin/single-sign-on/providers/{providerId}/people/{userId}/cancel-relink",
       "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
+      "/admin/single-sign-on/providers/{providerId}",
+      "/admin/single-sign-on/providers/{providerId}/check",
+      "/admin/single-sign-on/providers/{providerId}/remove",
+      "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+      "/admin/single-sign-on/providers/{providerId}/invitations",
+      "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
     ])
       expect(spec.paths[path], path).toBeDefined();
   });
@@ -786,6 +792,84 @@ describe("contract with api/openapi.json", () => {
       one.kind === "ok" && one.page.providers[0]?.people.find((p) => p.id === jamie?.id),
     ).toMatchObject({ status: "relink_allowed", relinkAllowedBy: FAKE_ADMIN.email });
     expect(await admin.allowRelinkAll(pid)).toMatchObject({ kind: "ok", allowed: 2, leftOut: 1 });
+    expectContract(fake);
+  });
+
+  it("administration: change provider, remove link, add person and remove provider", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      singleSignOn: { people: "mixed", newPeople: "administrator_added_only", invitations: 1 },
+    });
+    const { admin, account } = fake;
+    await fake.auth.getSession();
+    const page = await admin.singleSignOn();
+    const provider = page.providers[0];
+    if (!provider) throw new Error("no provider");
+    expect(provider).toMatchObject({ emailClaim: "email", privateNetwork: false });
+    expect(provider.invitations).toHaveLength(1);
+    const pid = provider.id;
+    const lee = provider.people.find((p) => p.name === "Lee Chen");
+    expect(lee).toMatchObject({ status: "linked", relinkedRecently: true });
+    const base = {
+      type: provider.type,
+      buttonName: provider.buttonName,
+      issuer: provider.issuer,
+      clientId: provider.clientId,
+      scopes: provider.scopes,
+      emailClaim: provider.emailClaim,
+      newPeople: provider.newPeople,
+      requireVerifiedEmail: provider.requireVerifiedEmail,
+      privateNetwork: provider.privateNetwork,
+      allowAdministrators: page.allowAdministrators,
+    };
+    // The dry run: nothing saved, never a secret.
+    const moved = { ...base, issuer: "https://sso.example.test/realms/new" };
+    expect(await admin.checkProvider(pid, moved)).toMatchObject({
+      kind: "ok",
+      effects: { issuerChanged: true, linksRemoved: 3, clientSecretNeeded: true },
+    });
+    expect(
+      await admin.checkProvider(pid, { ...base, issuer: "http://x.example.test" }),
+    ).toMatchObject({ kind: "invalid" });
+    expect(await admin.changeProvider(pid, moved)).toMatchObject({ kind: "invalid" });
+    const withSecret = { ...moved, clientSecret: "test-only-secret" };
+    expect(await admin.changeProvider(pid, withSecret)).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.changeProvider(pid, { ...withSecret, removeIdentityLinks: true })).toEqual({
+      kind: "confirmRequired",
+    });
+    expect(await admin.changeProvider("no-such-provider", base)).toEqual({ kind: "notFound" });
+    // Cancelling an added person needs no proof.
+    const invitation = provider.invitations[0];
+    expect(await admin.cancelPerson(pid, invitation?.id ?? "")).toMatchObject({ kind: "ok" });
+    expect(await admin.cancelPerson(pid, invitation?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await admin.removeLink(pid, lee?.id ?? "")).toEqual({ kind: "confirmRequired" });
+    expect(await admin.addPerson(pid, "Morgan Diaz", "morgan.diaz@example.test")).toEqual({
+      kind: "confirmRequired",
+    });
+    expect(await admin.removeProvider(pid)).toEqual({ kind: "confirmRequired" });
+
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    const unlinked = await admin.removeLink(pid, lee?.id ?? "");
+    expect(
+      unlinked.kind === "ok" && unlinked.page.providers[0]?.people.find((p) => p.id === lee?.id),
+    ).toMatchObject({ status: "not_linked" });
+    expect(await admin.removeLink(pid, lee?.id ?? "")).toMatchObject({ kind: "refused" });
+    expect(await admin.addPerson(pid, "", "morgan.diaz@example.test")).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "name", code: "required" }],
+    });
+    const added = await admin.addPerson(pid, "Morgan Diaz", "morgan.diaz@example.test");
+    expect(added.kind === "ok" && added.page.providers[0]?.invitations).toMatchObject([
+      { name: "Morgan Diaz", email: "morgan.diaz@example.test", createdBy: FAKE_ADMIN.email },
+    ]);
+    expect(await admin.changeProvider(pid, { ...base, buttonName: "Company SSO" })).toMatchObject({
+      kind: "ok",
+    });
+    expect(await admin.removeProvider(pid)).toMatchObject({ kind: "ok", page: { providers: [] } });
+    for (const e of fake.exchanges)
+      expect(JSON.stringify(e.response)).not.toContain("test-only-secret");
+    for (const body of fake.sent(`/admin/single-sign-on/providers/${pid}/check`))
+      expect(body).not.toHaveProperty("clientSecret");
     expectContract(fake);
   });
 

@@ -296,9 +296,10 @@ its issuer and its client id. **Never by email address.**
   Login or administrator), so whoever controls the identity provider cannot take over
   an account by giving an identity that address. The one exception is a person an
   administrator allowed to **re-link** (see [Re-Linking People](#re-linking-people)).
-- **"Must be added by an administrator first".** There is no way yet to link a person
-  to a provider identity by hand, so with this setting only people already linked can
-  sign in (in practice nobody new).
+- **"Only People An Administrator Has Added".** Nobody new is created automatically.
+  People already linked sign in as usual; anyone else is let in only if an
+  administrator added them first on the Single Sign-On page (see
+  [Adding People](#adding-people)); otherwise the sign-in is refused (`not_added`).
 - A person created by Single Sign-On cannot use Mailbox Login, so a mailbox password
   cannot take over the person either.
 
@@ -327,10 +328,13 @@ route).
 - Because of that, `PUT /api/v1/admin/settings/sign-in` refuses such a change with
   `409 conflict` while the provider has identity links; the message says how many it
   would remove, and nothing is saved. Send it again with
-  `"singleSignOn": { ..., "removeIdentityLinks": true }` to go ahead. (The web client
-  has no page for these settings yet.)
+  `"singleSignOn": { ..., "removeIdentityLinks": true }` to go ahead. The web client
+  does this on the [Change Provider](#change-provider) form, after a warning that names
+  the people who lose their link.
 - Adding or removing only a trailing `/` on the issuer is not a change: the links and
-  sessions stay (the stored links follow the new spelling).
+  sessions stay (the stored links follow the new spelling). The stored issuer does
+  change, so the provider's outstanding re-link permissions and added people are
+  cancelled; the Change Provider form says so before saving.
 - **Removing a provider** deletes its identity links too (they could never match
   again), so it is refused with the same `409 conflict` while the provider has links,
   until it is sent with `"removeIdentityLinks": true`. Its people stay, but cannot be
@@ -342,23 +346,106 @@ route).
 - Changing a provider's **email claim**, **require verified email** or **who gets in**
   needs a fresh "Confirm It Is You" (`403 confirm_required` otherwise; nothing is
   saved), as these decide who can get in as whom. Changing the email claim also
-  cancels every outstanding re-link permission for that provider.
+  cancels every outstanding re-link permission for that provider. Changing the issuer,
+  client id, email claim or who gets in cancels the provider's added people who have
+  not signed in yet.
 
 ### The Single Sign-On Page
 
 Administrators open it from the account menu: **Administration**, then **Single
 Sign-On** in the side navigation (next to Two-Step Verification). It shows:
 
-- **Provider**, read-only: issuer, client id, whether a client secret is set (the
-  secret itself is never shown or sent to the browser), the redirect URI with a Copy
-  button, Who Gets In, Require Verified Email, and Allow Administrators (a server
-  setting, the same for every provider). **Change Provider** is not available yet: use
-  the administrator settings API.
+- **Provider**: issuer, client id, whether a client secret is set (the secret itself is
+  never shown or sent to the browser), the redirect URI with a Copy button, Who Gets
+  In, Require Verified Email, Private Network, and Allow Administrators (a server
+  setting, the same for every provider). **Change Provider** opens the provider form.
 - **People**: everyone who signs in with that provider, or whose link to it was
-  removed and who has no link to any provider, with their status (**Linked**, **Not Linked**, or **Re-Link Allowed** with
-  the days left) and their last single sign-on sign-in. Disabled people are not listed.
+  removed and who has no link to any provider, with their status (**Linked**, with a
+  **Re-Linked** tag for 7 days after a re-link; **Not Linked**; or **Re-Link Allowed**
+  with the days left) and their last single sign-on sign-in, then the people added who
+  have not signed in yet (**Added · Not Signed In Yet**, with the days left and who
+  added them). Disabled people are not listed. Each row has its action: **Remove
+  Link**, **Allow Re-Link**, **Cancel Re-Link** or **Cancel** (an added person).
+  **Add Person** is in the card's header while the provider is set to "Only People An
+  Administrator Has Added".
 - A notice at the top while anyone is **Not Linked**, saying how many people cannot
   sign in and why.
+
+### Change Provider
+
+The form has the provider's settings as stored: Provider Type (it only changes the
+help on the page, except Google, which uses its fixed issuer), Button Name, Client ID,
+Issuer Or Discovery URL, Client Secret, the Redirect URI (read-only, with Copy; it
+never changes, also when the button name does), Scopes, This Provider Is On A Private
+Network, Email Claim, Who Gets In, Require A Verified Email Address and Allow
+Administrators To Sign In With Single Sign-On (a server setting, the same for every
+provider). Nothing changes until **Save**.
+
+- **The client secret** is never shown. It shows **Set** and **Replace Secret**; a new
+  secret is sent only when one is typed there (**Show** and **Hide** reveal what was
+  typed; **Keep Current Secret** closes the field). A new issuer needs it again.
+- **What saving will do** comes from the server, which checks the form as it is typed
+  without saving anything and never receives the secret for that check
+  (`POST .../providers/{providerId}/check`): the notes under Issuer, Client ID and Email
+  Claim (how many links a new issuer or client id removes, whose re-link permissions and
+  added people are cancelled, "Only the "/" at the end changed. Links stay.") and the
+  line by Save (whether saving removes links or asks "Confirm It Is You").
+- **Field errors** come from the server's checks, under each field, with a summary at
+  the top; nothing is saved. Only two are checked in the browser, because the server
+  cannot see them: an empty email claim, and an open new-secret field left empty.
+- **Saving** (`PUT .../providers/{providerId}`) takes one of three paths. A change that
+  touches nobody's access saves at once. A change of who can get in (email claim,
+  require verified email, who gets in, turning Allow Administrators on) or turning
+  Private Network on asks "Confirm It Is You" first. A change that removes links (a new
+  issuer or client id while people are linked) is answered `409` until it is
+  acknowledged (`removeIdentityLinks: true`): the page shows the warning with the real
+  count and the people who lose their link, the administrator ticks "I Understand…",
+  then "Confirm It Is You", then it is saved. Recorded as `sso.provider_changed`.
+
+**Remove Provider**, at the bottom of the form, shows how many people lose their link
+and who, which re-link permissions and added people are cancelled, and, for the only
+provider, that single sign-on is turned off. It needs the acknowledgement while people
+are linked, then "Confirm It Is You" (`POST .../providers/{providerId}/remove`). It ends
+that provider's sessions, deletes its links, re-link permissions and added people,
+and deletes no person. When it is the only provider single sign-on is turned off, and
+when single sign-on is the only sign-in method that is on, removal is refused (`409`:
+turn on another method first). Recorded as `sso.provider_removed`.
+
+### Removing a Link
+
+**Remove Link** on a linked person's row asks "Confirm It Is You", then shows a dialog
+with their address, when they were linked and their last sign-in
+(`POST .../providers/{providerId}/people/{userId}/remove-link`). It removes that one
+link and keeps it in the link history, so the person shows **Not Linked** and can be
+allowed to re-link (see [Re-Linking People](#re-linking-people)). Their sessions and
+sign-ins in progress through that provider end now. Nobody is deleted. Recorded as
+`sso.link_removed` (provider, person, sessions ended).
+
+### Adding People
+
+For a provider set to "Only People An Administrator Has Added", **Add Person** asks
+"Confirm It Is You", then a name and an email address
+(`POST .../providers/{providerId}/invitations`). Not from the recovery sign-in.
+
+- Nobody is created now. The next time someone signs in through that provider with
+  that address, and the provider says it is **verified**, WeMailIt creates their
+  account (role **user**; added people are never administrators) and links it. The
+  rules are those of re-linking: the standard **`email` claim** with `email_verified`
+  exactly `true` (whatever claim the provider is set to read), **ASCII only** as sent,
+  equal to the added address; the provider's issuer and client id must still be the
+  ones it was added under; and `WEMAILIT_SSO_MAX_PEOPLE` applies.
+- It works **once** and lapses after **7 days**; **Cancel** on the row withdraws it
+  without asking to confirm. Changing the provider's issuer, client id, email claim or
+  who gets in, removing the provider, or anyone getting that address (for example
+  someone created another way) cancels it.
+- The address must be plain ASCII, valid, not anyone's address already (use Allow
+  Re-Link for a person whose link was removed) and not already added; the dialog shows
+  the server's message under the field.
+- When a second step is asked after single sign-on, the person and the link are made
+  when the provider sign-in succeeds, before the second step, because setting up
+  two-step verification needs the person. The invitation is used up then, once.
+- Recorded as `sso.person_added`, `sso.person_add_cancelled` and `sso.person_joined`
+  (written when they sign in; the actor is the new person, with who added them).
 
 ### Re-Linking People
 
@@ -431,7 +518,9 @@ and the token request. All of them:
 - go only to public addresses. The server resolves the name, checks every address and
   then checks the address it actually connected to. Private, loopback and link-local
   addresses are refused, unless the provider is set with `"privateNetwork": true`
-  (API only, default off): then only the issuer's own host and port may be private.
+  (default off; **This Provider Is On A Private Network** on the Change Provider form,
+  where turning it on asks "Confirm It Is You"): then only the issuer's own host and
+  port may be private.
   Cloud metadata addresses (such as `169.254.169.254` or `fd00:ec2::254`, also inside
   IPv6 forms that carry them: IPv4-mapped, NAT64 `64:ff9b::/96`, and the local-use
   NAT64 prefix `64:ff9b:1::/48` in any RFC 6052 layout) are always refused, also when
@@ -475,8 +564,12 @@ provider, the person and the expiry; the bulk action writes **one** entry with
 `bulk: true`, how many were allowed and left out, and up to 200 of their addresses,
 so it cannot push older entries out of the capped log), `sso.relink_cancelled` and
 `sso.relinked` (when the person signed in and was linked again, written with the
-session; the `auth.signed_in` entry then has `relinked: true`). Secrets and tokens are
-never recorded.
+session; the `auth.signed_in` entry then has `relinked: true`). The Single Sign-On page
+also records `sso.provider_changed` and `sso.provider_removed` (with the same details as
+a settings change), `sso.link_removed`, `sso.person_added`, `sso.person_add_cancelled`
+and `sso.person_joined` (the `auth.signed_in` entry then has `added: true`); a sign-in
+refused because nobody added that address is `not_added`. Secrets and tokens are never
+recorded.
 
 ## Passwords
 
@@ -746,8 +839,16 @@ The single sign-on people and re-link permissions are under
 .../providers/{providerId}/people/{userId}/allow-relink` and `POST
 .../providers/{providerId}/allow-relink-all` need a fresh "Confirm It Is You" (the
 second skips people it cannot apply to and answers how many were allowed and left
-out); `POST .../people/{userId}/cancel-relink` needs none. The web client shows them on
-the [Single Sign-On page](#the-single-sign-on-page).
+out); `POST .../people/{userId}/cancel-relink` needs none. One provider is changed with
+`PUT .../providers/{providerId}` (checked first, without saving, with `POST
+.../providers/{providerId}/check`) and removed with `POST .../providers/{providerId}/remove`;
+`POST .../people/{userId}/remove-link` removes one link; `POST
+.../providers/{providerId}/invitations` adds a person and `POST
+.../invitations/{invitationId}/cancel` cancels that (no proof). All of them need a fresh
+"Confirm It Is You" except the check and the cancellations, as described in
+[Change Provider](#change-provider), [Removing a Link](#removing-a-link) and
+[Adding People](#adding-people). The web client shows them on the
+[Single Sign-On page](#the-single-sign-on-page).
 
 **Secrets are write-only.** The SSO client secrets and the Mailcow API key are never
 sent back; the settings only say whether one is set (`clientSecretSet`,
@@ -781,7 +882,9 @@ The audit log records: setup code accepted or replaced, setup completed, sign-in
 recovery sign-ins and failures, lockouts, account budget refusals, password changes,
 settings changes, two-step verification turned on, off or reset, recovery codes used
 or replaced, code locks, "Confirm It Is You", sessions signed out from Account
-Security, single sign-on re-link allowed, cancelled and used, and re-encryption after a key change. It never contains passwords,
+Security, single sign-on re-link allowed, cancelled and used, single sign-on providers
+changed or removed, links removed, people added, cancelled and joined, and re-encryption
+after a key change. It never contains passwords,
 secrets or tokens.
 
 Events caused by requests without a session (failed recovery sign-ins, lockouts) have
@@ -914,14 +1017,19 @@ filesystem is otherwise read-only.
 
 ## Known Limitations
 
-- **A single sign-on link cannot be removed by hand.** If the wrong provider identity
-  was re-linked to someone, the Single Sign-On page cannot remove that one link yet
-  (nor disable the person); only changing the provider's issuer or client id, or
-  removing the provider, removes links, and then all of them. A re-link still waiting
-  for its second step is stopped by cancelling the permission.
+- **A person cannot be disabled from the Single Sign-On page.** Remove Link ends one
+  wrong link and its sessions, but the person stays able to sign in another way they
+  have. A re-link still waiting for its second step is stopped by cancelling the
+  permission.
 - **People unlinked before re-linking existed** may not be listed for re-link (see
-  [Re-Linking People](#re-linking-people)), and there is no way yet to link a person to
-  a provider identity by hand.
+  [Re-Linking People](#re-linking-people)), and there is no way yet to link an existing
+  person to a provider identity by hand.
+- **An added person's account exists from the provider sign-in on** when a second step
+  follows (see [Adding People](#adding-people)). If they abandon the second step, the
+  account stays, linked, and the invitation is used up.
+- **The Change Provider form edits one provider.** Adding another provider, testing the
+  connection and the administrators group are not on the page (see
+  [Not Available Yet](#not-available-yet)).
 - **A Mailbox Login sign-in waiting for its second step keeps the mailbox password in
   memory** (at most 1000 such sign-ins) so that nothing is stored before the second
   step. It is dropped (and its memory wiped) when the sign-in finishes, fails, is
@@ -955,13 +1063,16 @@ filesystem is otherwise read-only.
 
 ## Not Available Yet
 
-- Settings pages in the web UI other than Two-Step Verification, Single Sign-On
-  (people and re-link; the provider is read-only there) and Account Security (use the
-  administrator settings API).
+- Settings pages in the web UI other than Two-Step Verification, Single Sign-On and
+  Account Security (use the administrator settings API).
+- On the Single Sign-On page: **Add Another Provider** (a second provider is added
+  through the administrator settings API), **Test Connection** for a provider, and the
+  **Administrators Group** setting. None of them is shown yet.
 - Mail for people signed in with Single Sign-On (their sessions get `403` on mail).
 - Linking an existing person to a single sign-on identity by hand (only re-linking
-  people whose link was removed, see [Re-Linking People](#re-linking-people)), or adding
-  someone in advance for a provider set to "must be added by an administrator first".
+  people whose link was removed, see [Re-Linking People](#re-linking-people)). Adding
+  someone new in advance works for providers set to "Only People An Administrator Has
+  Added" (see [Adding People](#adding-people)).
 - Using the administrator group from the provider (the setting is stored only).
 - "Confirm It Is You" by signing in with the provider again: a single sign-on session
   without two-step verification cannot confirm yet.

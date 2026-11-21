@@ -457,6 +457,42 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             sso_admin::allow_relink_all,
         )
         .add(
+            Method::PUT,
+            "/admin/single-sign-on/providers/{providerId}",
+            Administrator,
+            sso_admin::change_provider,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/check",
+            Administrator,
+            sso_admin::check_provider,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/remove",
+            Administrator,
+            sso_admin::remove_provider,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+            Administrator,
+            sso_admin::remove_link,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/invitations",
+            Administrator,
+            sso_admin::add_person,
+        )
+        .add(
+            Method::POST,
+            "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+            Administrator,
+            sso_admin::cancel_person,
+        )
+        .add(
             Method::GET,
             "/admin/audit-log",
             Administrator,
@@ -829,6 +865,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sso_admin::allow_relink,
         sso_admin::cancel_relink,
         sso_admin::allow_relink_all,
+        sso_admin::change_provider,
+        sso_admin::check_provider,
+        sso_admin::remove_provider,
+        sso_admin::remove_link,
+        sso_admin::add_person,
+        sso_admin::cancel_person,
         admin::audit_log,
         mail::accounts,
         mail::folders,

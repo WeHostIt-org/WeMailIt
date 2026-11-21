@@ -475,6 +475,8 @@ export interface SsoPerson {
   status: SsoLinkStatus;
   linkedAt: number | null;
   relinked: boolean;
+  /** The link was made by a re-link in the last 7 days: the page shows "Re-Linked". */
+  relinkedRecently: boolean;
   unlinkedAt: number | null;
   relinkCancelledAt: number | null;
   relinkCancelledBy: string | null;
@@ -496,11 +498,27 @@ export interface SsoProviderPeople {
   clientSecretSet: boolean;
   redirectUri: string | null;
   redirectPath: string;
+  scopes: string[];
+  emailClaim: string;
   newPeople: NewPeoplePolicy;
   requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
   issuerChangedAt: number | null;
   clientIdChangedAt: number | null;
   people: SsoPerson[];
+  /** People an administrator added who have not signed in yet. */
+  invitations: SsoInvitation[];
+}
+
+/** Wire: `SsoInvitationView`: a person added who has not signed in yet. */
+export interface SsoInvitation {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: number;
+  /** Email address of the administrator who added them. */
+  createdBy: string;
+  expiresAt: number;
 }
 
 /** Wire: `SingleSignOnAdminResponse`. */
@@ -510,6 +528,59 @@ export interface SingleSignOnAdmin {
   relinkDays: number;
   providers: SsoProviderPeople[];
 }
+
+/** Wire: `ProviderChangeInput`: the Change Provider form. */
+export interface ProviderChange {
+  type: SsoProviderType;
+  buttonName: string;
+  /** Null for Google (fixed issuer). */
+  issuer: string | null;
+  clientId: string;
+  /** Only when replacing the stored secret; never read back. */
+  clientSecret?: string;
+  scopes: string[];
+  emailClaim: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
+  allowAdministrators: boolean;
+  removeIdentityLinks?: boolean;
+}
+
+/** Wire: `ProviderChangeEffects`: what saving would do, from the server. */
+export interface ProviderChangeEffects {
+  issuerChanged: boolean;
+  issuerSpellingOnly: boolean;
+  clientIdChanged: boolean;
+  emailClaimChanged: boolean;
+  linksRemoved: number;
+  people: { name: string; email: string }[];
+  relinksCancelled: string[];
+  invitationsCancelled: string[];
+  clientSecretNeeded: boolean;
+  confirmRequired: boolean;
+}
+
+export type ChangeProviderResult =
+  | { kind: "ok"; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  /** The change removes links and was not acknowledged. */
+  | { kind: "linksAtRisk" }
+  | { kind: "invalid"; fields: FieldProblem[] }
+  | { kind: "notFound" };
+
+export type CheckProviderResult =
+  | { kind: "ok"; effects: ProviderChangeEffects }
+  | { kind: "invalid"; fields: FieldProblem[] }
+  | { kind: "notFound" };
+
+export type AddPersonResult =
+  | { kind: "ok"; page: SingleSignOnAdmin }
+  | { kind: "confirmRequired" }
+  | { kind: "invalid"; fields: FieldProblem[] }
+  /** `message` says why (for example the provider creates accounts automatically). */
+  | { kind: "refused"; message: string }
+  | { kind: "notFound" };
 
 export type RelinkResult =
   | { kind: "ok"; page: SingleSignOnAdmin }
@@ -535,6 +606,18 @@ export interface AdminClient {
   cancelRelink(providerId: string, userId: string): Promise<RelinkResult>;
   /** Everyone not linked who can be; needs a fresh proof. */
   allowRelinkAll(providerId: string): Promise<RelinkAllResult>;
+  /** Change one provider; the secret only when `clientSecret` is given. */
+  changeProvider(providerId: string, change: ProviderChange): Promise<ChangeProviderResult>;
+  /** What saving `change` would do (nothing is saved, no secret is sent). */
+  checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult>;
+  /** Needs a fresh proof; `refused`: it is the only way left to sign in. */
+  removeProvider(providerId: string): Promise<RelinkResult>;
+  /** One person's link to one provider; needs a fresh proof. */
+  removeLink(providerId: string, userId: string): Promise<RelinkResult>;
+  /** Only for providers set to "Only People An Administrator Has Added"; needs a fresh proof. */
+  addPerson(providerId: string, name: string, email: string): Promise<AddPersonResult>;
+  /** Needs no proof: it only takes access away. */
+  cancelPerson(providerId: string, invitationId: string): Promise<RelinkResult>;
 }
 
 // ---------------------------------------------------------------- mail

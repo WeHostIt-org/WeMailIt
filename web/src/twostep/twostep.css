@@ -711,6 +711,9 @@ table.people {
   inset: var(--space-0);
   z-index: var(--z-dialog);
   display: grid;
+  /* One column no wider than the screen, so a wide dialog's max-width holds at phone
+     width (an auto column grows to the dialog's own width). */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: var(--space-7);
   background: var(--color-scrim);

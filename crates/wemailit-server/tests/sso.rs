@@ -2216,3 +2216,996 @@ async fn non_ascii_addresses_never_create_or_re_link() {
     );
     assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
 }
+
+// ---------------------------------------------------------------------------
+// Change Provider, Remove Provider, Remove Link, Add Person
+// ---------------------------------------------------------------------------
+
+/// The page's first provider as a Change Provider body.
+fn edit_body(page: &Value) -> Value {
+    let p = &page["providers"][0];
+    json!({
+        "type": p["type"], "buttonName": p["buttonName"], "issuer": p["issuer"],
+        "clientId": p["clientId"], "scopes": p["scopes"], "emailClaim": p["emailClaim"],
+        "newPeople": p["newPeople"], "requireVerifiedEmail": p["requireVerifiedEmail"],
+        "privateNetwork": p["privateNetwork"],
+        "allowAdministrators": page["allowAdministrators"],
+    })
+}
+
+/// The first provider's id.
+async fn provider_id(a: &mut Client<'_>) -> String {
+    let page = a.get(PAGE).await.json();
+    page["providers"][0]["id"].as_str().unwrap().to_owned()
+}
+
+/// Sends the first provider, changed by `f`, to `PUT …/providers/{id}` (or, with
+/// `check`, to `POST …/check`).
+async fn edit_at(a: &mut Client<'_>, check: bool, f: impl FnOnce(&mut Value)) -> Res {
+    let page = a.get(PAGE).await.json();
+    let id = page["providers"][0]["id"].as_str().unwrap().to_owned();
+    let mut body = edit_body(&page);
+    f(&mut body);
+    if check {
+        a.post(&format!("{PAGE}/providers/{id}/check"), &body).await
+    } else {
+        a.put(&format!("{PAGE}/providers/{id}"), &body).await
+    }
+}
+
+async fn edit(a: &mut Client<'_>, f: impl FnOnce(&mut Value)) -> Res {
+    edit_at(a, false, f).await
+}
+
+async fn check(a: &mut Client<'_>, f: impl FnOnce(&mut Value)) -> Value {
+    let r = edit_at(a, true, f).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.json()
+}
+
+async fn remove_provider(a: &mut Client<'_>, acknowledged: bool) -> Res {
+    let id = provider_id(a).await;
+    a.post(
+        &format!("{PAGE}/providers/{id}/remove"),
+        &json!({ "removeIdentityLinks": acknowledged }),
+    )
+    .await
+}
+
+async fn remove_link(a: &mut Client<'_>, s: &TestServer, email: &str) -> Res {
+    let provider = provider_id(a).await;
+    let id = person_id(s, email).await;
+    a.post(
+        &format!("{PAGE}/providers/{provider}/people/{id}/remove-link"),
+        &json!({}),
+    )
+    .await
+}
+
+async fn add_person(a: &mut Client<'_>, name: &str, email: &str) -> Res {
+    let provider = provider_id(a).await;
+    a.post(
+        &format!("{PAGE}/providers/{provider}/invitations"),
+        &json!({ "name": name, "email": email }),
+    )
+    .await
+}
+
+/// The first provider's invitations on the page.
+async fn invitations(a: &mut Client<'_>) -> Vec<Value> {
+    let page = a.get(PAGE).await.json();
+    page["providers"][0]["invitations"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The provider set to "Only People An Administrator Has Added", by an
+/// administrator who confirmed it is them.
+async fn admin_added_only(s: &TestServer) -> Client<'_> {
+    let mut a = admin(s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |p| {
+        p["newPeople"] = json!("administrator_added_only");
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a
+}
+
+const LEE: &str = "lee@example.net";
+
+#[tokio::test]
+async fn changing_a_provider_keeps_the_secret_unless_replaced_and_never_shows_it() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    let secret_at = "SELECT updated_at FROM encrypted_secrets WHERE name LIKE 'sso_provider/%'";
+    let before = count(&s, secret_at).await;
+    // A button name change needs no "Confirm It Is You" and keeps the secret.
+    s.clock.advance(60);
+    let r = edit(&mut a, |p| p["buttonName"] = json!("Example Login")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(!r.body.contains(CLIENT_SECRET));
+    let p = &r.json()["providers"][0];
+    assert_eq!(p["buttonName"], "Example Login");
+    assert_eq!(p["clientSecretSet"], true);
+    assert_eq!(p["slug"], SLUG);
+    assert_eq!(count(&s, secret_at).await, before);
+    // The kept secret still works.
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    // A new secret replaces it, and is recorded only as replaced.
+    let r = edit(&mut a, |p| p["clientSecret"] = json!("a-new-client-secret")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(!r.body.contains("a-new-client-secret"));
+    assert!(count(&s, secret_at).await > before);
+    let log = audit_entries(&mut a).await;
+    let changed: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["action"] == "sso.provider_changed")
+        .collect();
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert_eq!(
+        changed[0]["details"]["providers"]["secretsReplaced"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let all = a.get("/api/v1/admin/audit-log?limit=200").await.body;
+    assert!(!all.contains("a-new-client-secret") && !all.contains(CLIENT_SECRET));
+    // Links and sessions stay through both.
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn provider_field_errors_name_the_form_fields() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    let r = edit(&mut a, |p| {
+        p["buttonName"] = json!(" ");
+        p["clientId"] = json!("");
+        p["issuer"] = json!("http://sso.example.com/");
+        p["scopes"] = json!(["email"]);
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let fields = r.field_errors();
+    for f in ["buttonName", "clientId", "issuer", "scopes"] {
+        assert!(fields.iter().any(|x| x == f), "{f} in {fields:?}");
+    }
+    // The check answers the same.
+    let r = edit_at(&mut a, true, |p| {
+        p["issuer"] = json!("http://sso.example.com/");
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), ["issuer"]);
+    // An unknown provider.
+    let body = edit_body(&a.get(PAGE).await.json());
+    let r = a.put(&format!("{PAGE}/providers/nope"), &body).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_slash_only_issuer_change_keeps_links() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin(&s).await;
+    let slash = format!("{}/", idp.issuer());
+    let effects = check(&mut a, |p| p["issuer"] = json!(slash)).await;
+    assert_eq!(effects["issuerChanged"], false);
+    assert_eq!(effects["issuerSpellingOnly"], true);
+    assert_eq!(effects["linksRemoved"], 0);
+    assert_eq!(effects["people"], json!([]));
+    assert_eq!(effects["confirmRequired"], false);
+    assert_eq!(effects["clientSecretNeeded"], false);
+    // No secret, no acknowledgement, no "Confirm It Is You".
+    let r = edit(&mut a, |p| p["issuer"] = json!(slash)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_issuer_change_needs_the_secret_the_acknowledgement_and_proof() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin(&s).await;
+    let issuer = format!("{}2", idp.issuer());
+    let effects = check(&mut a, |p| p["issuer"] = json!(issuer)).await;
+    assert_eq!(effects["issuerChanged"], true);
+    assert_eq!(effects["linksRemoved"], 1);
+    assert_eq!(
+        effects["people"],
+        json!([{ "name": "Sam Rivera", "email": SAM }])
+    );
+    assert_eq!(effects["clientSecretNeeded"], true);
+    assert_eq!(effects["confirmRequired"], true);
+    // Without the secret: a field error.
+    let r = edit(&mut a, |p| p["issuer"] = json!(issuer)).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), ["clientSecret"]);
+    assert_eq!(r.json()["fields"][0]["code"], "resend_required");
+    let change = |p: &mut Value| {
+        p["issuer"] = json!(format!("{}2", idp.issuer()));
+        p["clientSecret"] = json!(CLIENT_SECRET);
+    };
+    // Without the acknowledgement: 409, saying how many.
+    let r = edit(&mut a, change).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("removes 1 single sign-on identity link."));
+    // Acknowledged, without "Confirm It Is You": 403.
+    let r = edit(&mut a, |p| {
+        change(p);
+        p["removeIdentityLinks"] = json!(true);
+    })
+    .await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = edit(&mut a, |p| {
+        change(p);
+        p["removeIdentityLinks"] = json!(true);
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    assert_eq!(session(&mut c).await.status, StatusCode::UNAUTHORIZED);
+    let (_, sam) = row(&mut a, SAM).await;
+    assert_eq!(sam["status"], "not_linked", "{sam}");
+    // A client id change needs the same (but not the secret).
+    let effects = check(&mut a, |p| p["clientId"] = json!("other-client")).await;
+    assert_eq!(effects["clientIdChanged"], true);
+    assert_eq!(effects["clientSecretNeeded"], false);
+}
+
+#[tokio::test]
+async fn who_gets_in_changes_need_proof_and_report_what_they_cancel() {
+    let idp = FakeIdp::start().await;
+    let s = stranded(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let mut b = admin(&s).await;
+    let effects = check(&mut b, |p| p["emailClaim"] = json!("preferred_username")).await;
+    assert_eq!(effects["emailClaimChanged"], true);
+    assert_eq!(effects["relinksCancelled"], json!(["Sam Rivera"]));
+    assert_eq!(effects["invitationsCancelled"], json!(["Lee Park"]));
+    assert_eq!(effects["confirmRequired"], true);
+    let effects = check(&mut b, |p| p["requireVerifiedEmail"] = json!(false)).await;
+    assert_eq!(effects["relinksCancelled"], json!([]));
+    assert_eq!(effects["invitationsCancelled"], json!([]));
+    assert_eq!(effects["confirmRequired"], true);
+    let effects = check(&mut b, |p| p["buttonName"] = json!("Other")).await;
+    assert_eq!(effects["confirmRequired"], false);
+    for change in [
+        json!({ "emailClaim": "preferred_username" }),
+        json!({ "requireVerifiedEmail": false }),
+        json!({ "newPeople": "create_automatically" }),
+        json!({ "allowAdministrators": true }),
+    ] {
+        let r = edit(&mut b, |p| {
+            for (k, v) in change.as_object().unwrap() {
+                p[k] = v.clone();
+            }
+        })
+        .await;
+        assert!(
+            r.code() == "confirm_required" || r.status == StatusCode::CONFLICT,
+            "{change}: {}",
+            r.body
+        );
+    }
+    // Turning "private network" on needs it too.
+    let mut c = admin(&s).await;
+    c.confirm_password(ADMIN_PASSWORD).await;
+    assert_eq!(
+        edit(&mut c, |p| p["privateNetwork"] = json!(false))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let r = edit(&mut b, |p| p["privateNetwork"] = json!(true)).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    assert_eq!(invitations(&mut b).await.len(), 1);
+}
+
+#[tokio::test]
+async fn removing_a_provider_needs_proof_ends_its_sessions_and_deletes_nobody() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    for (n, (sub, email)) in [("sub-sam", SAM), ("sub-kim", "kim@example.net")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut c = browser(&s, 1 + u8::try_from(n).unwrap());
+        let r = sign_in(&mut c, &idp, Spec::person(sub, email)).await;
+        assert_signed_in(&r, &c);
+    }
+    let mut c = browser(&s, 3);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin(&s).await;
+    let r = remove_provider(&mut a, false).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("removes 2 single sign-on identity links."));
+    let r = remove_provider(&mut a, true).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_providers").await, 1);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = remove_provider(&mut a, true).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["providers"], json!([]));
+    assert_eq!(r.json()["enabled"], false);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_providers").await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM encrypted_secrets WHERE name LIKE 'sso_provider/%'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 3);
+    assert_eq!(session(&mut c).await.status, StatusCode::UNAUTHORIZED);
+    // The sign-in settings stay valid: single sign-on is off, the rest as it was.
+    let settings = a.get("/api/v1/admin/settings/sign-in").await.json();
+    assert_eq!(settings["singleSignOn"]["enabled"], false);
+    assert_eq!(settings["localAccounts"]["enabled"], true);
+    assert_eq!(session(&mut a).await.status, StatusCode::OK);
+    let log = audit_entries(&mut a).await;
+    let removed = log
+        .iter()
+        .find(|e| e["action"] == "sso.provider_removed")
+        .unwrap();
+    assert_eq!(removed["details"]["providers"]["identityLinksRemoved"], 2);
+}
+
+#[tokio::test]
+async fn the_only_way_to_sign_in_cannot_be_removed() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["localAccounts"]["enabled"] = json!(false);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = remove_provider(&mut a, true).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("only way to sign in"), "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_providers").await, 1);
+}
+
+#[tokio::test]
+async fn removing_one_link_needs_proof_and_allows_a_re_link_later() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let kim = "kim@example.net";
+    let mut sam_browser = browser(&s, 1);
+    let r = sign_in(&mut sam_browser, &idp, Spec::person("sub-sam", SAM)).await;
+    assert_signed_in(&r, &sam_browser);
+    let mut kim_browser = browser(&s, 2);
+    let r = sign_in(&mut kim_browser, &idp, Spec::person("sub-kim", kim)).await;
+    assert_signed_in(&r, &kim_browser);
+    let mut a = admin(&s).await;
+    let r = remove_link(&mut a, &s, SAM).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    s.clock.advance(60);
+    let r = remove_link(&mut a, &s, SAM).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let (_, sam) = row(&mut a, SAM).await;
+    assert_eq!(sam["status"], "not_linked", "{sam}");
+    assert_eq!(sam["unlinkedAt"], NOW + 60);
+    assert_eq!(sam["lastSignInAt"], NOW);
+    let (_, kim_row) = row(&mut a, kim).await;
+    assert_eq!(kim_row["status"], "linked");
+    // Sam's sessions through the provider ended; Kim's did not.
+    assert_eq!(
+        session(&mut sam_browser).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(session(&mut kim_browser).await.status, StatusCode::OK);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 3);
+    // Again: not linked.
+    let r = remove_link(&mut a, &s, SAM).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    let log = audit_entries(&mut a).await;
+    let removed: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["action"] == "sso.link_removed")
+        .collect();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0]["details"]["target"], SAM);
+    assert_eq!(removed[0]["details"]["sessionsEnded"], 1);
+    // Sam can be allowed to re-link, and the page then shows "Re-Linked" for 7
+    // days.
+    assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+    let mut c = browser(&s, 3);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam-2", SAM)).await;
+    assert_signed_in(&r, &c);
+    let (_, sam) = row(&mut a, SAM).await;
+    assert_eq!(
+        (&sam["relinked"], &sam["relinkedRecently"]),
+        (&json!(true), &json!(true))
+    );
+    s.clock.advance(7 * 86_400);
+    let mut a = admin(&s).await;
+    let (_, sam) = row(&mut a, SAM).await;
+    assert_eq!(
+        (&sam["relinked"], &sam["relinkedRecently"]),
+        (&json!(true), &json!(false))
+    );
+}
+
+#[tokio::test]
+async fn remove_link_names_the_provider_and_person_exactly() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    // A second provider, where Kim is linked.
+    let mut a = admin(&s).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "type": "generic", "buttonName": "Other SSO",
+                      "issuer": format!("{}/other", idp.issuer()), "clientId": "other",
+                      "clientSecret": CLIENT_SECRET, "privateNetwork": true }));
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    sql(
+        &s,
+        "INSERT INTO users (public_id, email, name, role, created_at, updated_at, origin)
+         VALUES ('pub-kim', 'kim@example.net', 'Kim', 'user', 1, 1, 'single_sign_on');
+         INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
+         SELECT u.id, p.public_id, p.issuer, p.client_id, 'sub-kim', 1
+           FROM users u, sso_providers p WHERE u.email = 'kim@example.net' AND p.slug = 'other-sso'",
+    )
+    .await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let page = a.get(PAGE).await.json();
+    let first = page["providers"][0]["id"].as_str().unwrap().to_owned();
+    let other = page["providers"][1]["id"].as_str().unwrap().to_owned();
+    let sam = person_id(&s, SAM).await;
+    let kim = person_id(&s, "kim@example.net").await;
+    // Sam through the other provider, Kim through the first: not linked there.
+    for (provider, person) in [(&other, &sam), (&first, &kim)] {
+        let r = a
+            .post(
+                &format!("{PAGE}/providers/{provider}/people/{person}/remove-link"),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    }
+    for url in [
+        format!("{PAGE}/providers/nope/people/{sam}/remove-link"),
+        format!("{PAGE}/providers/{first}/people/nope/remove-link"),
+    ] {
+        assert_eq!(a.post(&url, &json!({})).await.status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 2);
+    // Removing Sam's link leaves Kim's at the other provider.
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{first}/people/{sam}/remove-link"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM sso_identities i JOIN users u ON u.id = i.user_id
+              WHERE u.email = 'kim@example.net'"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_added_person_signs_in_once_and_is_created_then() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    // Not for a provider that creates accounts automatically.
+    let r = add_person(&mut a, "Lee Park", LEE).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    let r = edit(&mut a, |p| {
+        p["newPeople"] = json!("administrator_added_only");
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Before anyone is added: refused.
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_refused(&r, &c);
+    assert_eq!(refusals(&s).await, ["not_added"]);
+    // Adding needs a fresh "Confirm It Is You".
+    let mut b = admin(&s).await;
+    let r = add_person(&mut b, "Lee Park", LEE).await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    let r = add_person(&mut a, "Lee Park", " Lee@Example.NET ").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let added = invitations(&mut a).await;
+    assert_eq!(added.len(), 1);
+    let i = &added[0];
+    let mut keys: Vec<&str> = i.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["createdAt", "createdBy", "email", "expiresAt", "id", "name"]
+    );
+    assert_eq!(i["email"], LEE);
+    assert_eq!(i["name"], "Lee Park");
+    assert_eq!(i["createdBy"], ADMIN_EMAIL);
+    assert_eq!(i["expiresAt"], NOW + 7 * 86_400);
+    // Nobody is created yet.
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+    // Lee signs in: created (a user, with the name given), linked, signed in.
+    let mut c = browser(&s, 2);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_signed_in(&r, &c);
+    let me = session(&mut c).await.json();
+    assert_eq!(me["user"]["email"], LEE);
+    assert_eq!(me["user"]["role"], "user");
+    assert_eq!(me["user"]["name"], "Lee Park");
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 0);
+    let (_, lee) = row(&mut a, LEE).await;
+    assert_eq!(lee["status"], "linked", "{lee}");
+    let log = audit_entries(&mut a).await;
+    let added = log
+        .iter()
+        .find(|e| e["action"] == "sso.person_added")
+        .unwrap();
+    assert_eq!(added["actor"], ADMIN_EMAIL);
+    assert_eq!(added["details"]["target"], LEE);
+    let joined = log
+        .iter()
+        .find(|e| e["action"] == "sso.person_joined")
+        .unwrap();
+    assert_eq!(joined["actor"], LEE);
+    assert_eq!(joined["details"]["addedBy"], ADMIN_EMAIL);
+    // It worked once: another subject with Lee's address is refused.
+    let mut c = browser(&s, 3);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee-2", LEE)).await;
+    assert_refused(&r, &c);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    // Lee's own subject signs in as usual.
+    let mut c = browser(&s, 4);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_signed_in(&r, &c);
+}
+
+#[tokio::test]
+async fn an_added_person_with_a_second_step_uses_the_invitation_once() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    let r = a
+        .put(
+            "/api/v1/admin/two-step",
+            &json!({ "policy": "everyone", "askAfterMailboxLogin": true,
+                     "askAfterSingleSignOn": true, "allowTrustedBrowsers": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let mut b1 = browser(&s, 1);
+    let r = sign_in(&mut b1, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), SIGNED_IN);
+    assert!(b1.cookies.contains_key(PENDING) && !b1.cookies.contains_key(SESSION));
+    // Setting up two-step verification needs the person: created now, as a user,
+    // and the invitation is used up.
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 0);
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM users WHERE email = 'lee@example.net' AND role = 'user'"
+        )
+        .await,
+        1
+    );
+    // A second sign-in with the same address cannot use it again.
+    let mut b2 = browser(&s, 2);
+    let r = sign_in(&mut b2, &idp, token(&s, "sub-lee-2", LEE)).await;
+    assert_refused(&r, &b2);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    // The first goes on to set up the second step.
+    let r = b1.get("/api/v1/auth/two-step").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test]
+async fn an_invitation_needs_the_verified_email_claim_exactly() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    // The configured claim is not `email`: the invitation still reads `email`.
+    let r = edit(&mut a, |p| {
+        p["newPeople"] = json!("administrator_added_only");
+        p["emailClaim"] = json!("preferred_username");
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let refused = [
+        // Another address.
+        token(&s, "sub-x", "mallory@example.org"),
+        // Lee's address only in the configured claim.
+        with_claims(
+            token(&s, "sub-x", "mallory@example.org"),
+            json!({ "preferred_username": LEE }),
+        ),
+        // Not verified.
+        {
+            let mut t = token(&s, "sub-x", LEE);
+            t.email_verified = false;
+            t
+        },
+        // "Verified" as a string, not exactly `true`.
+        {
+            let mut t = token(&s, "sub-x", LEE);
+            t.verified_claim = Some(json!("true"));
+            t
+        },
+        // Non-ASCII look-alike (the Kelvin sign).
+        token(&s, "sub-x", "\u{212A}ee@example.net"),
+    ];
+    for (n, spec) in refused.into_iter().enumerate() {
+        let mut c = browser(&s, 10 + u8::try_from(n).unwrap());
+        let r = sign_in(&mut c, &idp, spec.clone()).await;
+        assert_refused(&r, &c);
+        assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1, "{spec:?}");
+    }
+    assert_eq!(invitations(&mut a).await.len(), 1);
+    // Lee's verified `email`, whatever the configured claim holds: created.
+    let mut c = browser(&s, 2);
+    let spec = with_claims(
+        token(&s, "sub-lee", LEE),
+        json!({ "preferred_username": "someone@example.org" }),
+    );
+    let r = sign_in(&mut c, &idp, spec).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(signed_in_as(&mut c).await, LEE);
+}
+
+#[tokio::test]
+async fn an_expired_invitation_is_refused_and_swept() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    s.clock.advance(7 * 86_400);
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_refused(&r, &c);
+    let mut a = admin(&s).await;
+    assert_eq!(invitations(&mut a).await, Vec::<Value>::new());
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 0);
+    // The address can be added again.
+    a.confirm_password(ADMIN_PASSWORD).await;
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn adding_refuses_bad_and_taken_addresses() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    for (name, email, field, code) in [
+        ("", LEE, "name", "required"),
+        ("Lee", "", "email", "required"),
+        ("Lee", "l\u{eb}e@example.net", "email", "not_ascii"),
+        ("Lee", "lee@", "email", "invalid"),
+        ("Dana", ADMIN_EMAIL, "email", "taken"),
+        ("Dana", &ADMIN_EMAIL.to_uppercase(), "email", "taken"),
+    ] {
+        let r = add_person(&mut a, name, email).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{email}: {}",
+            r.body
+        );
+        assert_eq!(r.field_errors(), [field], "{email}");
+        assert_eq!(r.json()["fields"][0]["code"], code, "{email}");
+    }
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let r = add_person(&mut a, "Lee Again", LEE).await;
+    assert_eq!(r.json()["fields"][0]["code"], "already_added", "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+}
+
+#[tokio::test]
+async fn invitations_are_cancelled_by_provider_changes_and_removal() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    let invited = "SELECT count(*) FROM sso_invitations";
+    let changes: [fn(&mut Value); 3] = [
+        |p| p["emailClaim"] = json!("preferred_username"),
+        |p| {
+            p["issuer"] = json!("https://sso.example.com/other");
+            p["clientSecret"] = json!(CLIENT_SECRET);
+        },
+        |p| p["clientId"] = json!("another-client"),
+    ];
+    for change in changes {
+        assert_eq!(
+            add_person(&mut a, "Lee Park", LEE).await.status,
+            StatusCode::OK
+        );
+        assert_eq!(count(&s, invited).await, 1);
+        let r = edit(&mut a, change).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(count(&s, invited).await, 0);
+    }
+    // Who gets in changes: cancelled, and adding is no longer offered.
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let r = edit(&mut a, |p| p["newPeople"] = json!("create_automatically")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, invited).await, 0);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::CONFLICT
+    );
+    // Removing the provider.
+    let r = edit(&mut a, |p| {
+        p["newPeople"] = json!("administrator_added_only");
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let r = remove_provider(&mut a, false).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, invited).await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+}
+
+#[tokio::test]
+async fn cancelling_needs_no_proof_and_is_recorded() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let id = invitations(&mut a).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let provider = provider_id(&mut a).await;
+    let mut b = admin(&s).await;
+    let url = format!("{PAGE}/providers/{provider}/invitations/{id}/cancel");
+    assert_eq!(
+        b.post(
+            &format!("{PAGE}/providers/nope/invitations/{id}/cancel"),
+            &json!({})
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    let r = b.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["providers"][0]["invitations"], json!([]));
+    let r = b.post(&url, &json!({})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    let log = audit_entries(&mut b).await;
+    let cancelled = log
+        .iter()
+        .find(|e| e["action"] == "sso.person_add_cancelled")
+        .unwrap();
+    assert_eq!(cancelled["details"]["target"], LEE);
+    // Lee can no longer sign in.
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_refused(&r, &c);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+}
+
+#[tokio::test]
+async fn parallel_callbacks_create_one_added_person() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let mut urls = Vec::new();
+    let mut browsers = [browser(&s, 2), browser(&s, 3)];
+    for (i, c) in browsers.iter_mut().enumerate() {
+        let r = c.get(&format!("/auth/oidc/{SLUG}/start")).await;
+        let to = location(&r);
+        let code = idp.authorize(&to);
+        idp.set_for(&code, token(&s, &format!("sub-race-{i}"), LEE));
+        urls.push(format!(
+            "/auth/oidc/{SLUG}/callback?code={code}&state={}",
+            query(&to, "state")
+        ));
+    }
+    let (first, second) = browsers.split_at_mut(1);
+    let (r1, r2) = tokio::join!(first[0].get(&urls[0]), second[0].get(&urls[1]));
+    let ok = [&r1, &r2]
+        .iter()
+        .filter(|r| location(r) == SIGNED_IN)
+        .count();
+    assert_eq!(ok, 1, "{r1:?} {r2:?}");
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 0);
+}
+
+#[tokio::test]
+async fn the_people_limit_applies_to_added_people() {
+    let idp = FakeIdp::start().await;
+    let s = TestServer::builder()
+        .public_origin(PUBLIC_URL)
+        .sso_max_people(1)
+        .mail(MailOptions {
+            test_hooks: TestHooks::trust_roots(std::slice::from_ref(&idp.cert)).unwrap(),
+            ..MailOptions::default()
+        })
+        .build();
+    let mut setup = s.client();
+    setup.start_setup(&s.code()).await;
+    let r = setup
+        .post("/api/v1/setup/complete", &setup_body(&idp))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin_added_only(&s).await;
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    let mut c = browser(&s, 2);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_refused(&r, &c);
+    assert_eq!(
+        refusals(&s).await.first().map(String::as_str),
+        Some("people_limit")
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    // Nothing was used up.
+    assert_eq!(invitations(&mut a).await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_add_people() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    drop(admin_added_only(&s).await);
+    let mut rec = browser(&s, 9);
+    let r = rec
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    rec.confirm_password(ADMIN_PASSWORD).await;
+    let r = add_person(&mut rec, "Lee Park", LEE).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden"),
+        "{}",
+        r.body
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 0);
+}
+
+#[tokio::test]
+async fn the_new_routes_are_for_administrators_only_and_leak_nothing() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin_added_only(&s).await;
+    let mut c = browser(&s, 1);
+    // Sam: created before the change, a user.
+    sql(
+        &s,
+        "UPDATE sso_providers SET new_people = 'create_automatically'",
+    )
+    .await;
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    sql(
+        &s,
+        "UPDATE sso_providers SET new_people = 'administrator_added_only'",
+    )
+    .await;
+    assert_eq!(
+        add_person(&mut a, "Lee Park", LEE).await.status,
+        StatusCode::OK
+    );
+    session(&mut c).await;
+    let provider = provider_id(&mut a).await;
+    let sam = person_id(&s, SAM).await;
+    let body = edit_body(&a.get(PAGE).await.json());
+    for (method, url) in [
+        (Method::PUT, format!("{PAGE}/providers/{provider}")),
+        (Method::POST, format!("{PAGE}/providers/{provider}/check")),
+        (Method::POST, format!("{PAGE}/providers/{provider}/remove")),
+        (
+            Method::POST,
+            format!("{PAGE}/providers/{provider}/people/{sam}/remove-link"),
+        ),
+        (
+            Method::POST,
+            format!("{PAGE}/providers/{provider}/invitations"),
+        ),
+        (
+            Method::POST,
+            format!("{PAGE}/providers/{provider}/invitations/x/cancel"),
+        ),
+    ] {
+        let r = if method == Method::PUT {
+            c.put(&url, &body).await
+        } else {
+            c.post(&url, &body).await
+        };
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{url}: {}", r.body);
+    }
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 1);
+    let page = a.get(PAGE).await;
+    for hidden in [CLIENT_SECRET, "sub-sam", "subject"] {
+        assert!(!page.body.contains(hidden), "{hidden} in {}", page.body);
+    }
+    let effects = edit_at(&mut a, true, |_| {}).await;
+    assert!(!effects.body.contains(CLIENT_SECRET) && !effects.body.contains("sub-sam"));
+}

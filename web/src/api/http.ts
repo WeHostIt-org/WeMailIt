@@ -42,6 +42,11 @@ import {
   type PendingStage,
   type ProofResult,
   type RecoveryCodeResult,
+  type AddPersonResult,
+  type ChangeProviderResult,
+  type CheckProviderResult,
+  type ProviderChange,
+  type ProviderChangeEffects,
   type RelinkAllResult,
   type RelinkResult,
   type ResetTwoStepResult,
@@ -996,6 +1001,117 @@ class HttpAdminClient implements AdminClient {
       page: parseSingleSignOn(reply.body.singleSignOn),
     };
   }
+
+  /**
+   * PUT /admin/single-sign-on/providers/{p} `ProviderChangeInput` → 200 the page [proof
+   * for identity and who-gets-in changes]; 409 links would be removed; 422 fields; 404.
+   */
+  async changeProvider(providerId: string, change: ProviderChange): Promise<ChangeProviderResult> {
+    const reply = await this.http.request(
+      "PUT",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}`,
+      "session",
+      providerBody(change, true),
+    );
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "linksAtRisk" };
+    if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Saving the provider");
+  }
+
+  /** POST …/providers/{p}/check `ProviderChangeInput` (no secret) → 200 effects; 422; 404. */
+  async checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/check`,
+      "session",
+      providerBody(change, false),
+    );
+    if (reply.status === 200) {
+      if (!isObject(reply.body) || typeof reply.body.linksRemoved !== "number")
+        throw new ApiError("Unexpected provider check from the server", 200);
+      return { kind: "ok", effects: reply.body as unknown as ProviderChangeEffects };
+    }
+    if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Checking the provider");
+  }
+
+  /** POST …/providers/{p}/remove { removeIdentityLinks: true } → 200 the page [needs proof]. */
+  async removeProvider(providerId: string): Promise<RelinkResult> {
+    return this.pageAction(
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/remove`,
+      { removeIdentityLinks: true },
+      "Removing the provider",
+    );
+  }
+
+  /** POST …/people/{u}/remove-link → 200 the page [needs proof]; 409 not linked; 404. */
+  async removeLink(providerId: string, userId: string): Promise<RelinkResult> {
+    return this.pageAction(
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/people/${encodeURIComponent(userId)}/remove-link`,
+      undefined,
+      "Removing the link",
+    );
+  }
+
+  /** POST …/providers/{p}/invitations { name, email } → 200 the page [needs proof]; 422; 409. */
+  async addPerson(providerId: string, name: string, email: string): Promise<AddPersonResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/invitations`,
+      "session",
+      { name, email },
+    );
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, "Adding the person");
+  }
+
+  /** POST …/invitations/{i}/cancel → 200 the page; 409 nothing to cancel; 404. */
+  async cancelPerson(providerId: string, invitationId: string): Promise<RelinkResult> {
+    return this.pageAction(
+      `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/invitations/${encodeURIComponent(invitationId)}/cancel`,
+      undefined,
+      "Cancelling",
+    );
+  }
+
+  private async pageAction(path: string, body: unknown, what: string): Promise<RelinkResult> {
+    const reply = await this.http.request("POST", path, "session", body);
+    if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
+    if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+      return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, what);
+  }
+}
+
+/** The wire body of a provider change; the secret only when saving. */
+function providerBody(change: ProviderChange, withSecret: boolean): ProviderChange {
+  const body: ProviderChange = {
+    type: change.type,
+    buttonName: change.buttonName,
+    issuer: change.issuer,
+    clientId: change.clientId,
+    scopes: change.scopes,
+    emailClaim: change.emailClaim,
+    newPeople: change.newPeople,
+    requireVerifiedEmail: change.requireVerifiedEmail,
+    privateNetwork: change.privateNetwork,
+    allowAdministrators: change.allowAdministrators,
+  };
+  if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
+  if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
+  return body;
 }
 
 function parseSingleSignOn(body: unknown): SingleSignOnAdmin {

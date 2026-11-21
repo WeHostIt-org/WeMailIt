@@ -463,3 +463,85 @@ fn unlinked_people_are_not_assigned_to_an_uncertain_provider() {
         .unwrap();
     }
 }
+
+/// The schema before people could be added for single sign-on: migrations 1 to 8.
+const BEFORE_INVITATIONS_SCHEMA: usize = 8;
+
+/// A database from before "Add Person" (schema 8) migrates: it gets the
+/// invitations table, and the triggers delete invitations when the provider's
+/// issuer, client id, email claim or who gets in changes (not when the same value
+/// is saved), when the provider is removed, and when someone gets the address.
+/// Nobody is created or deleted.
+#[test]
+fn a_database_from_before_add_person_migrates() {
+    let dir = TempDir::new();
+    at_schema(
+        &dir,
+        BEFORE_INVITATIONS_SCHEMA,
+        &format!(
+            "{PROVIDER_P1}
+             INSERT INTO users (id, public_id, email, name, role, created_at, updated_at, origin)
+               VALUES (1, 'pub-sam', 'sam@example.net', 'Sam', 'user', 20, 20, 'single_sign_on');"
+        ),
+    );
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
+        assert_eq!(count("SELECT COUNT(*) FROM sso_invitations")?, 0);
+        let invite = |email: &str| {
+            conn.execute(
+                "INSERT INTO sso_invitations (public_id, provider_id, issuer, client_id, email,
+                                              name, created_by, created_by_user_id, created_at,
+                                              expires_at)
+                 VALUES (?1, 'p1', 'https://sso.example.com/', 'wemailit', ?1, 'Lee',
+                         'dana@example.com', NULL, 1, 999999)",
+                params![email],
+            )
+        };
+        // One per address and provider.
+        invite("lee@example.net")?;
+        assert!(invite("lee@example.net").is_err());
+        let invitations = "SELECT COUNT(*) FROM sso_invitations";
+        for (change, deletes) in [
+            ("UPDATE sso_providers SET button_name = 'Other'", false),
+            ("UPDATE sso_providers SET email_claim = 'email'", false),
+            (
+                "UPDATE sso_providers SET issuer = 'https://sso.example.com'",
+                true,
+            ),
+            ("UPDATE sso_providers SET client_id = 'other'", true),
+            ("UPDATE sso_providers SET email_claim = 'upn'", true),
+            (
+                "UPDATE sso_providers SET new_people = 'administrator_added_only'",
+                true,
+            ),
+        ] {
+            invite("lee@example.net").ok();
+            assert_eq!(count(invitations)?, 1, "{change}");
+            conn.execute(change, [])?;
+            assert_eq!(count(invitations)?, i64::from(!deletes), "{change}");
+        }
+        // Someone gets the address (created, or renamed to it).
+        invite("lee@example.net").ok();
+        conn.execute(
+            "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at)
+             VALUES (2, 'pub-lee', 'lee@example.net', 'Lee', 'user', 30, 30)",
+            [],
+        )?;
+        assert_eq!(count(invitations)?, 0);
+        invite("kim@example.net")?;
+        conn.execute(
+            "UPDATE users SET email = 'kim@example.net' WHERE id = 1",
+            [],
+        )?;
+        assert_eq!(count(invitations)?, 0);
+        // Removing the provider deletes its invitations; people stay.
+        invite("max@example.net")?;
+        conn.execute("DELETE FROM sso_providers WHERE public_id = 'p1'", [])?;
+        assert_eq!(count(invitations)?, 0);
+        assert_eq!(count("SELECT COUNT(*) FROM users")?, 2);
+        Ok(())
+    })
+    .unwrap();
+}

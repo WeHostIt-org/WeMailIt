@@ -24,7 +24,7 @@ use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{ApiJson, ClientIp};
 use crate::crypto::{b64url, random_bytes, Keyring};
 use crate::settings::{
-    slugify, validate_mail_server, validate_sign_in, Errors, GeneralSettings,
+    slugify, validate_mail_server, validate_sign_in, Errors, FieldError, GeneralSettings,
     LocalAccountsSettings, MailServer, MailServerInput, MailServerView, MailboxLoginSettings,
     MailboxServerChoice, SecretChange, SignInConfig, SignInMethodsInput, SignInMethodsView,
     SingleSignOnView, SsoProviderView,
@@ -85,7 +85,7 @@ pub struct ProviderChanges {
 
 /// Issuers compared for "did the address the secret goes to change": ignoring a
 /// trailing `/`, which `/.well-known/openid-configuration` removal can drop.
-fn same_issuer(a: &str, b: &str) -> bool {
+pub(super) fn same_issuer(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
 }
 
@@ -310,7 +310,7 @@ pub fn apply_mail_server(
     }
 }
 
-fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsView> {
+pub(super) fn sign_in_view(conn: &Connection) -> anyhow::Result<SignInMethodsView> {
     let stored = store::sign_in(conn)?.unwrap_or(StoredSignIn {
         local: LocalAccountsSettings {
             enabled: false,
@@ -644,62 +644,27 @@ pub async fn put_sign_in(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let mail_configured = store::mail_server(&tx)?.is_some();
-            let existing: Vec<String> = store::providers(&tx)?
-                .into_iter()
-                .map(|p| p.public_id)
-                .collect();
-            let mut errors = Errors::default();
-            let cfg = validate_sign_in(&mut errors, "", &body, mail_configured, &existing);
-            check_provider_secrets(&tx, &mut errors, &cfg)?;
-            if !errors.is_empty() {
-                // Field paths were built with an empty prefix; drop the leading dot.
-                let fields = errors
-                    .into_vec()
-                    .into_iter()
-                    .map(|mut f| {
-                        f.field = f.field.trim_start_matches('.').to_owned();
-                        if f.field.is_empty() {
-                            "signInMethods".clone_into(&mut f.field);
-                        }
-                        f
-                    })
-                    .collect();
-                return Ok(Err(AppError::validation(fields)));
-            }
+            let cfg = match validate_save(&tx, &body)? {
+                Ok(cfg) => cfg,
+                Err(fields) => return Ok(Err(AppError::validation(fields))),
+            };
             let before = sign_in_view(&tx)?;
-            // Who must use two-step verification is a security decision: it needs a
-            // fresh "Confirm It Is You" in this session.
-            let policy_changed = before.local_accounts.two_step_policy != cfg.local.two_step_policy;
-            // So is letting administrators in through single sign-on.
-            let admins_allowed_now =
-                cfg.sso_allow_administrators && !before.single_sign_on.allow_administrators;
-            // And how an existing provider reads the address and whom it lets in
-            // (email claim, "require verified email", who gets in).
-            let rules_changed = provider_rules_changed(&tx, &cfg)?;
-            if (policy_changed || admins_allowed_now || rules_changed)
-                && current.session.confirmed_until <= now
-            {
+            let checks = save_checks(&tx, &before, &cfg)?;
+            // Who must use two-step verification, letting administrators in through
+            // single sign-on, and how an existing provider reads the address and
+            // whom it lets in are security decisions: they need a fresh "Confirm It
+            // Is You" in this session.
+            if checks.needs_proof() && current.session.confirmed_until <= now {
                 return Ok(Err(AppError::confirm_required()));
             }
             // Changing a provider's issuer or client id, or removing it, deletes
             // its identity links, and those people cannot sign in with single
             // sign-on until an administrator allows them to re-link (not at all
             // for a removed provider). Only with an explicit acknowledgement.
-            let at_risk = identity_links_at_risk(&tx, &cfg)?;
-            if at_risk > 0 && !body.single_sign_on.remove_identity_links {
-                return Ok(Err(AppError::new(
-                    StatusCode::CONFLICT,
-                    ErrorCode::Conflict,
-                    format!(
-                        "This change of a provider's issuer or client id, or removal of a \
-                         provider, removes {at_risk} single sign-on identity link{}. Those \
-                         people can then no longer sign in with single sign-on until an \
-                         administrator allows them to re-link on the Single Sign-On page \
-                         (not at all with a removed provider). To go ahead, \
-                         send the change again with singleSignOn.removeIdentityLinks set to true.",
-                        if at_risk == 1 { "" } else { "s" }
-                    ),
+            if checks.links_at_risk > 0 && !body.single_sign_on.remove_identity_links {
+                return Ok(Err(links_conflict(
+                    checks.links_at_risk,
+                    "singleSignOn.removeIdentityLinks",
                 )));
             }
             // Mailbox Login decides whose mail a sign-in opens: from a recovery
@@ -713,56 +678,181 @@ pub async fn put_sign_in(
                     return Ok(Err(refused));
                 }
             }
-            let trust_before = mail_trust(&tx)?;
-            let changes = apply_sign_in(&tx, st.keys(), &cfg, now)?;
-            let after = sign_in_view(&tx)?;
-            let trust =
-                withdraw_old_trust(&tx, &trust_before, &mail_trust(&tx)?, &current, &ip, now)?;
-            let mut sections = Vec::new();
-            if before.local_accounts != after.local_accounts {
-                sections.push("localAccounts");
-            }
-            if before.mailbox_login != after.mailbox_login {
-                sections.push("mailboxLogin");
-            }
-            if before.single_sign_on != after.single_sign_on || !changes.secrets_replaced.is_empty()
-            {
-                sections.push("singleSignOn");
-            }
-            let revoked =
-                revoke_disabled_method_sessions(&tx, &before, &after, &changes, &current)?;
-            audit_admin(
+            let (after, changes) = save_sign_in(
                 &tx,
-                &current,
-                &ip,
-                "settings.sign_in.updated",
-                serde_json::json!({
-                    "changed": sections,
-                    "localAccountsEnabled": after.local_accounts.enabled,
-                    "twoStepPolicy": after.local_accounts.two_step_policy,
-                    "twoStepPolicyChanged": policy_changed,
-                    "providerRulesChanged": rules_changed,
-                    "mailboxLoginEnabled": after.mailbox_login.enabled,
-                    "singleSignOnEnabled": after.single_sign_on.enabled,
-                    "singleSignOnAdministratorsAllowed": after.single_sign_on.allow_administrators,
-                    "providers": changes,
-                    "sessionsRevoked": revoked,
-                    "mailTrustWithdrawn": trust,
-                }),
-                now,
+                st.keys(),
+                &SaveContext {
+                    current: &current,
+                    ip: &ip,
+                    action: "settings.sign_in.updated",
+                    now,
+                },
+                &cfg,
+                &before,
+                &checks,
             )?;
             tx.commit()?;
             Ok(Ok((after, changes.forget)))
         })
         .await?;
     let (result, forget) = result?;
-    for id in &forget {
+    after_sign_in_saved(&state, &forget).await?;
+    Ok(Json(result))
+}
+
+/// After sign-in settings were saved: drops what was cached for changed or
+/// removed providers, refreshes the mail connect policy (Mailbox Login's custom
+/// IMAP server is part of it) and the mailbox passwords no sign-in waits for.
+pub(super) async fn after_sign_in_saved(state: &AppState, forget: &[String]) -> ApiResult<()> {
+    for id in forget {
         state.oidc().forget_provider(id);
     }
-    // Mailbox Login's custom IMAP server is part of the mail connect policy.
     state.refresh_mail_policy().await?;
-    drop_orphaned_mailbox_passwords(&state).await;
-    Ok(Json(result))
+    drop_orphaned_mailbox_passwords(state).await;
+    Ok(())
+}
+
+/// Validates sign-in settings to save: the configuration, or the field errors
+/// (paths without a leading dot; problems of the whole form under
+/// `signInMethods`). Includes the "send the client secret again" rule.
+pub(super) fn validate_save(
+    conn: &Connection,
+    body: &SignInMethodsInput,
+) -> anyhow::Result<Result<SignInConfig, Vec<FieldError>>> {
+    let mail_configured = store::mail_server(conn)?.is_some();
+    let existing: Vec<String> = store::providers(conn)?
+        .into_iter()
+        .map(|p| p.public_id)
+        .collect();
+    let mut errors = Errors::default();
+    let cfg = validate_sign_in(&mut errors, "", body, mail_configured, &existing);
+    check_provider_secrets(conn, &mut errors, &cfg)?;
+    if errors.is_empty() {
+        return Ok(Ok(cfg));
+    }
+    Ok(Err(errors
+        .into_vec()
+        .into_iter()
+        .map(|mut f| {
+            f.field = f.field.trim_start_matches('.').to_owned();
+            if f.field.is_empty() {
+                "signInMethods".clone_into(&mut f.field);
+            }
+            f
+        })
+        .collect()))
+}
+
+/// What saving validated sign-in settings would need and do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SaveChecks {
+    /// The two-step policy changes.
+    pub policy_changed: bool,
+    /// Administrators are let in through single sign-on (turned on).
+    pub admins_allowed_now: bool,
+    /// An existing provider's email claim, verified-email rule or who gets in
+    /// changes.
+    pub rules_changed: bool,
+    /// Identity links the save deletes.
+    pub links_at_risk: i64,
+}
+
+impl SaveChecks {
+    /// Whether the save needs a fresh "Confirm It Is You" (on the sign-in
+    /// settings route).
+    pub fn needs_proof(&self) -> bool {
+        self.policy_changed || self.admins_allowed_now || self.rules_changed
+    }
+}
+
+pub(super) fn save_checks(
+    conn: &Connection,
+    before: &SignInMethodsView,
+    cfg: &SignInConfig,
+) -> anyhow::Result<SaveChecks> {
+    Ok(SaveChecks {
+        policy_changed: before.local_accounts.two_step_policy != cfg.local.two_step_policy,
+        admins_allowed_now: cfg.sso_allow_administrators
+            && !before.single_sign_on.allow_administrators,
+        rules_changed: provider_rules_changed(conn, cfg)?,
+        links_at_risk: identity_links_at_risk(conn, cfg)?,
+    })
+}
+
+/// `409 conflict`: the save removes identity links and was not acknowledged.
+pub(super) fn links_conflict(at_risk: i64, field: &str) -> AppError {
+    AppError::new(
+        StatusCode::CONFLICT,
+        ErrorCode::Conflict,
+        format!(
+            "This change of a provider's issuer or client id, or removal of a \
+             provider, removes {at_risk} single sign-on identity link{}. Those \
+             people can then no longer sign in with single sign-on until an \
+             administrator allows them to re-link on the Single Sign-On page \
+             (not at all with a removed provider). To go ahead, send the change \
+             again with {field} set to true.",
+            if at_risk == 1 { "" } else { "s" }
+        ),
+    )
+}
+
+/// Who saves, from where, recorded as what.
+pub(super) struct SaveContext<'a> {
+    pub current: &'a CurrentSession,
+    pub ip: &'a str,
+    pub action: &'a str,
+    pub now: i64,
+}
+
+/// Saves checked sign-in settings inside the caller's transaction: applies
+/// them, withdraws what servers that no longer vouch vouched for, ends the
+/// sessions of methods and providers that are gone, and records it in the audit
+/// log (never secrets). Returns the settings afterwards and what changed.
+pub(super) fn save_sign_in(
+    conn: &Connection,
+    keys: &Keyring,
+    ctx: &SaveContext<'_>,
+    cfg: &SignInConfig,
+    before: &SignInMethodsView,
+    checks: &SaveChecks,
+) -> anyhow::Result<(SignInMethodsView, ProviderChanges)> {
+    let (current, ip, now) = (ctx.current, ctx.ip, ctx.now);
+    let trust_before = mail_trust(conn)?;
+    let changes = apply_sign_in(conn, keys, cfg, now)?;
+    let after = sign_in_view(conn)?;
+    let trust = withdraw_old_trust(conn, &trust_before, &mail_trust(conn)?, current, ip, now)?;
+    let mut sections = Vec::new();
+    if before.local_accounts != after.local_accounts {
+        sections.push("localAccounts");
+    }
+    if before.mailbox_login != after.mailbox_login {
+        sections.push("mailboxLogin");
+    }
+    if before.single_sign_on != after.single_sign_on || !changes.secrets_replaced.is_empty() {
+        sections.push("singleSignOn");
+    }
+    let revoked = revoke_disabled_method_sessions(conn, before, &after, &changes, current)?;
+    audit_admin(
+        conn,
+        current,
+        ip,
+        ctx.action,
+        serde_json::json!({
+            "changed": sections,
+            "localAccountsEnabled": after.local_accounts.enabled,
+            "twoStepPolicy": after.local_accounts.two_step_policy,
+            "twoStepPolicyChanged": checks.policy_changed,
+            "providerRulesChanged": checks.rules_changed,
+            "mailboxLoginEnabled": after.mailbox_login.enabled,
+            "singleSignOnEnabled": after.single_sign_on.enabled,
+            "singleSignOnAdministratorsAllowed": after.single_sign_on.allow_administrators,
+            "providers": changes,
+            "sessionsRevoked": revoked,
+            "mailTrustWithdrawn": trust,
+        }),
+        now,
+    )?;
+    Ok((after, changes))
 }
 
 /// Ends the sessions that were signed in with a method that is now off: Local

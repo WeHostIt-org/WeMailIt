@@ -97,6 +97,7 @@ pub struct Builder {
     audit_limits: Option<wemailit_server::store::AuditLimits>,
     trusted_proxies: Option<&'static str>,
     mail: Option<wemailit_server::mail::MailOptions>,
+    sso_max_people: Option<u32>,
 }
 
 impl Builder {
@@ -123,6 +124,12 @@ impl Builder {
 
     pub fn trusted_proxies(mut self, list: &'static str) -> Self {
         self.trusted_proxies = Some(list);
+        self
+    }
+
+    /// `WEMAILIT_SSO_MAX_PEOPLE`.
+    pub fn sso_max_people(mut self, n: u32) -> Self {
+        self.sso_max_people = Some(n);
         self
     }
 
@@ -167,6 +174,9 @@ impl Builder {
         }
         if let Some(t) = self.trusted_proxies {
             options.trusted_proxies = wemailit_server::net::TrustedProxies::parse(t).unwrap();
+        }
+        if let Some(n) = self.sso_max_people {
+            options.sso.max_people = n;
         }
         if let Some(m) = self.mail {
             options.mail = m;
@@ -236,6 +246,7 @@ impl TestServer {
             audit_limits: None,
             trusted_proxies: None,
             mail: None,
+            sso_max_people: None,
         }
     }
 

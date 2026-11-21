@@ -341,3 +341,144 @@
     margin-top: var(--space-7);
   }
 }
+
+/* ---------- Change Provider, Remove Provider, Remove Link and Add Person
+   (design/mockups/single-sign-on-provider.html) ---------- */
+.field > .label {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.form-body {
+  display: grid;
+  gap: var(--space-7);
+  padding: var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.form-body .help {
+  margin: var(--space-0);
+}
+
+.secret-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  min-height: var(--control-h);
+}
+
+.secret-row .help {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-note {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.field-note:empty {
+  display: none;
+}
+
+.field-note .callout {
+  padding: var(--space-4) var(--space-5);
+}
+
+.check .field-note {
+  grid-column: 2;
+  margin-top: var(--space-3);
+}
+
+.form-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.form-foot .help {
+  flex: 1 1 calc(var(--field-sm) * 2);
+  min-width: 0;
+  margin: var(--space-0);
+}
+
+.danger-card {
+  margin-top: var(--space-9);
+}
+
+.danger-card .set-head {
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto;
+}
+
+.set-icon.bad {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.sso-people .tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.sso-people td .tag {
+  white-space: normal;
+}
+
+.btn-row-quiet {
+  border: var(--border-width) solid var(--color-border);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
+.btn-row-quiet:hover {
+  background: var(--color-surface-hover);
+}
+
+.change-kv {
+  margin: var(--space-5) var(--space-0) var(--space-0);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-6);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.change-kv dt {
+  color: var(--color-text-muted);
+}
+
+.change-kv dd {
+  margin: var(--space-0);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.dlg-people.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-6);
+}
+
+@container card (max-width: 560px) {
+  .fields.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .form-body {
+    padding: var(--space-6);
+  }
+
+  .danger-card .set-head {
+    grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .dlg-people.two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

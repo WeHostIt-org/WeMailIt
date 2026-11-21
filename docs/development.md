@@ -93,6 +93,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
+| `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
 | `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
@@ -166,7 +167,13 @@ Security rules for this code, which reviews should check:
   the engine's `TestHooks`, which exist only with the dev-only `test-support`
   feature; the provider is set to `privateNetwork: true` so the real address policy
   lets the loopback issuer through and nothing else). `tests/fixtures/sso_test_rsa_key.pk8`
-  is a throwaway RSA key used only to sign test tokens.
+  is a throwaway RSA key used only to sign test tokens. The same file covers the
+  Single Sign-On page routes: Change Provider (secret kept or replaced, field errors,
+  a "/"-only issuer edit, the 409 then proof order, the dry run), Remove Provider (the
+  only method cannot go), Remove Link and re-link (Re-Linked for 7 days, no reach
+  across providers), and Add Person (verified `email` claim exactness, expiry,
+  cancellation by every provider change, parallel callbacks, the people limit, no
+  recovery sessions).
 - **Mail is reached only through `Access::Mail`.** Mail routes are registered with
   `Routes::mail`, whose handlers get no application state (`with_state(())`): their
   only way to the engine is the `MailAccess` extractor, which the guard
@@ -346,7 +353,8 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   whose trust was withdrawn is refused without contacting any server; recovery and
   single sign-on sessions get `403` on every `Mail` route; plus guesses, reserved
   throttles, check and people caps and late rejections. `tests/migrations.rs` checks
-  that a `server.db` from before migrations 4, 5 and 6 upgrades cleanly.
+  that a `server.db` from before migrations 4, 5 and 6, and before the added-people
+  migration (9), upgrades cleanly.
 
 `tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
 the mail routes are a reviewed list (reading, sync and sending; nothing changes stored
@@ -383,7 +391,7 @@ The UI is the main mail window from the approved mockup
 | `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
 | `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
 | `compose/` | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css` |
-| `admin/` | Administration from `design/mockups/single-sign-on-people.html`: the side navigation (`AdminNav.tsx`) and the Single Sign-On page (`SingleSignOnPage.tsx`: provider read-only, people, Allow Re-Link and Cancel Re-Link) |
+| `admin/` | Administration from `design/mockups/single-sign-on-people.html` and `single-sign-on-provider.html`: the side navigation (`AdminNav.tsx`), the Single Sign-On page (`SingleSignOnPage.tsx`: provider, people, Allow Re-Link, Cancel Re-Link, Remove Link, Add Person and Cancel; dialogs in `SsoPeopleDialogs.tsx`) and the Change Provider form (`ProviderForm.tsx`: notes from the server's dry run, the three save paths, Replace Secret, Remove Provider) |
 | `dev/devFake.ts` | Development only: runs the UI against `FakeServer` |
 
 **Data.** Components never import the sample data. They call `useMailSource()` and use
@@ -551,7 +559,8 @@ extra people are fictional `example.test` addresses:
 | `sso-admin` | The issuer changed two days ago: two people re-linked, one may re-link, three not linked (one an administrator, so Allow Re-Link is disabled for them) |
 | `sso-admin-allow-admins` | The same with "Allow Administrators" on |
 | `sso-after` | The issuer changed just now: nobody is linked; the notice and the bulk action show |
-| `sso-linked` | Everyone is linked: no notice and no actions |
+| `sso-linked` | Everyone is linked: no notice; Remove Link on every row |
+| `sso-added` | As `sso-admin`, with Who Gets In set to Only People An Administrator Has Added: Add Person, and two added people who have not signed in yet |
 
  The fake's Setup Code and test accounts are the constants at the
 top of `web/src/api/fake.ts`. The fake is loaded only when `import.meta.env.DEV` is

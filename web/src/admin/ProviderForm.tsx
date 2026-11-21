@@ -1,0 +1,1259 @@
+/**
+ * Administration · Single Sign-On · Change Provider (design/mockups/single-sign-on-provider.html,
+ * views 2 to 4): the form for one provider, the warning when saving removes links, and
+ * Remove Provider.
+ *
+ * What saving will do (the notes under Issuer, Client ID and Email Claim, and the line by
+ * Save) comes from the server's dry run (`POST …/check`), not from guesses here. Field
+ * errors come from the server; only two are checked here, because the server cannot see
+ * them: an open, empty secret field and an empty email claim. The client secret is never
+ * read back; it is sent only when the administrator replaces it.
+ */
+
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type SubmitEvent,
+  type ReactNode,
+} from "react";
+
+import { useClients } from "../api/clientsContext.ts";
+import type {
+  ChangeProviderResult,
+  FieldProblem,
+  NewPeoplePolicy,
+  ProviderChange,
+  ProviderChangeEffects,
+  RelinkResult,
+  SingleSignOnAdmin,
+  SsoProviderPeople,
+  SsoProviderType,
+} from "../api/types.ts";
+import { PRESETS, PRESET_ORDER } from "../setup/web/presets.ts";
+import { Avatar } from "../ui/Avatar.tsx";
+import { Icon } from "../ui/Icon.tsx";
+import { Modal } from "../ui/Modal.tsx";
+import { ErrorLine } from "../twostep/parts.tsx";
+import {
+  cancelledCount,
+  cancelledPhrase,
+  capitalise,
+  count,
+  failureMessage,
+  names,
+} from "./ssoText.ts";
+
+/** How long typing pauses before the dry run asks the server. */
+const CHECK_DELAY_MS = 250;
+
+export type ProofRun = <T>(action: string, fn: () => Promise<T>) => Promise<T | null>;
+
+interface Values {
+  type: SsoProviderType;
+  buttonName: string;
+  issuer: string;
+  clientId: string;
+  scopes: string;
+  emailClaim: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
+  allowAdministrators: boolean;
+}
+
+const FIELD_ORDER = [
+  "buttonName",
+  "clientId",
+  "issuer",
+  "clientSecret",
+  "scopes",
+  "emailClaim",
+] as const;
+type FieldKey = (typeof FIELD_ORDER)[number];
+
+interface Errors {
+  fields: Partial<Record<FieldKey, string>>;
+  /** Problems with no field on this form (for example the server's sign-in settings). */
+  other: string[];
+}
+
+const NO_ERRORS: Errors = { fields: {}, other: [] };
+
+function isFieldKey(field: string): field is FieldKey {
+  return (FIELD_ORDER as readonly string[]).includes(field);
+}
+
+function fromProblems(problems: FieldProblem[]): Errors {
+  const out: Errors = { fields: {}, other: [] };
+  for (const p of problems) {
+    if (isFieldKey(p.field)) out.fields[p.field] ??= p.message;
+    else out.other.push(p.message);
+  }
+  return out;
+}
+
+function initialValues(p: SsoProviderPeople, allowAdministrators: boolean): Values {
+  return {
+    type: p.type,
+    buttonName: p.buttonName,
+    issuer: p.type === "google" ? "" : p.issuer,
+    clientId: p.clientId,
+    scopes: p.scopes.join(" "),
+    emailClaim: p.emailClaim,
+    newPeople: p.newPeople,
+    requireVerifiedEmail: p.requireVerifiedEmail,
+    privateNetwork: p.privateNetwork,
+    allowAdministrators,
+  };
+}
+
+function toChange(v: Values): ProviderChange {
+  return {
+    type: v.type,
+    buttonName: v.buttonName.trim(),
+    issuer: v.type === "google" ? null : v.issuer.trim(),
+    clientId: v.clientId.trim(),
+    scopes: v.scopes.split(/\s+/).filter(Boolean),
+    emailClaim: v.emailClaim.trim(),
+    newPeople: v.newPeople,
+    requireVerifiedEmail: v.requireVerifiedEmail,
+    privateNetwork: v.privateNetwork,
+    allowAdministrators: v.allowAdministrators,
+  };
+}
+
+/** Whether a change touches who can get in (and not only where WeMailIt connects). */
+function whoChanged(v: Values, start: Values): boolean {
+  return (
+    v.emailClaim.trim() !== start.emailClaim ||
+    v.newPeople !== start.newPeople ||
+    v.requireVerifiedEmail !== start.requireVerifiedEmail ||
+    v.allowAdministrators !== start.allowAdministrators ||
+    v.issuer.trim() !== start.issuer ||
+    v.type !== start.type ||
+    v.clientId.trim() !== start.clientId
+  );
+}
+
+function Note({ warn, strong, rest }: { warn?: boolean; strong: string; rest?: string }) {
+  return (
+    <div className={warn ? "callout warn" : "callout"}>
+      <Icon name={warn ? "alert" : "info"} size="sm" />
+      <div>
+        <p>
+          <strong>{strong}</strong>
+          {rest ? ` ${rest}` : ""}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+type CancelSpot = "issuer" | "clientId" | "emailClaim" | "newPeople";
+
+/** Which field the "saving cancels …" note belongs under. */
+function cancelSpot(e: ProviderChangeEffects): CancelSpot | null {
+  if (e.relinksCancelled.length + e.invitationsCancelled.length === 0) return null;
+  if (e.emailClaimChanged) return "emailClaim";
+  if (e.issuerChanged || e.issuerSpellingOnly) return "issuer";
+  if (e.clientIdChanged) return "clientId";
+  return "newPeople";
+}
+
+const CANCEL_LEAD: Record<CancelSpot, string> = {
+  issuer: "Changing the issuer",
+  clientId: "Changing the client id",
+  emailClaim: "Changing the email claim",
+  newPeople: "Changing who gets in",
+};
+
+function CancelNote({ effects, spot }: { effects: ProviderChangeEffects; spot: CancelSpot }) {
+  if (cancelSpot(effects) !== spot) return null;
+  const relinks = effects.relinksCancelled;
+  const invites = effects.invitationsCancelled;
+  return (
+    <Note
+      warn
+      strong={`${CANCEL_LEAD[spot]} cancels ${cancelledCount(relinks.length, invites.length)}.`}
+      rest={`${names([...relinks, ...invites])} would need to be allowed or added again.`}
+    />
+  );
+}
+
+interface TextFieldProps {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string | undefined;
+  help?: ReactNode;
+  /** A live region under the field for what saving will do. */
+  note?: ReactNode;
+  mono?: boolean;
+  type?: "text" | "url";
+  readOnly?: boolean;
+}
+
+function TextField({
+  id,
+  label,
+  value,
+  onChange,
+  error,
+  help,
+  note,
+  mono = false,
+  type = "text",
+  readOnly = false,
+}: TextFieldProps) {
+  const hid = help ? `${id}-h` : "";
+  const eid = error ? `${id}-err` : "";
+  const nid = note === undefined ? "" : `${id}-note`;
+  const describedBy = [hid, eid, nid].filter(Boolean).join(" ");
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        className={mono ? "input mono" : "input"}
+        id={id}
+        type={type}
+        value={value}
+        readOnly={readOnly}
+        spellCheck={false}
+        autoComplete="off"
+        aria-invalid={Boolean(error)}
+        aria-describedby={describedBy || undefined}
+        onChange={(e) => {
+          onChange(e.target.value);
+        }}
+      />
+      <ErrorLine id={`${id}-err`} message={error} />
+      {help && (
+        <p className="help" id={hid}>
+          {help}
+        </p>
+      )}
+      {note !== undefined && (
+        <div className="field-note" id={nid} aria-live="polite">
+          {note}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ProviderFormProps {
+  provider: SsoProviderPeople;
+  allowAdministrators: boolean;
+  /** Removing it turns single sign-on off. */
+  onlyProvider: boolean;
+  proof: ProofRun;
+  onCancel: () => void;
+  onSaved: (page: SingleSignOnAdmin, message: string) => void;
+  onRemoved: (page: SingleSignOnAdmin, message: string) => void;
+}
+
+interface Warning {
+  change: ProviderChange;
+  effects: ProviderChangeEffects;
+}
+
+export function ProviderForm({
+  provider,
+  allowAdministrators,
+  onlyProvider,
+  proof,
+  onCancel,
+  onSaved,
+  onRemoved,
+}: ProviderFormProps) {
+  const { admin } = useClients();
+  const id = useId();
+  const [start] = useState(() => initialValues(provider, allowAdministrators));
+  const [v, setV] = useState<Values>(start);
+  const [secretOpen, setSecretOpen] = useState(false);
+  const [secret, setSecret] = useState("");
+  const [shown, setShown] = useState(false);
+  const [errors, setErrors] = useState<Errors>(NO_ERRORS);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState("");
+  const [checked, setChecked] = useState<{ key: string; effects: ProviderChangeEffects } | null>(
+    null,
+  );
+  const [warning, setWarning] = useState<Warning | null>(null);
+  const [removing, setRemoving] = useState(false);
+  // An element id to focus after the next render; the title when the form opens.
+  const focusNext = useRef<string | null>(`${id}-title`);
+
+  const name = provider.buttonName;
+  const redirect = provider.redirectUri ?? provider.redirectPath;
+  const linked = provider.people.filter((p) => p.status === "linked");
+  const change = toChange(v);
+  const key = JSON.stringify(change);
+  // The latest dry run; `exact` only when it is for the values on screen now.
+  const effects = checked?.effects ?? null;
+  const exact = checked?.key === key ? checked.effects : null;
+  const preset = PRESETS[v.type];
+  const fieldId = (k: FieldKey) =>
+    k === "clientSecret" && !secretOpen ? `${id}-clientSecret-btn` : `${id}-${k}`;
+
+  useLayoutEffect(() => {
+    const target = focusNext.current;
+    if (!target) return;
+    focusNext.current = null;
+    document.getElementById(target)?.focus();
+  });
+
+  // The dry run: what saving these values would do. Never sends the secret.
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      admin.checkProvider(provider.id, JSON.parse(key) as ProviderChange).then(
+        (result) => {
+          if (!cancelled)
+            setChecked(result.kind === "ok" ? { key, effects: result.effects } : null);
+        },
+        () => {
+          if (!cancelled) setChecked(null);
+        },
+      );
+    }, CHECK_DELAY_MS);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [admin, provider.id, key]);
+
+  const set = <K extends keyof Values>(k: K, value: Values[K]) => {
+    setV((old) => ({ ...old, [k]: value }));
+  };
+
+  const showErrors = (next: Errors) => {
+    setErrors(next);
+    const first = FIELD_ORDER.find((k) => next.fields[k]);
+    focusNext.current = first ? fieldId(first) : `${id}-errsum`;
+  };
+
+  const savedMessage = (saved: string, removed: number, e: ProviderChangeEffects | null) => {
+    const head =
+      removed > 0
+        ? `${saved} saved and ${count(removed, "link", "links")} removed.`
+        : `${saved} saved.`;
+    const phrase = e ? cancelledPhrase(e.relinksCancelled, e.invitationsCancelled) : "";
+    const total = e ? e.relinksCancelled.length + e.invitationsCancelled.length : 0;
+    const cancelled = phrase
+      ? ` ${capitalise(phrase)} ${total === 1 ? "was" : "were"} cancelled.`
+      : "";
+    return `${head} Recorded in the audit log.${cancelled}`;
+  };
+
+  /** Handles a save answer; true when the form is done (saved or left). */
+  const handle = async (
+    result: ChangeProviderResult,
+    sent: ProviderChange,
+    known: ProviderChangeEffects | null,
+  ): Promise<void> => {
+    switch (result.kind) {
+      case "ok":
+        onSaved(result.page, savedMessage(sent.buttonName, 0, known));
+        return;
+      case "invalid":
+        showErrors(fromProblems(result.fields));
+        return;
+      case "notFound":
+        setFormError("This provider no longer exists. Go back to Single Sign-On.");
+        focusNext.current = `${id}-errsum`;
+        return;
+      case "linksAtRisk": {
+        // The server says saving removes links: show who, from its dry run.
+        const check = await admin.checkProvider(provider.id, sent);
+        if (check.kind === "ok") setWarning({ change: sent, effects: check.effects });
+        else if (check.kind === "invalid") showErrors(fromProblems(check.fields));
+        else setFormError("This provider no longer exists. Go back to Single Sign-On.");
+        return;
+      }
+      case "confirmRequired": {
+        const again = await proof(`change who can sign in with ${name}`, () =>
+          admin.changeProvider(provider.id, sent),
+        );
+        if (again !== null) await handle(again, sent, known);
+        return;
+      }
+    }
+  };
+
+  const submit = async (event: SubmitEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setFormError(null);
+    const local: Errors = { fields: {}, other: [] };
+    if (secretOpen && !secret)
+      local.fields.clientSecret = "Paste the new client secret, or choose Keep Current Secret.";
+    if (!v.emailClaim.trim())
+      local.fields.emailClaim = "Enter the claim that holds the email address, such as email.";
+    if (Object.keys(local.fields).length > 0) {
+      showErrors(local);
+      return;
+    }
+    setErrors(NO_ERRORS);
+    const sent: ProviderChange = secretOpen ? { ...change, clientSecret: secret } : change;
+    setBusy(true);
+    try {
+      await handle(await admin.changeProvider(provider.id, sent), sent, exact);
+    } catch (err: unknown) {
+      setFormError(failureMessage(err));
+      focusNext.current = `${id}-errsum`;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(redirect);
+      setCopied("Copied.");
+    } catch {
+      setCopied("Cannot copy here. Select the address and copy it.");
+    }
+  };
+
+  const errorCount = Object.keys(errors.fields).length + errors.other.length;
+
+  let foot = "";
+  if (effects) {
+    if (effects.linksRemoved > 0)
+      foot = `Saving removes ${count(effects.linksRemoved, "link", "links")}. You will see who before anything changes.`;
+    else if (effects.confirmRequired)
+      foot = whoChanged(v, start)
+        ? "Saving asks Confirm It Is You, because you changed who can get in."
+        : "Saving asks Confirm It Is You, because WeMailIt may then connect to a private address.";
+  }
+
+  let issuerNote: ReactNode = null;
+  if (effects?.issuerChanged) {
+    const n = effects.linksRemoved;
+    if (n > 0)
+      issuerNote = (
+        <Note
+          warn
+          strong={`Changing the issuer removes all ${count(n, "link", "links")}.`}
+          rest={`Those people cannot sign in until you allow them to re-link.${
+            effects.clientSecretNeeded ? " A new issuer also needs the client secret again." : ""
+          }`}
+        />
+      );
+    else if (effects.clientSecretNeeded)
+      issuerNote = <Note warn strong="A new issuer needs the client secret again." />;
+  } else if (effects?.issuerSpellingOnly) {
+    issuerNote = <p className="help">Only the &ldquo;/&rdquo; at the end changed. Links stay.</p>;
+  }
+
+  const claim = v.emailClaim.trim();
+  const sid = `${id}-clientSecret`;
+
+  return (
+    <>
+      <p className="crumbs">Administration · Sign-In · Single Sign-On</p>
+      <h1 className="page-title" id={`${id}-title`} tabIndex={-1}>
+        Change Provider
+      </h1>
+      <p className="lede">{name}. Nothing changes until you save.</p>
+      <div className="admin-sso">
+        <form
+          className="page-sections"
+          noValidate
+          aria-labelledby={`${id}-title`}
+          onSubmit={(e) => {
+            void submit(e);
+          }}
+        >
+          {(errorCount > 0 || formError) && (
+            <div className="callout warn" role="alert" id={`${id}-errsum`} tabIndex={-1}>
+              <Icon name="alert" />
+              <div>
+                {errorCount > 0 && (
+                  <p>
+                    <strong>
+                      {errorCount === 1
+                        ? "1 field needs attention."
+                        : `${String(errorCount)} fields need attention.`}
+                    </strong>{" "}
+                    Nothing was saved.
+                  </p>
+                )}
+                {errors.other.map((m) => (
+                  <p key={m}>{m}</p>
+                ))}
+                {formError && <p>{formError}</p>}
+              </div>
+            </div>
+          )}
+
+          <section className="set-card" aria-labelledby={`${id}-c1`}>
+            <header className="set-head">
+              <span className="set-icon on">
+                <Icon name="key" />
+              </span>
+              <div>
+                <h2 className="set-title" id={`${id}-c1`}>
+                  Connection
+                </h2>
+                <p className="set-desc">
+                  Where WeMailIt finds {name}, and how it identifies itself there.
+                </p>
+              </div>
+              <span className="head-act" />
+            </header>
+            <div className="form-body">
+              <fieldset className="field">
+                <legend>Provider Type</legend>
+                <div className="pills">
+                  {PRESET_ORDER.map((k) => (
+                    <span className="pill" key={k}>
+                      <input
+                        type="radio"
+                        name={`${id}-type`}
+                        id={`${id}-type-${k}`}
+                        value={k}
+                        checked={v.type === k}
+                        onChange={() => {
+                          set("type", k);
+                        }}
+                      />
+                      <label htmlFor={`${id}-type-${k}`}>{PRESETS[k].label}</label>
+                    </span>
+                  ))}
+                </div>
+                <p className="help">
+                  Only changes the help on this page, except Google, which uses its own fixed
+                  issuer. Your other settings stay as they are.
+                </p>
+              </fieldset>
+              <div className="fields two">
+                <TextField
+                  id={`${id}-buttonName`}
+                  label="Button Name"
+                  value={v.buttonName}
+                  onChange={(x) => {
+                    set("buttonName", x);
+                  }}
+                  error={errors.fields.buttonName}
+                  help="Shown as “Sign In With …” on the sign-in page. The redirect URI stays the same."
+                />
+                <TextField
+                  id={`${id}-clientId`}
+                  label="Client ID"
+                  mono
+                  value={v.clientId}
+                  onChange={(x) => {
+                    set("clientId", x);
+                  }}
+                  error={errors.fields.clientId}
+                  note={
+                    <>
+                      {effects?.clientIdChanged && effects.linksRemoved > 0 && (
+                        <Note
+                          warn
+                          strong={`Changing the client id removes all ${count(effects.linksRemoved, "link", "links")}.`}
+                          rest="Those people cannot sign in until you allow them to re-link."
+                        />
+                      )}
+                      {effects && <CancelNote effects={effects} spot="clientId" />}
+                    </>
+                  }
+                />
+              </div>
+              <TextField
+                id={`${id}-issuer`}
+                label="Issuer Or Discovery URL"
+                mono
+                type="url"
+                value={preset.fixedIssuer ?? v.issuer}
+                readOnly={preset.fixedIssuer !== undefined}
+                onChange={(x) => {
+                  set("issuer", x);
+                }}
+                error={errors.fields.issuer}
+                help={preset.help}
+                note={
+                  <>
+                    {issuerNote}
+                    {effects && <CancelNote effects={effects} spot="issuer" />}
+                  </>
+                }
+              />
+              {secretOpen ? (
+                <div className="field">
+                  <label htmlFor={sid}>New Client Secret</label>
+                  <div className="with-btn">
+                    <input
+                      className="input mono"
+                      id={sid}
+                      type={shown ? "text" : "password"}
+                      value={secret}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="Paste From Your Provider"
+                      aria-invalid={Boolean(errors.fields.clientSecret)}
+                      aria-describedby={
+                        errors.fields.clientSecret ? `${sid}-h ${sid}-err` : `${sid}-h`
+                      }
+                      onChange={(e) => {
+                        setSecret(e.target.value);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="reveal"
+                      aria-label={`${shown ? "Hide" : "Show"} Client Secret`}
+                      onClick={() => {
+                        setShown((s) => !s);
+                      }}
+                    >
+                      {shown ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                  <ErrorLine id={`${sid}-err`} message={errors.fields.clientSecret} />
+                  <p className="help" id={`${sid}-h`}>
+                    Replaces the stored secret when you save. Stored encrypted and never shown
+                    again.{" "}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => {
+                        setSecretOpen(false);
+                        setSecret("");
+                        setShown(false);
+                        setErrors((old) => {
+                          const fields = { ...old.fields };
+                          delete fields.clientSecret;
+                          return { ...old, fields };
+                        });
+                        focusNext.current = `${sid}-btn`;
+                      }}
+                    >
+                      Keep Current Secret
+                    </button>
+                  </p>
+                </div>
+              ) : (
+                <div className="field">
+                  <p className="label" id={`${sid}-l`}>
+                    Client Secret
+                  </p>
+                  <div className="secret-row">
+                    {provider.clientSecretSet ? (
+                      <span className="tag tag-on">
+                        <Icon name="check" size="sm" />
+                        Set
+                      </span>
+                    ) : (
+                      <span className="tag tag-warn">Not Set</span>
+                    )}
+                    <span className="help">Stored encrypted. Never shown.</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      id={`${sid}-btn`}
+                      aria-describedby={
+                        errors.fields.clientSecret ? `${sid}-l ${sid}-err` : `${sid}-l`
+                      }
+                      onClick={() => {
+                        setSecretOpen(true);
+                        setSecret("");
+                        focusNext.current = sid;
+                      }}
+                    >
+                      Replace Secret
+                    </button>
+                  </div>
+                  <ErrorLine id={`${sid}-err`} message={errors.fields.clientSecret} />
+                </div>
+              )}
+              <div className="field">
+                <label htmlFor={`${id}-redirect`}>Redirect URI</label>
+                <div className="copy-row">
+                  <input
+                    className="input mono"
+                    id={`${id}-redirect`}
+                    type="text"
+                    readOnly
+                    value={redirect}
+                    aria-describedby={`${id}-redirect-h`}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    aria-label="Copy Redirect URI"
+                    onClick={() => {
+                      void copy();
+                    }}
+                  >
+                    <Icon name="copy" size="sm" />
+                    <span>Copy</span>
+                  </button>
+                </div>
+                <p className="help" id={`${id}-redirect-h`} role="status">
+                  {copied || "Registered at your provider. It never changes."}
+                </p>
+              </div>
+              <TextField
+                id={`${id}-scopes`}
+                label="Scopes"
+                mono
+                value={v.scopes}
+                onChange={(x) => {
+                  set("scopes", x);
+                }}
+                error={errors.fields.scopes}
+              />
+              <div className="check">
+                <input
+                  type="checkbox"
+                  id={`${id}-private`}
+                  checked={v.privateNetwork}
+                  aria-describedby={`${id}-private-h`}
+                  onChange={(e) => {
+                    set("privateNetwork", e.target.checked);
+                  }}
+                />
+                <label htmlFor={`${id}-private`}>This Provider Is On A Private Network</label>
+                <p className="help" id={`${id}-private-h`}>
+                  Tick this when the provider is on the same private network as WeMailIt, such as an
+                  Authentik on a 10.x or 192.168.x address. It lets WeMailIt connect to a private
+                  address for this provider&rsquo;s own host only.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="set-card" aria-labelledby={`${id}-c2`}>
+            <header className="set-head">
+              <span className="set-icon on">
+                <Icon name="users" />
+              </span>
+              <div>
+                <h2 className="set-title" id={`${id}-c2`}>
+                  Who Gets In
+                </h2>
+                <p className="set-desc">
+                  Who may sign in with {name}, and which address is trusted.
+                </p>
+              </div>
+              <span className="head-act" />
+            </header>
+            <div className="form-body">
+              <TextField
+                id={`${id}-emailClaim`}
+                label="Email Claim"
+                mono
+                value={v.emailClaim}
+                onChange={(x) => {
+                  set("emailClaim", x);
+                }}
+                error={errors.fields.emailClaim}
+                help="The claim that holds the person’s email address."
+                note={
+                  <>
+                    {claim && claim !== "email" && (
+                      <Note
+                        strong="The email claim must match too."
+                        rest="With a claim other than email, the provider must also send the same address in a verified email claim, or the sign-in is refused. Microsoft Entra ID often does not."
+                      />
+                    )}
+                    {effects && <CancelNote effects={effects} spot="emailClaim" />}
+                  </>
+                }
+              />
+              <fieldset className="field" aria-describedby={`${id}-who-note`}>
+                <legend>Who Gets In</legend>
+                <div className="radios">
+                  <div className="check">
+                    <input
+                      type="radio"
+                      name={`${id}-who`}
+                      id={`${id}-who-auto`}
+                      checked={v.newPeople === "create_automatically"}
+                      aria-describedby={`${id}-who-auto-h`}
+                      onChange={() => {
+                        set("newPeople", "create_automatically");
+                      }}
+                    />
+                    <label htmlFor={`${id}-who-auto`}>Create An Account Automatically</label>
+                    <p className="help" id={`${id}-who-auto-h`}>
+                      Anyone your provider lets in gets a WeMailIt account on first sign-in.
+                    </p>
+                  </div>
+                  <div className="check">
+                    <input
+                      type="radio"
+                      name={`${id}-who`}
+                      id={`${id}-who-admin`}
+                      checked={v.newPeople === "administrator_added_only"}
+                      aria-describedby={`${id}-who-admin-h`}
+                      onChange={() => {
+                        set("newPeople", "administrator_added_only");
+                      }}
+                    />
+                    <label htmlFor={`${id}-who-admin`}>
+                      Only People An Administrator Has Added
+                    </label>
+                    <p className="help" id={`${id}-who-admin-h`}>
+                      Others see &ldquo;Ask your administrator for access&rdquo;. Add people on the
+                      Single Sign-On page.
+                    </p>
+                  </div>
+                </div>
+                <div className="field-note" id={`${id}-who-note`} aria-live="polite">
+                  {effects && <CancelNote effects={effects} spot="newPeople" />}
+                </div>
+              </fieldset>
+              <div className="check">
+                <input
+                  type="checkbox"
+                  id={`${id}-verified`}
+                  checked={v.requireVerifiedEmail}
+                  aria-describedby={`${id}-verified-h ${id}-verified-note`}
+                  onChange={(e) => {
+                    set("requireVerifiedEmail", e.target.checked);
+                  }}
+                />
+                <label htmlFor={`${id}-verified`}>Require A Verified Email Address</label>
+                <p className="help" id={`${id}-verified-h`}>
+                  Refuses sign-in when the provider does not mark the address as verified, so nobody
+                  can take over an account by changing their email at the provider.
+                </p>
+                <div className="field-note" id={`${id}-verified-note`} aria-live="polite">
+                  {!v.requireVerifiedEmail && (
+                    <Note
+                      warn
+                      strong="New people could then sign in with an address nobody checked."
+                      rest="Re-link and added people still need a verified email."
+                    />
+                  )}
+                </div>
+              </div>
+              <div className="check">
+                <input
+                  type="checkbox"
+                  id={`${id}-admins`}
+                  checked={v.allowAdministrators}
+                  aria-describedby={`${id}-admins-h`}
+                  onChange={(e) => {
+                    set("allowAdministrators", e.target.checked);
+                  }}
+                />
+                <label htmlFor={`${id}-admins`}>
+                  Allow Administrators To Sign In With Single Sign-On
+                </label>
+                <p className="help" id={`${id}-admins-h`}>
+                  A server setting, the same for every provider. Turning it off signs administrators
+                  out of single sign-on.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <div className="form-foot">
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              <Icon name="check" size="sm" />
+              Save
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={onCancel}>
+              Cancel
+            </button>
+            <p className="help" role="status">
+              {foot}
+            </p>
+          </div>
+        </form>
+
+        <section className="set-card danger-card" aria-labelledby={`${id}-c3`}>
+          <header className="set-head">
+            <span className="set-icon bad">
+              <Icon name="trash" />
+            </span>
+            <div>
+              <h2 className="set-title" id={`${id}-c3`}>
+                Remove Provider
+              </h2>
+              <p className="set-desc">
+                Removes {name} and its {count(linked.length, "link", "links")}, and signs out
+                everyone using it. Nobody is deleted.
+              </p>
+            </div>
+            <span className="head-act">
+              <button
+                type="button"
+                className="btn btn-danger"
+                id={`${id}-remove`}
+                onClick={() => {
+                  setRemoving(true);
+                }}
+              >
+                <Icon name="trash" size="sm" />
+                Remove Provider
+              </button>
+            </span>
+          </header>
+        </section>
+      </div>
+
+      {warning && (
+        <WarnDialog
+          provider={provider}
+          warning={warning}
+          save={() =>
+            proof("change the provider", () =>
+              admin.changeProvider(provider.id, { ...warning.change, removeIdentityLinks: true }),
+            )
+          }
+          onCancel={() => {
+            setWarning(null);
+          }}
+          onInvalid={(problems) => {
+            setWarning(null);
+            showErrors(fromProblems(problems));
+          }}
+          onDone={(page) => {
+            setWarning(null);
+            onSaved(
+              page,
+              savedMessage(
+                warning.change.buttonName,
+                warning.effects.linksRemoved,
+                warning.effects,
+              ),
+            );
+          }}
+        />
+      )}
+      {removing && (
+        <RemoveProviderDialog
+          provider={provider}
+          onlyProvider={onlyProvider}
+          remove={() => proof(`remove ${name}`, () => admin.removeProvider(provider.id))}
+          onCancel={() => {
+            setRemoving(false);
+          }}
+          onDone={(page) => {
+            setRemoving(false);
+            const n = linked.length;
+            onRemoved(
+              page,
+              `${name} removed.${
+                n > 0 ? ` ${count(n, "link", "links")} removed and their sessions ended.` : ""
+              } Nobody was deleted. Recorded in the audit log.`,
+            );
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function PeopleList({ people }: { people: { name: string; email: string }[] }) {
+  return (
+    <ul className="dlg-people two" aria-label="People Who Lose Their Link">
+      {people.map((p) => (
+        <li key={p.email}>
+          <Avatar name={p.name} color={1} size="sm" />
+          <span>
+            <b>{p.name}</b>
+            <br />
+            <span className="pm">{p.email}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ListItems({ items }: { items: string[] }) {
+  return (
+    <ul className="dlg-list">
+      {items.map((t) => (
+        <li key={t}>
+          <Icon name="chevronRight" size="sm" />
+          <span>{t}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The approved "Changing The Issuer Removes 6 Links" warning, with the server's people. */
+function WarnDialog({
+  provider,
+  warning,
+  save,
+  onCancel,
+  onInvalid,
+  onDone,
+}: {
+  provider: SsoProviderPeople;
+  warning: Warning;
+  save: () => Promise<ChangeProviderResult | null>;
+  onCancel: () => void;
+  onInvalid: (problems: FieldProblem[]) => void;
+  onDone: (page: SingleSignOnAdmin) => void;
+}) {
+  const id = useId();
+  const titleId = `${id}-title`;
+  const [ok, setOk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { change, effects } = warning;
+  const n = effects.linksRemoved;
+  const name = provider.buttonName;
+  const issuer = effects.issuerChanged;
+  const client = effects.clientIdChanged;
+  const field =
+    issuer && client ? "The Issuer And Client ID" : client ? "The Client ID" : "The Issuer";
+  const lead =
+    issuer && client
+      ? `A new issuer and client id remove every link to ${name}.`
+      : client
+        ? `A new client id removes every link to ${name}.`
+        : `A new issuer removes every link to ${name}.`;
+  const newIssuer = change.issuer ?? PRESETS.google.fixedIssuer ?? "";
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await save();
+      if (result === null) return;
+      switch (result.kind) {
+        case "ok":
+          onDone(result.page);
+          return;
+        case "invalid":
+          onInvalid(result.fields);
+          return;
+        case "notFound":
+          setError("This provider no longer exists. Go back to Single Sign-On.");
+          return;
+        case "linksAtRisk":
+        case "confirmRequired":
+          setError("Something changed meanwhile. Cancel and save again.");
+          return;
+      }
+    } catch (err: unknown) {
+      setError(failureMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal titleId={titleId} onClose={onCancel} wide>
+      <h2 className="dlg-title" id={titleId} tabIndex={-1}>
+        Changing {field} Removes {count(n, "Link", "Links")}
+      </h2>
+      <p className="dlg-text">
+        WeMailIt matches people by the issuer, client id and subject, never by email. {lead}
+      </p>
+      <dl className="change-kv">
+        {issuer && (
+          <>
+            <dt>Issuer Now</dt>
+            <dd className="mono">{provider.issuer}</dd>
+            <dt>New Issuer</dt>
+            <dd className="mono">{newIssuer}</dd>
+          </>
+        )}
+        {client && (
+          <>
+            <dt>Client ID Now</dt>
+            <dd className="mono">{provider.clientId}</dd>
+            <dt>New Client ID</dt>
+            <dd className="mono">{change.clientId}</dd>
+          </>
+        )}
+      </dl>
+      <p className="dlg-text">
+        {n === 1
+          ? "This person cannot sign in until you allow them to re-link:"
+          : `These ${String(n)} people cannot sign in until you allow them to re-link:`}
+      </p>
+      <PeopleList people={effects.people} />
+      <ListItems
+        items={[
+          "Everyone signed in with single sign-on is signed out.",
+          "Nobody is deleted. Their mail, contacts and settings stay.",
+          ...(cancelledPhrase(effects.relinksCancelled, effects.invitationsCancelled)
+            ? [
+                `${capitalise(cancelledPhrase(effects.relinksCancelled, effects.invitationsCancelled))} ${
+                  effects.relinksCancelled.length + effects.invitationsCancelled.length === 1
+                    ? "is"
+                    : "are"
+                } cancelled.`,
+              ]
+            : []),
+          "This is recorded in the audit log.",
+        ]}
+      />
+      <div className="dlg-body">
+        <div className="check">
+          <input
+            type="checkbox"
+            id={`${id}-ok`}
+            checked={ok}
+            onChange={(e) => {
+              setOk(e.target.checked);
+            }}
+          />
+          <label htmlFor={`${id}-ok`}>
+            I Understand {count(n, "Person", "People")} Will Need To Be Linked Again
+          </label>
+        </div>
+        <ErrorLine id={`${id}-err`} message={error} />
+      </div>
+      <div className="acts">
+        <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger"
+          disabled={!ok || busy}
+          onClick={() => {
+            void run();
+          }}
+        >
+          Change Provider
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/** Remove Provider: the real people from the page, then Confirm It Is You. */
+function RemoveProviderDialog({
+  provider,
+  onlyProvider,
+  remove,
+  onCancel,
+  onDone,
+}: {
+  provider: SsoProviderPeople;
+  onlyProvider: boolean;
+  remove: () => Promise<RelinkResult | null>;
+  onCancel: () => void;
+  onDone: (page: SingleSignOnAdmin) => void;
+}) {
+  const id = useId();
+  const titleId = `${id}-title`;
+  const name = provider.buttonName;
+  const linked = provider.people.filter((p) => p.status === "linked");
+  const n = linked.length;
+  const relinks = provider.people.filter((p) => p.status === "relink_allowed").map((p) => p.name);
+  const invites = provider.invitations.map((i) => i.name);
+  const phrase = cancelledPhrase(relinks, invites);
+  const [ok, setOk] = useState(n === 0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await remove();
+      if (result === null) return;
+      switch (result.kind) {
+        case "ok":
+          onDone(result.page);
+          return;
+        case "refused":
+          setError(result.message);
+          return;
+        case "notFound":
+          setError("This provider no longer exists. Go back to Single Sign-On.");
+          return;
+        case "confirmRequired":
+          setError("Confirm it is you, then try again.");
+          return;
+      }
+    } catch (err: unknown) {
+      setError(failureMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal titleId={titleId} onClose={onCancel} wide={n > 0}>
+      <h2 className="dlg-title" id={titleId} tabIndex={-1}>
+        {n > 0 ? `Remove ${name} And Its ${count(n, "Link", "Links")}?` : `Remove ${name}?`}
+      </h2>
+      <p className="dlg-text">
+        The Sign In With {name} button leaves the sign-in page.
+        {n === 0
+          ? " Nobody is linked to it."
+          : n === 1
+            ? " This person loses their link:"
+            : ` These ${String(n)} people lose their link:`}
+      </p>
+      {n > 0 && <PeopleList people={linked} />}
+      <ListItems
+        items={[
+          `Everyone signed in with ${name} is signed out.`,
+          "Nobody is deleted. Their mail, contacts and settings stay.",
+          ...(n > 0
+            ? [
+                `People created through ${name} have no other way to sign in yet, and cannot be re-linked to another provider.`,
+              ]
+            : []),
+          ...(phrase
+            ? [
+                `${capitalise(phrase)} ${relinks.length + invites.length === 1 ? "is" : "are"} cancelled.`,
+              ]
+            : []),
+          ...(onlyProvider
+            ? ["Single sign-on is turned off, because this is the only provider."]
+            : []),
+          "This is recorded in the audit log.",
+        ]}
+      />
+      <div className="dlg-body">
+        {n > 0 && (
+          <div className="check">
+            <input
+              type="checkbox"
+              id={`${id}-ok`}
+              checked={ok}
+              onChange={(e) => {
+                setOk(e.target.checked);
+              }}
+            />
+            <label htmlFor={`${id}-ok`}>
+              I Understand {count(n, "Person", "People")} Will Lose Their Link
+            </label>
+          </div>
+        )}
+        <ErrorLine id={`${id}-err`} message={error} />
+      </div>
+      <div className="acts">
+        <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn btn-danger"
+          disabled={!ok || busy}
+          onClick={() => {
+            void run();
+          }}
+        >
+          <Icon name="trash" size="sm" />
+          Remove Provider
+        </button>
+      </div>
+    </Modal>
+  );
+}

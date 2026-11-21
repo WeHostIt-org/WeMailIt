@@ -1,8 +1,9 @@
 /**
- * Administration · Single Sign-On (design/mockups/single-sign-on-people.html): each
- * provider, read-only, and the people who sign in with it, with Allow Re-Link for people
- * whose link was removed (a new issuer or client id). The provider form behind Change
- * Provider does not exist yet, so that button is "Not Available Yet".
+ * Administration · Single Sign-On (design/mockups/single-sign-on-people.html and
+ * single-sign-on-provider.html): each provider and the people who sign in with it.
+ * Allow Re-Link for people whose link was removed, Remove Link for one person, Add Person
+ * (and Cancel) when the provider only lets in people an administrator added, and Change
+ * Provider, which opens the provider form (ProviderForm.tsx) with Remove Provider.
  */
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -12,18 +13,31 @@ import type {
   RelinkAllResult,
   RelinkResult,
   SingleSignOnAdmin,
+  SsoInvitation,
   SsoPerson,
   SsoProviderPeople,
 } from "../api/types.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
-import { inertProps } from "../ui/inertProps.ts";
 import { Modal } from "../ui/Modal.tsx";
 import { ErrorLine } from "../twostep/parts.tsx";
 import { useProof } from "../twostep/useProof.tsx";
-import { formatDay, formatWhen, NETWORK_ERROR } from "../twostep/text.ts";
+import { formatDay, formatWhen } from "../twostep/text.ts";
+import { ProviderForm } from "./ProviderForm.tsx";
+import { AddPersonDialog, RemoveLinkDialog } from "./SsoPeopleDialogs.tsx";
+import {
+  capitalise,
+  count,
+  DAY,
+  daysLeft,
+  failureMessage,
+  nameList,
+  onDay,
+  sameDay,
+} from "./ssoText.ts";
 
-const DAY = 86_400;
+/** How long an added person may take to sign in (the server's `SSO_INVITATION_SECONDS`). */
+const INVITATION_DAYS = 7;
 
 interface SingleSignOnPageProps {
   toast: (message: string) => void;
@@ -31,30 +45,6 @@ interface SingleSignOnPageProps {
   you: string;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
-}
-
-function failureMessage(err: unknown): string {
-  return err instanceof Error && err.message ? err.message : NETWORK_ERROR;
-}
-
-/** "Lee Chen", "Lee Chen and Jamie Ross", "Lee Chen, Jamie Ross and Alex Moreno". */
-function nameList(people: { name: string }[]): string {
-  const names = people.map((p) => p.name);
-  if (names.length < 2) return names.join("");
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`;
-}
-
-function capitalise(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function sameDay(a: number, bMs: number): boolean {
-  return new Date(a * 1000).toDateString() === new Date(bMs).toDateString();
-}
-
-/** "today" or "on 18 November 2026". */
-function onDay(unix: number, nowMs: number): string {
-  return sameDay(unix, nowMs) ? "today" : `on ${formatDay(unix)}`;
 }
 
 const notLinked = (people: SsoPerson[]) => people.filter((p) => p.status === "not_linked");
@@ -95,6 +85,13 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [allowing, setAllowing] = useState<Allowing | null>(null);
+  const [unlinking, setUnlinking] = useState<{
+    provider: SsoProviderPeople;
+    person: SsoPerson;
+  } | null>(null);
+  const [adding, setAdding] = useState<SsoProviderPeople | null>(null);
+  // The provider whose form is open (Change Provider), by id.
+  const [editing, setEditing] = useState<string | null>(null);
   const [copied, setCopied] = useState<Record<string, string>>({});
   const proof = useProof(account);
   const titleRef = useRef<HTMLHeadingElement>(null);
@@ -177,7 +174,90 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
     );
 
   const peopleId = (p: SsoProviderPeople) => `sso-${p.id}-people`;
-  const actId = (p: SsoProviderPeople, person: SsoPerson) => `sso-${p.id}-act-${person.id}`;
+  const actId = (p: SsoProviderPeople, person: { id: string }) => `sso-${p.id}-act-${person.id}`;
+  const changeId = (p: SsoProviderPeople) => `sso-${p.id}-change`;
+
+  const editingProvider = data.providers.find((p) => p.id === editing);
+  if (editingProvider)
+    return (
+      <>
+        <ProviderForm
+          key={editingProvider.id}
+          provider={editingProvider}
+          allowAdministrators={data.allowAdministrators}
+          onlyProvider={data.providers.length === 1}
+          proof={proof.run}
+          onCancel={() => {
+            focusNext.current = changeId(editingProvider);
+            setEditing(null);
+          }}
+          onSaved={(page, message) => {
+            focusNext.current = "page";
+            setEditing(null);
+            setData(page);
+            toast(message);
+          }}
+          onRemoved={(page, message) => {
+            focusNext.current = "page";
+            setEditing(null);
+            setData(page);
+            toast(message);
+          }}
+        />
+        {proof.dialog}
+      </>
+    );
+
+  /** Remove Link: Confirm It Is You, then the dialog. */
+  const startUnlink = async (provider: SsoProviderPeople, person: SsoPerson) => {
+    setActionError(null);
+    try {
+      const ok = await proof.run(`remove the link for ${person.name}`, () => Promise.resolve(true));
+      if (ok) setUnlinking({ provider, person });
+    } catch (err: unknown) {
+      setActionError(failureMessage(err));
+    }
+  };
+
+  /** Add Person: Confirm It Is You, then the dialog. */
+  const startAdd = async (provider: SsoProviderPeople) => {
+    setActionError(null);
+    try {
+      const ok = await proof.run("add a person", () => Promise.resolve(true));
+      if (ok) setAdding(provider);
+    } catch (err: unknown) {
+      setActionError(failureMessage(err));
+    }
+  };
+
+  /** Cancel an added person who has not signed in yet; needs no proof. */
+  const cancelAdded = async (provider: SsoProviderPeople, invitation: SsoInvitation) => {
+    setActionError(null);
+    try {
+      const result = await admin.cancelPerson(provider.id, invitation.id);
+      switch (result.kind) {
+        case "ok":
+          focusNext.current = peopleId(provider);
+          setData(result.page);
+          toast(
+            `Invitation cancelled for ${invitation.name}. Nobody was created. Recorded in the audit log.`,
+          );
+          return;
+        case "refused":
+          setActionError(result.message);
+          reload();
+          return;
+        case "notFound":
+          setActionError("This provider no longer exists. Reload the page.");
+          return;
+        case "confirmRequired":
+          setActionError("Confirm it is you, then try again.");
+          return;
+      }
+    } catch (err: unknown) {
+      setActionError(failureMessage(err));
+    }
+  };
 
   /** Allow Re-Link (one person or the bulk action): Confirm It Is You, then the dialog. */
   const startAllow = async (provider: SsoProviderPeople, people: SsoPerson[]) => {
@@ -297,9 +377,76 @@ export function SingleSignOnPage({ toast, you, now = Date.now }: SingleSignOnPag
             onCancel={(person) => {
               void cancel(p, person);
             }}
+            changeId={changeId(p)}
+            onChange={() => {
+              setActionError(null);
+              setEditing(p.id);
+            }}
+            onUnlink={(person) => {
+              void startUnlink(p, person);
+            }}
+            onAdd={() => {
+              void startAdd(p);
+            }}
+            onCancelAdded={(invitation) => {
+              void cancelAdded(p, invitation);
+            }}
           />
         ))}
       </div>
+
+      {unlinking && (
+        <RemoveLinkDialog
+          provider={unlinking.provider}
+          person={unlinking.person}
+          nowMs={nowMs}
+          remove={() =>
+            proof.run(`remove the link for ${unlinking.person.name}`, () =>
+              admin.removeLink(unlinking.provider.id, unlinking.person.id),
+            )
+          }
+          onCancel={() => {
+            setUnlinking(null);
+          }}
+          onDone={(page) => {
+            const { provider, person } = unlinking;
+            focusNext.current = actId(provider, person);
+            setUnlinking(null);
+            setData(page);
+            toast(
+              `Link removed for ${person.name}. Their single sign-on sessions ended. Recorded in the audit log.`,
+            );
+          }}
+        />
+      )}
+      {adding && (
+        <AddPersonDialog
+          provider={adding}
+          days={INVITATION_DAYS}
+          expiresAt={Math.floor(nowMs / 1000) + INVITATION_DAYS * DAY}
+          add={(name, email) =>
+            proof.run("add a person", () => admin.addPerson(adding.id, name, email))
+          }
+          onCancel={() => {
+            setAdding(null);
+          }}
+          onDone={(page, name, email) => {
+            const fresh = page.providers.find((x) => x.id === adding.id);
+            const invitation = fresh?.invitations.find(
+              (i) => i.email.toLowerCase() === email.toLowerCase(),
+            );
+            focusNext.current = invitation ? actId(adding, invitation) : peopleId(adding);
+            const until = formatDay(
+              invitation?.expiresAt ?? Math.floor(nowMs / 1000) + INVITATION_DAYS * DAY,
+            );
+            setAdding(null);
+            setData(page);
+            toast(
+              `${invitation?.name ?? name} can sign in once through ${adding.buttonName} until ${until}. Recorded in the audit log.`,
+            );
+          }}
+        />
+      )}
 
       {allowing && (
         <AllowDialog
@@ -376,11 +523,16 @@ interface ProviderSectionProps {
   relinkDays: number;
   prominent: boolean;
   peopleHeadingId: string;
-  actId: (person: SsoPerson) => string;
+  actId: (person: { id: string }) => string;
   copied: string;
   onCopy: (text: string) => void;
   onAllow: (people: SsoPerson[]) => void;
   onCancel: (person: SsoPerson) => void;
+  changeId: string;
+  onChange: () => void;
+  onUnlink: (person: SsoPerson) => void;
+  onAdd: () => void;
+  onCancelAdded: (invitation: SsoInvitation) => void;
 }
 
 function ProviderSection(props: ProviderSectionProps) {
@@ -407,6 +559,8 @@ function ProviderCard({
   nowMs,
   copied,
   onCopy,
+  changeId,
+  onChange,
 }: ProviderSectionProps) {
   const id = useId();
   const redirect = p.redirectUri ?? p.redirectPath;
@@ -426,7 +580,7 @@ function ProviderCard({
           </p>
         </div>
         <span className="head-act">
-          <button type="button" className="btn btn-secondary" {...inertProps("Change Provider")}>
+          <button type="button" className="btn btn-secondary" id={changeId} onClick={onChange}>
             <Icon name="pen" size="sm" />
             Change Provider
           </button>
@@ -493,7 +647,9 @@ function ProviderCard({
             ) : (
               <>
                 Administrator Added Only
-                <span className="faint">Only people an administrator added can sign in.</span>
+                <span className="faint">
+                  Only people you add, or who are already linked, can sign in.
+                </span>
               </>
             )}
           </dd>
@@ -501,6 +657,10 @@ function ProviderCard({
         <div className="kv-row">
           <dt>Require Verified Email</dt>
           <dd>{p.requireVerifiedEmail ? "On" : "Off"}</dd>
+        </div>
+        <div className="kv-row">
+          <dt>Private Network</dt>
+          <dd>{p.privateNetwork ? "On" : "Off"}</dd>
         </div>
         <div className="kv-row">
           <dt>Allow Administrators</dt>
@@ -524,19 +684,23 @@ function PeopleCard({
   actId,
   onAllow,
   onCancel,
+  onUnlink,
+  onAdd,
+  onCancelAdded,
 }: ProviderSectionProps) {
   const people = p.people;
   const nl = notLinked(people);
   const el = eligible(people);
   const lo = leftOut(people);
-  const count = people.length;
-  const summary = `${String(count)} ${count === 1 ? "person signs" : "people sign"} in with ${p.buttonName} · ${
-    nl.length > 0
-      ? `${String(nl.length)} cannot sign in until they are linked again`
-      : count === 1
-        ? "linked"
-        : "all are linked"
-  }`;
+  const linked = people.filter((x) => x.status === "linked").length;
+  const allowed = people.filter((x) => x.status === "relink_allowed").length;
+  const added = p.invitations.length;
+  const adminAdded = p.newPeople === "administrator_added_only";
+  // "6 linked · 2 not linked · 1 may re-link · 1 added, not signed in yet"
+  const parts = [`${String(linked)} linked`];
+  if (nl.length > 0) parts.push(`${String(nl.length)} not linked`);
+  if (allowed > 0) parts.push(`${String(allowed)} may re-link`);
+  if (added > 0) parts.push(`${String(added)} added, not signed in yet`);
   const bulkHelpId = `${peopleHeadingId}-bulk`;
   return (
     <section className="set-card" aria-labelledby={peopleHeadingId}>
@@ -545,9 +709,16 @@ function PeopleCard({
           <h2 className="set-title" id={peopleHeadingId} tabIndex={-1}>
             People
           </h2>
-          <p className="set-desc">{summary}</p>
+          <p className="set-desc">{parts.join(" · ")}</p>
         </div>
-        <span className="head-act" />
+        <span className="head-act">
+          {adminAdded && (
+            <button type="button" className="btn btn-secondary" onClick={onAdd}>
+              <Icon name="plus" size="sm" />
+              Add Person
+            </button>
+          )}
+        </span>
       </header>
       {el.length >= 2 && (
         <div className={prominent ? "bulk strong" : "bulk"}>
@@ -568,7 +739,7 @@ function PeopleCard({
           </button>
         </div>
       )}
-      {count === 0 ? (
+      {people.length + added === 0 ? (
         <p className="help sso-empty">Nobody has signed in with {p.buttonName} yet.</p>
       ) : (
         <table className="people sso-people" aria-labelledby={peopleHeadingId}>
@@ -617,7 +788,40 @@ function PeopleCard({
                     onCancel={() => {
                       onCancel(person);
                     }}
+                    onUnlink={() => {
+                      onUnlink(person);
+                    }}
                   />
+                </td>
+              </tr>
+            ))}
+            {p.invitations.map((invitation) => (
+              <tr key={`added-${invitation.id}`}>
+                <td>
+                  <div className="person">
+                    <Avatar name={invitation.name} color={2} size="sm" />
+                    <span>
+                      <b>{invitation.name}</b>
+                      <span className="pm">{invitation.email}</span>
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <AddedStatus invitation={invitation} nowMs={nowMs} you={you} />
+                </td>
+                <td data-label="Last Sign-In">Never</td>
+                <td className="act">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    id={actId(invitation)}
+                    aria-label={`Cancel Adding ${invitation.name}`}
+                    onClick={() => {
+                      onCancelAdded(invitation);
+                    }}
+                  >
+                    Cancel
+                  </button>
                 </td>
               </tr>
             ))}
@@ -635,9 +839,17 @@ function StatusCell({ person: p, nowMs, you }: { person: SsoPerson; nowMs: numbe
   if (p.status === "linked")
     return (
       <>
-        <span className="tag tag-on">
-          <Icon name="check" size="sm" />
-          Linked
+        <span className="tags">
+          <span className="tag tag-on">
+            <Icon name="check" size="sm" />
+            Linked
+          </span>
+          {p.relinkedRecently && (
+            <span className="tag tag-accent">
+              <Icon name="link" size="sm" />
+              Re-Linked
+            </span>
+          )}
         </span>
         {p.linkedAt !== null && (
           <span className="sub">
@@ -647,7 +859,7 @@ function StatusCell({ person: p, nowMs, you }: { person: SsoPerson; nowMs: numbe
       </>
     );
   if (p.status === "relink_allowed") {
-    const left = Math.max(1, Math.ceil(((p.relinkExpiresAt ?? 0) - nowMs / 1000) / DAY));
+    const left = daysLeft(p.relinkExpiresAt ?? 0, nowMs);
     return (
       <>
         <span className="tag tag-accent">
@@ -681,6 +893,30 @@ function StatusCell({ person: p, nowMs, you }: { person: SsoPerson; nowMs: numbe
   );
 }
 
+function AddedStatus({
+  invitation: i,
+  nowMs,
+  you,
+}: {
+  invitation: SsoInvitation;
+  nowMs: number;
+  you: string;
+}) {
+  const by = i.createdBy === you ? "you" : i.createdBy;
+  const when = sameDay(i.createdAt, nowMs) ? "today" : `on ${formatDay(i.createdAt)}`;
+  return (
+    <>
+      <span className="tag">
+        <Icon name="plus" size="sm" />
+        Added · Not Signed In Yet
+      </span>
+      <span className="sub">
+        Expires in {count(daysLeft(i.expiresAt, nowMs), "day", "days")} · Added by {by} {when}
+      </span>
+    </>
+  );
+}
+
 const BLOCKED: Record<NonNullable<SsoPerson["relinkBlocked"]>, string> = {
   administrator: "Administrators cannot use single sign-on here",
   password: "Has a WeMailIt password: signs in with it",
@@ -691,12 +927,26 @@ function ActionCell({
   id,
   onAllow,
   onCancel,
+  onUnlink,
 }: {
   person: SsoPerson;
   id: string;
   onAllow: () => void;
   onCancel: () => void;
+  onUnlink: () => void;
 }) {
+  if (p.status === "linked")
+    return (
+      <button
+        type="button"
+        className="btn btn-row-quiet"
+        id={id}
+        aria-label={`Remove Link For ${p.name}`}
+        onClick={onUnlink}
+      >
+        Remove Link
+      </button>
+    );
   if (p.status === "relink_allowed")
     return (
       <button
@@ -709,7 +959,6 @@ function ActionCell({
         Cancel Re-Link
       </button>
     );
-  if (p.status !== "not_linked") return null;
   if (p.relinkBlocked !== null)
     return (
       <>

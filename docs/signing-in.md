@@ -46,9 +46,12 @@ page. What it offers depends on the sign-in methods the administrator turned on 
   address already exists: then single sign-on is refused, and you sign in the way you
   did before. If your administrator changed the provider, your link to it is removed and
   single sign-on is refused until they allow you to re-link; then signing in once links
-  you again (when a second step is asked, only once you have completed it). Single
-  sign-on works only with an email address made of plain ASCII letters, digits and
-  symbols. A button is greyed out when the server is not ready for it (the
+  you again (when a second step is asked, only once you have completed it). The same
+  happens if your administrator removed your link by hand. When the provider only lets
+  in people an administrator added, your first sign-in works only if they added your
+  address (it lapses after 7 days; ask them to add you again); it then creates your
+  account. Single sign-on works only with an email address made of plain ASCII letters,
+  digits and symbols. A button is greyed out when the server is not ready for it (the
   administrator has not finished setting it up). People who signed in this way cannot
   open their mail yet, and administrators cannot use it unless the administrator
   allowed it.

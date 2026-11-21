@@ -48,8 +48,10 @@ const SINGLE_SIGN_ON: Record<string, NonNullable<FakeOptions["singleSignOn"]>> =
   "sso-admin-allow-admins": { people: "mixed", allowAdministrators: true },
   // The issuer changed just now: nobody is linked; the notice and the bulk action show.
   "sso-after": { people: "after" },
-  // Everyone is linked: no notice, no actions.
+  // Everyone is linked: no notice; Remove Link on every row.
   "sso-linked": { people: "everyone" },
+  // Only people an administrator added: Add Person, and two added people not signed in yet.
+  "sso-added": { people: "mixed", newPeople: "administrator_added_only", invitations: 2 },
 };
 
 export function devFakeProps(env: ImportMetaEnv): AppProps {

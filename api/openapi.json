@@ -1193,6 +1193,115 @@
         ]
       }
     },
+    "/admin/single-sign-on/providers/{providerId}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change one provider (the Change Provider form). The client secret is\nreplaced only when `clientSecret` is sent; it is never returned.",
+        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, \"require verified\nemail\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`). Recorded as\n`sso.provider_changed` (never the secret).",
+        "operationId": "change_provider",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderChangeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved; the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/single-sign-on/providers/{providerId}/allow-relink-all": {
       "post": {
         "tags": [
@@ -1244,6 +1353,299 @@
           },
           "404": {
             "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/check": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "What saving a provider change would do, without saving: whether the issuer\nor client id changes (or only a trailing `/`), how many links and whose it\nremoves, whose permissions to re-link and invitations it cancels, whether\nthe client secret is needed again, and whether a \"Confirm It Is You\" is\nneeded. `clientSecret` and `removeIdentityLinks` are ignored. Invalid values\nanswer `422` as saving would (except the missing secret).",
+        "operationId": "check_provider",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderChangeInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What saving would do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderChangeEffects"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/invitations": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add a person for a provider set to \"Only People An Administrator Has\nAdded\". Records an invitation: they can sign in once through this provider\nwithin 7 days with this address, if the provider sends it in the `email`\nclaim marked verified (`email_verified: true`). That sign-in creates their\naccount (never an administrator) and links it. Nobody is created before.\nRefused when someone already has the address or it was already added for\nthis provider (`422`). Needs a fresh \"Confirm It Is You\"; refused from the\nrecovery sign-in. Recorded as `sso.person_added`.",
+        "operationId": "add_person",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddPersonInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Added; the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the provider creates accounts automatically",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`name`, `email`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Cancel adding a person who has not signed in yet. It only takes access\naway, so it needs no \"Confirm It Is You\". Nobody is deleted (nobody was\ncreated). Recorded as `sso.person_add_cancelled`.",
+        "operationId": "cancel_person",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invitationId",
+            "in": "path",
+            "description": "Invitation id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled; the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: no such invitation on this provider (used, expired or cancelled)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1419,6 +1821,201 @@
           },
           "409": {
             "description": "`conflict`: this person has no permission to re-link (it was used, expired or cancelled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove one person's link to a provider. They are kept (with their mail,\ncontacts and settings) and show as not linked, so they can be allowed to\nre-link later; their single sign-on sessions and pending sign-ins through\nthis provider end now. Needs a fresh \"Confirm It Is You\". Recorded as\n`sso.link_removed`.",
+        "operationId": "remove_link",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed; the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider or person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: this person is not linked to this provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/single-sign-on/providers/{providerId}/remove": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove a provider: its button leaves the sign-in page, its identity links,\npermissions to re-link and invitations are deleted, and everyone signed in\nwith it is signed out (except the session making the change). Nobody is\ndeleted. Removing the last provider turns single sign-on off; refused with\n`409 conflict` when no other sign-in method is on. A provider with links is\nrefused with `409 conflict` unless `removeIdentityLinks` is `true`. Needs a\nfresh \"Confirm It Is You\" (checked after the `409`). Recorded as\n`sso.provider_removed`.",
+        "operationId": "remove_provider",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "Provider id from `GET /admin/single-sign-on`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveProviderInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Removed; the page afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleSignOnAdminResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the provider has links and `removeIdentityLinks` is not `true`, or it is the only way left to sign in; nothing was removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: the remaining sign-in settings are not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4213,6 +4810,25 @@
           }
         }
       },
+      "AddPersonInput": {
+        "type": "object",
+        "description": "A person to add.",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The address the provider sends for them: ASCII only."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their full name. 1–100 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "AddressInput": {
         "type": "object",
         "description": "A recipient or sender.",
@@ -5764,6 +6380,151 @@
           }
         }
       },
+      "ProviderChangeEffects": {
+        "type": "object",
+        "description": "What saving a provider change would do. Nothing is saved.",
+        "required": [
+          "issuerChanged",
+          "issuerSpellingOnly",
+          "clientIdChanged",
+          "emailClaimChanged",
+          "linksRemoved",
+          "people",
+          "relinksCancelled",
+          "invitationsCancelled",
+          "clientSecretNeeded",
+          "confirmRequired"
+        ],
+        "properties": {
+          "clientIdChanged": {
+            "type": "boolean",
+            "description": "The client id changes."
+          },
+          "clientSecretNeeded": {
+            "type": "boolean",
+            "description": "The issuer changes and a client secret is stored: the change must send\nthe secret again."
+          },
+          "confirmRequired": {
+            "type": "boolean",
+            "description": "Saving needs a fresh \"Confirm It Is You\" that this session does not have."
+          },
+          "emailClaimChanged": {
+            "type": "boolean",
+            "description": "The email claim changes."
+          },
+          "invitationsCancelled": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Whose invitations (people added who have not signed in yet) saving\ncancels, by name."
+          },
+          "issuerChanged": {
+            "type": "boolean",
+            "description": "The issuer changes (a trailing `/` alone does not count)."
+          },
+          "issuerSpellingOnly": {
+            "type": "boolean",
+            "description": "Only a trailing `/` of the issuer changes: links stay."
+          },
+          "linksRemoved": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many identity links saving removes."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoPersonName"
+            },
+            "description": "Whose links, by name."
+          },
+          "relinksCancelled": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Whose unexpired permissions to re-link saving cancels, by name."
+          }
+        }
+      },
+      "ProviderChangeInput": {
+        "type": "object",
+        "description": "One provider's settings as the Change Provider form sends them. The\nAdministrators group and the button order are kept as they are.",
+        "required": [
+          "type",
+          "buttonName",
+          "clientId",
+          "scopes",
+          "emailClaim",
+          "newPeople",
+          "requireVerifiedEmail",
+          "privateNetwork",
+          "allowAdministrators"
+        ],
+        "properties": {
+          "allowAdministrators": {
+            "type": "boolean",
+            "description": "Let administrators sign in through single sign-on. A server setting, the\nsame for every provider."
+          },
+          "buttonName": {
+            "type": "string",
+            "description": "Shown as \"Sign In With …\". 1–64 characters. The redirect URI stays the\nsame."
+          },
+          "clientId": {
+            "type": "string",
+            "description": "OAuth client id."
+          },
+          "clientSecret": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "A new client secret. Write-only. Omit or `null` to keep the stored one,\nunless the issuer changes (then `422 resend_required`).",
+            "writeOnly": true
+          },
+          "emailClaim": {
+            "type": "string",
+            "description": "The claim that holds the email address."
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Issuer or discovery URL (https). Omit for Google."
+          },
+          "newPeople": {
+            "$ref": "#/components/schemas/NewPeoplePolicy",
+            "description": "Who gets in."
+          },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The provider is on a private network."
+          },
+          "removeIdentityLinks": {
+            "type": "boolean",
+            "description": "Accept that this change deletes the provider's identity links (a new\nissuer or client id). Without `true` such a change is refused with\n`409 conflict`. Default `false`."
+          },
+          "requireVerifiedEmail": {
+            "type": "boolean",
+            "description": "Require a verified email address to create a person."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested scopes; must include `openid`."
+          },
+          "type": {
+            "$ref": "#/components/schemas/SsoProviderType",
+            "description": "Provider preset (only changes the help in the form)."
+          }
+        },
+        "additionalProperties": false
+      },
       "RecoveryCodeRequest": {
         "type": "object",
         "description": "A recovery code.",
@@ -5875,6 +6636,17 @@
           "administrator",
           "password"
         ]
+      },
+      "RemoveProviderInput": {
+        "type": "object",
+        "description": "What removing a provider is told.",
+        "properties": {
+          "removeIdentityLinks": {
+            "type": "boolean",
+            "description": "Accept that removing the provider deletes its identity links. Without\n`true` the removal of a provider with links is refused with\n`409 conflict`. Default `false`."
+          }
+        },
+        "additionalProperties": false
       },
       "RequiredFor": {
         "type": "string",
@@ -6557,6 +7329,46 @@
           }
         }
       },
+      "SsoInvitationView": {
+        "type": "object",
+        "description": "A person an administrator added who has not signed in yet.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "createdAt",
+          "createdBy",
+          "expiresAt"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When they were added."
+          },
+          "createdBy": {
+            "type": "string",
+            "description": "Who added them (email address of the administrator)."
+          },
+          "email": {
+            "type": "string",
+            "description": "The address the provider must send for them, verified."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Until when they can sign in once."
+          },
+          "id": {
+            "type": "string",
+            "description": "Invitation id (for \"Cancel\")."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name they get."
+          }
+        }
+      },
       "SsoLinkStatus": {
         "type": "string",
         "description": "Whether a person can sign in with a provider now.",
@@ -6575,7 +7387,8 @@
           "email",
           "role",
           "status",
-          "relinked"
+          "relinked",
+          "relinkedRecently"
         ],
         "properties": {
           "email": {
@@ -6659,6 +7472,10 @@
             "type": "boolean",
             "description": "The current link was made by a re-link."
           },
+          "relinkedRecently": {
+            "type": "boolean",
+            "description": "The current link was made by a re-link in the last 7 days (the page\nshows \"Re-Linked\")."
+          },
           "role": {
             "$ref": "#/components/schemas/Role",
             "description": "Role."
@@ -6674,6 +7491,24 @@
             ],
             "format": "int64",
             "description": "When their link to this provider was last removed."
+          }
+        }
+      },
+      "SsoPersonName": {
+        "type": "object",
+        "description": "A person who would lose their link.",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Email address."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name."
           }
         }
       },
@@ -6772,9 +7607,13 @@
           "clientId",
           "clientSecretSet",
           "redirectPath",
+          "scopes",
+          "emailClaim",
           "newPeople",
           "requireVerifiedEmail",
-          "people"
+          "privateNetwork",
+          "people",
+          "invitations"
         ],
         "properties": {
           "buttonName": {
@@ -6797,9 +7636,20 @@
             "type": "boolean",
             "description": "Whether a client secret is stored. The secret itself is never returned."
           },
+          "emailClaim": {
+            "type": "string",
+            "description": "The claim that holds the person's email address."
+          },
           "id": {
             "type": "string",
             "description": "Provider id (for the re-link routes)."
+          },
+          "invitations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SsoInvitationView"
+            },
+            "description": "People an administrator added who have not signed in yet (unexpired\ninvitations), by name."
           },
           "issuer": {
             "type": "string",
@@ -6824,6 +7674,10 @@
             },
             "description": "Its people, by name."
           },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The administrator stated that the provider is on a private network."
+          },
           "redirectPath": {
             "type": "string",
             "description": "Its path."
@@ -6838,6 +7692,13 @@
           "requireVerifiedEmail": {
             "type": "boolean",
             "description": "Require a verified email address (re-link always does)."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Requested scopes."
           },
           "slug": {
             "type": "string",

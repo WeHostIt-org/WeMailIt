@@ -142,6 +142,24 @@ const SINGLE_SIGN_ON_ADMIN: &[(&str, &str)] = &[
         "POST",
         "/admin/single-sign-on/providers/{providerId}/allow-relink-all",
     ),
+    ("PUT", "/admin/single-sign-on/providers/{providerId}"),
+    ("POST", "/admin/single-sign-on/providers/{providerId}/check"),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/remove",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/invitations",
+    ),
+    (
+        "POST",
+        "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+    ),
 ];
 
 #[tokio::test]

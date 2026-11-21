@@ -52,6 +52,19 @@
 //!    ([`store::complete_relink`]): now, or when the second step is done
 //!    ([`super::two_step`]); recorded as `sso.relinked`. A sign-in whose second
 //!    step is never done changes nothing.
+//!
+//!    **Added people.** For a provider set to "Only People An Administrator Has
+//!    Added", a sign-in without a link (and without a re-link) is let in only
+//!    with an invitation ([`super::sso_admin::add_person`]): the standard
+//!    `email` claim, ASCII only as sent, with `email_verified` exactly `true`
+//!    (whatever claim the provider is set to read), must equal the invitation's
+//!    address, and the invitation must name the provider's issuer and client id
+//!    as read in this transaction. The invitation is used up (compare and
+//!    delete) and the person (role user, the invitation's name) and the link are
+//!    created in this transaction, within `WEMAILIT_SSO_MAX_PEOPLE`; recorded as
+//!    `sso.person_joined`. A second sign-in with the same invitation finds it
+//!    gone (`not_added`). When a second step follows (setting up two-step
+//!    verification, which needs the person), the person exists from here on.
 //! 6. Disabled people are refused; administrators unless the administrator
 //!    setting allows single sign-on for them.
 //! 7. [`super::two_step::open_after_first_step`] opens the session or a pending
@@ -331,6 +344,10 @@ struct Person {
     /// claim the provider is set to read and whatever its "require verified
     /// email" says.
     relink_email: Option<String>,
+    /// The address an invitation ("Add Person") may use: the standard `email`
+    /// claim, ASCII only exactly as sent, normalised, with `email_verified`
+    /// exactly the JSON value `true`, whatever claim the provider is set to read.
+    invitation_email: Option<String>,
     name: String,
 }
 
@@ -343,6 +360,10 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
     let configured_email_verified =
         email_verified && email.is_some() && email.as_deref() == standard_email.as_deref();
     let relink_email = standard_email.filter(|e| email_verified_exactly && is_ascii_email(e));
+    let invitation_email = s("email")
+        .filter(|e| e.is_ascii())
+        .and_then(normalize_email)
+        .filter(|e| email_verified_exactly && is_ascii_email(e));
     let name: String = s("name")
         .unwrap_or_default()
         .chars()
@@ -366,6 +387,7 @@ fn person(claims: &serde_json::Map<String, Value>, email_claim: &str) -> Person 
         email_verified,
         configured_email_verified,
         relink_email,
+        invitation_email,
         name,
     }
 }
@@ -531,6 +553,7 @@ pub async fn callback(
         ip_text.clone(),
     );
     let st = state.clone();
+    let audit_ip = ip_text.clone();
     let max_people = state.oidc().options().max_people;
     let outcome = state
         .db()
@@ -567,10 +590,40 @@ pub async fn callback(
                 (None, Some(email)) => store::find_relink(&tx, &id, email, now)?,
                 _ => None,
             };
+            let mut joined = None;
             let (user, created, relink) = if let Some((user, r)) = relink {
                 (user, false, Some(r))
             } else if let Some(user) = linked {
                 (user, false, None)
+            } else if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
+                // Only people an administrator added: their invitation, by the
+                // verified `email` claim only (whatever claim the provider is set
+                // to read), under the provider's issuer and client id as they are
+                // now (read again above, in this transaction). Used up here
+                // (compare and delete), with the person and the link created in
+                // the same transaction: a second sign-in finds it gone.
+                let Some(email) = &who.invitation_email else {
+                    return refused("not_added");
+                };
+                let Some(invitation) = store::take_sso_invitation(&tx, &id, email, now)? else {
+                    return refused("not_added");
+                };
+                match store::create_sso_user(
+                    &tx,
+                    &id,
+                    &public_id,
+                    &invitation.email,
+                    &invitation.name,
+                    max_people,
+                    now,
+                )? {
+                    Ok(user) => {
+                        joined = Some(invitation);
+                        (user, true, None)
+                    }
+                    Err(SsoCreateRefused::EmailTaken) => return refused("account_exists"),
+                    Err(SsoCreateRefused::Limit) => return refused("people_limit"),
+                }
             } else {
                 let Some(email) = &who.email else {
                     return refused("email_missing");
@@ -586,9 +639,6 @@ pub async fn callback(
                     if !who.configured_email_verified {
                         return refused("email_claim_unverified");
                     }
-                }
-                if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
-                    return refused("not_added");
                 }
                 match store::create_sso_user(
                     &tx, &id, &public_id, email, &who.name, max_people, now,
@@ -607,6 +657,24 @@ pub async fn callback(
             if relink.is_none() {
                 store::touch_sso_identity(&tx, &id, now)?;
             }
+            if let Some(invitation) = &joined {
+                store::audit(
+                    &tx,
+                    &NewAudit {
+                        actor_user_id: Some(user.id),
+                        actor: &user.email,
+                        action: "sso.person_joined",
+                        client_ip: Some(&audit_ip),
+                        details: serde_json::json!({
+                            "provider": prov.slug,
+                            "invitationId": invitation.public_id,
+                            "addedBy": invitation.created_by,
+                            "addedAt": invitation.created_at,
+                        }),
+                    },
+                    now,
+                )?;
+            }
             let relinked = relink.is_some();
             let opened = super::two_step::open_after_first_step(
                 &tx,
@@ -618,6 +686,7 @@ pub async fn callback(
                     "provider": prov.slug,
                     "personCreated": created,
                     "relinked": relinked,
+                    "added": joined.is_some(),
                 }),
                 now,
             )?;

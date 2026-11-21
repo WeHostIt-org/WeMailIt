@@ -50,7 +50,7 @@ async function confirmWithPassword() {
 }
 
 describe("administration: single sign-on", () => {
-  it("shows the provider read-only, never its secret, with Change Provider not available", async () => {
+  it("shows the provider, never its secret, and opens Change Provider", async () => {
     const { fake, title, nav } = await openSingleSignOn({ people: "mixed" });
     await waitFor(() => {
       expect(title).toHaveFocus();
@@ -69,28 +69,32 @@ describe("administration: single sign-on", () => {
       within(provider).getByText("A server setting, the same for every provider."),
     ).toBeVisible();
     expect(within(provider).getByText(/^Changed /)).toBeVisible();
-    const change = within(provider).getByRole("button", { name: /Change Provider/ });
-    expect(change).toHaveAttribute("aria-disabled", "true");
-    fireEvent.click(change);
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(provider).getByText("Private Network")).toBeVisible();
     // Nothing in the answer is a secret or a subject.
     const body = JSON.stringify(
       fake.exchanges.filter((e) => e.path === "/admin/single-sign-on").map((e) => e.response),
     );
     expect(body).not.toMatch(/secret"\s*:\s*"/i);
     expect(body).not.toMatch(/subject/i);
+    const change = within(provider).getByRole("button", { name: /Change Provider/ });
+    expect(change).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(change);
+    const heading = await screen.findByRole("heading", { level: 1, name: "Change Provider" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
   });
 
   it("lists linked, allowed and not linked people with the right actions", async () => {
     await openSingleSignOn({ people: "mixed" });
-    expect(
-      screen.getByText(
-        /7 people sign in with Example SSO · 3 cannot sign in until they are linked/,
-      ),
-    ).toBeVisible();
+    expect(screen.getByText("3 linked · 3 not linked · 1 may re-link")).toBeVisible();
     expect(within(row("Lee Chen")).getByText("Linked")).toBeVisible();
     expect(within(row("Lee Chen")).getByText(/^Re-linked /)).toBeVisible();
-    expect(within(row("Lee Chen")).queryByRole("button")).toBeNull();
+    // Re-linked yesterday: the tag shows for 7 days.
+    expect(within(row("Lee Chen")).getByText("Re-Linked")).toBeVisible();
+    expect(
+      within(row("Lee Chen")).getByRole("button", { name: "Remove Link For Lee Chen" }),
+    ).toBeEnabled();
     expect(
       within(row("Priya Nair")).getByText("Re-Link Allowed · expires in 6 days"),
     ).toBeVisible();
@@ -212,12 +216,125 @@ describe("administration: single sign-on", () => {
     ).toBeVisible();
   });
 
-  it("shows no notice and no actions when everyone is linked", async () => {
+  it("shows no notice and only Remove Link when everyone is linked", async () => {
     await openSingleSignOn({ people: "everyone" });
-    expect(screen.getByText(/sign in with Example SSO · all are linked/)).toBeVisible();
+    expect(screen.getByText(/^\d+ linked$/)).toBeVisible();
     expect(notice()).toBeNull();
-    expect(within(people()).queryAllByRole("button")).toHaveLength(0);
+    const buttons = within(people()).getAllByRole("button");
+    expect(buttons.length).toBeGreaterThan(0);
+    for (const b of buttons) expect(b).toHaveTextContent("Remove Link");
     expect(screen.queryByRole("button", { name: /Allow Re-Link For All/ })).toBeNull();
+    // Nobody was re-linked lately and this provider creates accounts automatically.
+    expect(within(people()).queryByText("Re-Linked")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Person" })).toBeNull();
+  });
+
+  it("removes one person's link after Confirm It Is You", async () => {
+    const { fake } = await openSingleSignOn({ people: "mixed" });
+    const path = `/admin/single-sign-on/providers/${PROVIDER}/people/`;
+    fireEvent.click(screen.getByRole("button", { name: "Remove Link For Lee Chen" }));
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("dialog", { name: "Remove The Link For Lee Chen?" });
+    expect(within(dialog).getByText(/Lee can no longer sign in with Example SSO/)).toBeVisible();
+    expect(within(dialog).getByText("Their single sign-on sessions end now.")).toBeVisible();
+    // Cancel is the safe default.
+    await waitFor(() => {
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    });
+    expect(
+      fake.exchanges.filter((e) => e.path.startsWith(path) && e.path.endsWith("/remove-link")),
+    ).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Link" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(await within(row("Lee Chen")).findByText("Not Linked")).toBeVisible();
+    expect(within(row("Lee Chen")).getByText("Link removed today")).toBeVisible();
+    const allow = within(row("Lee Chen")).getByRole("button", {
+      name: "Allow Re-Link For Lee Chen",
+    });
+    await waitFor(() => {
+      expect(allow).toHaveFocus();
+    });
+    expect(
+      await screen.findByText(/Link removed for Lee Chen\. Their single sign-on sessions ended/),
+    ).toBeVisible();
+  });
+
+  it("removes no link when the Remove Link dialog is cancelled", async () => {
+    const { fake } = await openSingleSignOn({ people: "mixed" });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Link For Lee Chen" }));
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("dialog", { name: "Remove The Link For Lee Chen?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(fake.exchanges.filter((e) => e.path.endsWith("/remove-link"))).toEqual([]);
+    expect(within(row("Lee Chen")).getByText("Linked")).toBeVisible();
+  });
+
+  it("adds a person, shows them until they sign in, and cancels them", async () => {
+    const { fake } = await openSingleSignOn({
+      people: "everyone",
+      newPeople: "administrator_added_only",
+      invitations: 1,
+    });
+    const provider = screen.getByRole("region", { name: "Provider" });
+    expect(within(provider).getByText("Administrator Added Only")).toBeVisible();
+    expect(screen.getByText(/ · 1 added, not signed in yet$/)).toBeVisible();
+    expect(within(people()).getByText("Added · Not Signed In Yet")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Person" }));
+    await confirmWithPassword();
+    const dialog = await screen.findByRole("dialog", { name: "Add A Person For Example SSO" });
+    const name = within(dialog).getByLabelText("Name");
+    await waitFor(() => {
+      expect(name).toHaveFocus();
+    });
+    const email = within(dialog).getByLabelText("Email Address");
+    // The server's errors, inline.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Person" }));
+    expect(await within(dialog).findByText("Enter a name.")).toBeVisible();
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    await waitFor(() => {
+      expect(name).toHaveFocus();
+    });
+    fireEvent.change(name, { target: { value: "Morgan Diaz" } });
+    fireEvent.change(email, { target: { value: "mórgan@example.test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Person" }));
+    expect(await within(dialog).findByText(/without accented letters/)).toBeVisible();
+    expect(email).toHaveAccessibleDescription(/without accented letters/);
+    fireEvent.change(email, { target: { value: FAKE_ADMIN.email } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Person" }));
+    expect(await within(dialog).findByText(/Someone already has this address/)).toBeVisible();
+    fireEvent.change(email, { target: { value: "morgan.diaz@example.test" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Person" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    const added = row("Morgan Diaz");
+    expect(within(added).getByText("Added · Not Signed In Yet")).toBeVisible();
+    expect(within(added).getByText("Expires in 7 days · Added by you today")).toBeVisible();
+    const cancel = within(added).getByRole("button", { name: "Cancel Adding Morgan Diaz" });
+    await waitFor(() => {
+      expect(cancel).toHaveFocus();
+    });
+    expect(
+      await screen.findByText(/Morgan Diaz can sign in once through Example SSO until/),
+    ).toBeVisible();
+    expect(screen.getByText(/ · 2 added, not signed in yet$/)).toBeVisible();
+
+    // Cancel needs no proof.
+    fireEvent.click(cancel);
+    await waitFor(() => {
+      expect(within(people()).queryByText("Morgan Diaz")).toBeNull();
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      await screen.findByText(/Invitation cancelled for Morgan Diaz\. Nobody was created/),
+    ).toBeVisible();
+    expect(fake.exchanges.filter((e) => e.path.endsWith("/cancel"))).toHaveLength(1);
   });
 
   it("goes back to Two-Step Verification from the side navigation", async () => {

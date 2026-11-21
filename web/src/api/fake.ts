@@ -25,11 +25,13 @@ import type {
   FieldProblem,
   MailClient,
   MailLimits,
+  NewPeoplePolicy,
   SecondStep,
   SessionMethod,
   SetupClient,
   SetupCompleteRequest,
   SignsInWith,
+  SsoProviderType,
   SsoTestRequest,
   TwoStepClient,
   TwoStepPolicy,
@@ -161,7 +163,39 @@ export interface FakeSingleSignOn {
   people?: "linked" | "mixed" | "after" | "everyone";
   /** The server setting "Allow Administrators" (default off). */
   allowAdministrators?: boolean;
+  /** Who gets in at the first provider (default `create_automatically`). */
+  newPeople?: NewPeoplePolicy;
+  /** How many fictional people were added and have not signed in yet (default 0). */
+  invitations?: number;
 }
+
+/** The first provider's settings that Change Provider edits. */
+interface FakeSsoProvider {
+  type: SsoProviderType;
+  issuer: string;
+  clientId: string;
+  scopes: string[];
+  emailClaim: string;
+  newPeople: NewPeoplePolicy;
+  requireVerifiedEmail: boolean;
+  privateNetwork: boolean;
+}
+
+/** A person added for the first provider who has not signed in yet. */
+interface FakeSsoInvitation {
+  id: string;
+  name: string;
+  email: string;
+  createdAt: number;
+  createdBy: string;
+  expiresAt: number;
+}
+
+/** Fictional people who were added and have not signed in yet. */
+const FAKE_SSO_INVITED: { name: string; email: string }[] = [
+  { name: "Robin Patel", email: "robin.patel@example.test" },
+  { name: "Sam Okafor", email: "sam.okafor@example.test" },
+];
 
 /** A person's link to the fake's single sign-on provider. */
 interface FakeSsoLink {
@@ -403,6 +437,13 @@ export class FakeServer implements ApiClients {
   /** Links to the single sign-on provider, by account id (people who sign in with it). */
   private readonly ssoLinks = new Map<string, FakeSsoLink>();
   private ssoIssuerChangedAt: number | null = null;
+  private ssoClientIdChangedAt: number | null = null;
+  /** The first provider's editable settings (created on first use). */
+  private ssoProvider: FakeSsoProvider | null = null;
+  /** False once the first provider was removed. */
+  private ssoFirstPresent = true;
+  private readonly ssoInvitations: FakeSsoInvitation[] = [];
+  private nextInvitation = 1;
   /** The browser's cookie jar for this origin. */
   private readonly jar: {
     session: string | null;
@@ -491,7 +532,20 @@ export class FakeServer implements ApiClients {
         ];
     const sso = options.singleSignOn ?? {};
     this.ssoAllowAdministrators = sso.allowAdministrators ?? false;
-    if (!this.setupRequired) this.seedSingleSignOn(sso.people ?? "linked", person);
+    if (!this.setupRequired) {
+      this.seedSingleSignOn(sso.people ?? "linked", person);
+      if (sso.newPeople !== undefined) this.ssoSettings().newPeople = sso.newPeople;
+      FAKE_SSO_INVITED.slice(0, sso.invitations ?? 0).forEach((p, i) => {
+        this.ssoInvitations.push({
+          id: `i-${String(this.nextInvitation++)}`,
+          name: p.name,
+          email: p.email,
+          createdAt: this.now - (i + 1) * DAY,
+          createdBy: FAKE_ADMIN.email,
+          expiresAt: this.now - (i + 1) * DAY + RELINK_DAYS * DAY,
+        });
+      });
+    }
     for (const email of two.enabledFor ?? []) {
       const account = this.accounts.find((a) => a.email === email);
       if (!account) continue;
@@ -698,7 +752,7 @@ export class FakeServer implements ApiClients {
           );
         if (path === "/admin/single-sign-on" || path.startsWith("/admin/single-sign-on/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
-            this.ssoAdminRoute(method, path, session),
+            this.ssoAdminRoute(method, path, session, body),
           );
         if (path.startsWith("/mail/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
@@ -1770,32 +1824,72 @@ export class FakeServer implements ApiClients {
     });
   }
 
-  private ssoBody(): unknown {
-    const providers = this.signIn.sso.map((p, i) => ({
-      id: i === 0 ? FAKE_SSO_PROVIDER_ID : `p-${p.slug}`,
-      slug: p.slug,
+  /** The first provider's editable settings. */
+  private ssoSettings(): FakeSsoProvider {
+    this.ssoProvider ??= {
       type: "authentik",
-      buttonName: p.buttonName,
       issuer:
-        i === 0 && this.ssoIssuerChangedAt !== null
+        this.ssoIssuerChangedAt !== null
           ? "https://login.example.test/realms/example"
           : "https://sso.example.test/application/o/wemailit/",
       clientId: "wemailit",
-      clientSecretSet: true,
-      redirectUri: `https://webmail.example.test/auth/oidc/${p.slug}/callback`,
-      redirectPath: `/auth/oidc/${p.slug}/callback`,
+      scopes: ["openid", "email", "profile"],
+      emailClaim: "email",
       newPeople: "create_automatically",
       requireVerifiedEmail: true,
-      issuerChangedAt: i === 0 ? this.ssoIssuerChangedAt : null,
-      clientIdChangedAt: null,
-      people:
-        i === 0
+      privateNetwork: false,
+    };
+    return this.ssoProvider;
+  }
+
+  private ssoBody(): unknown {
+    this.ssoInvitations.splice(
+      0,
+      this.ssoInvitations.length,
+      ...this.ssoInvitations.filter((i) => i.expiresAt > this.now),
+    );
+    const providers = this.signIn.sso.map((p, i) => {
+      const first = i === 0 && this.ssoFirstPresent;
+      const settings: FakeSsoProvider = first
+        ? this.ssoSettings()
+        : {
+            type: "authentik",
+            issuer: "https://sso.example.test/application/o/wemailit/",
+            clientId: "wemailit",
+            scopes: ["openid", "email", "profile"],
+            emailClaim: "email",
+            newPeople: "create_automatically",
+            requireVerifiedEmail: true,
+            privateNetwork: false,
+          };
+      return {
+        id: first ? FAKE_SSO_PROVIDER_ID : `p-${p.slug}`,
+        slug: p.slug,
+        type: settings.type,
+        buttonName: p.buttonName,
+        issuer: settings.issuer,
+        clientId: settings.clientId,
+        clientSecretSet: true,
+        redirectUri: `https://webmail.example.test/auth/oidc/${p.slug}/callback`,
+        redirectPath: `/auth/oidc/${p.slug}/callback`,
+        scopes: settings.scopes,
+        emailClaim: settings.emailClaim,
+        newPeople: settings.newPeople,
+        requireVerifiedEmail: settings.requireVerifiedEmail,
+        privateNetwork: settings.privateNetwork,
+        issuerChangedAt: first ? this.ssoIssuerChangedAt : null,
+        clientIdChangedAt: first ? this.ssoClientIdChangedAt : null,
+        people: first
           ? this.accounts
               .filter((a) => this.ssoLinks.has(a.id))
               .sort((a, b) => a.name.localeCompare(b.name))
               .map((a) => this.ssoPerson(a))
           : [],
-    }));
+        invitations: first
+          ? [...this.ssoInvitations].sort((a, b) => a.name.localeCompare(b.name))
+          : [],
+      };
+    });
     return {
       enabled: this.signIn.sso.length > 0,
       allowAdministrators: this.ssoAllowAdministrators,
@@ -1822,6 +1916,10 @@ export class FakeServer implements ApiClients {
       status,
       linkedAt: link?.linkedAt ?? null,
       relinked: link?.relinked ?? false,
+      relinkedRecently:
+        status === "linked" &&
+        (link?.relinked ?? false) &&
+        (link?.linkedAt ?? 0) > this.now - RELINK_DAYS * DAY,
       unlinkedAt: link?.unlinkedAt ?? null,
       relinkCancelledAt: link?.relinkCancelledAt ?? null,
       relinkCancelledBy: link?.relinkCancelledBy ?? null,
@@ -1857,24 +1955,74 @@ export class FakeServer implements ApiClients {
     });
   }
 
-  /** `/admin/single-sign-on*` (administrators only; allowing needs a fresh proof). */
-  private ssoAdminRoute(method: string, path: string, session: Session): Answer {
+  /** `/admin/single-sign-on*` (administrators only; most changes need a fresh proof). */
+  private ssoAdminRoute(method: string, path: string, session: Session, body: unknown): Answer {
     const you = this.accounts.find((a) => a.email === session.email);
     if (!you || you.role !== "administrator")
       return err(403, "forbidden", "Only administrators can do this.");
     if (method === "GET" && path === "/admin/single-sign-on") return ok(this.ssoBody());
-    // ["providers", "{p}", "people", "{u}", "allow-relink"] or ["providers", "{p}", "allow-relink-all"]
+    // ["providers", "{p}"], ["providers", "{p}", action], ["providers", "{p}", "people",
+    // "{u}", action] or ["providers", "{p}", "invitations", "{i}", "cancel"]
     const parts = path.split("/").slice(3).map(decodeURIComponent);
-    if (method !== "POST" || parts[0] !== "providers")
-      return err(404, "not_found", "No such API endpoint");
+    if (parts[0] !== "providers") return err(404, "not_found", "No such API endpoint");
+    const known = this.ssoFirstPresent && parts[1] === FAKE_SSO_PROVIDER_ID;
+    if (method === "PUT" && parts.length === 2) {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoChangeProvider(session, body, false);
+    }
+    if (method !== "POST") return err(404, "not_found", "No such API endpoint");
+    if (parts.length === 3 && parts[2] === "check") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoChangeProvider(session, body, true);
+    }
+    if (parts.length === 3 && parts[2] === "remove") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoRemoveProvider(session, body);
+    }
+    if (parts.length === 3 && parts[2] === "invitations") {
+      if (session.kind === "recovery")
+        return err(403, "forbidden", "The recovery sign-in cannot change who may sign in.");
+      if (!this.proofOk(session)) return this.confirmRequired();
+      if (!known) return err(404, "not_found", "No such provider.");
+      return this.ssoAddPerson(you, body);
+    }
+    if (parts.length === 5 && parts[2] === "invitations" && parts[4] === "cancel") {
+      if (!known) return err(404, "not_found", "No such provider.");
+      const at = this.ssoInvitations.findIndex((i) => i.id === parts[3] && i.expiresAt > this.now);
+      if (at < 0)
+        return err(
+          409,
+          "conflict",
+          "This person is not waiting to sign in: they signed in, or it expired or was cancelled.",
+        );
+      this.ssoInvitations.splice(at, 1);
+      return ok(this.ssoBody());
+    }
     const action = parts.length === 5 && parts[2] === "people" ? parts[4] : parts[2];
     if (!(
-      (parts.length === 5 && (action === "allow-relink" || action === "cancel-relink")) ||
+      (parts.length === 5 &&
+        (action === "allow-relink" || action === "cancel-relink" || action === "remove-link")) ||
       (parts.length === 3 && action === "allow-relink-all")
     ))
       return err(404, "not_found", "No such API endpoint");
     if (action !== "cancel-relink" && !this.proofOk(session)) return this.confirmRequired();
-    if (parts[1] !== FAKE_SSO_PROVIDER_ID) return err(404, "not_found", "No such provider.");
+    if (!known) return err(404, "not_found", "No such provider.");
+    if (action === "remove-link") {
+      const target = this.accounts.find((a) => a.id === parts[3]);
+      if (!target) return err(404, "not_found", "No such person.");
+      const link = this.ssoLinks.get(target.id);
+      if (link?.status !== "linked")
+        return err(409, "conflict", "This person is not linked to this provider.");
+      Object.assign(link, {
+        status: "not_linked",
+        linkedAt: null,
+        relinked: false,
+        unlinkedAt: this.now,
+        relinkCancelledAt: null,
+        relinkCancelledBy: null,
+      });
+      return ok(this.ssoBody());
+    }
     if (action === "allow-relink-all") {
       let allowed = 0;
       let leftOut = 0;
@@ -1912,6 +2060,205 @@ export class FakeServer implements ApiClients {
     const refusal = this.relinkRefusal(target);
     if (refusal !== null) return err(409, "conflict", refusal);
     this.allowRelinkFor(target, you);
+    return ok(this.ssoBody());
+  }
+
+  /** The people linked to the first provider, by name. */
+  private ssoLinked(): Account[] {
+    return this.accounts
+      .filter((a) => this.ssoLinks.get(a.id)?.status === "linked")
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** `PUT …/providers/{p}` and `POST …/check`, with the server's checks in its order. */
+  private ssoChangeProvider(session: Session, body: unknown, dryRun: boolean): Answer {
+    if (!isObject(body)) return err(400, "invalid_body", "The body is not valid JSON.");
+    const str = (k: string) => (typeof body[k] === "string" ? body[k] : "");
+    const fields: FieldProblem[] = [];
+    const field = (f: string, code: string, message: string) =>
+      fields.push({ field: f, code, message });
+    const old = this.ssoSettings();
+    const type = (typeof body.type === "string" ? body.type : old.type) as SsoProviderType;
+    const buttonName = str("buttonName").trim();
+    if (buttonName === "") field("buttonName", "required", "Enter a value.");
+    const clientId = str("clientId").trim();
+    if (clientId === "") field("clientId", "required", "Enter the client id.");
+    let issuer = str("issuer").trim();
+    if (type === "google") issuer = "https://accounts.google.com";
+    else if (issuer === "") field("issuer", "required", "Enter an https:// address.");
+    else if (!isHttps(issuer)) field("issuer", "insecure", "The address must start with https://.");
+    issuer = issuer.replace(/\/\.well-known\/openid-configuration$/, "");
+    const scopes = Array.isArray(body.scopes)
+      ? body.scopes.filter((s): s is string => typeof s === "string").map((s) => s.trim())
+      : [];
+    if (!scopes.includes("openid"))
+      field("scopes", "openid_required", "The scopes must include openid.");
+    const emailClaim = str("emailClaim").trim() || "email";
+    const secret = typeof body.clientSecret === "string" ? body.clientSecret.trim() : "";
+    const trim = (s: string) => s.replace(/\/+$/, "");
+    const issuerChanged =
+      fields.every((f) => f.field !== "issuer") && trim(issuer) !== trim(old.issuer);
+    if (issuerChanged && secret === "" && !dryRun)
+      field(
+        "clientSecret",
+        "resend_required",
+        "The issuer changed. Enter the client secret again; the stored one is not sent to a new address.",
+      );
+    if (fields.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields });
+    const next: FakeSsoProvider = {
+      type,
+      issuer,
+      clientId,
+      scopes,
+      emailClaim,
+      newPeople:
+        body.newPeople === "administrator_added_only"
+          ? "administrator_added_only"
+          : "create_automatically",
+      requireVerifiedEmail: body.requireVerifiedEmail !== false,
+      privateNetwork: body.privateNetwork === true,
+    };
+    const allowAdministrators = body.allowAdministrators === true;
+    const clientIdChanged = clientId !== old.clientId;
+    const identityChanged = issuerChanged || clientIdChanged;
+    const rulesChanged =
+      next.emailClaim !== old.emailClaim ||
+      next.requireVerifiedEmail !== old.requireVerifiedEmail ||
+      next.newPeople !== old.newPeople;
+    const needsProof =
+      identityChanged ||
+      rulesChanged ||
+      (allowAdministrators && !this.ssoAllowAdministrators) ||
+      (next.privateNetwork && !old.privateNetwork);
+    const linked = identityChanged ? this.ssoLinked() : [];
+    const storedChanged =
+      issuer !== old.issuer || clientIdChanged || next.emailClaim !== old.emailClaim;
+    const relinking = this.accounts.filter(
+      (a) => this.ssoLinks.get(a.id)?.status === "relink_allowed",
+    );
+    const invitationsGo = storedChanged || next.newPeople !== old.newPeople;
+    if (dryRun)
+      return ok({
+        issuerChanged,
+        issuerSpellingOnly: !issuerChanged && issuer !== old.issuer,
+        clientIdChanged,
+        emailClaimChanged: next.emailClaim !== old.emailClaim,
+        linksRemoved: linked.length,
+        people: linked.map((a) => ({ name: a.name, email: a.email })),
+        relinksCancelled: storedChanged ? relinking.map((a) => a.name).sort() : [],
+        invitationsCancelled: invitationsGo ? this.ssoInvitations.map((i) => i.name).sort() : [],
+        clientSecretNeeded: issuerChanged,
+        confirmRequired: needsProof && !this.proofOk(session),
+      });
+    if (linked.length > 0 && body.removeIdentityLinks !== true)
+      return err(
+        409,
+        "conflict",
+        `This change of a provider's issuer or client id, or removal of a provider, removes ${String(linked.length)} single sign-on identity link${linked.length === 1 ? "" : "s"}.`,
+      );
+    if (needsProof && !this.proofOk(session)) return this.confirmRequired();
+    for (const a of linked)
+      Object.assign(this.ssoLinks.get(a.id) ?? {}, {
+        status: "not_linked",
+        linkedAt: null,
+        relinked: false,
+        unlinkedAt: this.now,
+      });
+    if (storedChanged)
+      for (const a of relinking)
+        Object.assign(this.ssoLinks.get(a.id) ?? {}, {
+          status: "not_linked",
+          relinkAllowedAt: null,
+          relinkAllowedBy: null,
+          relinkExpiresAt: null,
+        });
+    if (invitationsGo) this.ssoInvitations.splice(0);
+    if (issuerChanged) this.ssoIssuerChangedAt = this.now;
+    if (clientIdChanged) this.ssoClientIdChangedAt = this.now;
+    this.ssoProvider = next;
+    this.ssoAllowAdministrators = allowAdministrators;
+    this.signIn = {
+      ...this.signIn,
+      sso: this.signIn.sso.map((p, i) => (i === 0 ? { ...p, buttonName } : p)),
+    };
+    return ok(this.ssoBody());
+  }
+
+  /** `POST …/providers/{p}/remove`. */
+  private ssoRemoveProvider(session: Session, body: unknown): Answer {
+    const linked = this.ssoLinked();
+    if (this.signIn.sso.length === 1 && !this.signIn.local && !this.signIn.mailbox)
+      return err(
+        409,
+        "conflict",
+        "Single sign-on is the only way to sign in that is on. Turn on another sign-in method before removing this provider.",
+      );
+    if (linked.length > 0 && !(isObject(body) && body.removeIdentityLinks === true))
+      return err(
+        409,
+        "conflict",
+        `This removal removes ${String(linked.length)} single sign-on identity links.`,
+      );
+    if (!this.proofOk(session)) return this.confirmRequired();
+    this.ssoLinks.clear();
+    this.ssoInvitations.splice(0);
+    this.ssoFirstPresent = false;
+    this.signIn = { ...this.signIn, sso: this.signIn.sso.slice(1) };
+    return ok(this.ssoBody());
+  }
+
+  /** `POST …/providers/{p}/invitations` (proof and recovery checked by the caller). */
+  private ssoAddPerson(you: Account, body: unknown): Answer {
+    if (this.ssoSettings().newPeople !== "administrator_added_only")
+      return err(
+        409,
+        "conflict",
+        "This provider creates accounts automatically; nobody needs to be added.",
+      );
+    const name = isObject(body) && typeof body.name === "string" ? body.name.trim() : "";
+    const raw = isObject(body) && typeof body.email === "string" ? body.email.trim() : "";
+    const fields: FieldProblem[] = [];
+    if (name === "") fields.push({ field: "name", code: "required", message: "Enter a name." });
+    const email = normaliseEmail(raw);
+    if (raw === "")
+      fields.push({ field: "email", code: "required", message: "Enter an email address." });
+    else if (!/^[\x20-\x7e]*$/.test(raw))
+      fields.push({
+        field: "email",
+        code: "not_ascii",
+        message:
+          "Use an address without accented letters. Single sign-on accepts plain addresses only.",
+      });
+    else if (!isEmail(raw))
+      fields.push({
+        field: "email",
+        code: "invalid",
+        message: "Enter an email address like name@example.com.",
+      });
+    else if (this.accounts.some((a) => a.email === email))
+      fields.push({
+        field: "email",
+        code: "taken",
+        message:
+          "Someone already has this address. If their link was removed, use Allow Re-Link instead.",
+      });
+    else if (this.ssoInvitations.some((i) => i.email === email && i.expiresAt > this.now))
+      fields.push({
+        field: "email",
+        code: "already_added",
+        message: "This address was already added and has not signed in yet.",
+      });
+    if (fields.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields });
+    this.ssoInvitations.push({
+      id: `i-${String(this.nextInvitation++)}`,
+      name,
+      email,
+      createdAt: this.now,
+      createdBy: you.email,
+      expiresAt: this.now + RELINK_DAYS * DAY,
+    });
     return ok(this.ssoBody());
   }
 
