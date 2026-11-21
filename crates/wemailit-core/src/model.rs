@@ -495,6 +495,23 @@ pub enum HtmlOutcome {
     NotShown(crate::HtmlProblem),
 }
 
+/// What can be shown of a message's HTML part, without the HTML itself
+/// ([`OwnerHandle::html_status`](crate::OwnerHandle::html_status)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HtmlStatus {
+    /// The message has no HTML part.
+    NoHtml,
+    /// The sanitised HTML can be shown.
+    Shown {
+        /// Remote images whose address was removed.
+        remote_images_blocked: u32,
+        /// Other images that could not be shown.
+        images_removed: u32,
+    },
+    /// The HTML cannot be shown safely; show the plain text instead.
+    NotShown(crate::HtmlProblem),
+}
+
 /// How a folder was synchronised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

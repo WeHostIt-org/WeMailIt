@@ -618,9 +618,29 @@ remoteImagesBlocked, imagesRemoved }` (`null` without an HTML part). For `ready`
 reading pane renders `<iframe src="/api/v1/mail/messages/{id}/html" sandbox="allow-popups
 allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Message From …">`.
 Every other status (`too_large`, `too_complex`, `timed_out`, `unsafe`, `busy`) shows the
-text in the app with a notice; the frame document falls back the same way. Both
-routes sanitise afresh (nothing sanitised is stored); `max_html_renders` bounds the
-work.
+text in the app with a notice; the frame document falls back the same way. The body
+route asks for the status only (`OwnerHandle::html_status`), the frame route for the
+document (`OwnerHandle::render_html`); both share one sanitisation through the
+engine's outcome cache (below), so opening a message sanitises it once.
+
+**Outcome cache** (`wemailit-core/src/html_cache.rs`). Outcomes (the refusal, or the
+sanitised HTML up to 8 MiB, or for a larger one only its status and counts) are kept in
+memory, keyed by owner, message id and the body's version (its length and a SipHash of
+its bytes with a key chosen at random when the engine starts). A lookup happens only
+after the owner's own scoped load of the message succeeded and must match all three,
+so one person's result never answers for another, nor for other content. At most 1024
+entries and 64 MiB, least recently used first out; an owner's entries are dropped when
+one of their accounts is removed or a sync removes messages (or fails). Nothing is
+written to disk.
+
+**Display limits.** Only a sanitisation (a cache miss) counts: at most
+`max_html_renders_per_owner` (2) at once per person and `html_render_burst` (60, then
+one more per `html_render_interval`, 1 s) per person, then one of the engine's
+`max_html_renders` (4) slots, waited for at most one second. Any of these refusing
+gives `busy`: the body route reports `html.status: busy` and the frame route shows the
+text with a notice. The sanitiser stops itself at `html_time_budget` (it checks the
+deadline while the tree builder runs and between passes); the caller stops waiting one
+second later at most, and a late result is still cached.
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
 
@@ -628,24 +648,35 @@ work.
   `font`, `center`…). `script`, `style`, `iframe`, `object`, `embed`, forms and
   controls, `base`, `meta`, `link`, `svg`, `math`, `template`, `noscript`, `title`,
   `xmp`, `plaintext` and similar are removed **with their content**; other unknown
-  elements are unwrapped (their text stays). Comments are dropped.
+  elements are unwrapped (their text stays). Comments and doctypes are dropped.
 - Attributes: per element (`a href`; `img src alt width height border`; table and font
-  presentation attributes) plus `align dir lang style title valign` anywhere, each
-  value checked (sizes, small numbers, colours, keyword sets, text up to 1000
-  characters). Never kept: event handlers, `id`, `name`, `class`, `srcdoc`, `srcset`,
-  `ping`, `formaction`, `xlink:href`, `background`, `title` on links (it could fake the
-  destination).
+  presentation attributes) plus `align dir lang style valign` anywhere, each value
+  checked (sizes, small numbers, colours, keyword sets, text up to 1000 characters).
+  Never kept: event handlers, `id`, `name`, `class`, `srcdoc`, `srcset`, `ping`,
+  `formaction`, `xlink:href`, `background`, and `title` on any element (a tooltip on an
+  element inside or around a link shows over the link and could fake its destination).
 - Links: parsed with the `url` crate; only `http`/`https` with a host and no user name
-  or password, and `mailto`. Written back in the parser's canonical form, with `rel=
-  "noopener noreferrer nofollow"` and `target="_blank"`. Relative URLs are dropped.
-  The browser's status bar shows the real destination on hover.
-- Images: `http`/`https` sources are removed and counted (`remoteImagesBlocked`);
-  `cid:` references are resolved against the message's own inline parts (exact, then
-  case-insensitive Content-ID); `data:` sources must be base64. Either way the bytes are
-  sniffed (PNG, JPEG, GIF, WebP only; never SVG), capped per image and in total, and
-  embedded as a `data:image/…;base64` URL in the document, so the frame loads nothing.
-  Anything else is removed and counted (`imagesRemoved`); an `<img>` without `src`
-  shows as a dashed box with its `alt` text.
+  or password, and `mailto` with its addresses only (`?subject=`, `body=`, `cc=`,
+  `bcc=` and other header fields are dropped). Written back in the parser's canonical
+  form, with `rel="noopener noreferrer nofollow"` and `target="_blank"`; a link longer
+  than 2048 bytes loses its address (its text stays). Relative URLs are dropped. The
+  browser's status bar shows the real destination on hover.
+- Images: remote sources (an absolute URL with a host such as `http`, `https` or
+  `ftp`, and protocol-relative `//host/…`) are removed and counted
+  (`remoteImagesBlocked`); `cid:` references are resolved against the message's own
+  inline parts (exact, then case-insensitive Content-ID); `data:` sources must be
+  base64. Either way the bytes are sniffed (PNG, JPEG, GIF, WebP only; never SVG), the
+  header must declare at most 40 megapixels and 8192 pixels a side (PNG `IHDR`, GIF
+  logical screen and every frame, JPEG start-of-frame, WebP `VP8 `/`VP8L`/`VP8X`), an
+  animation at most 100 frames (GIF, APNG) and 160 megapixels in all, animated WebP is
+  refused, and a header that cannot be read refuses the image; the readers walk only
+  the capped bytes. Images are capped per image and in total in bytes, and embedded as
+  a `data:image/…;base64` URL in the document, so the frame loads nothing. Anything
+  else (relative paths, `file:`, `javascript:`…) is removed and counted
+  (`imagesRemoved`); an `<img>` without `src` shows as a dashed box with its `alt`
+  text. A source with a scheme outside the list `ammonia` is given
+  (`SCHEMES_TO_FILTER`, about forty common ones) is dropped by `ammonia` before the
+  count, so it is not counted.
 - CSS: `<style>` blocks are dropped. Inline `style` attributes are **kept through a
   parsed allow-list** (cssparser): colours, fonts, text, margins, padding, borders,
   widths and heights, table and list properties, `display` (a few values), `float`,
@@ -654,23 +685,55 @@ work.
   `expression`, `@import`, `behavior`, escapes (any backslash refuses the attribute),
   `position`, offsets, `z-index`, `transform`, `background`, `opacity` or `cursor`.
   Every value is re-written from checked tokens, so the output is canonical.
-- **Mutation XSS and idempotence**: the result is parsed and cleaned again (the
-  canonical pass), and a third pass must give the identical text, or the result is
-  refused (`unsafe`, the text is shown). The corpus test checks that every output is a
-  fixed point.
+- **What keeps the output safe** is its shape, not a re-parse check: every emitted
+  element is on the allow-list, and the list has no raw-text or RCDATA element
+  (`script`, `style`, `textarea`, `title`, `xmp`…), no foreign (SVG, MathML) and no
+  template element, so the serialised text parses back into the same kinds of nodes;
+  every attribute is allow-listed and its value checked; text and attribute values are
+  escaped by html5ever's serialiser; comments and doctypes are dropped. The sandbox
+  and the frame's policy come on top.
+- **Canonical output**: the result is cleaned again until it no longer changes (at most
+  five passes; usually two, more for `<pre>` followed by several line feeds, since the
+  parser drops one leading line feed per pass and the serialiser does not put it
+  back). Output that keeps changing is refused (`unsafe`, the text is shown). This
+  makes the stored and compared output stable; the corpus test checks that every
+  output is a fixed point.
+- **Bounded parsing** (`html_bound.rs`): before every `ammonia` pass the same parser
+  (`html5ever::parse_fragment` in a `div` context with default options, as
+  `ammonia::Builder::clean` parses; a test checks both use the same html5ever in
+  `Cargo.lock`) runs on the same input into a counting sink with integer handles and
+  no document. It counts every node the tree builder creates and the depth of every
+  node attached (also when the adoption agency algorithm or foster parenting moves
+  nodes), and stops at twice `max_html_elements` nodes, twice `max_html_depth`, a
+  bound on the work of such moves, or the deadline. Input is fed in 1 KiB chunks;
+  after a bound the sink records nothing and the next chunk is not fed. This catches
+  what a tokenizer count cannot: `<p><b title=1></p><p><b title=2></p>…` makes the
+  tree builder recreate every earlier `<b>` in each round (quadratic: 1000 rounds,
+  20 KB, would create half a million elements), and `<svg><style>` (or `plaintext`,
+  `title`, `textarea`, `iframe`, `noembed`…) is an ordinary element in foreign content,
+  after which markup goes on. `ammonia` runs the same parser on the same input, so it
+  creates exactly the counted nodes.
 - Limits (`EngineLimits`, see [Resource Limits](#resource-limits)): size before
-  parsing; a linear tokenizer pre-scan for elements and depth before the tree builder
-  (html5ever's tree builder is quadratic on deep nesting); exact counts on the result;
-  a time budget around the blocking task; a panic in the sanitiser is `unsafe`.
+  parsing; the bounded run; exact counts on the result; the deadline; a panic in the
+  sanitiser is `unsafe` (caught with `catch_unwind`; `html.rs` refuses to compile with
+  `panic = "abort"`, which would make that a crash).
 
-The shared corpus is `api/html-mail-vectors.json` (110 cases: script and event
+The shared corpus is `api/html-mail-vectors.json` (121 cases: script and event
 handler variants, `javascript:`/`vbscript:`/`data:` schemes with entity, whitespace
 and case tricks, namespace confusion (`svg`/`math`/`style`/`noscript`/`template`),
-comment and CDATA tricks, CSS attacks, `cid:` and `data:` images, deep nesting, size
+comment and CDATA tricks, CSS attacks, `cid:` and `data:` images, protocol-relative
+and relative images, `title` around links, `mailto` header fields, deep nesting, size
 limits). `html_tests.rs` checks each case's expectation and the general rules (no
 `<script`, no `on*=`, only allowed tags and attributes, only the three link schemes and
 raster `data:` images, styles that are fixed points), plus a deterministic random
-"tag soup" run.
+"tag soup" run. It also runs the formatting-reconstruction and `<svg>` families at
+small sizes (refused within the bound, never more nodes recorded than the bound) and
+images with crafted headers (tiny files declaring huge sizes or many frames).
+
+**Known limit.** The frame shows mail the way mail programs do, including text the
+sender hides with allowed styling (`display:none`, white on white, tiny fonts). That
+cannot reach WeMailIt or run anything, but a message can contain text the reader does
+not see.
 
 **The frame document** (`wemailit-server/src/api/mail_html.rs`): a fixed head
 (`<meta charset>`, `<meta name=referrer content=no-referrer>`, one fixed `<style>`
@@ -679,7 +742,8 @@ notice. Headers: `Content-Security-Policy: default-src 'none'; img-src data:;
 style-src 'sha256-…'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action
 'none'; frame-ancestors 'self'; sandbox allow-popups allow-popups-to-escape-sandbox`,
 `X-Frame-Options: SAMEORIGIN`, `nosniff`, `no-store`, `Referrer-Policy: no-referrer`,
-`Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`. The handler marks
+`Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`,
+`X-DNS-Prefetch-Control: off`. The handler marks
 its response with `FrameDocument`, and `headers::security_headers` then sets this
 policy instead of the API's (only under `/api/`). `HEAD` is `405`. Errors are small
 documents with the same status (the `404` is identical for foreign, missing and
@@ -693,7 +757,13 @@ inside the frame authenticates, because the document loads no subresources (imag
 are embedded). So there is **no token** to leak, replay or log, and no separate image
 route. A request the browser marks as not a same-origin frame load (`Sec-Fetch-Dest`
 not `iframe`, or `Sec-Fetch-Site` not `same-origin`) is `403`, so another site cannot
-open the document even as a top-level page.
+open the document even as a top-level page. The same rule covers every other mail
+read: the access guard answers `403` to a `GET` or `HEAD` mail request whose
+`Sec-Fetch-Site` is present and not `same-origin`, so a link in a message (a
+top-level navigation that carries the `SameSite=Lax` cookie) cannot make the reader
+download one of their own attachments, or show their mail data, from the WeMailIt
+origin. The app reads mail with same-origin `fetch`; clients that are not browsers, and
+old browsers, send no such header and are answered as before.
 
 **Isolation.** No `allow-scripts` and no `allow-same-origin`: the document runs no
 script and has an opaque origin, so it cannot read the app's cookies, storage or DOM,
@@ -706,7 +776,8 @@ normal pages. The UI policy gained `frame-src 'self'` (already allowed by
 fixed height (`--mail-frame-h`, 480 px), scrolls inside and can be dragged taller
 (`resize: vertical`). The document is always light (mail is designed for a light page);
 in the dark theme the frame is a light panel with a border. The frame's `title` is
-"Message From <sender>"; it sits in the tab order after the message header.
+"Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
+the message header.
 
 **Not built** (the approved mockup has no control for them): loading remote images
 (they are always blocked; the count is shown), and a switch between the formatted and
@@ -1110,10 +1181,12 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
 | `max_html_size` | 2 MiB (at most 16 MiB) | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown. |
-| `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. A linear pre-scan refuses input with more than twice either before the HTML5 tree builder runs (its cost grows with the square of the nesting). |
-| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. |
-| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown). The work runs on a blocking thread, which finishes on its own. |
-| `max_html_renders` | 4 | Sanitisations at once; a call waits up to `connection_wait`, then `busy`. |
+| `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. Before each `ammonia` pass a bounded run of the same tree builder stops at twice either (nodes it creates, nesting at any time), so no input makes the real pass build more. |
+| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames (fixed). |
+| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown). The sanitiser checks the deadline itself and stops; the caller waits one second more at most. |
+| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. |
+| `max_html_renders_per_owner` | 2 (at most `max_html_renders`) | Sanitisations at once per person; one more is `busy` at once. |
+| `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
 (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,

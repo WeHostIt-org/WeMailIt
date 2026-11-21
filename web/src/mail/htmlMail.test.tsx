@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { parseHtmlStatus } from "../api/http.ts";
 import { renderApp } from "../test/renderApp.tsx";
-import { HTML_FRAME_SANDBOX, imagesNote } from "./htmlFrame.ts";
+import { FRAME_TITLE_NAME_CHARS, frameTitle, HTML_FRAME_SANDBOX, imagesNote } from "./htmlFrame.ts";
 
 const reader = () => screen.getByRole("article");
 
@@ -79,6 +79,15 @@ describe("HTML status", () => {
     expect(imagesNote({ remoteImagesBlocked: 0, imagesRemoved: 2 })).toBe(
       "2 embedded images could not be shown.",
     );
+  });
+
+  it("cuts a long sender name in the frame's title", () => {
+    expect(frameTitle("Test Sender")).toBe("Message From Test Sender");
+    const long = "A".repeat(FRAME_TITLE_NAME_CHARS + 500);
+    expect(frameTitle(long)).toBe(`Message From ${"A".repeat(FRAME_TITLE_NAME_CHARS)}…`);
+    // Characters, not UTF-16 units: an emoji is never split in half.
+    const emoji = "😀".repeat(FRAME_TITLE_NAME_CHARS + 1);
+    expect(frameTitle(emoji)).toBe(`Message From ${"😀".repeat(FRAME_TITLE_NAME_CHARS)}…`);
   });
 
   it("drops a status it does not know, so the text is shown", () => {

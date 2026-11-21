@@ -423,7 +423,9 @@ provider). Nothing changes until **Save**.
   settings." `PUT /api/v1/admin/settings/sign-in` takes the same check: each existing
   provider in `singleSignOn.providers` may carry its `version` from `GET
   /api/v1/admin/single-sign-on`, and a stale one refuses the whole save (`409`) before
-  anything else is checked. Without `version` a provider is saved as sent.
+  anything else is checked. Without `version` a provider is saved as sent. The web
+  page always sends `version`; an API client that leaves it out (here or on `PUT
+  .../providers/{providerId}`) gets no protection against a change saved meanwhile.
 - A `409` that is about links carries `fields: [{ "field": "removeIdentityLinks",
   "code": "links_at_risk" }]`, so it is never mistaken for the others.
 
@@ -438,7 +440,9 @@ is linked now, and only when that is exactly the people the box was ticked for d
 send `true`, with their ids as `expectedLinkedPeople`. The server compares those ids
 with who is linked inside the removal itself and answers `409` (field
 `expectedLinkedPeople`, code `links_at_risk`) when they differ, so a link made between
-the check and the removal is never removed unagreed. If someone linked in the meantime,
+the check and the removal is never removed unagreed. The web page always sends
+`expectedLinkedPeople` with `true`; an API client that sends `true` without it removes
+whoever is linked at that moment, with no such check. If someone linked in the meantime,
 the dialog shows the new count and people and asks for the tick again; nothing was
 removed. It ends that provider's
 sessions (the administrator's own too, when it came from this provider), deletes its

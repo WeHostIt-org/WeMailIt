@@ -880,7 +880,7 @@ fn recipients_refused(err: &MailError, recipients: &[(String, String)]) -> AppEr
     responses(
         (status = 200, description = "The draft limits", body = MailLimitsView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
     )
 )]
 pub async fn limits(mail: MailAccess) -> Json<MailLimitsView> {
@@ -1141,7 +1141,7 @@ fn result_view(report: SendReport, sent_copy: SentCopyView, replayed: bool) -> S
     responses(
         (status = 200, description = "The Sent copy's outcome so far", body = SentCopyView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
         (status = 404, description = "`not_found`: no such send of yours on this account, or no longer known (expired or the server restarted)", body = ApiError),
     )
 )]

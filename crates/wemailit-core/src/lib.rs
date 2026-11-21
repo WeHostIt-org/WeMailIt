@@ -43,6 +43,7 @@ pub mod config;
 pub mod engine;
 pub mod error;
 mod html;
+mod html_cache;
 mod imap;
 mod mime;
 pub mod model;
@@ -96,9 +97,9 @@ pub use html::{HtmlProblem, SafeHtml};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
     ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
-    FolderId, FolderRole, FolderSyncReport, HtmlOutcome, MessageBody, MessageFlags, MessageHtml,
-    MessageId, MessageSummary, Paging, RejectedRecipient, SearchControl, SearchPage, SearchQuery,
-    SearchResult, SendReport, SentCopy, SyncStrategy,
+    FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags,
+    MessageHtml, MessageId, MessageSummary, Paging, RejectedRecipient, SearchControl, SearchPage,
+    SearchQuery, SearchResult, SendReport, SentCopy, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

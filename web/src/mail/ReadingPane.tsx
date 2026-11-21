@@ -12,7 +12,7 @@ import { inertProps } from "../ui/inertProps.ts";
 import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
-import { HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
+import { frameTitle, HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
 import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
 
@@ -599,7 +599,7 @@ function LoadedContent({
         text=""
         attachments={body.attachments}
         note={imagesNote(html)}
-        frame={{ src: html.src, title: `Message From ${sender}` }}
+        frame={{ src: html.src, title: frameTitle(sender) }}
       />
     );
   const problem = html && html.status !== "ready" ? HTML_PROBLEM_NOTES[html.status] : undefined;

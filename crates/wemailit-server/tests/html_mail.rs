@@ -179,6 +179,7 @@ fn assert_frame_headers(r: &Res) {
     assert_eq!(header_of(r, "referrer-policy"), "no-referrer");
     assert_eq!(header_of(r, "cross-origin-resource-policy"), "same-origin");
     assert_eq!(header_of(r, "accept-ranges"), "none");
+    assert_eq!(header_of(r, "x-dns-prefetch-control"), "off");
     assert!(r.headers.get("content-range").is_none());
     assert_eq!(r.set_cookies().len(), 0, "no cookies on the frame document");
 }
@@ -544,4 +545,54 @@ async fn the_app_policy_allows_frames_only_from_itself() {
     assert!(csp.contains("frame-src 'self'"), "{csp}");
     assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
     assert_eq!(header_of(&r, "x-frame-options"), "DENY");
+}
+
+/// A person may start only a few sanitisations in a burst; the text and the
+/// frame of one message share one, and a message already prepared is shown
+/// again without one.
+#[tokio::test]
+async fn displays_share_one_sanitisation_within_the_persons_budget() {
+    let (fake, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.limits.html_render_burst = 1;
+        o.limits.html_render_interval = std::time::Duration::from_secs(3600);
+        o
+    })
+    .await;
+    let fake = &fake.imap;
+    for (i, subject) in ["First Letter", "Second Letter"].iter().enumerate() {
+        fake.add_raw_message(
+            "INBOX",
+            &html_message(&format!("budget-{i}@example.net"), subject, "<p>Hi</p>", ""),
+        );
+    }
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let first = id_of(&mut ada, "First Letter").await;
+    let second = id_of(&mut ada, "Second Letter").await;
+    let body = |id: &str| format!("/api/v1/mail/messages/{id}/body");
+
+    // The text with the status uses the one sanitisation; the frame and the
+    // text again reuse its outcome.
+    for _ in 0..2 {
+        let r = ada.get(&body(&first)).await;
+        assert_eq!(r.json()["html"]["status"], "ready", "{}", r.body);
+        let r = frame(&mut ada, &first).await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert!(
+            r.body.ends_with("<body><p>Hi</p></body></html>"),
+            "{}",
+            r.body
+        );
+    }
+    // Another message needs another: over the budget, its text is shown.
+    let r = ada.get(&body(&second)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.json()["html"]["status"], "busy", "{}", r.body);
+    let r = frame(&mut ada, &second).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.contains("The server is busy"), "{}", r.body);
+
+    // Another person has their own budget, and never sees Ada's outcomes.
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let r = bea.get(&body(&first)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 }

@@ -426,7 +426,7 @@ fn parse_index(raw: &str) -> ApiResult<u32> {
             )),
         (status = 405, description = "`HEAD` is not supported (it would fetch the whole attachment); empty body, `Allow: GET`"),
         (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = super::error::ApiError),
-        (status = 403, description = "`forbidden`: a recovery or single sign-on session", body = super::error::ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)", body = super::error::ApiError),
         (status = 404, description = "`not_found`: no such message of yours, or no such attachment", body = super::error::ApiError),
         (status = 413, description = "`message_too_large`: the attachment (or its message) is larger than this server downloads", body = super::error::ApiError),
         (status = 422, description = "`mail_authentication_failed`: the mail server rejected the stored password, or none is stored", body = super::error::ApiError),

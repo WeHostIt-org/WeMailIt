@@ -3265,7 +3265,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3325,7 +3325,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3554,7 +3554,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3750,7 +3750,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3839,7 +3839,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4034,7 +4034,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4133,7 +4133,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery or single sign-on session",
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4253,7 +4253,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session",
+            "description": "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {

@@ -138,7 +138,11 @@ pub(crate) fn extract_attachment(
 /// # Errors
 ///
 /// [`Error::Mime`] for a message that cannot be parsed.
-pub(crate) fn sanitized_html(raw: &[u8], limits: HtmlLimits) -> Result<HtmlOutcome> {
+pub(crate) fn sanitized_html(
+    raw: &[u8],
+    limits: HtmlLimits,
+    deadline: std::time::Instant,
+) -> Result<HtmlOutcome> {
     let message = MessageParser::new()
         .parse(raw)
         .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
@@ -169,10 +173,12 @@ pub(crate) fn sanitized_html(raw: &[u8], limits: HtmlLimits) -> Result<HtmlOutco
         total = total.saturating_add(data.len());
         inline.entry(id).or_insert_with(|| data.into_owned());
     }
-    Ok(match crate::html::sanitize(&html, inline, limits) {
-        Ok(safe) => HtmlOutcome::Shown(safe),
-        Err(problem) => HtmlOutcome::NotShown(problem),
-    })
+    Ok(
+        match crate::html::sanitize(&html, inline, limits, deadline) {
+            Ok(safe) => HtmlOutcome::Shown(safe),
+            Err(problem) => HtmlOutcome::NotShown(problem),
+        },
+    )
 }
 
 /// What the sync extracts from the partial header and body fetched with each new

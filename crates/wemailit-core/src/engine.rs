@@ -46,14 +46,15 @@ use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading}
 use crate::config::AccountConfig;
 use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::html::{HtmlLimits, HtmlProblem};
+use crate::html_cache::{HtmlCache, Remembered};
 use crate::imap::conn::MAX_RESPONSE;
 use crate::imap::session::{too_many_folders, Connector, Session};
 use crate::mime::{extract_attachment, parse_message, sanitized_html, ParsedMessage};
 use crate::model::{
     Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
     ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    HtmlOutcome, MessageBody, MessageHtml, MessageId, MessageSummary, Paging, SearchPage,
-    SearchQuery, SendReport, SentCopy,
+    HtmlOutcome, HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, Paging,
+    SearchPage, SearchQuery, SendReport, SentCopy,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -229,14 +230,26 @@ pub struct EngineLimits {
     /// images past it are removed. Default: 5 MiB.
     pub max_html_images_total: usize,
     /// Time budget of one [`OwnerHandle::render_html`] (parsing the message and
-    /// sanitising); past it, the HTML is not shown ([`HtmlProblem::TimedOut`])
-    /// and the work finishes in the background, still holding its slot.
+    /// sanitising); past it, the HTML is not shown ([`HtmlProblem::TimedOut`]).
+    /// The sanitiser checks the deadline itself while it runs and stops; the
+    /// call stops waiting a second after the budget at the latest.
     /// Default: 2 seconds.
     pub html_time_budget: Duration,
     /// [`OwnerHandle::render_html`] calls sanitising at once in the whole
-    /// engine; a call waits for a slot at most `connection_wait`, then fails as
-    /// busy. Default: 4.
+    /// engine; a call waits for a slot at most one second (or
+    /// `connection_wait` when shorter), then fails as busy. Default: 4.
     pub max_html_renders: usize,
+    /// Sanitisations at once for one owner (at most `max_html_renders`); one
+    /// more fails as busy at once. Results already remembered need none.
+    /// Default: 2.
+    pub max_html_renders_per_owner: usize,
+    /// Sanitisations an owner may start in a burst (1 to 10 000); then one
+    /// more per `html_render_interval`, and a call past that fails as busy.
+    /// Results already remembered need none. Default: 60.
+    pub html_render_burst: u32,
+    /// How often an owner gets back one sanitisation of the burst. Default:
+    /// 1 second.
+    pub html_render_interval: Duration,
 }
 
 impl Default for EngineLimits {
@@ -274,6 +287,9 @@ impl Default for EngineLimits {
             max_html_images_total: 5 * 1024 * 1024,
             html_time_budget: Duration::from_secs(2),
             max_html_renders: 4,
+            max_html_renders_per_owner: 2,
+            html_render_burst: 60,
+            html_render_interval: Duration::from_secs(1),
         }
     }
 }
@@ -430,6 +446,26 @@ impl EngineLimits {
         if self.html_time_budget.is_zero() {
             return Err(Error::invalid_config(
                 "limits.html_time_budget",
+                "must be positive",
+            ));
+        }
+        if self.max_html_renders_per_owner == 0
+            || self.max_html_renders_per_owner > self.max_html_renders
+        {
+            return Err(Error::invalid_config(
+                "limits.max_html_renders_per_owner",
+                "must be between 1 and limits.max_html_renders",
+            ));
+        }
+        if self.html_render_burst == 0 || self.html_render_burst > 10_000 {
+            return Err(Error::invalid_config(
+                "limits.html_render_burst",
+                "must be between 1 and 10000",
+            ));
+        }
+        if self.html_render_interval.is_zero() {
+            return Err(Error::invalid_config(
+                "limits.html_render_interval",
                 "must be positive",
             ));
         }
@@ -894,6 +930,59 @@ struct Gate {
     removing: watch::Sender<bool>,
 }
 
+/// Longest wait for an engine-wide display slot ([`EngineLimits::max_html_renders`]).
+const HTML_SLOT_WAIT: Duration = Duration::from_secs(1);
+
+/// How long past [`EngineLimits::html_time_budget`] a display call waits for
+/// the sanitiser, which checks the deadline itself and stops.
+const HTML_WAIT_GRACE: Duration = Duration::from_secs(1);
+
+/// One running sanitisation of an owner; the count goes down when dropped.
+struct HtmlRunning {
+    map: Arc<Mutex<HashMap<OwnerId, usize>>>,
+    owner: OwnerId,
+}
+
+impl HtmlRunning {
+    /// Counts one more sanitisation of `owner`, unless `max` are running.
+    fn claim(
+        map: &Arc<Mutex<HashMap<OwnerId, usize>>>,
+        owner: &OwnerId,
+        max: usize,
+    ) -> Option<Self> {
+        let mut running = map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = running.entry(owner.clone()).or_insert(0);
+        if *n >= max {
+            if *n == 0 {
+                running.remove(owner);
+            }
+            return None;
+        }
+        *n += 1;
+        Some(Self {
+            map: map.clone(),
+            owner: owner.clone(),
+        })
+    }
+}
+
+impl Drop for HtmlRunning {
+    fn drop(&mut self) {
+        let mut running = self
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = running.get_mut(&self.owner) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                running.remove(&self.owner);
+            }
+        }
+    }
+}
+
 /// Per-owner token buckets for credential checks.
 #[derive(Debug)]
 struct RateLimiter {
@@ -989,6 +1078,12 @@ struct Inner {
     body_fetches: Arc<Semaphore>,
     /// HTML sanitising of the whole engine ([`OwnerHandle::render_html`]).
     html_renders: Arc<Semaphore>,
+    /// Sanitisations running per owner ([`EngineLimits::max_html_renders_per_owner`]).
+    html_running: Arc<Mutex<HashMap<OwnerId, usize>>>,
+    /// Sanitisations started per owner ([`EngineLimits::html_render_burst`]).
+    html_starts: Mutex<RateLimiter>,
+    /// Outcomes of recent sanitisations ([`HtmlCache`]).
+    html_cache: Arc<HtmlCache>,
     /// Mail-server connections, engine-wide and per owner.
     connections: Arc<ConnectionLimiter>,
     /// Connections of password checks ([`Engine::verify_login`]), apart from
@@ -1304,6 +1399,8 @@ impl Engine {
             verify_slots,
             limits.connection_wait,
         ));
+        let (limits_html_burst, limits_html_interval) =
+            (limits.html_render_burst.max(1), limits.html_render_interval);
         let checks = Mutex::new(RateLimiter::new(
             limits.account_checks_per_owner.max(1),
             limits.account_check_interval,
@@ -1320,6 +1417,9 @@ impl Engine {
                 gates: Mutex::new(HashMap::new()),
                 body_fetches,
                 html_renders,
+                html_running: Arc::new(Mutex::new(HashMap::new())),
+                html_starts: Mutex::new(RateLimiter::new(limits_html_burst, limits_html_interval)),
+                html_cache: Arc::new(HtmlCache::default()),
                 connections,
                 verify_connections,
                 checks,
@@ -1939,6 +2039,7 @@ impl Scope {
         {
             return Err(account_not_found(id));
         }
+        self.inner().html_cache.forget_owner(&self.owner);
         tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
     }
@@ -1974,12 +2075,23 @@ impl Scope {
 
     pub(crate) async fn sync_account(&self, account_id: AccountId) -> Result<AccountSyncReport> {
         let access = self.access(account_id, Access::Sync).await?;
-        access
+        let result = access
             .interruptible(
                 self.engine
                     .time_limited(Box::pin(self.sync_account_locked(&access.account))),
             )
-            .await
+            .await;
+        // Messages may have gone: drop the remembered display outcomes.
+        if result.as_ref().map_or(true, |r| {
+            r.removed_folders > 0
+                || !r.failed.is_empty()
+                || r.folders
+                    .iter()
+                    .any(|f| f.removed > 0 || f.uidvalidity_reset)
+        }) {
+            self.inner().html_cache.forget_owner(&self.owner);
+        }
+        result
     }
 
     async fn folder_path(&self, folder: FolderId) -> Result<String> {
@@ -2095,9 +2207,17 @@ impl Scope {
             session.logout().await;
             Ok(report)
         };
-        access
+        let result = access
             .interruptible(self.engine.time_limited(Box::pin(work)))
-            .await
+            .await;
+        // Messages may have gone: drop the remembered display outcomes.
+        if result
+            .as_ref()
+            .map_or(true, |r| r.removed > 0 || r.uidvalidity_reset)
+        {
+            self.inner().html_cache.forget_owner(&self.owner);
+        }
+        result
     }
 
     // ----------------------------------------------------------- conversations
@@ -2250,33 +2370,100 @@ impl Scope {
     }
 
     pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
-        let raw = match self.load_message(id).await? {
-            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
-        };
-        let inner = self.inner();
-        let limits = inner.limits.html_limits();
-        let permit = tokio::time::timeout(
-            inner.limits.connection_wait,
-            inner.html_renders.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| Error::Busy("too many messages are being prepared for display".into()))?
-        .map_err(|_| Error::Internal("display limiter closed".into()))?;
-        // The work keeps its slot until it has really ended, also when the time
-        // budget below gives up on it: abandoned work still counts.
-        let work = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            sanitized_html(&raw, limits)
-        });
-        let outcome = match tokio::time::timeout(inner.limits.html_time_budget, work).await {
-            Ok(Ok(result)) => result?,
-            Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
-            Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),
+        let outcome = match self.html_outcome(id, true).await? {
+            Remembered::Outcome(outcome) => outcome,
+            // Only asked for when the HTML is not needed.
+            Remembered::ShownNotKept { .. } => {
+                return Err(Error::Internal("sanitised HTML was not kept".into()))
+            }
         };
         Ok(MessageHtml {
             message_id: id,
             outcome,
         })
+    }
+
+    pub(crate) async fn html_status(&self, id: MessageId) -> Result<HtmlStatus> {
+        Ok(match self.html_outcome(id, false).await? {
+            Remembered::Outcome(HtmlOutcome::NoHtml) => HtmlStatus::NoHtml,
+            Remembered::Outcome(HtmlOutcome::NotShown(problem)) => HtmlStatus::NotShown(problem),
+            Remembered::Outcome(HtmlOutcome::Shown(safe)) => HtmlStatus::Shown {
+                remote_images_blocked: safe.remote_images_blocked,
+                images_removed: safe.images_removed,
+            },
+            Remembered::ShownNotKept {
+                remote_images_blocked,
+                images_removed,
+            } => HtmlStatus::Shown {
+                remote_images_blocked,
+                images_removed,
+            },
+        })
+    }
+
+    /// The outcome of sanitising message `id`: remembered ([`HtmlCache`]), or
+    /// sanitised now within the owner's and the engine's display limits. With
+    /// `need_html`, never [`Remembered::ShownNotKept`].
+    async fn html_outcome(&self, id: MessageId, need_html: bool) -> Result<Remembered> {
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        let inner = self.inner();
+        let cache = inner.html_cache.clone();
+        let (raw, version) = blocking(move || {
+            let version = cache.version(&raw);
+            Ok((raw, version))
+        })
+        .await?;
+        if let Some(found) = inner.html_cache.get(&self.owner, id, version) {
+            if !(need_html && matches!(found, Remembered::ShownNotKept { .. })) {
+                return Ok(found);
+            }
+        }
+        let busy = |what: &str| Error::Busy(what.into());
+        let running = HtmlRunning::claim(
+            &inner.html_running,
+            &self.owner,
+            inner.limits.max_html_renders_per_owner,
+        )
+        .ok_or_else(|| busy("other messages of yours are being prepared for display"))?;
+        let started = inner
+            .html_starts
+            .lock()
+            .map_err(|_| Error::Internal("display limiter poisoned".into()))?
+            .try_take(&self.owner, Instant::now());
+        if !started {
+            return Err(busy(
+                "you opened many messages in a short time; their formatting is shown again \
+                 in a moment",
+            ));
+        }
+        let permit = tokio::time::timeout(
+            inner.limits.connection_wait.min(HTML_SLOT_WAIT),
+            inner.html_renders.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| busy("too many messages are being prepared for display"))?
+        .map_err(|_| Error::Internal("display limiter closed".into()))?;
+        let limits = inner.limits.html_limits();
+        let budget = inner.limits.html_time_budget;
+        let cache = inner.html_cache.clone();
+        let owner = self.owner.clone();
+        // The work keeps its slots until it has really ended, and remembers its
+        // outcome itself, also when this call stops waiting for it.
+        let work = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _running = running;
+            let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
+            cache.put(&owner, id, version, &outcome);
+            Ok::<_, Error>(outcome)
+        });
+        let outcome = match tokio::time::timeout(budget + HTML_WAIT_GRACE, work).await {
+            Ok(Ok(result)) => result?,
+            Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
+            Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),
+        };
+        Ok(Remembered::Outcome(outcome))
     }
 
     /// The complete message: from the body cache, or downloaded (and cached)
@@ -3079,12 +3266,28 @@ owner_operations! {
     /// [`EngineLimits::max_html_depth`], [`EngineLimits::html_time_budget`]) or
     /// the result is not stable: show the plain text then, never the raw HTML.
     ///
+    /// The outcome is remembered for a while (keyed by owner, message and the
+    /// body's content; see `html_cache.rs`), so opening the message again, or
+    /// [`OwnerHandle::html_status`] for it, does not sanitise again.
+    ///
     /// # Errors
     ///
-    /// As [`OwnerHandle::fetch_body`]; [`ErrorCode::Busy`] when
-    /// [`EngineLimits::max_html_renders`] are running for longer than
-    /// [`EngineLimits::connection_wait`].
+    /// As [`OwnerHandle::fetch_body`]; [`ErrorCode::Busy`] when the owner has
+    /// [`EngineLimits::max_html_renders_per_owner`] sanitisations running or
+    /// has used up [`EngineLimits::html_render_burst`], or when all
+    /// [`EngineLimits::max_html_renders`] stay taken for a second.
     RenderHtml => fn render_html(id: MessageId) -> MessageHtml;
+
+    /// What [`OwnerHandle::render_html`] would show, without the HTML: whether
+    /// the message has HTML, whether it can be shown (and how many images were
+    /// removed) or why not. Shares the remembered outcomes with
+    /// [`OwnerHandle::render_html`], so asking for the status and then the
+    /// HTML sanitises once.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::render_html`].
+    HtmlStatus => fn html_status(id: MessageId) -> HtmlStatus;
 
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
@@ -3296,7 +3499,7 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 30] = [
+        let bad: [fn(&mut EngineLimits); 35] = [
             |l| l.max_html_size = 0,
             |l| l.max_html_size = 16 * 1024 * 1024 + 1,
             |l| l.max_html_elements = 0,
@@ -3309,6 +3512,11 @@ mod tests {
             |l| l.html_time_budget = Duration::ZERO,
             |l| l.max_html_renders = 0,
             |l| l.max_html_renders = EngineLimits::MAX_CONCURRENCY + 1,
+            |l| l.max_html_renders_per_owner = 0,
+            |l| l.max_html_renders_per_owner = l.max_html_renders + 1,
+            |l| l.html_render_burst = 0,
+            |l| l.html_render_burst = 10_001,
+            |l| l.html_render_interval = Duration::ZERO,
             |l| l.max_attachment_download_size = 0,
             |l| l.max_attachment_download_size = MAX_RESPONSE + 1,
             |l| l.max_body_fetches_per_account = 0,
@@ -3334,6 +3542,21 @@ mod tests {
             assert!(Engine::open(options(limits.clone())).is_err(), "{limits:?}");
         }
         assert!(Engine::open(options(EngineLimits::default())).is_ok());
+    }
+
+    #[test]
+    fn display_sanitisations_are_counted_per_owner() {
+        let map = Arc::new(Mutex::new(HashMap::new()));
+        let (ada, bea) = (OwnerId::new("ada").unwrap(), OwnerId::new("bea").unwrap());
+        let one = HtmlRunning::claim(&map, &ada, 2).unwrap();
+        let two = HtmlRunning::claim(&map, &ada, 2).unwrap();
+        assert!(HtmlRunning::claim(&map, &ada, 2).is_none());
+        // Another owner has their own count.
+        let other = HtmlRunning::claim(&map, &bea, 2).unwrap();
+        drop(one);
+        let three = HtmlRunning::claim(&map, &ada, 2).unwrap();
+        drop((two, three, other));
+        assert!(map.lock().unwrap().is_empty(), "nothing is kept when idle");
     }
 
     #[test]

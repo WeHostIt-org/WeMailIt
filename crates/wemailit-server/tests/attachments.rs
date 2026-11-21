@@ -727,3 +727,52 @@ async fn head_is_not_allowed_on_the_download_route() {
     assert_eq!(header_of(&r, &header::ALLOW), "GET");
     assert_eq!(r.headers.get(header::CONTENT_DISPOSITION), None);
 }
+
+/// A link in a message opens a top-level navigation that carries the session
+/// cookie (`SameSite=Lax`): the browser marks it as not same-origin, and the
+/// download (like every other mail read) is refused, before anything is looked
+/// up. The app's own `fetch` is same-origin.
+#[tokio::test]
+async fn mail_reads_from_outside_the_app_are_refused() {
+    let (_fake, s) = mailfake::start().await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let message = inbox_messages(&mut ada).await[0].clone();
+    let reads = [
+        attachment_path(&message, 0),
+        attachment_path("987654321", 0),
+        format!("/api/v1/mail/messages/{message}/body"),
+        "/api/v1/mail/accounts".to_owned(),
+    ];
+    for site in ["cross-site", "same-site", "none"] {
+        for path in &reads {
+            let r = ada
+                .send(
+                    Method::GET,
+                    path,
+                    None,
+                    &[("sec-fetch-site", site), ("sec-fetch-mode", "navigate")],
+                )
+                .await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::FORBIDDEN, "forbidden"),
+                "{site} {path}"
+            );
+            assert_eq!(r.headers.get(header::CONTENT_DISPOSITION), None);
+        }
+    }
+    let r = ada
+        .send(
+            Method::GET,
+            &attachment_path(&message, 0),
+            None,
+            &[
+                ("sec-fetch-site", "same-origin"),
+                ("sec-fetch-mode", "cors"),
+            ],
+        )
+        .await;
+    assert_safe_download(&r);
+    // Clients that are not browsers send no such header.
+    assert_safe_download(&ada.get(&attachment_path(&message, 0)).await);
+}

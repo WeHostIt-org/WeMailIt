@@ -67,15 +67,28 @@ your mailbox was added but has never been synced: press Sync.
     internet (often used to see when and where you read a message) are not loaded. The
     message says how many were blocked, for example "3 remote images blocked to protect
     your privacy." There is no button to load them yet. Embedded pictures that are
-    missing, of another type (such as SVG) or too large are left out and counted too.
+    missing, of another type (such as SVG), too large (in bytes, or in size: more than
+    40 megapixels or 8192 pixels on a side), animated with too many frames, or that
+    cannot be read are left out and counted too ("could not be shown").
   - **Links** open in a new browser tab, only when they are web (`http://`, `https://`)
     or email (`mailto:`) links. Point at a link to see its real address in the browser's
-    status bar. Links to anything else are removed (their text stays).
+    status bar. Links to anything else, and very long links, are removed (their text
+    stays). An email link keeps only its addresses: a subject, text or copies the
+    sender filled in are dropped, so writing to that address starts an empty message.
+    Tooltips (the text shown when you point at something) are removed from the
+    formatting, so a tooltip cannot pretend to be where a link goes.
+  - Text the sender hides with formatting (for example white on white) stays hidden,
+    as in other mail programs.
   - The box has a fixed height; scroll inside it, or drag its lower right corner to
     make it taller. Press Tab to move into it and through its links.
   - When a message's formatting is too large or too complex to show safely, took too
     long to prepare, or could not be made safe, its **plain text** is shown instead with
-    a short note saying why. The raw HTML is never shown.
+    a short note saying why. The raw HTML is never shown. The server remembers this for
+    a while, so opening the message again is quick.
+  - If you open very many formatted messages in a short time (more than about 60 in a
+    minute), or the server is preparing many messages at once, the next ones show their
+    plain text with the note "The server is busy…"; open the message again a moment
+    later to see its formatting. Messages you already opened recently are not affected.
   - There is no switch between the formatted and the plain-text version yet.
 - Messages without formatting are shown as plain text, as before.
 - **Attachments** are listed by name and size under the message. Click one to download
@@ -85,6 +98,9 @@ your mailbox was added but has never been synced: press Sync.
   `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, one tried while several downloads
   are still running, or more than 60 downloads in a minute, shows the reason under the
   attachments instead. **Save All** and previewing attachments are not available yet.
+  Downloads (and all other mail) are handed out only to WeMailIt's own page: a link in
+  a message, or on another site, that points at an attachment's address is refused, so
+  a message cannot make your browser download one of your attachments for you.
 - **Attachment names** are shown, read out by screen readers, offered for saving and
   listed under Forward only after cleaning, the same way on the server and in the web
   client (both are tested with the same cases, `api/file-name-vectors.json`): control

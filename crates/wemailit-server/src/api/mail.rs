@@ -92,6 +92,16 @@ pub const DEFAULT_PAGE: u32 = 50;
 ///
 /// The response to send instead.
 pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Response>> {
+    if !is_own_read(req.method(), req.headers()) {
+        return Err(Box::new(
+            AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "Mail is opened only from inside WeMailIt.",
+            )
+            .into_response(),
+        ));
+    }
     super::auth::authorize(state, req, false).await?;
     let Some(current) = req.extensions_mut().remove::<super::auth::CurrentSession>() else {
         return Err(Box::new(AppError::unauthenticated().into_response()));
@@ -151,6 +161,25 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
     .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     req.extensions_mut().insert(access);
     Ok(())
+}
+
+/// Whether a request may read mail: anything but a `GET` or `HEAD`, or one
+/// that the browser says came from the app's own origin (`Sec-Fetch-Site:
+/// same-origin`), or one without the header (clients that are not browsers,
+/// and old browsers). A link in a message (or on another site) opens a
+/// top-level navigation that carries the `SameSite=Lax` session cookie but
+/// says `cross-site` (or `same-site`, or `none` when typed or bookmarked): it
+/// gets `403`, so a message cannot make the reader download one of their own
+/// attachments, or show their mail data, from the WeMailIt origin. The web app
+/// reads mail with `fetch` and frames the HTML document, both same-origin.
+pub(crate) fn is_own_read(method: &axum::http::Method, headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::Method;
+    if *method != Method::GET && *method != Method::HEAD {
+        return true;
+    }
+    headers
+        .get("sec-fetch-site")
+        .is_none_or(|v| v.as_bytes() == b"same-origin")
 }
 
 /// Which of the person's mail accounts a session may open.
@@ -1054,17 +1083,20 @@ impl MessageHtmlView {
         }
     }
 
-    /// The view of a rendering, `None` when the message has no HTML.
-    pub(super) fn of(outcome: wemailit_core::HtmlOutcome) -> Option<Self> {
-        use wemailit_core::{HtmlOutcome, HtmlProblem};
-        Some(match outcome {
-            HtmlOutcome::NoHtml => return None,
-            HtmlOutcome::Shown(safe) => Self {
+    /// The view of a status, `None` when the message has no HTML.
+    pub(super) fn of(status: wemailit_core::HtmlStatus) -> Option<Self> {
+        use wemailit_core::{HtmlProblem, HtmlStatus};
+        Some(match status {
+            HtmlStatus::NoHtml => return None,
+            HtmlStatus::Shown {
+                remote_images_blocked,
+                images_removed,
+            } => Self {
                 status: MessageHtmlStatus::Ready,
-                remote_images_blocked: safe.remote_images_blocked,
-                images_removed: safe.images_removed,
+                remote_images_blocked,
+                images_removed,
             },
-            HtmlOutcome::NotShown(problem) => Self::not_shown(match problem {
+            HtmlStatus::NotShown(problem) => Self::not_shown(match problem {
                 HtmlProblem::TooLarge => MessageHtmlStatus::TooLarge,
                 HtmlProblem::TooComplex => MessageHtmlStatus::TooComplex,
                 HtmlProblem::TimedOut => MessageHtmlStatus::TimedOut,
@@ -1147,7 +1179,7 @@ fn paging(query: Option<&str>) -> ApiResult<Paging> {
     responses(
         (status = 200, description = "Accounts", body = [MailAccountView]),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
     )
 )]
 pub async fn accounts(mail: MailAccess) -> ApiResult<Json<Vec<MailAccountView>>> {
@@ -1173,7 +1205,7 @@ pub async fn accounts(mail: MailAccess) -> ApiResult<Json<Vec<MailAccountView>>>
     responses(
         (status = 200, description = "Folders", body = [MailFolderView]),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
         (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
     )
 )]
@@ -1214,7 +1246,7 @@ pub async fn folders(
     responses(
         (status = 200, description = "Conversations", body = ConversationPageView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
         (status = 404, description = "`not_found`: no such folder of yours", body = ApiError),
         (status = 422, description = "`validation_failed`: bad `offset` or `limit`", body = ApiError),
     )
@@ -1263,7 +1295,7 @@ pub async fn conversations(
     responses(
         (status = 200, description = "The conversation", body = ConversationView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
         (status = 404, description = "`not_found`: no such conversation of yours", body = ApiError),
     )
 )]
@@ -1317,7 +1349,7 @@ pub async fn conversation(
     responses(
         (status = 200, description = "The message text", body = MessageBodyView),
         (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
         (status = 404, description = "`not_found`: no such message of yours", body = ApiError),
         (status = 413, description = "`message_too_large`", body = ApiError),
         (status = 422, description = "`mail_authentication_failed`: the mail server rejected the stored password", body = ApiError),
@@ -1341,11 +1373,12 @@ pub async fn body(
         }
         Err(e) => return Err(mail_error(&e)),
     };
-    // Sanitised here only to report the status and the counts; the frame
-    // document sanitises again (nothing sanitised is stored).
+    // Sanitised here for the status and the counts; the outcome is remembered
+    // by the engine, so the frame document that follows does not sanitise
+    // again.
     let html = if body.html.is_some() {
-        match mail.mail().render_html(id).await {
-            Ok(r) => MessageHtmlView::of(r.outcome),
+        match mail.mail().html_status(id).await {
+            Ok(status) => MessageHtmlView::of(status),
             Err(e) if e.code == MailCode::Busy => {
                 Some(MessageHtmlView::not_shown(MessageHtmlStatus::Busy))
             }

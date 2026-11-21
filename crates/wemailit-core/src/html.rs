@@ -11,49 +11,64 @@
 //! # What survives
 //!
 //! - **Elements**: text structure, lists, tables, basic inline formatting, `a`
-//!   and `img` ([`TAGS`]). Everything else is either unwrapped (its text kept,
-//!   for example `form`, `html`, `body`, `center`… not in the list) or removed
-//!   with all its content ([`REMOVED_WITH_CONTENT`]: `script`, `style`,
-//!   `iframe`, `object`, `embed`, `svg`, `math`, `template`, `noscript`, form
-//!   controls, `title`, `base`, `meta`, `link`…). Comments are removed.
+//!   and `img` ([`TAGS`]): no raw-text or RCDATA element, no foreign (SVG,
+//!   `MathML`) or template element. Everything else is either unwrapped (its
+//!   text kept, for example `form`, `html`, `body`, `center`… not in the list)
+//!   or removed with all its content ([`REMOVED_WITH_CONTENT`]: `script`,
+//!   `style`, `iframe`, `object`, `embed`, `svg`, `math`, `template`,
+//!   `noscript`, form controls, `title`, `base`, `meta`, `link`…). Comments
+//!   and doctypes are removed.
 //! - **Attributes**: a short list per element ([`tag_attributes`]) whose values
 //!   are checked ([`check_attribute`]): numbers are numbers, colours are colours,
 //!   alignment is one of its keywords. No event handlers, `id`, `name`, `class`,
 //!   `srcset`, `srcdoc`, `ping`, `formaction`, `background`, `xlink:href`, and
-//!   no `title` on links (so a link cannot hide its destination).
+//!   no `title` on any element (a tooltip on an element inside or around a
+//!   link would show over the link and could pretend to be its destination).
 //! - **Links** (`a href`): only `http:`, `https:` and `mailto:` after parsing
 //!   with the WHATWG URL parser (which also strips the tab, newline and control
 //!   characters browsers ignore, so `java\tscript:` is `javascript:` and is
 //!   refused); `http(s)` links need a host and may not carry a user name or
-//!   password (`https://bank.example@evil.example`). The href is replaced by the
-//!   parser's serialisation (host in Punycode). Every link gets
-//!   `target="_blank"` and `rel="noopener noreferrer nofollow"`.
+//!   password (`https://bank.example@evil.example`); `mailto:` links keep their
+//!   addresses only (no `?subject=`, `body=`, `cc=`, `bcc=`). The href is
+//!   replaced by the parser's serialisation (host in Punycode), and dropped
+//!   when longer than [`MAX_HREF_BYTES`]. Every link gets `target="_blank"`
+//!   and `rel="noopener noreferrer nofollow"`.
 //! - **Images** (`img src`): `cid:` references to raster image parts of the
 //!   message, and `data:` URLs, become `data:image/…;base64,…` URLs when the
 //!   bytes are PNG, JPEG, GIF or WebP by their signature (never SVG; the type
-//!   the sender declared is ignored), within [`HtmlLimits::max_image_bytes`]
-//!   each and [`HtmlLimits::max_images_total`] together. Remote images
-//!   (`http:`, `https:`) lose their `src` and are counted
-//!   ([`SafeHtml::remote_images_blocked`]); anything else loses its `src` and is
-//!   counted as removed. An image without `src` shows its `alt` text.
+//!   the sender declared is ignored), their header declares a size within
+//!   [`image::MAX_PIXELS`] and [`image::MAX_SIDE`] (and an animation at most
+//!   [`image::MAX_FRAMES`] frames; animated WebP is refused), within
+//!   [`HtmlLimits::max_image_bytes`] each and [`HtmlLimits::max_images_total`]
+//!   together. Remote images (an absolute URL with a host, such as `https:`,
+//!   or a protocol-relative `//host/…`) lose their `src` and are counted
+//!   ([`SafeHtml::remote_images_blocked`]); anything else loses its `src` and
+//!   is counted as removed. An image without `src` shows its `alt` text.
 //! - **Inline styles**: parsed with `cssparser` and kept only for an allow-list
 //!   of properties with checked values ([`sanitize_style`]). `<style>` elements
 //!   are removed.
 //!
-//! # Limits and mutation XSS
+//! # Limits
 //!
-//! HTML larger than [`HtmlLimits::max_html_bytes`] is not processed. The
-//! sanitised result must have at most [`HtmlLimits::max_elements`] elements and
-//! [`HtmlLimits::max_depth`] levels of nesting (counted on the serialised
-//! output, which closes every element). The result must be a **fixed point**:
-//! sanitising it again yields exactly the same text. A result that is not (the
-//! signature of a parser round-trip problem, "mutation XSS") is refused, and the
-//! caller shows the plain text instead.
+//! HTML larger than [`HtmlLimits::max_html_bytes`] is not processed. Before
+//! each `ammonia` pass, the same tree builder runs on the same input into a
+//! counting sink ([`bound`]) that stops at twice the element and depth limits
+//! or at the deadline, so no input makes the real pass build more than that.
+//! The sanitised result must have at most [`HtmlLimits::max_elements`]
+//! elements and [`HtmlLimits::max_depth`] levels of nesting (counted on the
+//! serialised output, which closes every element).
+//!
+//! The result is sanitised again until it no longer changes (at most
+//! [`MAX_PASSES`] passes; one that keeps changing is refused). That makes the
+//! output canonical; it is not what keeps it safe. Safety comes from the
+//! output's shape: every element on the list, attributes allow-listed and
+//! value-checked, text and attribute values escaped by the serialiser.
 
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use base64::Engine as _;
 use cssparser::{Delimiter, ParseError, Parser, Token};
@@ -61,6 +76,14 @@ use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token as HtmlToken, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
+
+// `clean` turns a panic inside `ammonia` into "not shown" with
+// `catch_unwind`, which does nothing when panics abort the process. Refuse to
+// build that way rather than lose the guard silently.
+#[cfg(panic = "abort")]
+compile_error!(
+    "wemailit-core relies on unwinding panics (html.rs `clean`); do not set panic = \"abort\""
+);
 
 /// Elements kept (their allowed attributes are in [`tag_attributes`]).
 pub(crate) const TAGS: &[&str] = &[
@@ -178,7 +201,7 @@ pub(crate) const REMOVED_WITH_CONTENT: &[&str] = &[
 ];
 
 /// Attributes every kept element may have (values checked by [`check_attribute`]).
-const GENERIC_ATTRIBUTES: &[&str] = &["align", "dir", "lang", "style", "title", "valign"];
+const GENERIC_ATTRIBUTES: &[&str] = &["align", "dir", "lang", "style", "valign"];
 
 /// Attributes per element, on top of [`GENERIC_ATTRIBUTES`].
 fn tag_attributes() -> HashMap<&'static str, HashSet<&'static str>> {
@@ -286,7 +309,9 @@ struct Context {
 }
 
 /// Sanitises `html`, embedding the `inline` image parts (Content-ID without
-/// angle brackets → decoded bytes) that `cid:` URLs refer to.
+/// angle brackets → decoded bytes) that `cid:` URLs refer to. Gives up with
+/// [`HtmlProblem::TimedOut`] once `deadline` has passed (checked while the
+/// tree builder runs and between passes).
 ///
 /// # Errors
 ///
@@ -295,25 +320,17 @@ pub(crate) fn sanitize(
     html: &str,
     inline: HashMap<String, Vec<u8>>,
     limits: HtmlLimits,
+    deadline: Instant,
 ) -> Result<SafeHtml, HtmlProblem> {
     if html.len() > limits.max_html_bytes {
         return Err(HtmlProblem::TooLarge);
-    }
-    // Before the tree builder: refuse input whose size or nesting would make
-    // it slow (see `Precheck`). Twice the result's limits, as removed elements
-    // count here too and the estimate is rough.
-    let (elements, depth) = precheck(html);
-    if elements > limits.max_elements.saturating_mul(2)
-        || depth > limits.max_depth.saturating_mul(2)
-    {
-        return Err(HtmlProblem::TooComplex);
     }
     let context = Arc::new(Context {
         inline,
         limits,
         counts: Mutex::new(Counts::default()),
     });
-    let first = clean(html, context.clone())?;
+    let mut current = clean(html, context.clone(), deadline)?;
     // Later passes see images that are already `data:` URLs (or gone), so they
     // need no inline parts, and their bytes were counted once already.
     let again = || {
@@ -326,41 +343,111 @@ pub(crate) fn sanitize(
             counts: Mutex::new(Counts::default()),
         })
     };
-    // A second pass gives the canonical form: when the first pass removes an
-    // attribute, `ammonia` may leave the remaining ones in another order, which
-    // the next pass would then change again.
-    let canonical = clean(&first, again())?;
-    let (elements, depth) = measure(&canonical);
+    // Sanitise the result again until it no longer changes. The second pass
+    // usually gives the canonical form (when the first removes an attribute,
+    // `ammonia` may leave the others in another order); a few inputs take
+    // longer, such as `<pre>` followed by several line feeds (the parser drops
+    // one leading line feed per pass and the serialiser does not add it back).
+    // Output that has not settled after `MAX_PASSES` is refused.
+    let mut passes = 1;
+    loop {
+        let next = clean(&current, again(), deadline)?;
+        passes += 1;
+        if next == current {
+            break;
+        }
+        if passes >= MAX_PASSES {
+            tracing::warn!("sanitised HTML did not settle when sanitised again; showing text");
+            return Err(HtmlProblem::Unsafe);
+        }
+        current = next;
+    }
+    let (elements, depth) = measure(&current);
     if elements > limits.max_elements || depth > limits.max_depth {
         return Err(HtmlProblem::TooComplex);
     }
-    // The fixed-point check: the result, parsed and sanitised once more, must
-    // come out byte for byte the same.
-    if clean(&canonical, again())? != canonical {
-        tracing::warn!("sanitised HTML was not stable when sanitised again; showing text");
-        return Err(HtmlProblem::Unsafe);
-    }
-    let first = canonical;
     let counts = context
         .counts
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     Ok(SafeHtml {
-        html: first,
+        html: current,
         remote_images_blocked: counts.remote_blocked,
         images_removed: counts.removed,
     })
 }
 
-/// One `ammonia` pass with the allow-list.
-fn clean(html: &str, context: Arc<Context>) -> Result<String, HtmlProblem> {
+/// Most `ammonia` passes over one message (see [`sanitize`]).
+const MAX_PASSES: usize = 5;
+
+/// URL schemes `ammonia` passes on to the attribute filter. It drops a URL
+/// attribute with any other scheme before the filter runs, which would leave
+/// the image uncounted; the filter itself keeps only `http`, `https` and
+/// `mailto` links and `cid` and `data` images, and counts the rest.
+const SCHEMES_TO_FILTER: &[&str] = &[
+    "http",
+    "https",
+    "mailto",
+    "cid",
+    "data",
+    "ftp",
+    "ftps",
+    "sftp",
+    "file",
+    "ws",
+    "wss",
+    "javascript",
+    "vbscript",
+    "about",
+    "blob",
+    "filesystem",
+    "tel",
+    "sms",
+    "news",
+    "nntp",
+    "gopher",
+    "irc",
+    "ircs",
+    "ldap",
+    "smb",
+    "ssh",
+    "telnet",
+    "webcal",
+    "chrome",
+    "resource",
+    "intent",
+    "market",
+    "itms",
+    "x-apple-data-detectors",
+    "ms-settings",
+    "jar",
+    "view-source",
+];
+
+/// One `ammonia` pass with the allow-list, after the tree builder has been run
+/// within bounds on the same input ([`bound`]): twice the result's limits, as
+/// elements that are removed count there too.
+fn clean(html: &str, context: Arc<Context>, deadline: Instant) -> Result<String, HtmlProblem> {
+    let limits = context.limits;
+    bound::run(
+        html,
+        bound::Bounds {
+            max_nodes: limits.max_elements.saturating_mul(2),
+            max_depth: limits.max_depth.saturating_mul(2),
+            deadline,
+        },
+    )
+    .map_err(|stop| match stop {
+        bound::Stop::Deadline => HtmlProblem::TimedOut,
+        bound::Stop::Nodes | bound::Stop::Depth | bound::Stop::Work => HtmlProblem::TooComplex,
+    })?;
+    if Instant::now() >= deadline {
+        return Err(HtmlProblem::TimedOut);
+    }
     let tags: HashSet<&str> = TAGS.iter().copied().collect();
     let removed: HashSet<&str> = REMOVED_WITH_CONTENT.iter().copied().collect();
     let generic: HashSet<&str> = GENERIC_ATTRIBUTES.iter().copied().collect();
-    // `ammonia` drops URL attributes whose scheme is not listed here before the
-    // attribute filter runs; the filter then applies the per-element rules
-    // (links: http, https, mailto; images: cid, data, and counting http(s)).
-    let schemes: HashSet<&str> = ["http", "https", "mailto", "cid", "data"].into();
+    let schemes: HashSet<&str> = SCHEMES_TO_FILTER.iter().copied().collect();
     let mut builder = ammonia::Builder::empty();
     builder
         .tags(tags)
@@ -368,8 +455,9 @@ fn clean(html: &str, context: Arc<Context>) -> Result<String, HtmlProblem> {
         .generic_attributes(generic)
         .tag_attributes(tag_attributes())
         .url_schemes(schemes)
-        // No base URL: relative and protocol-relative (`//host`) URLs are dropped.
-        .url_relative(ammonia::UrlRelative::Deny)
+        // Relative and protocol-relative (`//host`) URLs reach the attribute
+        // filter too, which drops them (links) or counts them (images).
+        .url_relative(ammonia::UrlRelative::PassThrough)
         .link_rel(Some(LINK_REL))
         .set_tag_attribute_value("a", "target", "_blank")
         .strip_comments(true)
@@ -378,7 +466,8 @@ fn clean(html: &str, context: Arc<Context>) -> Result<String, HtmlProblem> {
         });
     // `ammonia` panics only on an inconsistent configuration (which every test
     // run would show); a panic is still turned into "not shown", never into
-    // unsanitised output.
+    // unsanitised output. (Panics unwind in every profile of this workspace;
+    // see the `compile_error!` on `panic = "abort"` above.)
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         builder.clean(html).to_string()
     }))
@@ -400,7 +489,6 @@ fn filter_attribute<'u>(
         // dropped as not allowed).
         ("a", "target") => (value == "_blank").then_some(Cow::Borrowed(value)),
         ("a", "rel") => (value == LINK_REL).then_some(Cow::Borrowed(value)),
-        ("a", "title") => None,
         ("img", "src") => image_source(context, value).map(Cow::Owned),
         (_, "style") => {
             let style = sanitize_style(value);
@@ -410,7 +498,7 @@ fn filter_attribute<'u>(
     }
 }
 
-/// Longest free-text attribute value kept (`alt`, `title`, `summary`, `abbr`).
+/// Longest free-text attribute value kept (`alt`, `summary`, `abbr`).
 const MAX_TEXT_ATTRIBUTE_CHARS: usize = 1000;
 
 /// Whether a presentational attribute's value is acceptable.
@@ -448,7 +536,7 @@ fn check_attribute(attribute: &str, value: &str) -> bool {
         "type" => one_of(v, &["1", "a", "i", "disc", "circle", "square"]),
         "scope" => one_of(v, &["row", "col", "rowgroup", "colgroup"]),
         "nowrap" | "noshade" | "reversed" => true,
-        "alt" | "title" | "summary" | "abbr" => value.chars().count() <= MAX_TEXT_ATTRIBUTE_CHARS,
+        "alt" | "summary" | "abbr" => value.chars().count() <= MAX_TEXT_ATTRIBUTE_CHARS,
         _ => false,
     }
 }
@@ -483,20 +571,57 @@ fn is_hex_colour(hex: &str) -> bool {
     matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Longest link kept (the parsed URL, serialised); a longer link loses its
+/// address and shows as text.
+pub(crate) const MAX_HREF_BYTES: usize = 2048;
+
 /// The link destination to keep: the parsed URL, re-serialised, when it is
-/// `http`/`https` with a host and without credentials, or `mailto`.
+/// `http`/`https` with a host and without credentials, or `mailto` (the
+/// addresses only: `?subject=`, `body=`, `cc=`, `bcc=` and other header
+/// fields are dropped, so a link cannot prepare a message the reader did not
+/// see); at most [`MAX_HREF_BYTES`].
 pub(crate) fn safe_link(value: &str) -> Option<String> {
+    if value.len() > MAX_HREF_BYTES * 4 {
+        return None;
+    }
     let url = url::Url::parse(value).ok()?;
-    match url.scheme() {
+    let kept = match url.scheme() {
         "http" | "https" => {
             let host = url.host_str()?;
             if host.is_empty() || !url.username().is_empty() || url.password().is_some() {
                 return None;
             }
-            Some(url.as_str().to_owned())
+            url.as_str().to_owned()
         }
-        "mailto" => Some(url.as_str().to_owned()),
-        _ => None,
+        "mailto" => {
+            let to = url.path();
+            if to.is_empty() {
+                return None;
+            }
+            format!("mailto:{to}")
+        }
+        _ => return None,
+    };
+    (kept.len() <= MAX_HREF_BYTES).then_some(kept)
+}
+
+/// Whether an image source that is not `cid:` or `data:` names a remote
+/// image: an absolute URL with a host (`https://`, `ftp://`…) or a
+/// protocol-relative one (`//host/…`, which a browser would load over the
+/// page's scheme). Anything else (relative paths, `file:`, `javascript:`,
+/// unparseable values) is not remote.
+fn is_remote_source(value: &str) -> bool {
+    let v = value.trim_start_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control());
+    let mut chars = v.chars();
+    if matches!(
+        (chars.next(), chars.next()),
+        (Some('/' | '\\'), Some('/' | '\\'))
+    ) {
+        return true;
+    }
+    match url::Url::parse(value) {
+        Ok(url) => url.scheme() != "file" && url.host_str().is_some_and(|h| !h.is_empty()),
+        Err(_) => false,
     }
 }
 
@@ -506,23 +631,23 @@ fn image_source(context: &Context, value: &str) -> Option<String> {
         .counts
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Ok(url) = url::Url::parse(value) else {
-        counts.removed += 1;
-        return None;
-    };
-    let bytes: Option<Cow<'_, [u8]>> = match url.scheme() {
-        "http" | "https" => {
+    let scheme = url::Url::parse(value).ok().map(|u| u.scheme().to_owned());
+    let bytes: Option<Cow<'_, [u8]>> = match scheme.as_deref() {
+        Some("cid") => content_id_of(value)
+            .and_then(|id| inline_part(&context.inline, &id))
+            .map(|data| Cow::Borrowed(data.as_slice())),
+        Some("data") => decode_data_url(value, context.limits.max_image_bytes).map(Cow::Owned),
+        _ if is_remote_source(value) => {
             counts.remote_blocked += 1;
             return None;
         }
-        "cid" => content_id_of(value)
-            .and_then(|id| inline_part(&context.inline, &id))
-            .map(|data| Cow::Borrowed(data.as_slice())),
-        "data" => decode_data_url(value, context.limits.max_image_bytes).map(Cow::Owned),
         _ => None,
     };
     let embedded = bytes.and_then(|data| {
         let kind = raster_type(&data)?;
+        if !image::fits(&data) {
+            return None;
+        }
         let total = counts.embedded_bytes.saturating_add(data.len());
         if data.len() > context.limits.max_image_bytes || total > context.limits.max_images_total {
             return None;
@@ -670,111 +795,6 @@ fn measure(html: &str) -> (usize, usize) {
     let sink = Measure {
         elements: Cell::new(0),
         depth: Cell::new(0),
-        deepest: Cell::new(0),
-    };
-    let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
-    let queue = BufferQueue::default();
-    queue.push_back(StrTendril::from(html));
-    let _ = tokenizer.feed(&queue);
-    tokenizer.end();
-    (tokenizer.sink.elements.get(), tokenizer.sink.deepest.get())
-}
-
-/// An estimate of the elements and nesting of unsanitised HTML, taken with the
-/// tokenizer alone (linear time), before the tree builder runs.
-///
-/// The HTML tree builder does work proportional to the depth of the open
-/// elements for many tags (the "in scope" checks walk that stack), so deeply
-/// nested input costs time quadratic in its size. This estimate refuses such
-/// input first. It only approximates the tree builder: an end tag closes the
-/// nearest open element of its name among the top [`PRECHECK_SEARCH`]; start
-/// tags whose end tag is optional (`p`, `li`, `td`…) close an open sibling of
-/// the same kind on top first; void elements never count as open. Raw text
-/// elements switch the tokenizer state as the tree builder would.
-struct Precheck {
-    elements: Cell<usize>,
-    open: std::cell::RefCell<Vec<html5ever::LocalName>>,
-    deepest: Cell<usize>,
-}
-
-/// How far down the open elements an end tag looks for its start tag.
-const PRECHECK_SEARCH: usize = 64;
-
-/// Elements that are never open (void), as the HTML standard lists them.
-const ALL_VOID: &[&str] = &[
-    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "image", "img",
-    "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
-];
-
-/// For a start tag whose end tag is optional: the open elements on top that it
-/// closes implicitly.
-fn implicitly_closes(tag: &str) -> &'static [&'static str] {
-    match tag {
-        "p" => &["p"],
-        "li" => &["li", "p"],
-        "dt" | "dd" => &["dt", "dd", "p"],
-        "option" => &["option"],
-        "optgroup" => &["option", "optgroup"],
-        "td" | "th" => &["td", "th"],
-        "tr" => &["td", "th", "tr"],
-        "thead" | "tbody" | "tfoot" => &["td", "th", "tr", "thead", "tbody", "tfoot"],
-        _ => &[],
-    }
-}
-
-impl TokenSink for Precheck {
-    type Handle = ();
-
-    fn process_token(&self, token: HtmlToken, _line: u64) -> TokenSinkResult<()> {
-        use html5ever::tokenizer::states::RawKind;
-        let HtmlToken::TagToken(tag) = token else {
-            return TokenSinkResult::Continue;
-        };
-        let name = &*tag.name;
-        let mut open = self.open.borrow_mut();
-        match tag.kind {
-            TagKind::StartTag => {
-                self.elements.set(self.elements.get() + 1);
-                let closes = implicitly_closes(name);
-                while open.last().is_some_and(|top| closes.contains(&&**top)) {
-                    open.pop();
-                }
-                if !ALL_VOID.contains(&name) && !tag.self_closing {
-                    open.push(tag.name.clone());
-                    self.deepest.set(self.deepest.get().max(open.len()));
-                }
-                match name {
-                    "script" => return TokenSinkResult::RawData(RawKind::ScriptData),
-                    "style" | "xmp" | "iframe" | "noembed" | "noframes" => {
-                        return TokenSinkResult::RawData(RawKind::Rawtext)
-                    }
-                    "textarea" | "title" => return TokenSinkResult::RawData(RawKind::Rcdata),
-                    "plaintext" => return TokenSinkResult::Plaintext,
-                    _ => {}
-                }
-            }
-            TagKind::EndTag => {
-                let found = open
-                    .iter()
-                    .rev()
-                    .take(PRECHECK_SEARCH)
-                    .position(|n| *n == tag.name);
-                if let Some(from_top) = found {
-                    let keep = open.len() - from_top - 1;
-                    open.truncate(keep);
-                }
-            }
-        }
-        TokenSinkResult::Continue
-    }
-}
-
-/// Estimated elements and deepest nesting of unsanitised `html` (see
-/// [`Precheck`]).
-fn precheck(html: &str) -> (usize, usize) {
-    let sink = Precheck {
-        elements: Cell::new(0),
-        open: std::cell::RefCell::new(Vec::new()),
         deepest: Cell::new(0),
     };
     let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
@@ -1214,6 +1234,12 @@ fn colour_arguments(p: &mut Parser<'_>) -> Result<String, ParseError<()>> {
     }
     Ok(out)
 }
+
+#[path = "html_image.rs"]
+mod image;
+
+#[path = "html_bound.rs"]
+mod bound;
 
 #[cfg(test)]
 #[path = "html_tests.rs"]

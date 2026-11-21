@@ -51,8 +51,9 @@
 //!
 //! Also `Content-Type: text/html; charset=utf-8`, `X-Content-Type-Options:
 //! nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
-//! `Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`. `HEAD`
-//! answers `405` (it would sanitise only to send headers).
+//! `Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`,
+//! `X-DNS-Prefetch-Control: off`. `HEAD` answers `405` (it would sanitise
+//! only to send headers).
 
 // Handler errors are documents with the status listed in the `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -207,6 +208,8 @@ fn respond(status: StatusCode, html: String) -> Response {
         HeaderValue::from_static("same-origin"),
     );
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
+    // Nothing in the document may make the browser resolve names ahead of use.
+    h.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
     res.extensions_mut().insert(FrameDocument);
     res
 }

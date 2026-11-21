@@ -37,3 +37,20 @@ export function imagesNote(
     );
   return parts.length > 0 ? parts.join(" ") : undefined;
 }
+
+/** Longest sender name used in the frame's title, in characters. */
+export const FRAME_TITLE_NAME_CHARS = 80;
+
+/**
+ * The frame's accessible title, `Message From <sender>`, with the sender's name (chosen by
+ * whoever sent the message) cut to {@link FRAME_TITLE_NAME_CHARS} characters, so a long
+ * name cannot flood what a screen reader announces.
+ */
+export function frameTitle(sender: string): string {
+  const chars = Array.from(sender.trim());
+  const name =
+    chars.length > FRAME_TITLE_NAME_CHARS
+      ? `${chars.slice(0, FRAME_TITLE_NAME_CHARS).join("").trimEnd()}…`
+      : chars.join("");
+  return `Message From ${name}`;
+}
