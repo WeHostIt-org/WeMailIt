@@ -456,7 +456,7 @@ optional `MailSource.downloadAttachment` (`ServerMailSource`, through
 `MailClient.attachment`, `GET /mail/messages/{id}/attachments/{index}`); the reading
 pane then shows each attachment as a **Download** button, fetches the bytes into a
 `Blob` of type `application/octet-stream` and hands it to the browser with an
-`<a download>` (`mail/saveFile.ts`, which also cleans the name like the server does).
+`<a download>` (`mail/saveFile.ts`). `safeFileName` cleans the name exactly like the server's `safe_filename` (both test suites read `api/file-name-vectors.json`), and the reading pane and the composer's forward list show and label attachments only by that cleaned name.
 Nothing is opened, previewed or rendered, and names and types are shown as text only.
 One download runs at a time per message view; a refusal (`413`, `429 mail_busy`,
 `404`…) is shown under the attachments in the reading pane's error style. Without

@@ -536,6 +536,11 @@ pub fn open_after_first_step(
                     anyhow::bail!("a re-link checked in this transaction cannot be made: {why}");
                 }
             }
+            // An added person joins with the session it opens (the caller
+            // checked the claim in this transaction).
+            if join_if_provisional(conn, &user, &first.ip_text, now)?.is_err() {
+                anyhow::bail!("an invitation claim checked in this transaction is gone");
+            }
             // The session this browser had ends only when the new one opens. A
             // sign-in that still needs its second step leaves it (and its
             // cookie) alone until that is done (`complete_in`).
@@ -1054,6 +1059,12 @@ fn complete_in(
             return Ok(Err(AppError::unauthenticated()));
         }
     }
+    // An added person becomes a person only now, with the session: the
+    // invitation is used up and `sso.person_joined` recorded here.
+    let Ok(joined) = join_if_provisional(conn, &p.user, ip_text, now)? else {
+        // Not reached after `completion_refused` (the caller rolls back).
+        return Ok(Err(AppError::unauthenticated()));
+    };
     // Only now, with the new session about to open, does the session this
     // browser had before end (see `open_after_first_step`).
     if let Some(old) = replaces {
@@ -1110,6 +1121,7 @@ fn complete_in(
                 "secondStep": second_step.as_str(),
                 "browserTrusted": trusted.is_some(),
                 "relinked": p.relink.is_some(),
+                "added": joined,
             }),
         },
         now,
@@ -1207,10 +1219,78 @@ fn completion_refused(
             return Ok(Some((AppError::unauthenticated(), true)));
         }
     }
-    if relink_gone(conn, p, hash, now)? {
+    if relink_gone(conn, p, hash, now)? || provisional_gone(conn, p, hash, now)? {
         return Ok(Some((AppError::unauthenticated(), true)));
     }
     Ok(None)
+}
+
+/// Whether the pending sign-in is a provisional person's (an added person's
+/// first single sign-on) whose invitation claim is gone (cancelled, or withdrawn
+/// by a provider change). If so, the sign-in ends and the provisional person is
+/// deleted (checked before any code or set-up is used).
+fn provisional_gone(
+    conn: &Connection,
+    p: &PendingSignIn,
+    hash: &[u8; 32],
+    now: i64,
+) -> anyhow::Result<bool> {
+    let provisional = store::user_by_id(conn, p.user.id)?.is_some_and(|u| u.provisional);
+    if !provisional || store::has_invitation_claim(conn, p.user.id)? {
+        return Ok(false);
+    }
+    store::delete_pending_sign_in(conn, hash)?;
+    store::audit(
+        conn,
+        &NewAudit {
+            actor_user_id: Some(p.user.id),
+            actor: &p.user.email,
+            action: "auth.sso_refused",
+            client_ip: p.client_ip.as_deref(),
+            details: serde_json::json!({ "reason": "not_added", "secondStep": true }),
+        },
+        now,
+    )?;
+    store::delete_orphan_provisional_people(conn, now)?;
+    Ok(true)
+}
+
+/// An added person's first single sign-on opens its session (inside that
+/// transaction): a provisional person becomes a person, the invitation is used
+/// up and `sso.person_joined` is recorded. `Ok(false)` for anyone else, `Err(())`
+/// when the claim is gone (nothing changed).
+fn join_if_provisional(
+    conn: &Connection,
+    user: &User,
+    ip_text: &str,
+    now: i64,
+) -> anyhow::Result<Result<bool, ()>> {
+    let invitation = match store::finish_provisional(conn, user.id)? {
+        Ok(None) => return Ok(Ok(false)),
+        Ok(Some(invitation)) => invitation,
+        Err(()) => return Ok(Err(())),
+    };
+    let provider = store::providers(conn)?
+        .into_iter()
+        .find(|x| x.public_id == invitation.provider_id)
+        .map_or_else(|| invitation.provider_id.clone(), |x| x.slug);
+    store::audit(
+        conn,
+        &NewAudit {
+            actor_user_id: Some(user.id),
+            actor: &user.email,
+            action: "sso.person_joined",
+            client_ip: Some(ip_text),
+            details: serde_json::json!({
+                "provider": provider,
+                "invitationId": invitation.public_id,
+                "addedBy": invitation.created_by,
+                "addedAt": invitation.created_at,
+            }),
+        },
+        now,
+    )?;
+    Ok(Ok(true))
 }
 
 /// Why a code was not turned into a session.
@@ -1912,9 +1992,18 @@ pub async fn finish(
 )]
 pub async fn cancel(State(state): State<AppState>, current: CurrentPending) -> ApiResult<Response> {
     let hash = current.token_hash;
+    let now = state.clock().now();
     state
         .db()
-        .call(move |c| store::delete_pending_sign_in(c, &hash))
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            store::delete_pending_sign_in(&tx, &hash)?;
+            // An added person whose first sign-in this was is not kept: the
+            // invitation is usable again.
+            store::delete_orphan_provisional_people(&tx, now)?;
+            tx.commit()?;
+            Ok(())
+        })
         .await?;
     state.deferred_mailboxes().forget(&hash);
     Ok((

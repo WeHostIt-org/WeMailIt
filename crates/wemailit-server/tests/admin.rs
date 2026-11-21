@@ -198,7 +198,20 @@ async fn changing_where_a_secret_is_sent_requires_the_secret_again() {
         vec!["singleSignOn.providers[0].clientSecret".to_owned()]
     );
     assert_eq!(r.json()["fields"][0]["code"], "resend_required");
-    // With the secret: saved and audited.
+    // With the secret: a new issuer needs "Confirm It Is You", then it is saved and audited.
+    let r = a
+        .put(
+            "/api/v1/admin/settings/sign-in",
+            &body("https://sso2.example.com/", Some("new-secret-value")),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required"),
+        "{}",
+        r.body
+    );
+    a.confirm_password(ADMIN_PASSWORD).await;
     let r = a
         .put(
             "/api/v1/admin/settings/sign-in",
@@ -352,6 +365,8 @@ async fn mail_server_api_key_semantics_and_removal_guard() {
         "mailboxLogin": { "enabled": false },
         "singleSignOn": { "enabled": false }
     });
+    // This removes the stored provider, which needs "Confirm It Is You".
+    a.confirm_password(ADMIN_PASSWORD).await;
     assert_eq!(
         a.put("/api/v1/admin/settings/sign-in", &body).await.status,
         StatusCode::OK

@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useCompose } from "../compose/composeApi.ts";
-import { NEW_DRAFT, replyKey } from "../compose/composeState.ts";
+import { NEW_DRAFT, replyKey, withConversation } from "../compose/composeState.ts";
 import { Composer } from "../compose/Composer.tsx";
 import type { ReplyMode } from "../compose/replyDefaults.ts";
 import { PartialResult, PopPlaceholder, SentToast } from "../compose/SendResults.tsx";
@@ -13,7 +13,7 @@ import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
-import { saveFile } from "./saveFile.ts";
+import { safeFileName, saveFile } from "./saveFile.ts";
 
 interface ReadingPaneProps {
   conversation: Conversation | null;
@@ -145,6 +145,21 @@ function Thread({
   const hasDraft = compose.drafts.has(draftKey);
   const load = useCallback(() => source.getMessages(conversation.id), [source, conversation.id]);
   const messages = useAsync(load);
+  // A reply's defaults and quote once the conversation has loaded, or why there are
+  // none when it failed or is empty, so Send is never held for good. Here rather than
+  // in the composer, so a reply that was popped out is settled too.
+  const { update, mine } = compose;
+  const settled = messages.status === "loading" ? null : messages;
+  useEffect(() => {
+    if (!hasDraft || !settled) return;
+    update(draftKey, (d) =>
+      withConversation(
+        d,
+        settled.status === "ready" ? { messages: settled.value } : { error: settled.error },
+        mine,
+      ),
+    );
+  }, [hasDraft, settled, update, draftKey, mine]);
   // Messages the user expanded or collapsed, relative to the default (the newest two open).
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const now = source.now();
@@ -215,7 +230,7 @@ function Thread({
                 {compose.popped === draftKey ? (
                   <PopPlaceholder />
                 ) : (
-                  <Composer key={draftKey} draftKey={draftKey} layout="inline" messages={list} />
+                  <Composer key={draftKey} draftKey={draftKey} layout="inline" />
                 )}
               </div>
             )}
@@ -432,12 +447,14 @@ function MessageContent({
           </div>
           <div className="attach-strip">
             {attachments.map((a) => {
-              const badge = fileBadge(a.fileName);
+              // The sender's name is shown, labelled and saved only as made safe.
+              const name = safeFileName(a.fileName);
+              const badge = fileBadge(name);
               const face = (
                 <>
                   <span className={`file-badge file-${badge.tone}`}>{badge.label}</span>
                   <span className="finfo">
-                    <span className="fname">{a.fileName}</span>
+                    <span className="fname">{name}</span>
                     <span className="fsize">
                       {downloading === a.id ? "Downloading…" : fileSize(a.sizeBytes)}
                     </span>
@@ -449,7 +466,7 @@ function MessageContent({
                   key={a.id}
                   type="button"
                   className="attach"
-                  aria-label={`Download ${a.fileName}, ${fileSize(a.sizeBytes)}`}
+                  aria-label={`Download ${name}, ${fileSize(a.sizeBytes)}`}
                   aria-busy={downloading === a.id}
                   onClick={() => {
                     void download(a);
@@ -460,7 +477,7 @@ function MessageContent({
               ) : (
                 <InertButton
                   key={a.id}
-                  label={`Open ${a.fileName}, ${fileSize(a.sizeBytes)}`}
+                  label={`Open ${name}, ${fileSize(a.sizeBytes)}`}
                   className="attach"
                 >
                   {face}
@@ -504,7 +521,7 @@ function useAttachmentDownload(messageId: string | undefined) {
               error instanceof Error && error.message
                 ? error.message
                 : "The download failed. Try again.";
-            setFailure({ fileName: a.fileName, message });
+            setFailure({ fileName: safeFileName(a.fileName), message });
           } finally {
             busy.current = false;
             setDownloading(null);

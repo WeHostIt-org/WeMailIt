@@ -545,3 +545,152 @@ fn a_database_from_before_add_person_migrates() {
     })
     .unwrap();
 }
+
+/// The schema before provisional people and removed identities: migrations 1 to 9.
+const BEFORE_PROVISIONAL_SCHEMA: usize = 9;
+
+/// A database from before provisional people (schema 9) migrates: everyone is a
+/// real person and invitations are unclaimed. Then a provisional person does not
+/// use up the invitations for its address, deleting it releases its claim, and
+/// the person joining deletes them. A removed identity is remembered until that
+/// identity is linked again or its provider is removed, and goes with its person.
+#[test]
+fn a_database_from_before_provisional_people_migrates() {
+    let dir = TempDir::new();
+    at_schema(
+        &dir,
+        BEFORE_PROVISIONAL_SCHEMA,
+        &format!(
+            "{PROVIDER_P1}
+             INSERT INTO users (id, public_id, email, name, role, created_at, updated_at, origin)
+               VALUES (1, 'pub-sam', 'sam@example.net', 'Sam', 'user', 20, 20, 'single_sign_on');
+             INSERT INTO sso_invitations (public_id, provider_id, issuer, client_id, email, name,
+                                          created_by, created_by_user_id, created_at, expires_at)
+               VALUES ('i-old', 'p1', 'https://sso.example.com/', 'wemailit', 'old@example.net',
+                       'Old', 'dana@example.com', NULL, 1, 999999);"
+        ),
+    );
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
+        assert_eq!(
+            count("SELECT COUNT(*) FROM users WHERE provisional = 0")?,
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM sso_invitations WHERE claimed_by IS NULL")?,
+            1
+        );
+        assert!(conn
+            .execute("UPDATE users SET provisional = 2 WHERE id = 1", [])
+            .is_err());
+        let invite = |email: &str| {
+            conn.execute(
+                "INSERT INTO sso_invitations (public_id, provider_id, issuer, client_id, email,
+                                              name, created_by, created_by_user_id, created_at,
+                                              expires_at)
+                 VALUES (?1, 'p1', 'https://sso.example.com/', 'wemailit', ?1, 'Lee',
+                         'dana@example.com', NULL, 1, 999999)",
+                params![email],
+            )
+        };
+        let lee = "SELECT COUNT(*) FROM sso_invitations WHERE email = 'lee@example.net'";
+        let unclaimed = "SELECT COUNT(*) FROM sso_invitations
+                          WHERE email = 'lee@example.net' AND claimed_by IS NULL";
+        // A provisional person for the address leaves the invitation, and claims it.
+        invite("lee@example.net")?;
+        conn.execute_batch(
+            "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at,
+                                origin, provisional)
+               VALUES (2, 'pub-lee', 'lee@example.net', 'Lee', 'user', 30, 30,
+                       'single_sign_on', 1);
+             UPDATE sso_invitations SET claimed_by = 2 WHERE email = 'lee@example.net';",
+        )?;
+        assert_eq!((count(lee)?, count(unclaimed)?), (1, 0));
+        // Deleting the provisional person releases the claim; the invitation stays.
+        conn.execute("DELETE FROM users WHERE id = 2", [])?;
+        assert_eq!(count(unclaimed)?, 1);
+        // Claimed again; the person joining (no longer provisional) uses it up.
+        conn.execute_batch(
+            "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at,
+                                origin, provisional)
+               VALUES (3, 'pub-lee-2', 'lee@example.net', 'Lee', 'user', 30, 30,
+                       'single_sign_on', 1);
+             UPDATE sso_invitations SET claimed_by = 3 WHERE email = 'lee@example.net';",
+        )?;
+        conn.execute("UPDATE users SET provisional = 0 WHERE id = 3", [])?;
+        assert_eq!(count(lee)?, 0);
+        // A real person created with an address still deletes unclaimed invitations.
+        invite("max@example.net")?;
+        conn.execute(
+            "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at)
+             VALUES (4, 'pub-max', 'max@example.net', 'Max', 'user', 30, 30)",
+            [],
+        )?;
+        assert_eq!(
+            count("SELECT COUNT(*) FROM sso_invitations WHERE email = 'max@example.net'")?,
+            0
+        );
+        // Nobody real was deleted: Sam, Lee and Max.
+        assert_eq!(count("SELECT COUNT(*) FROM users")?, 3);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// Removed identities after the same migration: remembered once per identity,
+/// cleared by a new link of that identity (not of another), and gone with their
+/// person and with their provider.
+#[test]
+fn removed_identities_are_remembered_until_linked_again() {
+    let dir = TempDir::new();
+    at_schema(
+        &dir,
+        BEFORE_PROVISIONAL_SCHEMA,
+        &format!(
+            "{PROVIDER_P1}
+             INSERT INTO users (id, public_id, email, name, role, created_at, updated_at, origin)
+               VALUES (1, 'pub-sam', 'sam@example.net', 'Sam', 'user', 20, 20, 'single_sign_on'),
+                      (4, 'pub-max', 'max@example.net', 'Max', 'user', 30, 30, 'single_sign_on');"
+        ),
+    );
+    let db = Db::open(dir.path()).unwrap();
+    db.call_sync(|conn| {
+        let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
+        // Removed identities: remembered, cleared by a new link of that identity.
+        let removed = |user: i64, subject: &str| {
+            conn.execute(
+                "INSERT INTO sso_removed_identities (user_id, provider_id, issuer, client_id,
+                                                     subject, removed_at)
+                 VALUES (?1, 'p1', 'https://sso.example.com/', 'wemailit', ?2, 40)",
+                params![user, subject],
+            )
+        };
+        let link = |user: i64, subject: &str| {
+            conn.execute(
+                "INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject,
+                                             created_at)
+                 VALUES (?1, 'p1', 'https://sso.example.com/', 'wemailit', ?2, 41)",
+                params![user, subject],
+            )
+        };
+        let remembered = "SELECT COUNT(*) FROM sso_removed_identities";
+        removed(1, "sub-sam")?;
+        assert!(removed(4, "sub-sam").is_err(), "one row per identity");
+        link(4, "sub-other")?;
+        assert_eq!(count(remembered)?, 1, "a link of another identity keeps it");
+        link(1, "sub-sam")?;
+        assert_eq!(count(remembered)?, 0);
+        // It goes with its person, and with its provider.
+        removed(4, "sub-max")?;
+        conn.execute("DELETE FROM users WHERE id = 4", [])?;
+        assert_eq!(count(remembered)?, 0);
+        removed(1, "sub-x")?;
+        conn.execute("DELETE FROM sso_providers WHERE public_id = 'p1'", [])?;
+        assert_eq!(count(remembered)?, 0);
+        assert_eq!(count("SELECT COUNT(*) FROM users")?, 1);
+        Ok(())
+    })
+    .unwrap();
+}

@@ -59,12 +59,22 @@
 //!    `email` claim, ASCII only as sent, with `email_verified` exactly `true`
 //!    (whatever claim the provider is set to read), must equal the invitation's
 //!    address, and the invitation must name the provider's issuer and client id
-//!    as read in this transaction. The invitation is used up (compare and
-//!    delete) and the person (role user, the invitation's name) and the link are
-//!    created in this transaction, within `WEMAILIT_SSO_MAX_PEOPLE`; recorded as
-//!    `sso.person_joined`. A second sign-in with the same invitation finds it
-//!    gone (`not_added`). When a second step follows (setting up two-step
-//!    verification, which needs the person), the person exists from here on.
+//!    as read in this transaction. The person (role user, the invitation's
+//!    name) and the link are created in this transaction, within
+//!    `WEMAILIT_SSO_MAX_PEOPLE`, as a provisional person that claims the
+//!    invitation (compare and set). The session makes them a person and uses the
+//!    invitation up (`store::finish_provisional`, recorded as
+//!    `sso.person_joined`): now, or when the second step is done. Until then
+//!    another identity finds the invitation claimed (`not_added`), the same
+//!    identity continues as the same provisional person, and nothing else signs
+//!    in to it (no password, no Mailbox Login, not on the administration pages).
+//!    An abandoned, cancelled or expired pending sign-in leaves an orphan
+//!    provisional person, deleted at the next callback or within a minute; the
+//!    invitation is then usable again.
+//!
+//!    **Removed links.** Otherwise, an identity whose link an administrator
+//!    removed is not created as a new person (`link_removed`), whatever
+//!    address it now sends.
 //! 6. Disabled people are refused; administrators unless the administrator
 //!    setting allows single sign-on for them.
 //! 7. [`super::two_step::open_after_first_step`] opens the session or a pending
@@ -553,12 +563,14 @@ pub async fn callback(
         ip_text.clone(),
     );
     let st = state.clone();
-    let audit_ip = ip_text.clone();
     let max_people = state.oidc().options().max_people;
     let outcome = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Abandoned first sign-ins of added people release their invitation
+            // claims first, so the invitation is usable again here.
+            store::delete_orphan_provisional_people(&tx, now)?;
             // The settings again, inside the transaction: everything above ran on
             // a copy read before the provider was asked. The flow must still name
             // the provider as it is now, with single sign-on on.
@@ -590,7 +602,7 @@ pub async fn callback(
                 (None, Some(email)) => store::find_relink(&tx, &id, email, now)?,
                 _ => None,
             };
-            let mut joined = None;
+            let mut added = false;
             let (user, created, relink) = if let Some((user, r)) = relink {
                 (user, false, Some(r))
             } else if let Some(user) = linked {
@@ -599,13 +611,16 @@ pub async fn callback(
                 // Only people an administrator added: their invitation, by the
                 // verified `email` claim only (whatever claim the provider is set
                 // to read), under the provider's issuer and client id as they are
-                // now (read again above, in this transaction). Used up here
-                // (compare and delete), with the person and the link created in
-                // the same transaction: a second sign-in finds it gone.
+                // now (read again above, in this transaction). The person and the
+                // link are created provisional and claim the invitation (compare
+                // and set: a second sign-in finds it claimed). Only the session
+                // makes them a person and uses the invitation up, now or after
+                // the second step (`store::finish_provisional`); an abandoned or
+                // refused sign-in leaves the invitation usable again.
                 let Some(email) = &who.invitation_email else {
                     return refused("not_added");
                 };
-                let Some(invitation) = store::take_sso_invitation(&tx, &id, email, now)? else {
+                let Some(invitation) = store::find_sso_invitation(&tx, &id, email, now)? else {
                     return refused("not_added");
                 };
                 match store::create_sso_user(
@@ -615,15 +630,24 @@ pub async fn callback(
                     &invitation.email,
                     &invitation.name,
                     max_people,
+                    true,
                     now,
                 )? {
                     Ok(user) => {
-                        joined = Some(invitation);
+                        if !store::claim_sso_invitation(&tx, &invitation.public_id, user.id)? {
+                            anyhow::bail!("an invitation found in this transaction is claimed");
+                        }
+                        added = true;
                         (user, true, None)
                     }
                     Err(SsoCreateRefused::EmailTaken) => return refused("account_exists"),
                     Err(SsoCreateRefused::Limit) => return refused("people_limit"),
                 }
+            } else if store::sso_identity_removed(&tx, &id)? {
+                // An administrator removed this identity's link: it does not come
+                // back as a new person. Allowing the person to re-link, or a new
+                // link of the identity, clears this.
+                return refused("link_removed");
             } else {
                 let Some(email) = &who.email else {
                     return refused("email_missing");
@@ -641,7 +665,7 @@ pub async fn callback(
                     }
                 }
                 match store::create_sso_user(
-                    &tx, &id, &public_id, email, &who.name, max_people, now,
+                    &tx, &id, &public_id, email, &who.name, max_people, false, now,
                 )? {
                     Ok(user) => (user, true, None),
                     Err(SsoCreateRefused::EmailTaken) => return refused("account_exists"),
@@ -657,24 +681,16 @@ pub async fn callback(
             if relink.is_none() {
                 store::touch_sso_identity(&tx, &id, now)?;
             }
-            if let Some(invitation) = &joined {
-                store::audit(
-                    &tx,
-                    &NewAudit {
-                        actor_user_id: Some(user.id),
-                        actor: &user.email,
-                        action: "sso.person_joined",
-                        client_ip: Some(&audit_ip),
-                        details: serde_json::json!({
-                            "provider": prov.slug,
-                            "invitationId": invitation.public_id,
-                            "addedBy": invitation.created_by,
-                            "addedAt": invitation.created_at,
-                        }),
-                    },
-                    now,
-                )?;
+            // A provisional person signing in again with the same identity (a
+            // second browser) continues their joining like the first sign-in,
+            // while their claim lasts; once it is gone (cancelled, withdrawn by a
+            // provider change) the person goes and the sign-in is refused.
+            if user.provisional && !store::has_invitation_claim(&tx, user.id)? {
+                store::delete_provisional_person(&tx, user.id)?;
+                tx.commit()?;
+                return refused("not_added");
             }
+            let added = added || user.provisional;
             let relinked = relink.is_some();
             let opened = super::two_step::open_after_first_step(
                 &tx,
@@ -686,7 +702,7 @@ pub async fn callback(
                     "provider": prov.slug,
                     "personCreated": created,
                     "relinked": relinked,
-                    "added": joined.is_some(),
+                    "added": added,
                 }),
                 now,
             )?;

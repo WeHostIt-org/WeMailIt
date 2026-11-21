@@ -43,7 +43,11 @@
 //! [`remove_link`] removes one person's link to one provider, keeps it in the
 //! link history (they then show as not linked and can be allowed to re-link),
 //! and ends their sessions and pending sign-ins through that provider
-//! (`sso.link_removed`).
+//! (`sso.link_removed`). An administrator cannot remove their own link. The
+//! removed identity is remembered (`sso_removed_identities`): "Create An Account
+//! Automatically" does not make it a new person (`link_removed`) until the
+//! person is allowed to re-link or the identity is linked again (an added
+//! person).
 //!
 //! # Add Person
 //!
@@ -54,9 +58,13 @@
 //! and only when no link matches, the `email` claim (whatever claim the provider
 //! is set to read) with `email_verified` exactly `true`, ASCII only, must equal
 //! the invitation's address, and the invitation must still name the provider's
-//! current issuer and client id. The invitation is used up (compare and delete)
-//! and the person (role user, never an administrator) and the link are created
-//! in one transaction (see [`super::oidc`]). Not from the recovery sign-in.
+//! current issuer and client id. The person (role user, never an administrator)
+//! and the link are created in one transaction (see [`super::oidc`]); when a
+//! second step follows they are created provisional and claim the invitation,
+//! and only finishing that sign-in makes them a person and uses the invitation
+//! up. A provisional person whose sign-in was abandoned, refused or cancelled is
+//! deleted (it was never a real person) and the invitation is usable again. Not
+//! from the recovery sign-in.
 //! Recorded as `sso.person_added`, `sso.person_add_cancelled` and
 //! `sso.person_joined`.
 
@@ -147,6 +155,7 @@ pub struct SsoPerson {
 /// A provider (read-only) and its people.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // a JSON view: independent facts
 pub struct SsoProviderPeople {
     /// Provider id (for the re-link routes).
     pub id: String,
@@ -187,6 +196,20 @@ pub struct SsoProviderPeople {
     /// People an administrator added who have not signed in yet (unexpired
     /// invitations), by name.
     pub invitations: Vec<SsoInvitationView>,
+    /// The provider's settings as they are now (with "Allow Administrators"),
+    /// as an opaque value. The Change Provider form sends it back as `version`:
+    /// a change saved by someone else meanwhile is then refused with `409`.
+    pub version: String,
+    /// The administrator viewing the page signed in with this provider: removing
+    /// it signs them out too.
+    pub your_session: bool,
+}
+
+/// An opaque value that changes whenever the provider's stored settings or
+/// "Allow Administrators" change (the Change Provider form's optimistic check).
+fn provider_version(p: &StoredProvider, allow_administrators: bool) -> String {
+    let digest = crate::crypto::sha256(format!("{p:?}|{allow_administrators}").as_bytes());
+    crate::crypto::b64url(&digest[..16])
 }
 
 /// A person an administrator added who has not signed in yet.
@@ -276,10 +299,12 @@ fn person_view(row: store::SsoPersonRow, allow_admins: bool, now: i64) -> SsoPer
     }
 }
 
+/// The page as the administrator whose session signed in with `session_method` sees it.
 fn page(
     conn: &Connection,
     state: &AppState,
     now: i64,
+    session_method: &str,
 ) -> anyhow::Result<SingleSignOnAdminResponse> {
     let sign_in = store::sign_in(conn)?;
     let allow_admins = sign_in.as_ref().is_some_and(|s| s.sso_allow_administrators);
@@ -304,6 +329,8 @@ fn page(
                 })
                 .collect();
             Ok(SsoProviderPeople {
+                version: provider_version(&p, allow_admins),
+                your_session: session_method == store::session_method_sso(&p.public_id),
                 client_secret_set: store::secret_exists(
                     conn,
                     &store::sso_secret_name(&p.public_id),
@@ -402,6 +429,7 @@ fn allow_admins(conn: &Connection) -> anyhow::Result<bool> {
 )]
 pub async fn get_single_sign_on(
     State(state): State<AppState>,
+    current: CurrentSession,
 ) -> ApiResult<Json<SingleSignOnAdminResponse>> {
     let now = state.clock().now();
     let st = state.clone();
@@ -410,8 +438,9 @@ pub async fn get_single_sign_on(
             .db()
             .call(move |c| {
                 store::delete_expired_relink_allowances(c, now)?;
+                store::delete_orphan_provisional_people(c, now)?;
                 store::delete_expired_sso_invitations(c, now)?;
-                page(c, &st, now)
+                page(c, &st, now, &current.session.method)
             })
             .await?,
     ))
@@ -485,7 +514,7 @@ pub async fn allow_relink(
                 }),
                 now,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok(view))
         })
@@ -575,7 +604,7 @@ pub async fn allow_relink_all(
                 }),
                 now,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok(AllowRelinkAllResponse {
                 allowed,
@@ -650,7 +679,7 @@ pub async fn cancel_relink(
                 }),
                 now,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok(view))
         })
@@ -702,6 +731,11 @@ pub struct ProviderChangeInput {
     /// `409 conflict`. Default `false`.
     #[serde(default)]
     pub remove_identity_links: bool,
+    /// The provider's `version` from `GET /admin/single-sign-on` when the form
+    /// was opened. When sent and the provider (or "Allow Administrators") has
+    /// changed since, nothing is saved: `409 conflict`. Ignored by the check.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// What removing a provider is told.
@@ -857,11 +891,8 @@ fn provider_diff(
         identity_changed,
         issuer_changed,
         client_id_changed,
-        // Who gets in and how they are recognised, letting administrators in,
-        // and where WeMailIt may connect: a fresh "Confirm It Is You".
-        needs_proof: checks.needs_proof()
-            || identity_changed
-            || (new.private_network && !old.private_network),
+        // The one decision of every route that saves sign-in settings.
+        needs_proof: checks.needs_proof(),
     }
 }
 
@@ -874,7 +905,9 @@ fn provider_diff(
 /// needs the client secret again (`422 resend_required` on `clientSecret`).
 /// Changing the issuer or client id, the email claim, "require verified
 /// email", who gets in, or turning on "Allow Administrators" or "private
-/// network" needs a fresh "Confirm It Is You" (checked after the `409`). A
+/// network" needs a fresh "Confirm It Is You" (checked after the `409`; the
+/// same rules as `PUT /admin/settings/sign-in`). With `version`, a provider
+/// changed by someone else since the form was opened is refused (`409`). A
 /// change of the issuer, client id, email claim or who gets in cancels the
 /// provider's invitations; of the issuer, client id or email claim, its
 /// permissions to re-link. Field errors name the form's fields (`buttonName`,
@@ -893,7 +926,7 @@ fn provider_diff(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
-        (status = 409, description = "`conflict`: the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
+        (status = 409, description = "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -916,6 +949,19 @@ pub async fn change_provider(
             };
             let acknowledged = body.remove_identity_links;
             let before = sign_in_view(&tx)?;
+            // The form sends the whole provider: if someone saved a change since
+            // it was opened, saving now would silently undo theirs.
+            if body.version.as_deref().is_some_and(|v| {
+                v != provider_version(&old, before.single_sign_on.allow_administrators)
+            }) {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "This provider was changed by someone else after you opened the form, so \
+                     nothing was saved. Close the form and open Change Provider again to see \
+                     the current settings.",
+                )));
+            }
             let (input, index) = changed_input(&tx, &before, &old, body)?;
             let cfg = match super::admin::validate_save(&tx, &input)? {
                 Ok(cfg) => cfg,
@@ -945,7 +991,7 @@ pub async fn change_provider(
                 &before,
                 &checks,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok((view, changes.forget)))
         })
@@ -1072,7 +1118,8 @@ pub async fn check_provider(
 
 /// Remove a provider: its button leaves the sign-in page, its identity links,
 /// permissions to re-link and invitations are deleted, and everyone signed in
-/// with it is signed out (except the session making the change). Nobody is
+/// with it is signed out, the administrator making the change too when their own
+/// session came from it (the web client says so before they confirm). Nobody is
 /// deleted. Removing the last provider turns single sign-on off; refused with
 /// `409 conflict` when no other sign-in method is on. A provider with links is
 /// refused with `409 conflict` unless `removeIdentityLinks` is `true`. Needs a
@@ -1141,7 +1188,8 @@ pub async fn remove_provider(
                     "removeIdentityLinks",
                 )));
             }
-            if current.session.confirmed_until <= now {
+            // Removing a provider always needs it (`SaveChecks::needs_proof`).
+            if checks.needs_proof() && current.session.confirmed_until <= now {
                 return Ok(Err(AppError::confirm_required()));
             }
             let (_, changes) = super::admin::save_sign_in(
@@ -1157,7 +1205,7 @@ pub async fn remove_provider(
                 &before,
                 &checks,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok((view, changes.forget)))
         })
@@ -1189,7 +1237,7 @@ pub async fn remove_provider(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider or person", body = ApiError),
-        (status = 409, description = "`conflict`: this person is not linked to this provider", body = ApiError),
+        (status = 409, description = "`conflict`: this person is not linked to this provider, or it is your own link", body = ApiError),
     )
 )]
 pub async fn remove_link(
@@ -1212,6 +1260,13 @@ pub async fn remove_link(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found("person")));
             };
+            if target.id == current.session.user.id {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "You cannot remove your own link. Ask another administrator.",
+                )));
+            }
             let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, now)? else {
                 return Ok(Err(AppError::new(
                     StatusCode::CONFLICT,
@@ -1232,7 +1287,7 @@ pub async fn remove_link(
                 }),
                 now,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok(view))
         })
@@ -1360,6 +1415,7 @@ pub async fn add_person(
                 Ok(v) => v,
                 Err(fields) => return Ok(Err(AppError::validation(fields))),
             };
+            store::delete_orphan_provisional_people(&tx, now)?;
             let invitation = match store::add_sso_invitation(
                 &tx,
                 &p,
@@ -1399,7 +1455,7 @@ pub async fn add_person(
                 }),
                 now,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok(view))
         })
@@ -1408,8 +1464,10 @@ pub async fn add_person(
 }
 
 /// Cancel adding a person who has not signed in yet. It only takes access
-/// away, so it needs no "Confirm It Is You". Nobody is deleted (nobody was
-/// created). Recorded as `sso.person_add_cancelled`.
+/// away, so it needs no "Confirm It Is You". No real person is deleted: when
+/// their first sign-in is waiting for its second step, the provisional person it
+/// made (never a person anyone could sign in to) is deleted with its pending
+/// sign-in. Recorded as `sso.person_add_cancelled`.
 #[utoipa::path(
     post,
     path = "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
@@ -1465,7 +1523,7 @@ pub async fn cancel_person(
                 }),
                 now,
             )?;
-            let view = page(&tx, &st, now)?;
+            let view = page(&tx, &st, now, &current.session.method)?;
             tx.commit()?;
             Ok(Ok(view))
         })

@@ -18,6 +18,11 @@
 //!   request or response takes, so it applies unchanged to the send route: the
 //!   upload of a large body is reading (never timed), and while the route waits
 //!   for the mail server nothing is being written (no timer runs).
+//! - **Response deadline** ([`ResponseDeadline`]): a route may set an absolute
+//!   deadline for writing its response (the attachment download does: 60
+//!   seconds plus one second per 64 KiB). Past it, the connection is closed even
+//!   if the client keeps reading slowly, so progress that resets the write
+//!   timeout cannot hold the response's resources for hours.
 //! - **Connection cap** ([`ServeLimits::max_connections`], 1024): beyond this many
 //!   open connections, new ones wait in the operating system's accept queue until
 //!   one closes.
@@ -73,43 +78,96 @@ impl Default for ServeLimits {
     }
 }
 
+/// An absolute deadline for writing the current response of one connection. The
+/// server puts one into every request's extensions (cleared when the request
+/// arrives); a route that hands out a large body sets it (the attachment
+/// download does). Once it has passed, every write on the connection fails with
+/// [`std::io::ErrorKind::TimedOut`], so the connection ends and the response
+/// (with what it holds) is dropped, however slowly the client keeps reading.
+#[derive(Debug, Clone, Default)]
+pub struct ResponseDeadline(Arc<std::sync::Mutex<Option<tokio::time::Instant>>>);
+
+impl ResponseDeadline {
+    /// Sets the deadline.
+    pub fn set(&self, at: tokio::time::Instant) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
+    }
+
+    /// Removes the deadline.
+    pub fn clear(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// The deadline, if one is set.
+    pub fn get(&self) -> Option<tokio::time::Instant> {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// A stream whose writes fail with [`std::io::ErrorKind::TimedOut`] once the peer
-/// has accepted no data for the timeout (it stopped reading). Reads are passed
-/// through unchanged.
+/// has accepted no data for the timeout (it stopped reading), or once its
+/// [`ResponseDeadline`] has passed. Reads are passed through unchanged.
 #[derive(Debug)]
 pub struct WriteTimeout<S> {
     inner: S,
     timeout: Duration,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
+    deadline: ResponseDeadline,
 }
 
 impl<S> WriteTimeout<S> {
     /// Wraps `inner`.
     pub fn new(inner: S, timeout: Duration) -> Self {
+        Self::with_deadline(inner, timeout, ResponseDeadline::default())
+    }
+
+    /// Wraps `inner`, also ending writes at `deadline` when one is set.
+    pub fn with_deadline(inner: S, timeout: Duration, deadline: ResponseDeadline) -> Self {
         Self {
             inner,
             timeout,
             timer: None,
+            deadline,
         }
     }
 }
 
 impl<S: Unpin> WriteTimeout<S> {
     /// Polls a write operation; while it is pending, a timer runs, reset by every
-    /// completed operation.
+    /// completed operation. Past the response deadline, every write fails.
     fn timed<T>(
         &mut self,
         cx: &mut Context<'_>,
         op: impl FnOnce(Pin<&mut S>, &mut Context<'_>) -> Poll<std::io::Result<T>>,
     ) -> Poll<std::io::Result<T>> {
+        let deadline = self.deadline.get();
+        if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+            self.timer = None;
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the response was not taken in time",
+            )));
+        }
         if let Poll::Ready(result) = op(Pin::new(&mut self.inner), cx) {
             self.timer = None;
             return Poll::Ready(result);
         }
         let timeout = self.timeout;
-        let timer = self
-            .timer
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(timeout)));
+        let timer = self.timer.get_or_insert_with(|| {
+            let stall = tokio::time::Instant::now() + timeout;
+            Box::pin(tokio::time::sleep_until(
+                deadline.map_or(stall, |at| at.min(stall)),
+            ))
+        });
         match timer.as_mut().poll(cx) {
             Poll::Ready(()) => {
                 self.timer = None;
@@ -214,9 +272,14 @@ pub async fn serve(
         let write_timeout = limits.write_timeout;
         tokio::spawn(async move {
             let _permit = permit;
+            let deadline = ResponseDeadline::default();
+            let for_requests = deadline.clone();
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let mut req = req.map(Body::new);
                 req.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
+                // Each response sets its own deadline, if any.
+                for_requests.clear();
+                req.extensions_mut().insert(for_requests.clone());
                 app.clone().oneshot(req)
             });
             let mut builder = http1::Builder::new();
@@ -224,7 +287,7 @@ pub async fn serve(
                 .timer(TokioTimer::new())
                 .header_read_timeout(header_timeout)
                 .keep_alive(true);
-            let stream = WriteTimeout::new(stream, write_timeout);
+            let stream = WriteTimeout::with_deadline(stream, write_timeout, deadline);
             let conn = builder.serve_connection(TokioIo::new(stream), service);
             let mut conn = std::pin::pin!(conn);
             tokio::select! {
@@ -275,6 +338,40 @@ mod tests {
         let err = server.write_all(&[3; 8]).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert_eq!(started.elapsed(), Duration::from_secs(30));
+    }
+
+    /// A slow reader that keeps taking a little data (so the write timeout never
+    /// fires) is cut off at the response deadline; without one it would be
+    /// served for as long as it keeps reading.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_reader_is_cut_off_at_the_response_deadline() {
+        let (server, mut client) = tokio::io::duplex(16);
+        let deadline = ResponseDeadline::default();
+        let mut server =
+            WriteTimeout::with_deadline(server, Duration::from_secs(30), deadline.clone());
+        let started = tokio::time::Instant::now();
+        deadline.set(started + Duration::from_secs(60));
+        let reader = tokio::spawn(async move {
+            let mut b = [0; 1];
+            // One byte every 10 seconds: always within the write timeout.
+            while client.read(&mut b).await.unwrap_or(0) == 1 {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        });
+        let err = server.write_all(&[5; 4096]).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(60) && took <= Duration::from_secs(61),
+            "{took:?}"
+        );
+        drop(server);
+        reader.await.unwrap();
+        // Cleared (the next request on the connection): writes go through again.
+        let (server, _client) = tokio::io::duplex(16);
+        let mut server = WriteTimeout::with_deadline(server, Duration::from_secs(30), deadline);
+        server.deadline.clear();
+        server.write_all(&[1; 8]).await.unwrap();
     }
 
     /// The send route's shape: a body read for minutes and a wait of minutes with

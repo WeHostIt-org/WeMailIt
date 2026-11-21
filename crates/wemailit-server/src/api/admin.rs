@@ -597,15 +597,19 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 /// created.
 ///
 /// Turning a method off ends the sessions signed in with it (except recovery
-/// sessions and the caller's own session); so does removing an SSO provider.
+/// sessions and the caller's own session); so does removing an SSO provider,
+/// which also ends the caller's own session if it came from that provider.
 ///
 /// Changing `localAccounts.twoStepPolicy`, turning on
-/// `singleSignOn.allowAdministrators`, or changing an existing provider's
-/// `emailClaim`, `requireVerifiedEmail` or `newPeople` needs a fresh "Confirm It
+/// `singleSignOn.allowAdministrators`, changing an existing provider's issuer
+/// (a trailing `/` alone does not count), `clientId`, `emailClaim`,
+/// `requireVerifiedEmail` or `newPeople`, turning on a provider's
+/// `privateNetwork`, adding a provider or removing one needs a fresh "Confirm It
 /// Is You" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing
-/// is saved. A stricter policy applies from each person's next sign-in: sessions
-/// already open are not ended. Changing a provider's `emailClaim` withdraws its
-/// permissions to re-link.
+/// is saved. These are the same rules as on the Single Sign-On page's routes,
+/// checked after the `409` below as there. A stricter policy applies from each
+/// person's next sign-in: sessions already open are not ended. Changing a
+/// provider's `emailClaim` withdraws its permissions to re-link.
 ///
 /// Changing an existing provider's issuer (a trailing `/` alone does not count)
 /// or client id deletes its single sign-on identity links and ends every single
@@ -625,7 +629,7 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 200, description = "Saved", body = SignInMethodsView),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, or a provider's email claim, verified-email rule or who gets in changes)", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, or its private network setting is turned on)", body = ApiError),
         (status = 409, description = "`conflict`: the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
@@ -650,13 +654,6 @@ pub async fn put_sign_in(
             };
             let before = sign_in_view(&tx)?;
             let checks = save_checks(&tx, &before, &cfg)?;
-            // Who must use two-step verification, letting administrators in through
-            // single sign-on, and how an existing provider reads the address and
-            // whom it lets in are security decisions: they need a fresh "Confirm It
-            // Is You" in this session.
-            if checks.needs_proof() && current.session.confirmed_until <= now {
-                return Ok(Err(AppError::confirm_required()));
-            }
             // Changing a provider's issuer or client id, or removing it, deletes
             // its identity links, and those people cannot sign in with single
             // sign-on until an administrator allows them to re-link (not at all
@@ -666,6 +663,15 @@ pub async fn put_sign_in(
                     checks.links_at_risk,
                     "singleSignOn.removeIdentityLinks",
                 )));
+            }
+            // Who must use two-step verification, letting administrators in through
+            // single sign-on, which providers exist, and how a provider recognises
+            // people, whom it lets in and where it may connect are security
+            // decisions: they need a fresh "Confirm It Is You" in this session
+            // (the same decision, checked in the same order after the `409`, as the
+            // Single Sign-On page's routes).
+            if checks.needs_proof() && current.session.confirmed_until <= now {
+                return Ok(Err(AppError::confirm_required()));
             }
             // Mailbox Login decides whose mail a sign-in opens: from a recovery
             // session it can only be turned off, nothing else.
@@ -745,6 +751,7 @@ pub(super) fn validate_save(
 
 /// What saving validated sign-in settings would need and do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // one answer per question the save asks
 pub(super) struct SaveChecks {
     /// The two-step policy changes.
     pub policy_changed: bool,
@@ -753,15 +760,35 @@ pub(super) struct SaveChecks {
     /// An existing provider's email claim, verified-email rule or who gets in
     /// changes.
     pub rules_changed: bool,
+    /// An existing provider's issuer (a trailing `/` alone does not count) or
+    /// client id changes.
+    pub identity_changed: bool,
+    /// An existing provider is set to be on a private network (turned on).
+    pub private_network_on: bool,
+    /// A stored provider is removed.
+    pub provider_removed: bool,
+    /// A provider is added.
+    pub provider_added: bool,
     /// Identity links the save deletes.
     pub links_at_risk: i64,
 }
 
 impl SaveChecks {
-    /// Whether the save needs a fresh "Confirm It Is You" (on the sign-in
-    /// settings route).
+    /// Whether the save needs a fresh "Confirm It Is You". The one decision for
+    /// every route that saves sign-in settings (`PUT /admin/settings/sign-in`,
+    /// Change Provider, Remove Provider): who must use two-step verification,
+    /// letting administrators in, who a provider lets in and how it recognises
+    /// them (its issuer, client id, email claim, verified-email rule, who gets
+    /// in), where WeMailIt may connect (private network), and which providers
+    /// exist at all (added or removed). First Time Setup does not come here.
     pub fn needs_proof(&self) -> bool {
-        self.policy_changed || self.admins_allowed_now || self.rules_changed
+        self.policy_changed
+            || self.admins_allowed_now
+            || self.rules_changed
+            || self.identity_changed
+            || self.private_network_on
+            || self.provider_removed
+            || self.provider_added
     }
 }
 
@@ -770,18 +797,39 @@ pub(super) fn save_checks(
     before: &SignInMethodsView,
     cfg: &SignInConfig,
 ) -> anyhow::Result<SaveChecks> {
+    let stored = store::providers(conn)?;
+    let kept = |old: &StoredProvider| {
+        cfg.providers
+            .iter()
+            .find(|p| p.existing_id.as_deref() == Some(old.public_id.as_str()))
+    };
+    let identity_changed = stored.iter().any(|old| {
+        kept(old)
+            .is_some_and(|p| !same_issuer(&old.issuer, &p.issuer) || old.client_id != p.client_id)
+    });
+    let private_network_on = stored
+        .iter()
+        .any(|old| kept(old).is_some_and(|p| p.private_network && !old.private_network));
+    let provider_removed = stored.iter().any(|old| kept(old).is_none());
+    let provider_added = cfg.providers.iter().any(|p| p.existing_id.is_none());
     Ok(SaveChecks {
         policy_changed: before.local_accounts.two_step_policy != cfg.local.two_step_policy,
         admins_allowed_now: cfg.sso_allow_administrators
             && !before.single_sign_on.allow_administrators,
         rules_changed: provider_rules_changed(conn, cfg)?,
+        identity_changed,
+        private_network_on,
+        provider_removed,
+        provider_added,
         links_at_risk: identity_links_at_risk(conn, cfg)?,
     })
 }
 
 /// `409 conflict`: the save removes identity links and was not acknowledged.
+/// `fields` names the acknowledgement field with the code `links_at_risk`, so a
+/// client can tell this `409` from the others on the same route.
 pub(super) fn links_conflict(at_risk: i64, field: &str) -> AppError {
-    AppError::new(
+    let mut error = AppError::new(
         StatusCode::CONFLICT,
         ErrorCode::Conflict,
         format!(
@@ -793,7 +841,18 @@ pub(super) fn links_conflict(at_risk: i64, field: &str) -> AppError {
              again with {field} set to true.",
             if at_risk == 1 { "" } else { "s" }
         ),
-    )
+    );
+    if let AppError::Api { body, .. } = &mut error {
+        body.fields = Some(vec![FieldError {
+            field: field.to_owned(),
+            code: "links_at_risk".to_owned(),
+            message: format!(
+                "{at_risk} identity link{} would be removed.",
+                if at_risk == 1 { "" } else { "s" }
+            ),
+        }]);
+    }
+    error
 }
 
 /// Who saves, from where, recorded as what.
@@ -832,6 +891,9 @@ pub(super) fn save_sign_in(
         sections.push("singleSignOn");
     }
     let revoked = revoke_disabled_method_sessions(conn, before, &after, &changes, current)?;
+    // Added people whose first sign-in ended with it, or whose invitation the
+    // change withdrew, are not kept.
+    store::delete_orphan_provisional_people(conn, now)?;
     audit_admin(
         conn,
         current,
@@ -858,8 +920,10 @@ pub(super) fn save_sign_in(
 /// Ends the sessions that were signed in with a method that is now off: Local
 /// Accounts turned off ends password sessions, Mailbox Login turned off ends its
 /// sessions, Single Sign-On turned off ends all SSO sessions and a removed provider
-/// ends that provider's sessions. Recovery sessions and the session making the
-/// change are kept. Returns how many sessions were ended.
+/// ends that provider's sessions. Recovery sessions are kept, and so is the
+/// session making the change, except when it came from a removed provider or the
+/// issuer or client id of a provider changed. Returns how many sessions were
+/// ended.
 fn revoke_disabled_method_sessions(
     conn: &Connection,
     before: &SignInMethodsView,
@@ -877,16 +941,18 @@ fn revoke_disabled_method_sessions(
     }
     let identity_changed =
         !changes.issuer_changed.is_empty() || !changes.client_id_changed.is_empty();
+    // A removed provider's sessions and pending sign-ins end, including the
+    // caller's if it came from that provider: as with an issuer change, the
+    // provider that vouched for the session is gone.
+    for id in &changes.removed {
+        n += store::delete_method_sessions(conn, &store::session_method_sso(id), false, &[])?;
+    }
     if identity_changed {
         // An issuer or client id changed: every single sign-on session and pending
         // sign-in ends (including the caller's, if it is one).
         n += store::delete_method_sessions(conn, &store::session_method_sso(""), true, &[])?;
     } else if before.single_sign_on.enabled && !after.single_sign_on.enabled {
         n += store::delete_method_sessions(conn, &store::session_method_sso(""), true, keep)?;
-    } else {
-        for id in &changes.removed {
-            n += store::delete_method_sessions(conn, &store::session_method_sso(id), false, keep)?;
-        }
     }
     if before.single_sign_on.allow_administrators && !after.single_sign_on.allow_administrators {
         n += store::delete_administrator_sso_sessions(conn)?;

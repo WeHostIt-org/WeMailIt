@@ -44,6 +44,7 @@ import {
   type RecoveryCodeResult,
   type AddPersonResult,
   type ChangeProviderResult,
+  type RemoveProviderResult,
   type CheckProviderResult,
   type ProviderChange,
   type ProviderChangeEffects,
@@ -1018,7 +1019,10 @@ class HttpAdminClient implements AdminClient {
     if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
     if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
       return { kind: "confirmRequired" };
-    if (reply.status === 409) return { kind: "linksAtRisk" };
+    if (reply.status === 409)
+      return linksAtRisk(reply.body)
+        ? { kind: "linksAtRisk" }
+        : { kind: "stale", message: errorMessage(reply.body) };
     if (reply.status === 422) return { kind: "invalid", fields: errorFields(reply.body) };
     if (reply.status === 404) return { kind: "notFound" };
     throw accountFailure(reply, "Saving the provider");
@@ -1042,13 +1046,22 @@ class HttpAdminClient implements AdminClient {
     throw accountFailure(reply, "Checking the provider");
   }
 
-  /** POST …/providers/{p}/remove { removeIdentityLinks: true } → 200 the page [needs proof]. */
-  async removeProvider(providerId: string): Promise<RelinkResult> {
-    return this.pageAction(
+  /**
+   * POST …/providers/{p}/remove { removeIdentityLinks } → 200 the page [needs proof]; 409
+   * `links_at_risk` it has links and they were not agreed to; other 409 refused; 404.
+   */
+  async removeProvider(
+    providerId: string,
+    removeIdentityLinks: boolean,
+  ): Promise<RemoveProviderResult> {
+    const reply = await this.http.request(
+      "POST",
       `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/remove`,
-      { removeIdentityLinks: true },
-      "Removing the provider",
+      "session",
+      { removeIdentityLinks },
     );
+    if (reply.status === 409 && linksAtRisk(reply.body)) return { kind: "linksAtRisk" };
+    return this.pageResult(reply, "Removing the provider");
   }
 
   /** POST …/people/{u}/remove-link → 200 the page [needs proof]; 409 not linked; 404. */
@@ -1087,7 +1100,10 @@ class HttpAdminClient implements AdminClient {
   }
 
   private async pageAction(path: string, body: unknown, what: string): Promise<RelinkResult> {
-    const reply = await this.http.request("POST", path, "session", body);
+    return this.pageResult(await this.http.request("POST", path, "session", body), what);
+  }
+
+  private pageResult(reply: Reply, what: string): RelinkResult {
     if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
     if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
       return { kind: "confirmRequired" };
@@ -1113,7 +1129,13 @@ function providerBody(change: ProviderChange, withSecret: boolean): ProviderChan
   };
   if (withSecret && change.clientSecret !== undefined) body.clientSecret = change.clientSecret;
   if (withSecret && change.removeIdentityLinks === true) body.removeIdentityLinks = true;
+  if (withSecret && change.version !== undefined) body.version = change.version;
   return body;
+}
+
+/** A `409` that says identity links would be removed (`fields[].code` `links_at_risk`). */
+function linksAtRisk(body: unknown): boolean {
+  return errorFields(body).some((f) => f.code === "links_at_risk");
 }
 
 function parseSingleSignOn(body: unknown): SingleSignOnAdmin {

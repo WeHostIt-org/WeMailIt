@@ -153,6 +153,38 @@ describe("administration: change provider", () => {
     expect(screen.getByText(/Company SSO, shown on the sign-in page/)).toBeVisible();
   });
 
+  it("refuses to save over a change someone else saved after the form opened", async () => {
+    const { fake } = await openForm({ people: "mixed" });
+    // Another administrator (here: another tab) renames the provider meanwhile.
+    const page = await fake.admin.singleSignOn();
+    const p = page.providers[0];
+    if (!p) throw new Error("no provider");
+    expect(
+      await fake.admin.changeProvider(p.id, {
+        type: p.type,
+        buttonName: "Renamed Elsewhere",
+        issuer: p.issuer,
+        clientId: p.clientId,
+        scopes: p.scopes,
+        emailClaim: p.emailClaim,
+        newPeople: p.newPeople,
+        requireVerifiedEmail: p.requireVerifiedEmail,
+        privateNetwork: p.privateNetwork,
+        allowAdministrators: page.allowAdministrators,
+      }),
+    ).toMatchObject({ kind: "ok" });
+    type("Button Name", "Company SSO");
+    save();
+    expect(
+      await within(form()).findByText(
+        /This provider was changed by someone else after you opened the form, so nothing was saved./,
+      ),
+    ).toBeVisible();
+    expect(puts(fake).at(-1)).toMatchObject({ status: 409 });
+    expect(puts(fake).at(-1)?.request).toMatchObject({ version: p.version });
+    expect(screen.getByRole("heading", { level: 1, name: "Change Provider" })).toBeInTheDocument();
+  });
+
   it("keeps the links when only the '/' at the end of the issuer changes", async () => {
     const { fake } = await openForm({ people: "mixed" });
     type("Issuer Or Discovery URL", `${ISSUER}/`);
@@ -337,7 +369,74 @@ describe("administration: change provider", () => {
       ),
     ).toBeVisible();
     expect(screen.getByRole("heading", { name: "Single Sign-On Is Not Set Up" })).toBeVisible();
-    expect(fake.sent(`${EDIT}/remove`)).toEqual([{ removeIdentityLinks: true }]);
+    // Asked first without agreeing; the links go only after the server named them.
+    expect(fake.sent(`${EDIT}/remove`)).toEqual([
+      { removeIdentityLinks: false },
+      { removeIdentityLinks: true },
+    ]);
+  });
+
+  it("shows who is linked now when someone linked after the page loaded, and asks again", async () => {
+    const { fake } = await openForm({ people: "mixed" });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Provider" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Example SSO And Its 3 Links?",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: "I Understand 3 People Will Lose Their Link" }),
+    );
+    // Someone signs in with the provider while the dialog is open.
+    fake.linkSsoPerson("Jamie Ross");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Provider" }));
+    await confirmWithPassword();
+    expect(
+      await within(dialog).findByText(
+        "4 people are linked to Example SSO now. Check who loses their link, then tick the box again.",
+      ),
+    ).toBeVisible();
+    const list = within(dialog).getByRole("list", { name: "People Who Lose Their Link" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(list).getByText("Jamie Ross")).toBeVisible();
+    expect(
+      within(dialog).getByRole("heading", { name: "Remove Example SSO And Its 4 Links?" }),
+    ).toBeVisible();
+    const remove = within(dialog).getByRole("button", { name: "Remove Provider" });
+    expect(remove).toBeDisabled();
+    // Nothing was removed and no link was agreed to.
+    expect(fake.sent(`${EDIT}/remove`)).toEqual([{ removeIdentityLinks: false }]);
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: "I Understand 4 People Will Lose Their Link" }),
+    );
+    // Already confirmed: no second Confirm It Is You.
+    fireEvent.click(remove);
+    await backOnPage();
+    expect(
+      await screen.findByText(/Example SSO removed. 4 links removed and their sessions ended./),
+    ).toBeVisible();
+  });
+
+  it("tells an administrator who signed in with the provider that removing it signs them out", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      singleSignOn: { people: "after" },
+      clock: () => Date.now() / 1000,
+    });
+    fake.sessionsFromSingleSignOn();
+    render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Account" })).getByRole("menuitem", {
+        name: "Administration",
+      }),
+    );
+    const nav = await screen.findByRole("navigation", { name: "Administration" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Single Sign-On" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Change Provider" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove Provider" }));
+    const dialog = await screen.findByRole("dialog", { name: /^Remove Example SSO/ });
+    expect(
+      within(dialog).getByText("You are signed out too, because you signed in with Example SSO."),
+    ).toBeVisible();
   });
 
   it("says why the provider cannot be removed when it is the only way to sign in", async () => {

@@ -258,7 +258,9 @@ pub(super) async fn sign_in(
         .db()
         .call(move |c| store::user_has_sso_identity(c, uid))
         .await?;
-    if user.role == Role::Administrator || user.disabled || sso_person {
+    // A provisional person (an added person's first single sign-on waiting for
+    // its second step) is created by single sign-on too: never signed in here.
+    if user.role == Role::Administrator || user.disabled || user.provisional || sso_person {
         let why = Refusal::AccountNotUsable;
         tracing::info!(reason = why.as_str(), "mailbox sign-in refused");
         return fail(state, &r, &mut attempt, why, now).await;

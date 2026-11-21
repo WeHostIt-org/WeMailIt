@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `setup_state` | One row: hash of the current setup code, wrong attempts, when setup completed |
 //! | `setup_sessions` | Hashes of setup-session tokens and their expiry |
-//! | `users` | People: public id, email, name, role, disabled, two-step set-up asked, last two-step reset |
+//! | `users` | People: public id, email, name, role, disabled, two-step set-up asked, last two-step reset, provisional (an added person whose first single sign-on waits for its second step: not a person yet, deleted if that sign-in is abandoned) |
 //! | `password_credentials` | Argon2id PHC strings, one per user with a local password |
 //! | `sessions` | Hashes of session tokens, opaque id, kind, sign-in method, second step, browser label, created / last seen / absolute expiry, "Confirm It Is You" until |
 //! | `server_settings` | One row: default language and theme |
@@ -16,6 +16,8 @@
 //! | `sso_providers` | `OpenID` Connect providers (client secrets are in `encrypted_secrets`) |
 //! | `sso_identities` | Links of a provider's (issuer, client id, subject) to a person; never matched by email |
 //! | `sso_relink_allowances` | An administrator's one-time, 7-day permission for one person whose link to the provider was removed to be linked again (by the verified `email` claim), under the provider's issuer and client id at the time |
+//! | `sso_invitations` | People an administrator added for a provider who have not signed in yet (7 days, once), claimed by a provisional person while its first sign-in waits for the second step |
+//! | `sso_removed_identities` | The (provider, issuer, client id, subject) of links an administrator removed, so "Create An Account Automatically" does not make them new people; cleared by a new link of the identity, allowing the person to re-link, or removing the provider |
 //! | `sso_link_history` | Per person and provider: last sign-in, when the link was removed, when a re-link was cancelled and by whom |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
 //! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
@@ -486,6 +488,58 @@ BEGIN
     DELETE FROM sso_invitations WHERE email = NEW.email;
 END;
 ",
+    // Provisional people and removed identities. An added person whose single
+    // sign-on still needs its second step is created `provisional` and claims the
+    // invitation (`claimed_by`) instead of using it up: only finishing that
+    // sign-in makes them a person (the flag is cleared and the invitation
+    // deleted); otherwise the clean-up deletes them and the claim is released
+    // (`ON DELETE SET NULL`). Creating a provisional person does not delete the
+    // invitations for the address; the person joining does.
+    // `sso_removed_identities`: the (provider, issuer, client id, subject) of
+    // links an administrator removed, so that "Create Automatically" does not
+    // make that identity a new person; a new link of the identity (re-link, an
+    // added person) or removing the provider clears it, and so does allowing the
+    // person to re-link (by the application).
+    r"
+ALTER TABLE users ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0
+    CHECK (provisional IN (0, 1));
+ALTER TABLE sso_invitations ADD COLUMN claimed_by INTEGER REFERENCES users (id) ON DELETE SET NULL;
+CREATE INDEX sso_invitations_by_claimant ON sso_invitations (claimed_by);
+
+DROP TRIGGER sso_invitations_person_created;
+CREATE TRIGGER sso_invitations_person_created AFTER INSERT ON users
+WHEN NEW.provisional = 0
+BEGIN
+    DELETE FROM sso_invitations WHERE email = NEW.email AND claimed_by IS NULL;
+END;
+CREATE TRIGGER sso_invitations_person_joined AFTER UPDATE OF provisional ON users
+WHEN OLD.provisional = 1 AND NEW.provisional = 0
+BEGIN
+    DELETE FROM sso_invitations WHERE email = NEW.email;
+END;
+
+CREATE TABLE sso_removed_identities (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider_id TEXT NOT NULL,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    removed_at INTEGER NOT NULL,
+    UNIQUE (provider_id, issuer, client_id, subject)
+) STRICT;
+CREATE INDEX sso_removed_identities_by_user ON sso_removed_identities (user_id);
+CREATE TRIGGER sso_removed_identities_linked AFTER INSERT ON sso_identities
+BEGIN
+    DELETE FROM sso_removed_identities
+     WHERE provider_id = NEW.provider_id AND issuer = NEW.issuer
+       AND client_id = NEW.client_id AND subject = NEW.subject;
+END;
+CREATE TRIGGER sso_removed_identities_provider_removed AFTER DELETE ON sso_providers
+BEGIN
+    DELETE FROM sso_removed_identities WHERE provider_id = OLD.public_id;
+END;
+",
 ];
 
 /// Limits on the audit log, applied whenever an entry is written and at start-up.
@@ -781,6 +835,9 @@ pub fn purge_expired(conn: &Connection, now: i64) -> Result<()> {
         params![now],
     )?;
     delete_expired_relink_allowances(conn, now)?;
+    // After the pending sign-ins: a provisional person whose sign-in is gone goes
+    // too, which releases their claim; then expired, unclaimed invitations.
+    delete_orphan_provisional_people(conn, now)?;
     delete_expired_sso_invitations(conn, now)?;
     Ok(())
 }
@@ -818,6 +875,7 @@ impl Role {
 
 /// A user row.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // the row's columns, independent facts
 pub struct User {
     /// Internal id.
     pub id: i64,
@@ -836,16 +894,19 @@ pub struct User {
     pub two_step_setup_required: bool,
     /// Two-step verification is on (an authenticator app is confirmed).
     pub two_step_enabled: bool,
+    /// An added person whose first single sign-on still waits for its second
+    /// step: they can only finish that sign-in (see [`finish_provisional`]).
+    pub provisional: bool,
 }
 
 const USER_COLS: &str = "u.id, u.public_id, u.email, u.name, u.role, u.disabled, \
      u.two_step_setup_required, \
-     EXISTS (SELECT 1 FROM two_step_credentials t WHERE t.user_id = u.id)";
+     EXISTS (SELECT 1 FROM two_step_credentials t WHERE t.user_id = u.id), u.provisional";
 
 /// Number of columns in [`USER_COLS`]; further columns of a query start here.
-const USER_COL_COUNT: usize = 8;
+const USER_COL_COUNT: usize = 9;
 
-type UserRow = (i64, String, String, String, String, bool, bool, bool);
+type UserRow = (i64, String, String, String, String, bool, bool, bool, bool);
 
 fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
     Ok((
@@ -857,6 +918,7 @@ fn user_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserRow> {
         r.get(5)?,
         r.get(6)?,
         r.get(7)?,
+        r.get(8)?,
     ))
 }
 
@@ -870,6 +932,7 @@ fn build_user(t: UserRow) -> Result<User> {
         disabled: t.5,
         two_step_setup_required: t.6,
         two_step_enabled: t.7,
+        provisional: t.8,
     })
 }
 
@@ -2012,6 +2075,24 @@ pub fn sso_identity_user(conn: &Connection, id: &SsoIdentity<'_>) -> Result<Opti
     row.map(build_user).transpose()
 }
 
+/// Whether an administrator removed the link of `id` (Remove Link) and nothing
+/// has cleared that since (a new link of the identity, allowing the person to
+/// re-link, removing the provider). Such an identity is not made a new person
+/// automatically.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn sso_identity_removed(conn: &Connection, id: &SsoIdentity<'_>) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_removed_identities
+                         WHERE provider_id = ?1 AND issuer = ?2 AND client_id = ?3
+                           AND subject = ?4)",
+        params![id.provider_id, id.issuer, id.client_id, id.subject],
+        |r| r.get(0),
+    )?)
+}
+
 /// Records that `id` was used to sign in.
 ///
 /// # Errors
@@ -2037,12 +2118,15 @@ pub enum SsoCreateRefused {
 
 /// Creates a person (role `user`, no WeMailIt password, origin
 /// [`ORIGIN_SINGLE_SIGN_ON`]) linked to `id`, unless a person with that email
-/// address exists or the limit on people created this way is reached. Call
-/// inside a transaction after [`sso_identity_user`] found nobody.
+/// address exists or the limit on people created this way is reached (a
+/// provisional person counts while it exists: it holds its claim). Call inside a
+/// transaction after [`sso_identity_user`] found nobody. With `provisional`, the
+/// person can only finish the sign-in that created them ([`finish_provisional`]).
 ///
 /// # Errors
 ///
 /// SQLite errors.
+#[allow(clippy::too_many_arguments)]
 pub fn create_sso_user(
     conn: &Connection,
     id: &SsoIdentity<'_>,
@@ -2050,6 +2134,7 @@ pub fn create_sso_user(
     email: &str,
     name: &str,
     max_created: u32,
+    provisional: bool,
     now: i64,
 ) -> Result<std::result::Result<User, SsoCreateRefused>> {
     if user_with_password(conn, email)?.is_some() {
@@ -2064,9 +2149,17 @@ pub fn create_sso_user(
         return Ok(Err(SsoCreateRefused::Limit));
     }
     conn.execute(
-        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at, updated_at, origin)
-         VALUES (?1, ?2, ?3, 'user', 0, ?4, ?4, ?5)",
-        params![new_public_id, email, name, now, ORIGIN_SINGLE_SIGN_ON],
+        "INSERT INTO users (public_id, email, name, role, two_step_setup_required, created_at,
+                            updated_at, origin, provisional)
+         VALUES (?1, ?2, ?3, 'user', 0, ?4, ?4, ?5, ?6)",
+        params![
+            new_public_id,
+            email,
+            name,
+            now,
+            ORIGIN_SINGLE_SIGN_ON,
+            provisional
+        ],
     )?;
     let user_id = conn.last_insert_rowid();
     conn.execute(
@@ -2132,6 +2225,11 @@ pub fn rename_sso_identity_issuer(
     old_issuer: &str,
     new_issuer: &str,
 ) -> Result<usize> {
+    conn.execute(
+        "UPDATE OR REPLACE sso_removed_identities SET issuer = ?3
+          WHERE provider_id = ?1 AND issuer = ?2",
+        params![provider_id, old_issuer, new_issuer],
+    )?;
     Ok(conn.execute(
         "UPDATE sso_identities SET issuer = ?3 WHERE provider_id = ?1 AND issuer = ?2",
         params![provider_id, old_issuer, new_issuer],
@@ -2145,8 +2243,10 @@ pub fn rename_sso_identity_issuer(
 ///
 /// SQLite errors.
 pub fn sso_identity_count(conn: &Connection, provider_id: &str) -> Result<i64> {
+    // A provisional person's link is not counted: nobody has signed in with it yet.
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM sso_identities WHERE provider_id = ?1",
+        "SELECT COUNT(*) FROM sso_identities i JOIN users u ON u.id = i.user_id
+          WHERE i.provider_id = ?1 AND u.provisional = 0",
         params![provider_id],
         |r| r.get(0),
     )?)
@@ -2304,7 +2404,7 @@ pub fn sso_people(conn: &Connection, provider_id: &str, now: i64) -> Result<Vec<
            LEFT JOIN sso_link_history h ON h.user_id = u.id AND h.provider_id = ?1
            LEFT JOIN sso_relink_allowances a
                   ON a.user_id = u.id AND a.provider_id = ?1 AND a.expires_at > ?2
-          WHERE u.disabled = 0
+          WHERE u.disabled = 0 AND u.provisional = 0
             AND (i.id IS NOT NULL OR a.id IS NOT NULL
                  OR (u.origin = ?3 AND h.unlinked_at IS NOT NULL
                      AND NOT EXISTS (SELECT 1 FROM sso_identities o WHERE o.user_id = u.id)))
@@ -2441,6 +2541,12 @@ pub fn allow_relink(
             now,
             expires_at
         ],
+    )?;
+    // The administrator decided who this person is: their removed identity no
+    // longer blocks anything.
+    conn.execute(
+        "DELETE FROM sso_removed_identities WHERE user_id = ?1 AND provider_id = ?2",
+        params![user.id, provider.public_id],
     )?;
     Ok(expires_at)
 }
@@ -2688,6 +2794,17 @@ pub fn remove_sso_link(
              relink_cancelled_by = NULL",
         params![provider_id, user_id, now],
     )?;
+    // The identity itself is remembered, so that "Create Automatically" does not
+    // turn it into a new person (see `sso_identity_removed`).
+    conn.execute(
+        "INSERT INTO sso_removed_identities (user_id, provider_id, issuer, client_id, subject,
+                                             removed_at)
+         SELECT user_id, provider_id, issuer, client_id, subject, ?3 FROM sso_identities
+          WHERE provider_id = ?1 AND user_id = ?2
+         ON CONFLICT (provider_id, issuer, client_id, subject) DO UPDATE SET
+             user_id = excluded.user_id, removed_at = excluded.removed_at",
+        params![provider_id, user_id, now],
+    )?;
     let removed = conn.execute(
         "DELETE FROM sso_identities WHERE provider_id = ?1 AND user_id = ?2",
         params![provider_id, user_id],
@@ -2711,7 +2828,7 @@ pub fn remove_sso_link(
 pub fn sso_linked_people(conn: &Connection, provider_id: &str) -> Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare(
         "SELECT u.name, u.email FROM sso_identities i JOIN users u ON u.id = i.user_id
-          WHERE i.provider_id = ?1 ORDER BY u.name COLLATE NOCASE, u.id",
+          WHERE i.provider_id = ?1 AND u.provisional = 0 ORDER BY u.name COLLATE NOCASE, u.id",
     )?;
     let rows = stmt
         .query_map(params![provider_id], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -2793,10 +2910,113 @@ pub enum InvitationRefused {
 ///
 /// SQLite errors.
 pub fn delete_expired_sso_invitations(conn: &Connection, now: i64) -> Result<usize> {
+    // A claimed one stays while its provisional person can still finish.
     Ok(conn.execute(
-        "DELETE FROM sso_invitations WHERE expires_at <= ?1",
+        "DELETE FROM sso_invitations WHERE expires_at <= ?1 AND claimed_by IS NULL",
         params![now],
     )?)
+}
+
+/// Deletes provisional people (see [`finish_provisional`]) with no live pending
+/// sign-in: their sign-in was abandoned, cancelled, refused or ended. Their link,
+/// two-step set-up state and pending sign-ins go with them (cascade), and the
+/// invitation they claimed is released, usable again until its own expiry.
+/// Nobody who ever signed in is deleted here. Returns how many.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_orphan_provisional_people(conn: &Connection, now: i64) -> Result<usize> {
+    let orphans = "SELECT id FROM users u WHERE u.provisional = 1
+           AND NOT EXISTS (SELECT 1 FROM pending_sign_ins p
+                            WHERE p.user_id = u.id AND p.expires_at > ?1)";
+    conn.execute(
+        &format!("UPDATE sso_invitations SET claimed_by = NULL WHERE claimed_by IN ({orphans})"),
+        params![now],
+    )?;
+    Ok(conn.execute(
+        &format!("DELETE FROM users WHERE id IN ({orphans})"),
+        params![now],
+    )?)
+}
+
+/// Makes a provisional person a person, inside the transaction that opens their
+/// first session: clears the flag and deletes the invitation they claimed (and,
+/// by trigger, every other invitation for the address). Returns `Ok(None)` for a
+/// person who is not provisional (nothing changed), `Ok(Some(invitation))` when
+/// they joined, and `Err(())` when their claim is gone (the invitation was
+/// cancelled, or withdrawn by a provider change): then nothing changed and the
+/// sign-in must not finish.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn finish_provisional(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<std::result::Result<Option<SsoInvitation>, ()>> {
+    let provisional: bool = conn
+        .query_row(
+            "SELECT provisional FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if !provisional {
+        return Ok(Ok(None));
+    }
+    let claimed = conn
+        .query_row(
+            &format!("SELECT {INVITATION_COLS} FROM sso_invitations WHERE claimed_by = ?1"),
+            params![user_id],
+            invitation_from_row,
+        )
+        .optional()?;
+    let Some(invitation) = claimed else {
+        return Ok(Err(()));
+    };
+    conn.execute(
+        "UPDATE users SET provisional = 0 WHERE id = ?1",
+        params![user_id],
+    )?;
+    conn.execute(
+        "DELETE FROM sso_invitations WHERE claimed_by = ?1",
+        params![user_id],
+    )?;
+    Ok(Ok(Some(invitation)))
+}
+
+/// Whether `user_id` holds the claim of an invitation (a provisional person
+/// whose invitation was not cancelled or withdrawn).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn has_invitation_claim(conn: &Connection, user_id: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_invitations WHERE claimed_by = ?1)",
+        params![user_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Deletes one provisional person (their sign-in cannot finish). Does nothing to
+/// anyone who is not provisional. Returns whether one was deleted.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn delete_provisional_person(conn: &Connection, user_id: i64) -> Result<bool> {
+    conn.execute(
+        "UPDATE sso_invitations SET claimed_by = NULL WHERE claimed_by = ?1
+            AND ?1 IN (SELECT id FROM users WHERE provisional = 1)",
+        params![user_id],
+    )?;
+    Ok(conn.execute(
+        "DELETE FROM users WHERE id = ?1 AND provisional = 1",
+        params![user_id],
+    )? == 1)
 }
 
 /// A provider's unexpired invitations, by name.
@@ -2837,8 +3057,10 @@ pub fn add_sso_invitation(
     by: &User,
     now: i64,
 ) -> Result<std::result::Result<SsoInvitation, InvitationRefused>> {
+    // A provisional person holds the address only through their claim of an
+    // invitation: that is "already added" on its provider, not "taken".
     let taken: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1 AND provisional = 0)",
         params![email],
         |r| r.get(0),
     )?;
@@ -2846,7 +3068,8 @@ pub fn add_sso_invitation(
         return Ok(Err(InvitationRefused::EmailTaken));
     }
     conn.execute(
-        "DELETE FROM sso_invitations WHERE provider_id = ?1 AND email = ?2 AND expires_at <= ?3",
+        "DELETE FROM sso_invitations WHERE provider_id = ?1 AND email = ?2 AND expires_at <= ?3
+            AND claimed_by IS NULL",
         params![provider.public_id, email, now],
     )?;
     let inserted = conn.execute(
@@ -2893,7 +3116,16 @@ pub fn cancel_sso_invitation(
     public_id: &str,
     now: i64,
 ) -> Result<Option<SsoInvitation>> {
-    Ok(conn
+    let claimed_by: Option<i64> = conn
+        .query_row(
+            "SELECT claimed_by FROM sso_invitations
+              WHERE provider_id = ?1 AND public_id = ?2 AND expires_at > ?3",
+            params![provider_id, public_id, now],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let cancelled = conn
         .query_row(
             &format!(
                 "DELETE FROM sso_invitations
@@ -2903,20 +3135,25 @@ pub fn cancel_sso_invitation(
             params![provider_id, public_id, now],
             invitation_from_row,
         )
-        .optional()?)
+        .optional()?;
+    // A sign-in waiting for its second step with this invitation cannot finish
+    // now: its provisional person goes, with the pending sign-in.
+    if let (Some(_), Some(user_id)) = (&cancelled, claimed_by) {
+        delete_provisional_person(conn, user_id)?;
+    }
+    Ok(cancelled)
 }
 
-/// Uses up the invitation a single sign-on callback matched (inside the
-/// caller's transaction, which then creates the person): the unexpired
-/// invitation for `email` on the provider of `id`, recorded under the issuer and
-/// client id of `id` (the provider's current ones, read again by the caller in
-/// the same transaction). Compare and delete: it is deleted exactly once even
-/// when two sign-ins race for it. Returns it, or `None` (nothing changed).
+/// The invitation a single sign-on callback can use (inside the caller's
+/// transaction): the unexpired, unclaimed invitation for `email` on the provider
+/// of `id`, recorded under the issuer and client id of `id` (the provider's
+/// current ones, read again by the caller in the same transaction). Changes
+/// nothing; [`claim_sso_invitation`] claims it for the provisional person.
 ///
 /// # Errors
 ///
 /// SQLite errors.
-pub fn take_sso_invitation(
+pub fn find_sso_invitation(
     conn: &Connection,
     id: &SsoIdentity<'_>,
     email: &str,
@@ -2925,15 +3162,28 @@ pub fn take_sso_invitation(
     Ok(conn
         .query_row(
             &format!(
-                "DELETE FROM sso_invitations
+                "SELECT {INVITATION_COLS} FROM sso_invitations
                   WHERE provider_id = ?1 AND issuer = ?2 AND client_id = ?3 AND email = ?4
-                    AND expires_at > ?5
-                 RETURNING {INVITATION_COLS}"
+                    AND expires_at > ?5 AND claimed_by IS NULL"
             ),
             params![id.provider_id, id.issuer, id.client_id, email, now],
             invitation_from_row,
         )
         .optional()?)
+}
+
+/// Claims an unclaimed invitation for the provisional person `user_id`
+/// (compare and set: exactly one sign-in claims it even when two race).
+/// Returns whether it was claimed.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn claim_sso_invitation(conn: &Connection, public_id: &str, user_id: i64) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE sso_invitations SET claimed_by = ?2 WHERE public_id = ?1 AND claimed_by IS NULL",
+        params![public_id, user_id],
+    )? == 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -4124,7 +4374,7 @@ pub fn two_step_people(conn: &Connection) -> Result<Vec<TwoStepPersonRow>> {
         "SELECT {USER_COLS}, EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id),
                 u.origin, (SELECT created_at FROM two_step_credentials t WHERE t.user_id = u.id),
                 u.two_step_reset_at, u.two_step_reset_by
-           FROM users u WHERE u.disabled = 0
+           FROM users u WHERE u.disabled = 0 AND u.provisional = 0
           ORDER BY u.role = 'administrator' DESC, u.name COLLATE NOCASE, u.id"
     ))?;
     let rows = stmt
@@ -4154,7 +4404,10 @@ pub fn two_step_people(conn: &Connection) -> Result<Vec<TwoStepPersonRow>> {
         .collect()
 }
 
-/// A person by public id.
+/// A person by public id, for administrators acting on them. A provisional
+/// person (an added person whose first sign-in waits for its second step) is not
+/// a person yet: `None`, so nobody can allow it to re-link, remove its link or
+/// reset its two-step verification.
 ///
 /// # Errors
 ///
@@ -4162,7 +4415,9 @@ pub fn two_step_people(conn: &Connection) -> Result<Vec<TwoStepPersonRow>> {
 pub fn user_by_public_id(conn: &Connection, public_id: &str) -> Result<Option<User>> {
     let row = conn
         .query_row(
-            &format!("SELECT {USER_COLS} FROM users u WHERE u.public_id = ?1"),
+            &format!(
+                "SELECT {USER_COLS} FROM users u WHERE u.public_id = ?1 AND u.provisional = 0"
+            ),
             params![public_id],
             user_from_row,
         )

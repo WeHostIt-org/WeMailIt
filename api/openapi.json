@@ -1064,7 +1064,7 @@
           "admin"
         ],
         "summary": "Replace the sign-in method configuration.",
-        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider.\n\nChanging `localAccounts.twoStepPolicy`, turning on\n`singleSignOn.allowAdministrators`, or changing an existing provider's\n`emailClaim`, `requireVerifiedEmail` or `newPeople` needs a fresh \"Confirm It\nIs You\" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing\nis saved. A stricter policy applies from each person's next sign-in: sessions\nalready open are not ended. Changing a provider's `emailClaim` withdraws its\npermissions to re-link.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session, and withdraws its permissions to re-link. The people stay but\ncannot sign in with single sign-on until an administrator allows them to\nre-link (`/admin/single-sign-on`). Removing a provider deletes its links too\n(its people cannot be re-linked to another provider). Such a change is refused\nwith `409 conflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider,\nwhich also ends the caller's own session if it came from that provider.\n\nChanging `localAccounts.twoStepPolicy`, turning on\n`singleSignOn.allowAdministrators`, changing an existing provider's issuer\n(a trailing `/` alone does not count), `clientId`, `emailClaim`,\n`requireVerifiedEmail` or `newPeople`, turning on a provider's\n`privateNetwork`, adding a provider or removing one needs a fresh \"Confirm It\nIs You\" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing\nis saved. These are the same rules as on the Single Sign-On page's routes,\nchecked after the `409` below as there. A stricter policy applies from each\nperson's next sign-in: sessions already open are not ended. Changing a\nprovider's `emailClaim` withdraws its permissions to re-link.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session, and withdraws its permissions to re-link. The people stay but\ncannot sign in with single sign-on until an administrator allows them to\nre-link (`/admin/single-sign-on`). Removing a provider deletes its links too\n(its people cannot be re-linked to another provider). Such a change is refused\nwith `409 conflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.",
         "operationId": "put_sign_in",
         "requestBody": {
           "content": {
@@ -1108,7 +1108,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, or a provider's email claim, verified-email rule or who gets in changes)",
+            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, or its private network setting is turned on)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1199,7 +1199,7 @@
           "admin"
         ],
         "summary": "Change one provider (the Change Provider form). The client secret is\nreplaced only when `clientSecret` is sent; it is never returned.",
-        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, \"require verified\nemail\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`). Recorded as\n`sso.provider_changed` (never the secret).",
+        "description": "A new issuer (a trailing `/` alone does not count) or client id removes the\nprovider's identity links and ends every single sign-on session: refused\nwith `409 conflict` unless `removeIdentityLinks` is `true`. A new issuer\nneeds the client secret again (`422 resend_required` on `clientSecret`).\nChanging the issuer or client id, the email claim, \"require verified\nemail\", who gets in, or turning on \"Allow Administrators\" or \"private\nnetwork\" needs a fresh \"Confirm It Is You\" (checked after the `409`; the\nsame rules as `PUT /admin/settings/sign-in`). With `version`, a provider\nchanged by someone else since the form was opened is refused (`409`). A\nchange of the issuer, client id, email claim or who gets in cancels the\nprovider's invitations; of the issuer, client id or email claim, its\npermissions to re-link. Field errors name the form's fields (`buttonName`,\n`issuer`, `clientId`, `clientSecret`, `scopes`, `emailClaim`). Recorded as\n`sso.provider_changed` (never the secret).",
         "operationId": "change_provider",
         "parameters": [
           {
@@ -1274,7 +1274,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved",
+            "description": "`conflict`: the provider changed since the form's `version`, or the change removes identity links (the message says how many) and `removeIdentityLinks` is not `true`; nothing was saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -1581,7 +1581,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Cancel adding a person who has not signed in yet. It only takes access\naway, so it needs no \"Confirm It Is You\". Nobody is deleted (nobody was\ncreated). Recorded as `sso.person_add_cancelled`.",
+        "summary": "Cancel adding a person who has not signed in yet. It only takes access\naway, so it needs no \"Confirm It Is You\". No real person is deleted: when\ntheir first sign-in is waiting for its second step, the provisional person it\nmade (never a person anyone could sign in to) is deleted with its pending\nsign-in. Recorded as `sso.person_add_cancelled`.",
         "operationId": "cancel_person",
         "parameters": [
           {
@@ -1907,7 +1907,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: this person is not linked to this provider",
+            "description": "`conflict`: this person is not linked to this provider, or it is your own link",
             "content": {
               "application/json": {
                 "schema": {
@@ -1930,7 +1930,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Remove a provider: its button leaves the sign-in page, its identity links,\npermissions to re-link and invitations are deleted, and everyone signed in\nwith it is signed out (except the session making the change). Nobody is\ndeleted. Removing the last provider turns single sign-on off; refused with\n`409 conflict` when no other sign-in method is on. A provider with links is\nrefused with `409 conflict` unless `removeIdentityLinks` is `true`. Needs a\nfresh \"Confirm It Is You\" (checked after the `409`). Recorded as\n`sso.provider_removed`.",
+        "summary": "Remove a provider: its button leaves the sign-in page, its identity links,\npermissions to re-link and invitations are deleted, and everyone signed in\nwith it is signed out, the administrator making the change too when their own\nsession came from it (the web client says so before they confirm). Nobody is\ndeleted. Removing the last provider turns single sign-on off; refused with\n`409 conflict` when no other sign-in method is on. A provider with links is\nrefused with `409 conflict` unless `removeIdentityLinks` is `true`. Needs a\nfresh \"Confirm It Is You\" (checked after the `409`). Recorded as\n`sso.provider_removed`.",
         "operationId": "remove_provider",
         "parameters": [
           {
@@ -4056,7 +4056,7 @@
           "mail"
         ],
         "summary": "Download one attachment of a message.",
-        "description": "Always a download (`Content-Disposition: attachment`) of type\n`application/octet-stream`, whatever the message says, with a sanitised file\nname. The message is not marked as read.",
+        "description": "Always a download (`Content-Disposition: attachment`) of type\n`application/octet-stream`, whatever the message says, with a sanitised file\nname. The message is not marked as read. The body must be taken within 60\nseconds plus one second per 64 KiB; then the connection is closed. `HEAD`\nanswers `405`; ranges are not supported.",
         "operationId": "attachment",
         "parameters": [
           {
@@ -4082,6 +4082,12 @@
           "200": {
             "description": "The attachment, transfer-decoded",
             "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`none`: ranges are not supported; every request sends the whole file"
+              },
               "Cache-Control": {
                 "schema": {
                   "type": "string"
@@ -4138,6 +4144,9 @@
                 }
               }
             }
+          },
+          "405": {
+            "description": "`HEAD` is not supported (it would fetch the whole attachment); empty body, `Allow: GET`"
           },
           "413": {
             "description": "`message_too_large`: the attachment (or its message) is larger than this server downloads",
@@ -6649,6 +6658,13 @@
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Provider preset (only changes the help in the form)."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's `version` from `GET /admin/single-sign-on` when the form\nwas opened. When sent and the provider (or \"Allow Administrators\") has\nchanged since, nothing is saved: `409 conflict`. Ignored by the check."
           }
         },
         "additionalProperties": false
@@ -7855,7 +7871,9 @@
           "requireVerifiedEmail",
           "privateNetwork",
           "people",
-          "invitations"
+          "invitations",
+          "version",
+          "yourSession"
         ],
         "properties": {
           "buttonName": {
@@ -7949,6 +7967,14 @@
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Preset."
+          },
+          "version": {
+            "type": "string",
+            "description": "The provider's settings as they are now (with \"Allow Administrators\"),\nas an opaque value. The Change Provider form sends it back as `version`:\na change saved by someone else meanwhile is then refused with `409`."
+          },
+          "yourSession": {
+            "type": "boolean",
+            "description": "The administrator viewing the page signed in with this provider: removing\nit signs them out too."
           }
         }
       },

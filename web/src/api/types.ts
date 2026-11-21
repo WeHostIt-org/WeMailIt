@@ -508,6 +508,10 @@ export interface SsoProviderPeople {
   people: SsoPerson[];
   /** People an administrator added who have not signed in yet. */
   invitations: SsoInvitation[];
+  /** The settings as they are now, opaque; Change Provider sends it back as `version`. */
+  version: string;
+  /** The administrator viewing the page signed in with this provider. */
+  yourSession: boolean;
 }
 
 /** Wire: `SsoInvitationView`: a person added who has not signed in yet. */
@@ -545,6 +549,8 @@ export interface ProviderChange {
   privateNetwork: boolean;
   allowAdministrators: boolean;
   removeIdentityLinks?: boolean;
+  /** The provider's `version` when the form was opened: a change saved meanwhile is refused. */
+  version?: string;
 }
 
 /** Wire: `ProviderChangeEffects`: what saving would do, from the server. */
@@ -566,6 +572,8 @@ export type ChangeProviderResult =
   | { kind: "confirmRequired" }
   /** The change removes links and was not acknowledged. */
   | { kind: "linksAtRisk" }
+  /** Someone else changed the provider after the form was opened; nothing was saved. */
+  | { kind: "stale"; message: string }
   | { kind: "invalid"; fields: FieldProblem[] }
   | { kind: "notFound" };
 
@@ -589,6 +597,8 @@ export type RelinkResult =
   | { kind: "refused"; message: string }
   | { kind: "notFound" };
 
+export type RemoveProviderResult = RelinkResult | { kind: "linksAtRisk" };
+
 export type RelinkAllResult =
   | { kind: "ok"; allowed: number; leftOut: number; page: SingleSignOnAdmin }
   | { kind: "confirmRequired" }
@@ -610,8 +620,11 @@ export interface AdminClient {
   changeProvider(providerId: string, change: ProviderChange): Promise<ChangeProviderResult>;
   /** What saving `change` would do (nothing is saved, no secret is sent). */
   checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult>;
-  /** Needs a fresh proof; `refused`: it is the only way left to sign in. */
-  removeProvider(providerId: string): Promise<RelinkResult>;
+  /**
+   * Needs a fresh proof; `refused`: it is the only way left to sign in; `linksAtRisk`:
+   * it has links and `removeIdentityLinks` was false (send true once the person agreed).
+   */
+  removeProvider(providerId: string, removeIdentityLinks: boolean): Promise<RemoveProviderResult>;
   /** One person's link to one provider; needs a fresh proof. */
   removeLink(providerId: string, userId: string): Promise<RelinkResult>;
   /** Only for providers set to "Only People An Administrator Has Added"; needs a fresh proof. */

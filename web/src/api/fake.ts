@@ -377,6 +377,15 @@ const isEmail = (email: string) => /^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(email.trim
 const isHost = (host: string) => /^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(host.trim());
 const isHttps = (url: string) => /^https:\/\/[^/\s?#]+/i.test(url.trim());
 
+/** The field of the server's `409` that says identity links would be removed. */
+function linksAtRiskField(field: string, n: number): FieldProblem {
+  return {
+    field,
+    code: "links_at_risk",
+    message: `${String(n)} identity link${n === 1 ? "" : "s"} would be removed.`,
+  };
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -478,6 +487,10 @@ export class FakeServer implements ApiClients {
   failingSearch = false;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
   readonly failingBodies = new Set<string>();
+  /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
+  readonly failingConversations = new Set<string>();
+  /** Tests: conversation ids whose message lists come back empty. */
+  readonly emptyConversations = new Set<string>();
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
   sentCopyMode: "saved" | "pending" | "no_sent_folder" | "failed" = "saved";
   pendingPolls = 2;
@@ -655,6 +668,19 @@ export class FakeServer implements ApiClients {
   }
 
   /** Request bodies sent to `path`, for tests. */
+  /** Tests: the open sessions count as signed in with the first provider. */
+  sessionsFromSingleSignOn(): void {
+    for (const s of this.sessions.values()) s.method = "single_sign_on";
+  }
+
+  /** Tests: a person (by name) links to the first provider, as after a sign-in. */
+  linkSsoPerson(name: string): void {
+    const a = this.accounts.find((x) => x.name === name);
+    const link = a ? this.ssoLinks.get(a.id) : undefined;
+    if (!link) throw new Error(`no single sign-on person ${name}`);
+    Object.assign(link, { status: "linked", linkedAt: this.now, relinked: true });
+  }
+
   sent(path: string): unknown[] {
     return this.exchanges.filter((e) => e.path === path).map((e) => e.request);
   }
@@ -1845,7 +1871,18 @@ export class FakeServer implements ApiClients {
     return this.ssoProvider;
   }
 
-  private ssoBody(): unknown {
+  /** The first provider's settings as an opaque `version` (like the server's digest). */
+  private ssoVersion(): string {
+    const p = this.signIn.sso[0];
+    return `v${String(
+      Array.from(
+        JSON.stringify([this.ssoSettings(), p?.buttonName, this.ssoAllowAdministrators]),
+      ).reduce((h, ch) => (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0, 7),
+    )}`;
+  }
+
+  /** The page; `session`: who looks (for `yourSession`). */
+  private ssoBody(session?: Session): unknown {
     this.ssoInvitations.splice(
       0,
       this.ssoInvitations.length,
@@ -1891,6 +1928,8 @@ export class FakeServer implements ApiClients {
         invitations: first
           ? [...this.ssoInvitations].sort((a, b) => a.name.localeCompare(b.name))
           : [],
+        version: first ? this.ssoVersion() : `v-${p.slug}`,
+        yourSession: first && session?.method === "single_sign_on",
       };
     });
     return {
@@ -1963,7 +2002,7 @@ export class FakeServer implements ApiClients {
     const you = this.accounts.find((a) => a.email === session.email);
     if (!you || you.role !== "administrator")
       return err(403, "forbidden", "Only administrators can do this.");
-    if (method === "GET" && path === "/admin/single-sign-on") return ok(this.ssoBody());
+    if (method === "GET" && path === "/admin/single-sign-on") return ok(this.ssoBody(session));
     // ["providers", "{p}"], ["providers", "{p}", action], ["providers", "{p}", "people",
     // "{u}", action] or ["providers", "{p}", "invitations", "{i}", "cancel"]
     const parts = path.split("/").slice(3).map(decodeURIComponent);
@@ -2076,6 +2115,12 @@ export class FakeServer implements ApiClients {
   /** `PUT …/providers/{p}` and `POST …/check`, with the server's checks in its order. */
   private ssoChangeProvider(session: Session, body: unknown, dryRun: boolean): Answer {
     if (!isObject(body)) return err(400, "invalid_body", "The body is not valid JSON.");
+    if (!dryRun && typeof body.version === "string" && body.version !== this.ssoVersion())
+      return err(
+        409,
+        "conflict",
+        "This provider was changed by someone else after you opened the form, so nothing was saved. Close the form and open Change Provider again to see the current settings.",
+      );
     const str = (k: string) => (typeof body[k] === "string" ? body[k] : "");
     const fields: FieldProblem[] = [];
     const field = (f: string, code: string, message: string) =>
@@ -2159,6 +2204,7 @@ export class FakeServer implements ApiClients {
         409,
         "conflict",
         `This change of a provider's issuer or client id, or removal of a provider, removes ${String(linked.length)} single sign-on identity link${linked.length === 1 ? "" : "s"}.`,
+        { fields: [linksAtRiskField("removeIdentityLinks", linked.length)] },
       );
     if (needsProof && !this.proofOk(session)) return this.confirmRequired();
     for (const a of linked)
@@ -2202,12 +2248,16 @@ export class FakeServer implements ApiClients {
         409,
         "conflict",
         `This removal removes ${String(linked.length)} single sign-on identity links.`,
+        { fields: [linksAtRiskField("removeIdentityLinks", linked.length)] },
       );
     if (!this.proofOk(session)) return this.confirmRequired();
     this.ssoLinks.clear();
     this.ssoInvitations.splice(0);
     this.ssoFirstPresent = false;
     this.signIn = { ...this.signIn, sso: this.signIn.sso.slice(1) };
+    // The remover's own session from this provider ends too.
+    if (session.method === "single_sign_on")
+      for (const [token, s] of this.sessions) if (s === session) this.sessions.delete(token);
     return ok(this.ssoBody());
   }
 
@@ -2656,10 +2706,12 @@ export class FakeServer implements ApiClients {
       case "GET conversations/{id}": {
         const conv = box.synced ? box.conversations.find((c) => c.summary.id === id) : undefined;
         if (!conv) return notFound;
+        if (this.failingConversations.has(id))
+          return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
         return ok({
           id: conv.summary.id,
           accountId: box.account.id,
-          messages: conv.messages.map((m) => m.meta),
+          messages: this.emptyConversations.has(id) ? [] : conv.messages.map((m) => m.meta),
         });
       }
       case "GET messages/{id}/body": {
@@ -2848,6 +2900,15 @@ function fakeMailbox(email: string): FakeMailbox {
                   filename: "all-quarters.zip",
                   contentType: "application/zip",
                   size: 60 * MIB,
+                  inline: false,
+                },
+                // A name disguised with a right-to-left override (it would show as
+                // "invoiceexe.pdf"): shown, labelled and saved as "invoice_fdp.exe".
+                {
+                  index: 2,
+                  filename: "invoice‮fdp.exe",
+                  contentType: "application/octet-stream",
+                  size: 3,
                   inline: false,
                 },
               ],

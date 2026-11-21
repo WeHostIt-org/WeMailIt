@@ -66,9 +66,24 @@ your mailbox was added but has never been synced: press Sync.
   message is not marked as read, and the chip says "Downloading…" meanwhile. One
   attachment can be at most **40 MB** (the administrator can change this with
   `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, or one tried while several downloads
-  are still running, shows the reason under the attachments instead. The name offered
-  for saving is cleaned of characters that are unsafe in file names. **Save All** and
+  are still running, shows the reason under the attachments instead. **Save All** and
   previewing attachments are not available yet.
+- **Attachment names** are shown, read out by screen readers, offered for saving and
+  listed under Forward only after cleaning, the same way on the server and in the web
+  client (both are tested with the same cases, `api/file-name-vectors.json`): control
+  and invisible characters (zero-width, bidirectional controls that could disguise
+  `fdp.exe` as `exe.pdf`, tag and filler characters, line separators) and
+  `/ \ : * ? " < > |` become `_`; each run of spaces becomes one space; leading and
+  trailing dots and spaces go; a Windows device name (`CON`, `nul.txt`, `COM1`, `LPT9`…)
+  gets a leading `_`; a name longer than 120 characters is shortened, keeping an
+  extension of up to 16 characters, and trimmed again. A name with nothing usable left
+  is `attachment`.
+- **Slow downloads end.** The server gives each download 60 seconds plus one second per
+  64 KiB of the file (about 11 minutes for 40 MB) to be taken; a browser that reads more
+  slowly is cut off and the download fails (try again on a better connection). Downloads
+  are whole files only: the server does not support ranges (`Accept-Ranges: none`), so
+  an interrupted download starts again from the beginning. `HEAD` is not supported
+  (`405`), so asking for the size never downloads the attachment from the mail server.
 - The contact sidebar shows the person's address only: there is no address book yet.
 - The status bar says "Mail Synced by WeMailIt Server (IMAP) · Read And Send", and the
   time of the last sync. Storage use is not shown, because it is not known yet.
@@ -108,7 +123,8 @@ of the composer. What happens when a message is sent, and the limits, are descri
   or reading it with a screen reader says why. If the original cannot be loaded, the
   composer says "The Quoted Message Is Not Included" (or "The Original Message Is Not
   Included" for a forward) with the reason, and Send works again: the message then goes
-  out without the original.
+  out without the original. The same happens when the conversation itself could not be
+  loaded or has no messages: the composer says why, and Send works.
 - **Attachments**: Attach or drag files onto the message. The composer shows each
   file's size and the total against the server's limits, and says what to remove when
   something is too large; the message cannot be sent until it fits. If the message

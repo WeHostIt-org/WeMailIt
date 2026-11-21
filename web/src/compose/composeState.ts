@@ -47,6 +47,11 @@ export interface Draft {
   conversation: Conversation | null;
   mode: ReplyMode;
   context: ReplyContext | null;
+  /**
+   * Reply drafts: why there is no context (the conversation could not be loaded, or it
+   * has no message to reply to). Send is then not held for the quote.
+   */
+  contextError: string | null;
   accountId: string;
   to: Recipient[];
   cc: Recipient[];
@@ -74,6 +79,7 @@ export function emptyDraft(key: DraftKey, accountId: string): Draft {
     conversation: null,
     mode: "reply",
     context: null,
+    contextError: null,
     accountId,
     to: [],
     cc: [],
@@ -113,6 +119,21 @@ export function withMode(draft: Draft, mode: ReplyMode, mine: (address: string) 
   if (!draft.context) return next;
   const { to, cc } = defaultRecipients(mode, draft.context.target, mine);
   return { ...next, to, cc, bcc: [], showCc: cc.length > 0, showBcc: false, serverErrors: {} };
+}
+
+/**
+ * Settles a reply's context once its conversation has loaded or failed: the context
+ * from the messages, or why there is none.
+ */
+export function withConversation(
+  draft: Draft,
+  loaded: { messages: Message[] } | { error: string },
+  mine: (address: string) => boolean,
+): Draft {
+  if (draft.kind !== "reply" || draft.context || draft.contextError !== null) return draft;
+  if ("error" in loaded) return { ...draft, contextError: loaded.error };
+  const next = withMessages(draft, loaded.messages, mine);
+  return next.context ? next : { ...draft, contextError: "The conversation has no messages." };
 }
 
 /** Fills in a reply's context once its conversation's messages are loaded. */

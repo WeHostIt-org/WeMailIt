@@ -356,6 +356,11 @@ mod access {
             self.ctx.state.engine().limits().clone()
         }
 
+        /// The fixed part of an attachment download's sending deadline.
+        pub fn download_send_time(&self) -> std::time::Duration {
+            self.ctx.state.mail_options().download_send_time
+        }
+
         /// How long a send request waits for the Sent copy.
         pub fn sent_copy_wait(&self) -> std::time::Duration {
             self.ctx.state.mail_options().sent_copy_wait

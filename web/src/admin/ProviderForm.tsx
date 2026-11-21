@@ -27,7 +27,7 @@ import type {
   NewPeoplePolicy,
   ProviderChange,
   ProviderChangeEffects,
-  RelinkResult,
+  RemoveProviderResult,
   SingleSignOnAdmin,
   SsoProviderPeople,
   SsoProviderType,
@@ -368,6 +368,11 @@ export function ProviderForm({
         setFormError("This provider no longer exists. Go back to Single Sign-On.");
         focusNext.current = `${id}-errsum`;
         return;
+      case "stale":
+        // Someone else saved this provider after the form opened: nothing was saved.
+        setFormError(result.message);
+        focusNext.current = `${id}-errsum`;
+        return;
       case "linksAtRisk": {
         // The server says saving removes links: show who, from its dry run.
         const check = await admin.checkProvider(provider.id, sent);
@@ -400,7 +405,10 @@ export function ProviderForm({
       return;
     }
     setErrors(NO_ERRORS);
-    const sent: ProviderChange = secretOpen ? { ...change, clientSecret: secret } : change;
+    // `version`: the settings this form was opened with, so a change someone else saved
+    // meanwhile is refused instead of overwritten.
+    const base: ProviderChange = { ...change, version: provider.version };
+    const sent: ProviderChange = secretOpen ? { ...base, clientSecret: secret } : base;
     setBusy(true);
     try {
       await handle(await admin.changeProvider(provider.id, sent), sent, exact);
@@ -936,18 +944,28 @@ export function ProviderForm({
         <RemoveProviderDialog
           provider={provider}
           onlyProvider={onlyProvider}
-          remove={() => proof(`remove ${name}`, () => admin.removeProvider(provider.id))}
+          remove={(agreed) =>
+            proof(`remove ${name}`, () => admin.removeProvider(provider.id, agreed))
+          }
+          linkedNow={async () =>
+            (await admin.singleSignOn()).providers
+              .find((p) => p.id === provider.id)
+              ?.people.filter((p) => p.status === "linked") ?? []
+          }
           onCancel={() => {
             setRemoving(false);
           }}
-          onDone={(page) => {
+          onDone={(page, n) => {
             setRemoving(false);
-            const n = linked.length;
             onRemoved(
               page,
               `${name} removed.${
                 n > 0 ? ` ${count(n, "link", "links")} removed and their sessions ended.` : ""
-              } Nobody was deleted. Recorded in the audit log.`,
+              } Nobody was deleted. Recorded in the audit log.${
+                provider.yourSession
+                  ? ` You are signed out, because you signed in with ${name}.`
+                  : ""
+              }`,
             );
           }}
         />
@@ -1037,6 +1055,9 @@ function WarnDialog({
           return;
         case "notFound":
           setError("This provider no longer exists. Go back to Single Sign-On.");
+          return;
+        case "stale":
+          setError(result.message);
           return;
         case "linksAtRisk":
         case "confirmRequired":
@@ -1134,23 +1155,33 @@ function WarnDialog({
 }
 
 /** Remove Provider: the real people from the page, then Confirm It Is You. */
+/**
+ * The approved Remove Provider dialog. It always asks the server first without agreeing to
+ * remove links; when the server answers that links would go, the people linked now are
+ * loaded and the removal goes ahead only for exactly the people the box was ticked for.
+ */
 function RemoveProviderDialog({
   provider,
   onlyProvider,
   remove,
+  linkedNow,
   onCancel,
   onDone,
 }: {
   provider: SsoProviderPeople;
   onlyProvider: boolean;
-  remove: () => Promise<RelinkResult | null>;
+  remove: (removeIdentityLinks: boolean) => Promise<RemoveProviderResult | null>;
+  /** The people linked to this provider now, from the server. */
+  linkedNow: () => Promise<{ id: string; name: string; email: string }[]>;
   onCancel: () => void;
-  onDone: (page: SingleSignOnAdmin) => void;
+  onDone: (page: SingleSignOnAdmin, linksRemoved: number) => void;
 }) {
   const id = useId();
   const titleId = `${id}-title`;
   const name = provider.buttonName;
-  const linked = provider.people.filter((p) => p.status === "linked");
+  const [linked, setLinked] = useState<{ id: string; name: string; email: string }[]>(() =>
+    provider.people.filter((p) => p.status === "linked"),
+  );
   const n = linked.length;
   const relinks = provider.people.filter((p) => p.status === "relink_allowed").map((p) => p.name);
   const invites = provider.invitations.map((i) => i.name);
@@ -1163,11 +1194,29 @@ function RemoveProviderDialog({
     setBusy(true);
     setError(null);
     try {
-      const result = await remove();
+      let result = await remove(false);
+      if (result?.kind === "linksAtRisk") {
+        // Links would go: only for exactly the people the box was ticked for.
+        const now = await linkedNow();
+        const same =
+          ok && now.length === linked.length && now.every((p) => linked.some((l) => l.id === p.id));
+        if (!same) {
+          setLinked(now);
+          setOk(false);
+          setError(
+            `${now.length === 1 ? "1 person is" : `${String(now.length)} people are`} linked to ${name} now. Check who loses their link, then tick the box again.`,
+          );
+          return;
+        }
+        result = await remove(true);
+      }
       if (result === null) return;
       switch (result.kind) {
         case "ok":
-          onDone(result.page);
+          onDone(result.page, n);
+          return;
+        case "linksAtRisk":
+          setError("Something changed meanwhile. Cancel and try again.");
           return;
         case "refused":
           setError(result.message);
@@ -1216,6 +1265,9 @@ function RemoveProviderDialog({
             : []),
           ...(onlyProvider
             ? ["Single sign-on is turned off, because this is the only provider."]
+            : []),
+          ...(provider.yourSession
+            ? [`You are signed out too, because you signed in with ${name}.`]
             : []),
           "This is recorded in the audit log.",
         ]}

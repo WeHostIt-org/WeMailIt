@@ -32,10 +32,15 @@
 //! - `Content-Type: application/octet-stream`, whatever the message says.
 //! - `Content-Disposition: attachment` with a sanitised file name
 //!   ([`safe_filename`]): control and invisible formatting characters, path
-//!   separators and characters Windows refuses become `_`; leading and trailing
-//!   dots and spaces are removed; it is at most [`MAX_FILENAME_CHARS`] characters
-//!   (keeping a short extension); an empty result is [`FALLBACK_FILENAME`]. It is
-//!   sent as an ASCII `filename` and an RFC 5987 `filename*` (RFC 6266).
+//!   separators and characters Windows refuses become `_`; runs of whitespace
+//!   become one space; leading and trailing dots and spaces are removed; a
+//!   Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
+//!   `LPT1`–`LPT9`, with any extension, any case) gets a `_` in front; it is at
+//!   most [`MAX_FILENAME_CHARS`] characters (keeping a short extension), trimmed
+//!   again after shortening; an empty result is [`FALLBACK_FILENAME`]. The web
+//!   client's `safeFileName` does exactly the same; both are tested against
+//!   `api/file-name-vectors.json`. It is sent as an ASCII `filename` and an RFC
+//!   5987 `filename*` (RFC 6266).
 //! - `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
 //!   `Cross-Origin-Resource-Policy: same-origin` and a `Content-Security-Policy`
 //!   with `sandbox` and `default-src 'none'` (the API's policy, which the security
@@ -52,23 +57,134 @@
 //! request has the usual 30-second limit to produce the answer; a client that
 //! stops reading the body is disconnected by the write timeout.
 //!
+//! Sending the body has an absolute deadline: 60 seconds
+//! ([`MailOptions::download_send_time`](crate::mail::MailOptions::download_send_time))
+//! plus one second per 64 KiB. At the deadline the download stops counting
+//! (both counts), the body ends and the connection is closed
+//! ([`ResponseDeadline`]), however slowly the client keeps reading. So a slow
+//! reader holds a slot for at most about 11 minutes (a 40 MiB attachment), not
+//! for hours. The server-wide count is kept until the body is sent (not released
+//! once the bytes are in memory): releasing it would let the memory held grow
+//! with the number of people (two bodies of up to 40 MiB each per person)
+//! instead of staying within the 4 × (64 + 40) MiB above.
+//!
 //! `GET` never changes anything: no flag is set, nothing is counted except the
-//! running downloads above.
+//! running downloads above. `HEAD` is answered `405` with `Allow: GET` (it would
+//! otherwise fetch and decode the whole attachment to send headers only), and
+//! ranges are not supported (`Accept-Ranges: none`; every `GET` sends the whole
+//! file).
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
 
+use std::future::Future as _;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
 use axum::{
     body::{Body, Bytes},
-    extract::Path,
-    http::{header, HeaderValue, StatusCode},
+    extract::{Extension, Path},
+    http::{header, HeaderValue, Method, StatusCode},
     response::Response,
 };
-use http_body_util::{BodyExt as _, Full};
+use hyper::body::{Frame, SizeHint};
 use wemailit_core::{ErrorCode as MailCode, MessageId};
 
 use super::error::{ApiResult, AppError, ErrorCode};
-use super::mail::{mail_error, not_found, parse_id, MailAccess};
+use super::mail::{mail_error, not_found, parse_id, DownloadSlot, MailAccess};
+use crate::mail::DOWNLOAD_MIN_BYTES_PER_SECOND;
+use crate::serve::ResponseDeadline;
+
+/// Largest frame of a download body.
+const FRAME_BYTES: usize = 64 * 1024;
+
+/// How long a client gets to take a body of `length` bytes: `base` plus one
+/// second per [`DOWNLOAD_MIN_BYTES_PER_SECOND`] (rounded up).
+pub fn send_time(base: Duration, length: usize) -> Duration {
+    let length = u64::try_from(length).unwrap_or(u64::MAX);
+    base + Duration::from_secs(length.div_ceil(DOWNLOAD_MIN_BYTES_PER_SECOND))
+}
+
+/// A download's body: the attachment in frames of at most [`FRAME_BYTES`],
+/// holding the download slot until the last frame is taken or the deadline
+/// passes, whichever is first. At the deadline the slot is released even if
+/// nobody polls the body (a timer task), and the next poll ends the body with an
+/// error, which closes the connection.
+struct DeadlineBody {
+    data: Bytes,
+    slot: Arc<Mutex<Option<DownloadSlot>>>,
+    deadline: Pin<Box<tokio::time::Sleep>>,
+    expiry: tokio::task::AbortHandle,
+}
+
+impl DeadlineBody {
+    fn new(data: Bytes, slot: DownloadSlot, at: tokio::time::Instant) -> Self {
+        let slot = Arc::new(Mutex::new(Some(slot)));
+        let held = slot.clone();
+        let expiry = tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            release(&held);
+        })
+        .abort_handle();
+        Self {
+            data,
+            slot,
+            deadline: Box::pin(tokio::time::sleep_until(at)),
+            expiry,
+        }
+    }
+}
+
+fn release(slot: &Mutex<Option<DownloadSlot>>) {
+    drop(
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(),
+    );
+}
+
+impl Drop for DeadlineBody {
+    fn drop(&mut self) {
+        self.expiry.abort();
+        release(&self.slot);
+    }
+}
+
+impl hyper::body::Body for DeadlineBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        if self.data.is_empty() {
+            release(&self.slot);
+            return Poll::Ready(None);
+        }
+        if self.deadline.as_mut().poll(cx).is_ready() {
+            self.data = Bytes::new();
+            release(&self.slot);
+            return Poll::Ready(Some(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the download was not taken in time",
+            ))));
+        }
+        let n = self.data.len().min(FRAME_BYTES);
+        let frame = self.data.split_to(n);
+        Poll::Ready(Some(Ok(Frame::data(frame))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(u64::try_from(self.data.len()).unwrap_or(u64::MAX))
+    }
+}
 
 /// Longest file name sent, in characters.
 pub const MAX_FILENAME_CHARS: usize = 120;
@@ -84,39 +200,75 @@ pub const FALLBACK_FILENAME: &str = "attachment";
 pub const DOWNLOAD_CSP: &str = "sandbox; default-src 'none'";
 
 /// Characters a file name never contains: Unicode format characters that change
-/// how a name is displayed (bidirectional overrides can disguise an extension) or
-/// hide in it.
+/// how a name is displayed (bidirectional controls can disguise an extension),
+/// hide in it (zero-width, tag and filler characters) or break it into lines.
+/// The web client's `safeFileName` uses the same set.
 fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
             | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
+            | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
     )
+}
+
+/// Whitespace as both sanitisers see it (after control and invisible characters
+/// were replaced): Unicode `White_Space`.
+fn is_space(c: char) -> bool {
+    c.is_whitespace()
+}
+
+/// Windows device names, which name a device whatever the extension.
+const RESERVED_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn trim_name(name: &str) -> &str {
+    name.trim_matches(|c: char| c == '.' || is_space(c))
 }
 
 /// A file name that is safe to offer for saving (see the module docs).
 pub fn safe_filename(raw: Option<&str>) -> String {
-    let cleaned: String = raw
-        .unwrap_or_default()
-        .chars()
-        .map(|c| {
-            if c.is_control()
-                || is_invisible(c)
-                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            {
-                '_'
-            } else {
-                c
+    let mut cleaned = String::new();
+    let mut in_space = false;
+    for c in raw.unwrap_or_default().chars() {
+        let c = if c.is_control()
+            || is_invisible(c)
+            || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        {
+            '_'
+        } else {
+            c
+        };
+        if is_space(c) {
+            if !in_space {
+                cleaned.push(' ');
             }
-        })
-        .collect();
-    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    let name = shorten(trimmed);
+            in_space = true;
+        } else {
+            cleaned.push(c);
+            in_space = false;
+        }
+    }
+    let trimmed = trim_name(&cleaned);
+    let stem = trimmed.split('.').next().unwrap_or_default().trim_end();
+    let named = if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    let name = trim_name(&shorten(&named)).to_owned();
     if name.chars().all(|c| c == '_') {
         FALLBACK_FILENAME.to_owned()
     } else {
@@ -193,7 +345,9 @@ fn parse_index(raw: &str) -> ApiResult<u32> {
 ///
 /// Always a download (`Content-Disposition: attachment`) of type
 /// `application/octet-stream`, whatever the message says, with a sanitised file
-/// name. The message is not marked as read.
+/// name. The message is not marked as read. The body must be taken within 60
+/// seconds plus one second per 64 KiB; then the connection is closed. `HEAD`
+/// answers `405`; ranges are not supported.
 #[utoipa::path(
     get,
     path = "/mail/messages/{messageId}/attachments/{index}",
@@ -209,7 +363,9 @@ fn parse_index(raw: &str) -> ApiResult<u32> {
                 ("Content-Disposition" = String, description = "`attachment` with the sanitised file name (`filename` and RFC 5987 `filename*`)"),
                 ("X-Content-Type-Options" = String, description = "`nosniff`"),
                 ("Cache-Control" = String, description = "`no-store`"),
+                ("Accept-Ranges" = String, description = "`none`: ranges are not supported; every request sends the whole file"),
             )),
+        (status = 405, description = "`HEAD` is not supported (it would fetch the whole attachment); empty body, `Allow: GET`"),
         (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = super::error::ApiError),
         (status = 403, description = "`forbidden`: a recovery or single sign-on session", body = super::error::ApiError),
         (status = 404, description = "`not_found`: no such message of yours, or no such attachment", body = super::error::ApiError),
@@ -221,9 +377,20 @@ fn parse_index(raw: &str) -> ApiResult<u32> {
     )
 )]
 pub async fn attachment(
+    method: Method,
     mail: MailAccess,
+    deadline: Option<Extension<ResponseDeadline>>,
     Path((message, index)): Path<(String, String)>,
 ) -> ApiResult<Response> {
+    // `HEAD` would fetch and decode the whole attachment only to drop it: the
+    // route answers `GET` only.
+    if method == Method::HEAD {
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+        res.headers_mut()
+            .insert(header::ALLOW, HeaderValue::from_static("GET"));
+        return Ok(res);
+    }
     let id = MessageId(parse_id(&message)?);
     let index = parse_index(&index)?;
     // The single owner-scoped lookup; also tells which account a rejected password
@@ -246,11 +413,15 @@ pub async fn attachment(
     };
     let disposition = content_disposition(&safe_filename(content.filename.as_deref()));
     let length = content.data.len();
-    // The slot is held by the body, so it counts until the body has been sent.
-    let body = Full::new(Bytes::from(content.data)).map_frame(move |frame| {
-        let _held = &slot;
-        frame
-    });
+    // The slot is held by the body, so it counts until the body has been sent,
+    // but never past the sending deadline: then the slot is released, the body
+    // ends with an error and the connection is closed (the server's write side
+    // enforces the same deadline while the client reads slowly).
+    let at = tokio::time::Instant::now() + send_time(mail.download_send_time(), length);
+    if let Some(Extension(d)) = deadline {
+        d.set(at);
+    }
+    let body = DeadlineBody::new(Bytes::from(content.data), slot, at);
     let mut res = Response::new(Body::new(body));
     let h = res.headers_mut();
     h.insert(
@@ -268,6 +439,8 @@ pub async fn attachment(
         HeaderValue::from_static("nosniff"),
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // Ranges are not supported: every request sends the whole file.
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(DOWNLOAD_CSP),
@@ -283,29 +456,24 @@ pub async fn attachment(
 mod tests {
     use super::*;
 
+    /// The cases the web client's `safeFileName` is tested with too.
     #[test]
-    fn file_names_are_sanitised() {
-        for (raw, safe) in [
-            (Some("report.pdf"), "report.pdf"),
-            (Some("Grüße.csv"), "Grüße.csv"),
-            (Some("../../etc/passwd"), "_.._etc_passwd"),
-            (Some("..\\..\\boot.ini"), "_.._boot.ini"),
-            (Some(".htaccess"), "htaccess"),
-            (Some("  ...name. "), "name"),
-            (Some("evil\r\nX-Header: 1.txt"), "evil__X-Header_ 1.txt"),
-            (Some("a\u{0}b"), "a_b"),
-            (Some("invoice\u{202E}fdp.exe"), "invoice_fdp.exe"),
-            (Some("zero\u{200B}width.txt"), "zero_width.txt"),
-            (Some("C:\\x\\y?.txt"), "C__x_y_.txt"),
-            (Some("\"quoted\" <tag>|pipe*"), "_quoted_ _tag__pipe_"),
-            (Some(""), FALLBACK_FILENAME),
-            (Some("..."), FALLBACK_FILENAME),
-            (Some("/"), FALLBACK_FILENAME),
-            (Some("\r\n"), FALLBACK_FILENAME),
-            (None, FALLBACK_FILENAME),
-        ] {
-            assert_eq!(safe_filename(raw), safe, "{raw:?}");
+    fn file_names_are_sanitised_as_the_shared_vectors_say() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../api/file-name-vectors.json")).unwrap();
+        let cases = vectors["cases"].as_array().unwrap();
+        assert!(cases.len() > 50);
+        let mut wrong = Vec::new();
+        for case in cases {
+            let raw = case[0].as_str();
+            let expected = case[1].as_str().unwrap();
+            let got = safe_filename(raw);
+            if got != expected {
+                wrong.push(format!("{raw:?}: {got:?}, expected {expected:?}"));
+            }
+            assert!(got.chars().count() <= MAX_FILENAME_CHARS, "{got:?}");
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

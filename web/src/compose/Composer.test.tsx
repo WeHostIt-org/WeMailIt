@@ -444,6 +444,41 @@ describe("Reply, Reply All and Forward", () => {
     expect(request?.text).not.toContain("> ");
   });
 
+  for (const trouble of ["failed", "empty"] as const)
+    it(`does not hold Send when the conversation ${trouble === "failed" ? "fails to load" : "loads empty"}`, async () => {
+      const fake = new FakeServer({ start: "signedOut" });
+      await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+      await fake.mail.syncAccount("a1");
+      (trouble === "failed" ? fake.failingConversations : fake.emptyConversations).add("c1");
+      await renderApp({ source: "server", clients: fake });
+      if (trouble === "failed")
+        expect(await screen.findByText(/Cannot load this conversation/)).toBeInTheDocument();
+      else
+        await waitFor(() => {
+          expect(
+            fake.exchanges.some((e) => e.path === "/mail/conversations/c1" && e.status === 200),
+          ).toBe(true);
+        });
+      fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
+      const composer = await screen.findByRole("region", { name: /^Reply/ });
+      const notice = await within(composer).findByRole("status");
+      expect(notice).toHaveTextContent("The Quoted Message Is Not Included");
+      expect(notice).toHaveTextContent(
+        trouble === "failed"
+          ? /The original could not be loaded: The mail server cannot be reached/
+          : "The original could not be loaded: The conversation has no messages.",
+      );
+      expect(notice).toHaveTextContent("You can still send this message.");
+      expect(sendButton(composer)).not.toHaveAttribute("aria-disabled");
+      addRecipients(composer, "test.sender@example.org");
+      type(composer, { body: "Thanks!" });
+      fireEvent.click(sendButton(composer));
+      expect(await screen.findByText(/Sent/)).toBeInTheDocument();
+      const [request] = sendRequests(fake);
+      expect(request?.link).toBeNull();
+      expect(request?.text).not.toContain("> ");
+    });
+
   it("shows the original's attachments for Forward as not available yet", async () => {
     await openServerMail();
     fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
@@ -452,6 +487,9 @@ describe("Reply, Reply All and Forward", () => {
     const box = await within(composer).findByRole("checkbox", { name: "numbers.csv" });
     expect(box).toBeDisabled();
     expect(box).not.toBeChecked();
+    // A disguised name is listed only as made safe.
+    expect(within(composer).getByRole("checkbox", { name: "invoice_fdp.exe" })).toBeDisabled();
+    expect(composer.textContent).not.toContain("‮");
     expect(within(composer).getByText("Not Available Yet")).toBeInTheDocument();
   });
 });

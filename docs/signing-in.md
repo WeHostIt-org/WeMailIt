@@ -50,7 +50,8 @@ page. What it offers depends on the sign-in methods the administrator turned on 
   happens if your administrator removed your link by hand. When the provider only lets
   in people an administrator added, your first sign-in works only if they added your
   address (it lapses after 7 days; ask them to add you again); it then creates your
-  account. Single sign-on works only with an email address made of plain ASCII letters,
+  account. If a second step is asked, your account is ready only once you have finished
+  it; if you cancel or leave it, nothing is kept and you can simply sign in again. Single sign-on works only with an email address made of plain ASCII letters,
   digits and symbols. A button is greyed out when the server is not ready for it (the
   administrator has not finished setting it up). People who signed in this way cannot
   open their mail yet, and administrators cannot use it unless the administrator

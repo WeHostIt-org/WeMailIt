@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { renderApp } from "../test/renderApp.tsx";
+import fileNameVectors from "../../../api/file-name-vectors.json?raw";
 import { safeFileName } from "./saveFile.ts";
 
 const reader = () => screen.getByRole("article");
@@ -116,5 +117,43 @@ describe("the name offered for saving", () => {
     const long = safeFileName(`${"x".repeat(400)}.pdf`);
     expect(Array.from(long)).toHaveLength(120);
     expect(long.endsWith(".pdf")).toBe(true);
+  });
+
+  it("gives what the shared vectors say, as the server's safe_filename does", () => {
+    const { cases } = JSON.parse(fileNameVectors) as { cases: [string | null, string][] };
+    expect(cases.length).toBeGreaterThan(50);
+    const wrong = cases
+      .map(([raw, expected]) => ({ raw, expected, got: safeFileName(raw) }))
+      .filter((c) => c.got !== c.expected);
+    expect(wrong).toEqual([]);
+    for (const [raw] of cases)
+      expect(Array.from(safeFileName(raw)).length).toBeLessThanOrEqual(120);
+  });
+});
+
+describe("a disguised attachment name", () => {
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => "blob:local-1");
+    URL.revokeObjectURL = vi.fn();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("is shown, labelled and saved only as made safe", async () => {
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      names.push(this.download);
+    });
+    await openQuarterlyNumbers();
+    const chip = within(reader()).getByRole("button", { name: "Download invoice_fdp.exe, 3 B" });
+    expect(chip).toHaveTextContent("invoice_fdp.exe");
+    expect(reader().textContent).not.toContain("‮");
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(names).toEqual(["invoice_fdp.exe"]);
+    });
   });
 });

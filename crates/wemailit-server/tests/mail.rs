@@ -469,6 +469,41 @@ async fn mailbox_login_failures_are_uniform() {
     assert_eq!(n, 2, "the administrator and Carl only");
 }
 
+/// An added person's first single sign-on that waits for its second step creates
+/// a provisional person: Mailbox Login never signs in to it, even with the right
+/// mailbox password (here a Mailbox Login person without an identity link, so
+/// only the flag refuses).
+#[tokio::test]
+async fn mailbox_login_never_signs_in_to_a_provisional_person() {
+    let (_fake, s) = mailfake::start().await;
+    let insert = |provisional: i64| {
+        format!(
+            "INSERT INTO users (public_id, email, name, role, created_at, updated_at, origin, provisional)
+             VALUES ('pub-ada', '{ADA}', 'Ada', 'user', 1, 1, 'mailbox_login', {provisional})"
+        )
+    };
+    let sql = insert(1);
+    s.state
+        .db()
+        .call(move |c| Ok(c.execute_batch(&sql)?))
+        .await
+        .unwrap();
+    let r = s.client().login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    assert_eq!(r.code(), "invalid_credentials");
+    // The same person once the second step is done is no longer provisional:
+    // signed in (the control that the flag alone refused).
+    s.state
+        .db()
+        .call(|c| {
+            Ok(c.execute_batch("UPDATE users SET provisional = 0 WHERE public_id = 'pub-ada'")?)
+        })
+        .await
+        .unwrap();
+    let r = s.client().login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
 #[tokio::test]
 async fn mailbox_login_is_refused_when_turned_off() {
     let (fake, s) = mailfake::start().await;
@@ -481,6 +516,8 @@ async fn mailbox_login_is_refused_when_turned_off() {
         "mailboxLogin": { "enabled": false },
         "singleSignOn": { "enabled": false, "providers": [] }
     });
+    // Leaving out a stored provider removes it, which needs "Confirm It Is You".
+    a.confirm_password(ADMIN_PASSWORD).await;
     let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let before = fake.connections();

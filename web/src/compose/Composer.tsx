@@ -11,7 +11,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } f
 import type { SendRequestWire } from "../api/types.ts";
 import { clock, fileBadge } from "../mail/format.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
-import type { Message } from "../mail/model.ts";
+import { safeFileName } from "../mail/saveFile.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import type { Recipient } from "./addresses.ts";
@@ -25,7 +25,6 @@ import {
   NEW_DRAFT,
   type Notice,
   recipientCount,
-  withMessages,
   withMode,
 } from "./composeState.ts";
 import { ConfirmDialog, LinkDialog } from "./Dialogs.tsx";
@@ -86,13 +85,10 @@ function rowError(list: Recipient[]): string | null {
 export function Composer({
   draftKey,
   layout,
-  messages,
   autoFocus = true,
 }: {
   draftKey: string;
   layout: ComposerLayout;
-  /** Reply drafts: the conversation's messages (for the defaults and the quote). */
-  messages?: Message[] | undefined;
   autoFocus?: boolean;
 }) {
   const compose = useCompose();
@@ -124,19 +120,16 @@ export function Composer({
     [update, draftKey],
   );
 
-  // A reply's defaults, once the conversation's messages are known.
-  const needsContext = draft?.kind === "reply" && !draft.context;
-  useEffect(() => {
-    if (needsContext && messages && messages.length > 0)
-      update(draftKey, (d) => (d.context ? d : withMessages(d, messages, mine)));
-  }, [needsContext, messages, update, draftKey, mine]);
-
   // The original's text for the quote.
   const target = draft?.context?.target;
   const bodyMissing =
     draft?.context !== null && draft?.context?.body === null && draft.context.bodyError === null;
-  /** A reply or forward whose original has neither loaded nor failed yet: Send waits. */
-  const quotePending = draft?.kind === "reply" && (!draft.context || bodyMissing);
+  /**
+   * A reply or forward whose original has neither loaded nor failed yet: Send waits. A
+   * conversation that failed to load or has no messages settles it (`contextError`).
+   */
+  const quotePending =
+    draft?.kind === "reply" && ((!draft.context && draft.contextError === null) || bodyMissing);
   useEffect(() => {
     if (!target || !bodyMissing) return;
     let cancelled = false;
@@ -492,7 +485,8 @@ export function Composer({
   const ctx = draft.context;
   const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
   const origAttachments = ctx?.body?.attachments ?? [];
-  const quoteFailed = draft.kind === "reply" && ctx && ctx.bodyError !== null ? ctx : null;
+  /** Why the original is not quoted, when it could not be loaded. */
+  const quoteFailed = draft.kind === "reply" ? (ctx ? ctx.bodyError : draft.contextError) : null;
 
   return (
     <section
@@ -595,7 +589,7 @@ export function Composer({
                       ? "The Original Message Is Not Included"
                       : "The Quoted Message Is Not Included"}
                   </strong>
-                  <p>The original could not be loaded: {quoteFailed.bodyError}</p>
+                  <p>The original could not be loaded: {quoteFailed}</p>
                   <p>You can still send this message. It goes out without the original.</p>
                 </div>
               </div>
@@ -966,7 +960,8 @@ export function Composer({
             </legend>
             <div className="fwd-list">
               {origAttachments.map((a, i) => {
-                const badge = fileBadge(a.fileName);
+                const name = safeFileName(a.fileName);
+                const badge = fileBadge(name);
                 return (
                   <div key={a.id} className="fwd-check">
                     <input
@@ -979,7 +974,7 @@ export function Composer({
                     <span className={`file-badge file-${badge.tone}`} aria-hidden="true">
                       {badge.label}
                     </span>
-                    <label htmlFor={`${id}-of${String(i)}`}>{a.fileName}</label>
+                    <label htmlFor={`${id}-of${String(i)}`}>{name}</label>
                     <span className="fsize">{sizeLabel(a.sizeBytes)}</span>
                   </div>
                 );

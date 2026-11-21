@@ -434,7 +434,7 @@ describe("contract with api/openapi.json", () => {
     const numbers = page.items.find((c) => c.hasAttachments)?.id ?? "";
     const withFiles = (await mail.conversation(numbers)).messages[0]?.id ?? "";
     const listed = (await mail.body(withFiles)).attachments;
-    expect(listed.map((a) => a.index)).toEqual([0, 1]);
+    expect(listed.map((a) => a.index)).toEqual([0, 1, 2]);
     const file = await mail.attachment(withFiles, 0);
     expect(file.type).toBe("application/octet-stream");
     expect(file.size).toBe(listed[0]?.size);
@@ -445,7 +445,7 @@ describe("contract with api/openapi.json", () => {
       code: "mail_busy",
     });
     await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 502 });
-    await expect(mail.attachment(withFiles, 2)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.attachment(withFiles, 3)).rejects.toMatchObject({ status: 404 });
     await expect(mail.attachment("not-mine", 0)).rejects.toMatchObject({ status: 404 });
     await auth.logout();
     await expect(mail.accounts()).rejects.toMatchObject({ status: 401 });
@@ -847,7 +847,9 @@ describe("contract with api/openapi.json", () => {
     expect(await admin.addPerson(pid, "Morgan Diaz", "morgan.diaz@example.test")).toEqual({
       kind: "confirmRequired",
     });
-    expect(await admin.removeProvider(pid)).toEqual({ kind: "confirmRequired" });
+    // Links are never removed unless agreed to: the 409 comes before the proof.
+    expect(await admin.removeProvider(pid, false)).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.removeProvider(pid, true)).toEqual({ kind: "confirmRequired" });
 
     expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
     const unlinked = await admin.removeLink(pid, lee?.id ?? "");
@@ -863,10 +865,25 @@ describe("contract with api/openapi.json", () => {
     expect(added.kind === "ok" && added.page.providers[0]?.invitations).toMatchObject([
       { name: "Morgan Diaz", email: "morgan.diaz@example.test", createdBy: FAKE_ADMIN.email },
     ]);
-    expect(await admin.changeProvider(pid, { ...base, buttonName: "Company SSO" })).toMatchObject({
-      kind: "ok",
+    // A form opened before someone else saved is refused, nothing saved.
+    expect(
+      await admin.changeProvider(pid, { ...base, buttonName: "Company SSO", version: "stale" }),
+    ).toMatchObject({ kind: "stale", message: expect.stringContaining("someone else") as string });
+    const renamed = await admin.changeProvider(pid, {
+      ...base,
+      buttonName: "Company SSO",
+      version: provider.version,
     });
-    expect(await admin.removeProvider(pid)).toMatchObject({ kind: "ok", page: { providers: [] } });
+    expect(renamed).toMatchObject({ kind: "ok" });
+    expect(renamed.kind === "ok" && renamed.page.providers[0]?.version).not.toBe(provider.version);
+    expect(await admin.changeProvider(pid, { ...base, version: provider.version })).toMatchObject({
+      kind: "stale",
+    });
+    expect(await admin.removeProvider(pid, false)).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.removeProvider(pid, true)).toMatchObject({
+      kind: "ok",
+      page: { providers: [] },
+    });
     for (const e of fake.exchanges)
       expect(JSON.stringify(e.response)).not.toContain("test-only-secret");
     for (const body of fake.sent(`/admin/single-sign-on/providers/${pid}/check`))

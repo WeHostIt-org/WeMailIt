@@ -399,3 +399,78 @@ async fn an_account_whose_trust_was_withdrawn_is_not_downloaded_again() {
     assert_eq!(r.headers.get(header::CONTENT_DISPOSITION), None);
     assert_eq!(fakes.imap.connections(), connections);
 }
+
+/// The download request of `c` (with its cookies) as the server receives it, so
+/// the test can hold the response body without reading it.
+fn raw_get(c: &Client<'_>, path: &str) -> axum::http::Request<axum::body::Body> {
+    let cookies: Vec<String> = c.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut req = axum::http::Request::get(path)
+        .header(header::HOST, "webmail.example.com")
+        .header(header::COOKIE, cookies.join("; "))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(c.ip));
+    req
+}
+
+/// A client that takes the response but never reads its body holds the
+/// download slot only until the sending deadline (here 1 second plus one per 64
+/// KiB); then the slot is free for others and the body ends with an error (the
+/// connection is closed).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_that_does_not_take_the_body_loses_its_slot_at_the_deadline() {
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    let (_fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.download_concurrency = 1;
+        o.download_send_time = std::time::Duration::from_secs(1);
+        o
+    })
+    .await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let ada_message = inbox_messages(&mut ada).await[0].clone();
+    let bea_path = attachment_path(&inbox_messages(&mut bea).await[0], 0);
+
+    let held = s
+        .app
+        .clone()
+        .oneshot(raw_get(&ada, &attachment_path(&ada_message, 0)))
+        .await
+        .unwrap();
+    assert_eq!(held.status(), StatusCode::OK);
+    assert_eq!(
+        held.headers().get(header::ACCEPT_RANGES).unwrap(),
+        "none",
+        "ranges are not supported"
+    );
+    // The only server-wide slot is held by the unread body.
+    let busy = bea.get(&bea_path).await;
+    assert_eq!(
+        (busy.status, busy.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "mail_busy"),
+        "{}",
+        busy.body
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // Past the deadline the slot is free, although the body was never read.
+    assert_safe_download(&bea.get(&bea_path).await);
+    let mut body = held.into_body();
+    let frame = body.frame().await.expect("a frame");
+    assert!(frame.is_err(), "the late body ends with an error");
+}
+
+/// `HEAD` does not fetch and decode the attachment to answer headers only.
+#[tokio::test]
+async fn head_is_not_allowed_on_the_download_route() {
+    let (_fake, s) = mailfake::start().await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let message = inbox_messages(&mut ada).await[0].clone();
+    let r = ada
+        .send(Method::HEAD, &attachment_path(&message, 0), None, &[])
+        .await;
+    assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED, "{}", r.body);
+    assert_eq!(header_of(&r, &header::ALLOW), "GET");
+    assert_eq!(r.headers.get(header::CONTENT_DISPOSITION), None);
+}

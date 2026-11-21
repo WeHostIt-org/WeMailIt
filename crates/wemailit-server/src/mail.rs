@@ -40,6 +40,10 @@ pub const MAIL_DB_FILE_NAME: &str = "mail.db";
 /// Attachment downloads one person may have running at once.
 pub const DOWNLOADS_PER_PERSON: usize = 2;
 
+/// The slowest rate an attachment download's body is sent at before its deadline
+/// ends it (see [`MailOptions::download_send_time`]): 64 KiB per second.
+pub const DOWNLOAD_MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
+
 /// Mail searches one person may have running at once.
 pub const SEARCHES_PER_PERSON: usize = 2;
 
@@ -68,6 +72,10 @@ pub struct MailOptions {
     /// (at most the engine's `max_body_size`) and the attachment (at most
     /// `max_attachment_download_size`) in memory until it is sent.
     pub download_concurrency: usize,
+    /// The fixed part of the time a client gets to take an attachment download's
+    /// body: this plus one second per [`DOWNLOAD_MIN_BYTES_PER_SECOND`]. Past it,
+    /// the body, its download slot and the connection are dropped.
+    pub download_send_time: Duration,
     /// How long a send request waits for the Sent copy before answering
     /// `pending` (the save continues; ask again with `GET
     /// /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`).
@@ -94,6 +102,7 @@ impl Default for MailOptions {
             auto_add_wait: Duration::from_secs(8),
             send_concurrency: 4,
             download_concurrency: 4,
+            download_send_time: Duration::from_secs(60),
             sent_copy_wait: Duration::from_secs(5),
             verify_per_client: 2,
             max_mailbox_people: 1000,
