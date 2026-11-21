@@ -270,6 +270,64 @@ pub struct ConversationPage {
     pub paging: Paging,
 }
 
+/// A search of the stored mail of one owner (see
+/// [`OwnerHandle::search`](crate::OwnerHandle::search)).
+///
+/// `text` is taken as plain words, never as query syntax: every message must
+/// contain every word (in its subject, sender or recipient names and addresses,
+/// or its text), the last word also as the start of a longer word. Case and
+/// accents are ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// The words to look for.
+    pub text: String,
+    /// Only this account; `None`: every account of the owner.
+    pub account: Option<AccountId>,
+    /// Only this folder; `None`: every folder except Junk and Trash. A Junk or
+    /// Trash folder is searched only when it is given here.
+    pub folder: Option<FolderId>,
+    /// Which page of results. The limit is capped at
+    /// [`EngineLimits::max_search_results`](crate::EngineLimits::max_search_results).
+    pub paging: Paging,
+}
+
+impl SearchQuery {
+    /// A search for `text` in every account and every folder except Junk and
+    /// Trash: the first page of 50.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            account: None,
+            folder: None,
+            paging: Paging::default(),
+        }
+    }
+}
+
+/// One conversation a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchResult {
+    /// The account it belongs to.
+    pub account_id: AccountId,
+    /// The folder of the newest matching message.
+    pub folder_id: FolderId,
+    /// The conversation as a folder listing shows it, over the folders of the
+    /// searched scope (Junk and Trash apart from everything else).
+    pub conversation: ConversationSummary,
+}
+
+/// One page of search results, the conversation with the newest matching message
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SearchPage {
+    /// The conversations on this page.
+    pub items: Vec<SearchResult>,
+    /// All conversations that match.
+    pub total: u32,
+    /// The paging that produced this page (with the limit actually applied).
+    pub paging: Paging,
+}
+
 /// A conversation with all its messages, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Conversation {

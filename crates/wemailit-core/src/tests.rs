@@ -11,7 +11,8 @@ use crate::imap::fake::{
 };
 use crate::imap::session::{Connector, Unsolicited, MAX_VANISHED_RANGES};
 use crate::model::{
-    Account, AccountId, Folder, FolderRole, MessageId, MessageSummary, Paging, SyncStrategy,
+    Account, AccountId, Folder, FolderRole, MessageId, MessageSummary, Paging, SearchQuery,
+    SyncStrategy,
 };
 use crate::owner::OwnerId;
 use crate::secret::{Secret, SecretKey, SecretKind};
@@ -393,6 +394,42 @@ async fn folders_removed_on_server_are_removed_locally() {
         .await
         .unwrap();
     assert_eq!(page.items[0].message_count, 2);
+}
+
+/// The text of an opened (cached) body becomes searchable; before, only the
+/// preview from the sync is.
+#[tokio::test]
+async fn opened_bodies_become_searchable() {
+    let f = setup(FakeConfig::default()).await;
+    let mut spec = Spec::new("long@example.org", "Long Read");
+    spec.body = format!("{} zebracrossing at the end", "filler ".repeat(400));
+    f.server.add("INBOX", &spec);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let found = |text: &'static str| {
+        let engine = &f.engine;
+        async move { engine.search(SearchQuery::new(text)).await.unwrap().total }
+    };
+    assert_eq!(found("long read").await, 1);
+    assert_eq!(found("filler").await, 1, "the preview");
+    assert_eq!(found("zebracrossing").await, 0, "beyond the preview");
+    let inbox = f.folder("INBOX").await;
+    let page = f
+        .engine
+        .list_conversations(inbox.id, Paging::first(10))
+        .await
+        .unwrap();
+    let message = f
+        .engine
+        .conversation(page.items[0].id)
+        .await
+        .unwrap()
+        .messages[0]
+        .id;
+    f.engine.fetch_body(message).await.unwrap();
+    assert_eq!(found("zebracrossing").await, 1);
+    // From the cache again: still found, nothing downloaded.
+    f.engine.fetch_body(message).await.unwrap();
+    assert_eq!(found("zebracross").await, 1);
 }
 
 #[tokio::test]

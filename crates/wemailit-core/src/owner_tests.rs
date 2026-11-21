@@ -13,7 +13,7 @@ use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
     Account, AccountId, ConversationId, EmailAddress, FolderId, FolderRole, MessageId, Paging,
-    SentCopy,
+    SearchQuery, SentCopy,
 };
 use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
 use crate::owner::OwnerId;
@@ -146,6 +146,31 @@ async fn attempt(
             .list_conversations(ids.folder, Paging::first(10))
             .await
             .map(drop)],
+        Operation::Search => vec![
+            handle
+                .search(SearchQuery {
+                    account: Some(ids.account),
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            handle
+                .search(SearchQuery {
+                    folder: Some(ids.folder),
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+            // A folder of another account than the one given.
+            handle
+                .search(SearchQuery {
+                    account: Some(own),
+                    folder: Some(ids.folder),
+                    ..SearchQuery::new("Plan")
+                })
+                .await
+                .map(drop),
+        ],
         Operation::Conversation => vec![handle.conversation(ids.conversation).await.map(drop)],
         Operation::Message => vec![
             handle.message(ids.message).await.map(drop),
@@ -284,6 +309,21 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     }
     assert_eq!(covered.len(), Operation::ALL.len());
 
+    // Searching everything finds only one's own mail: Alice's "Plan" is hers.
+    let found = |page: crate::SearchPage| page.items.len();
+    assert_eq!(
+        found(alice.handle.search(SearchQuery::new("Plan")).await.unwrap()),
+        1
+    );
+    assert_eq!(
+        found(bob.handle.search(SearchQuery::new("Plan")).await.unwrap()),
+        0
+    );
+    assert_eq!(
+        found(bob.handle.search(SearchQuery::new("a1")).await.unwrap()),
+        0
+    );
+
     // Nothing of Alice's was touched: data, secrets, servers, locks.
     assert_eq!(snapshot(&alice).await, before);
     assert_eq!(alice.imap.with(|s| s.commands.len()), alice_imap_commands);
@@ -400,6 +440,25 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         }
     }
     assert_eq!(other.imap.with(|s| s.logins), logins, "hidden server used");
+    // Searching everything skips the hidden account's mail.
+    assert_eq!(
+        restricted
+            .search(SearchQuery::new("Plan"))
+            .await
+            .unwrap()
+            .items,
+        []
+    );
+    assert_eq!(
+        engine
+            .for_owner(alice_id())
+            .search(SearchQuery::new("Plan"))
+            .await
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
     assert_eq!(
         restricted.accounts().await.unwrap(),
         std::slice::from_ref(&checked.account)

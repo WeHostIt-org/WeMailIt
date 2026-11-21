@@ -4,6 +4,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { groupByDate, listTime } from "./format.ts";
 import type { Account, Conversation, Tag } from "./model.ts";
+import { highlight as split, type SearchTerms } from "./searchText.ts";
 
 interface MessageListProps {
   conversations: Conversation[];
@@ -12,6 +13,16 @@ interface MessageListProps {
   accounts: Account[];
   tags: Tag[];
   now: Date;
+  /** Search results: the searched words are marked in sender, subject and snippet. */
+  highlight?: SearchTerms;
+}
+
+/** `text` with the searched words marked, as text nodes (never parsed as HTML). */
+function Marked({ text, terms }: { text: string; terms: SearchTerms | undefined }) {
+  if (!terms) return text;
+  return split(text, terms).map((part, i) =>
+    part.hit ? <mark key={i}>{part.text}</mark> : part.text,
+  );
 }
 
 /** Spoken summary of a row, used as the option's accessible name. */
@@ -35,6 +46,7 @@ export function MessageList({
   accounts,
   tags,
   now,
+  highlight,
 }: MessageListProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -140,7 +152,12 @@ export function MessageList({
                   {first && <Avatar name={first.name} color={first.avatarColor} />}
                   <span className="msg-line">
                     <span className="unread-dot" aria-hidden="true" />
-                    <span className="sender">{c.participants.map((p) => p.name).join(", ")}</span>
+                    <span className="sender">
+                      <Marked
+                        text={c.participants.map((p) => p.name).join(", ")}
+                        terms={highlight}
+                      />
+                    </span>
                     {c.messageCount > 1 && (
                       <span className="thread-count" aria-hidden="true">
                         {c.messageCount}
@@ -149,7 +166,9 @@ export function MessageList({
                     <span className="time">{time}</span>
                   </span>
                   <span className="msg-line">
-                    <span className="subject">{c.subject}</span>
+                    <span className="subject">
+                      <Marked text={c.subject} terms={highlight} />
+                    </span>
                     {(c.hasAttachments || c.flagged) && (
                       <span className="ind">
                         {c.hasAttachments && <Icon name="clip" size="sm" />}
@@ -158,7 +177,9 @@ export function MessageList({
                     )}
                   </span>
                   <span className="msg-line line-snippet">
-                    <span className="snippet">{c.snippet}</span>
+                    <span className="snippet">
+                      <Marked text={c.snippet} terms={highlight} />
+                    </span>
                     {c.tagIds.slice(0, 1).map((id) => {
                       const tag = tagById.get(id);
                       return tag ? (

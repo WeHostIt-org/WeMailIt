@@ -8,8 +8,11 @@ import type {
   MailboxView,
   Message,
   MessageBody,
+  SearchQuery,
+  SearchResults,
 } from "./model.ts";
 import * as data from "./sampleData.ts";
+import { matches, parseSearch, searchProblem } from "./searchText.ts";
 import type { MailSource } from "./source.ts";
 
 const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -90,8 +93,53 @@ export class SampleMailSource implements MailSource {
   }
 
   listConversations(query: ConversationQuery): Promise<Conversation[]> {
-    const list = this.conversations
-      .filter((c) => this.inView(c, query.view))
+    return Promise.resolve(
+      this.filterAndSort(
+        this.conversations.filter((c) => this.inView(c, query.view)),
+        query,
+      ),
+    );
+  }
+
+  /**
+   * Searches the sample data here, with the server's rules (`searchText.ts`): subject,
+   * people, and every message's text; Junk and Trash only from inside them.
+   */
+  search(query: SearchQuery): Promise<SearchResults> {
+    const problem = searchProblem(query.text);
+    if (problem) return Promise.reject(new Error(problem));
+    const terms = parseSearch(query.text);
+    const found = this.conversations.filter((c) => {
+      const role = this.folderRole.get(c.folderId);
+      const inScope =
+        query.folderId === undefined
+          ? role !== "junk" && role !== "trash"
+          : c.folderId === query.folderId;
+      if (!inScope) return false;
+      return (this.messages.get(c.id) ?? []).some((m) =>
+        matches(
+          [
+            c.subject,
+            ...[m.from, ...m.to, ...m.cc].flatMap((p) => [p.name, p.address]),
+            m.bodyText ?? "",
+            m.snippet ?? "",
+          ],
+          terms,
+        ),
+      );
+    });
+    return Promise.resolve({
+      conversations: this.filterAndSort(found, query),
+      total: found.length,
+      returned: found.length,
+    });
+  }
+
+  private filterAndSort(
+    list: Conversation[],
+    query: Pick<SearchQuery, "filter" | "sort">,
+  ): Conversation[] {
+    return list
       .filter((c) => {
         switch (query.filter) {
           case "all":
@@ -109,7 +157,6 @@ export class SampleMailSource implements MailSource {
           ? b.lastDate.getTime() - a.lastDate.getTime()
           : a.lastDate.getTime() - b.lastDate.getTime(),
       );
-    return Promise.resolve(list);
   }
 
   getMessages(conversationId: string): Promise<Message[]> {

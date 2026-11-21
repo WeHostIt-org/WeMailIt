@@ -47,6 +47,13 @@ connected to the engine yet.
 - **Reads all common message formats**: plain text and HTML, international character
   sets, encoded subjects and file names, and lists attachments.
 - **Opening a message does not mark it as read** on the server.
+- **Keeps a search index** of the local copy, so you can search your synced mail (see
+  [Searching](mail-window.md#searching)). It holds each message's subject, sender and
+  recipient names and addresses, its preview, and the text of messages you opened (up
+  to 64 KB of text each, while the full message is kept locally). The index is kept
+  up to date with every sync, deletion and removal of a full message, and is built for
+  existing mail when the server is upgraded. Searching never contacts the mail server:
+  IMAP SEARCH is not used yet.
 
 ## Protection Against Broken or Hostile Servers
 
@@ -131,7 +138,8 @@ does not store passwords yet; storing them in your system's keychain comes later
 - Syncing automatically in the background; press Sync in the web client.
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
 - Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.
-- Searching.
+- Searching on the mail server (IMAP SEARCH), for mail that is not synced yet. Only the
+  local copy is searched.
 - Changing anything on the server: marking as read, flagging, moving or deleting.
 - Showing HTML messages: the web client shows the plain-text version only.
 - Downloading attachment contents (the list of attachments is available).

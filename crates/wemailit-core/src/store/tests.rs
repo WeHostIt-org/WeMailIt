@@ -737,7 +737,7 @@ fn bodies_are_cached() {
         ("INBOX", 1, 100)
     );
     assert!(store
-        .store_body(id, &loc, b"raw", true, Some("new snippet"), u64::MAX)
+        .store_body(id, &loc, b"raw", true, Some("new snippet"), "", u64::MAX)
         .unwrap());
     assert_eq!(
         store.raw_body(&l(), id).unwrap().as_deref(),
@@ -787,21 +787,21 @@ fn store_body_is_guarded_by_the_message_location() {
         .insert_messages(inbox, &[msg(1, "b@x", "Two", &[], 100)])
         .unwrap();
     assert!(!store
-        .store_body(id, &loc, b"old", false, None, u64::MAX)
+        .store_body(id, &loc, b"old", false, None, "", u64::MAX)
         .unwrap());
     let new_id = message_id_of(&store, inbox, 1);
     assert_ne!(new_id, id);
     // The new message at the same UID is not given the old one's body, even when
     // the caller mixes up ids.
     assert!(!store
-        .store_body(new_id, &loc, b"old", false, None, u64::MAX)
+        .store_body(new_id, &loc, b"old", false, None, "", u64::MAX)
         .unwrap());
     assert!(store.raw_body(&l(), new_id).unwrap().is_none());
     // Removed.
     let loc = store.message_location(&l(), new_id).unwrap().unwrap();
     store.remove_uids(inbox, &[1]).unwrap();
     assert!(!store
-        .store_body(new_id, &loc, b"x", false, None, u64::MAX)
+        .store_body(new_id, &loc, b"x", false, None, "", u64::MAX)
         .unwrap());
     assert_eq!(store.cached_body_bytes(loc.account_id).unwrap(), 0);
 }
@@ -822,7 +822,7 @@ fn body_cache_is_bounded_per_account() {
     for (n, id) in ids.iter().take(3).enumerate() {
         let loc = store.message_location(&l(), *id).unwrap().unwrap();
         assert!(store
-            .store_body(*id, &loc, &[0u8; 8], false, None, quota)
+            .store_body(*id, &loc, &[0u8; 8], false, None, "", quota)
             .unwrap());
         // Distinct use times (the clock has second resolution).
         store
@@ -841,7 +841,7 @@ fn body_cache_is_bounded_per_account() {
     // Too large for the quota: the summary is updated, the body not cached.
     let loc = store.message_location(&l(), ids[3]).unwrap().unwrap();
     assert!(store
-        .store_body(ids[3], &loc, &[0u8; 21], true, None, quota)
+        .store_body(ids[3], &loc, &[0u8; 21], true, None, "", quota)
         .unwrap());
     assert!(store.raw_body(&l(), ids[3]).unwrap().is_none());
     assert!(

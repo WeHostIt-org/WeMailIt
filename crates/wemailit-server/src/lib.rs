@@ -142,6 +142,8 @@ struct Inner {
     sending: Mutex<HashSet<i64>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
     downloading: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Mail searches in progress, per user (see `api::mail`).
+    searching: Mutex<std::collections::HashMap<i64, usize>>,
     /// Server-wide permits for attachment downloads in progress.
     download_permits: Arc<tokio::sync::Semaphore>,
     /// Server-wide permits for send requests in progress.
@@ -231,6 +233,7 @@ impl AppState {
                 syncing: Mutex::new(HashSet::new()),
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
+                searching: Mutex::new(std::collections::HashMap::new()),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
@@ -312,6 +315,11 @@ impl AppState {
     /// Attachment downloads in progress, per user.
     pub(crate) fn downloading(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
         &self.inner.downloading
+    }
+
+    /// Mail searches in progress, per user.
+    pub(crate) fn searching(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
+        &self.inner.searching
     }
 
     /// Server-wide permits for attachment downloads in progress.
@@ -642,26 +650,39 @@ async fn request_timeout(
 ///   replaced by a `500` ([`api::require_classified`]).
 /// - `5xx` responses are logged at `ERROR`, except the expected `501 not available
 ///   yet`, which is logged at `DEBUG`.
+/// - Request spans carry the method and path, never the query string.
 pub fn app(state: &AppState, web_dir: &Path) -> Router {
     let spa = ServeDir::new(web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
     let secure = state.secure_cookies();
 
-    let trace = TraceLayer::new_for_http().on_failure(
-        |class: ServerErrorsFailureClass, latency: std::time::Duration, _span: &tracing::Span| {
-            let ms = latency.as_millis();
-            match class {
-                ServerErrorsFailureClass::StatusCode(StatusCode::NOT_IMPLEMENTED) => {
-                    tracing::debug!(latency_ms = ms, "answered 501: not available yet");
+    // The request span names the path only: a query string can hold private text
+    // (the words of a mail search) and must never reach the log.
+    let trace = TraceLayer::new_for_http()
+        .make_span_with(|req: &axum::extract::Request| {
+            tracing::debug_span!(
+                "request",
+                method = %req.method(),
+                path = %req.uri().path(),
+            )
+        })
+        .on_failure(
+            |class: ServerErrorsFailureClass,
+             latency: std::time::Duration,
+             _span: &tracing::Span| {
+                let ms = latency.as_millis();
+                match class {
+                    ServerErrorsFailureClass::StatusCode(StatusCode::NOT_IMPLEMENTED) => {
+                        tracing::debug!(latency_ms = ms, "answered 501: not available yet");
+                    }
+                    ServerErrorsFailureClass::StatusCode(status) => {
+                        tracing::error!(latency_ms = ms, %status, "response failed");
+                    }
+                    ServerErrorsFailureClass::Error(err) => {
+                        tracing::error!(latency_ms = ms, error = %err, "response failed");
+                    }
                 }
-                ServerErrorsFailureClass::StatusCode(status) => {
-                    tracing::error!(latency_ms = ms, %status, "response failed");
-                }
-                ServerErrorsFailureClass::Error(err) => {
-                    tracing::error!(latency_ms = ms, error = %err, "response failed");
-                }
-            }
-        },
-    );
+            },
+        );
 
     let api = api::router(state);
     let (sso, _) = api::sso_routes(state);

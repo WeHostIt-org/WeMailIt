@@ -676,6 +676,33 @@ export interface ConversationPageWire {
   limit: number;
 }
 
+/** Wire: `SearchResultView`: a conversation a search found. */
+export interface SearchResultWire extends ConversationSummaryWire {
+  accountId: string;
+  /** Folder of the newest matching message. */
+  folderId: string;
+}
+
+/** Wire: `SearchPageView`, the newest matching conversation first. */
+export interface SearchPageWire {
+  items: SearchResultWire[];
+  /** Every conversation that matches. */
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** The query of `GET /mail/search`. */
+export interface SearchParamsWire {
+  /** Plain words, at most 200 characters and 10 words. */
+  q: string;
+  accountId?: string;
+  /** Only this folder; without one, every folder except Junk and Trash. */
+  folderId?: string;
+  offset: number;
+  limit: number;
+}
+
 /** Wire: `MailMessageView` (metadata only). */
 export interface MailMessageWire {
   id: string;
@@ -848,6 +875,11 @@ export interface MailClient {
     page: { offset: number; limit: number },
   ): Promise<ConversationPageWire>;
   conversation(conversationId: string): Promise<ConversationWire>;
+  /**
+   * Searches the stored mail. Throws an `ApiError` whose message can be shown as it is
+   * (too many words, too broad, too many searches…).
+   */
+  search(params: SearchParamsWire): Promise<SearchPageWire>;
   body(messageId: string): Promise<MessageBodyWire>;
   /**
    * The bytes of one attachment (`index` from `MailAttachmentWire`). Throws an `ApiError`

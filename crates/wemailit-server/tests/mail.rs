@@ -9,6 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
 use serde_json::json;
+use wemailit_core::testing::FakeSmtpOptions;
 use wemailit_server::api::{routes, Access};
 
 /// Signs in with Mailbox Login and syncs every account; returns the client.
@@ -216,7 +217,10 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         checked += 1;
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
-    assert_eq!(without_ids, 2, "GET /mail/accounts and GET /mail/limits");
+    assert_eq!(
+        without_ids, 3,
+        "GET /mail/accounts, GET /mail/limits and GET /mail/search"
+    );
     assert_eq!(
         checked,
         mail_routes.len() - without_ids,
@@ -227,6 +231,156 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     let list = a.get("/api/v1/mail/accounts").await.json();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["email"], ADA);
+}
+
+/// Search takes ids in its query (so the sweep above cannot fill them in): B's
+/// account or folder is "not found" for A, with the body of an id that does not
+/// exist or is malformed; B reaches their own; each finds only their own mail.
+#[tokio::test]
+async fn other_peoples_ids_are_not_found_by_search() {
+    let (_fake, s) = mailfake::start().await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let a_ids = ids_of(&mut a).await;
+    let b_ids = ids_of(&mut b).await;
+    let missing: HashMap<&'static str, String> =
+        a_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
+    let malformed: HashMap<&'static str, String> =
+        a_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
+    for param in ["accountId", "folderId"] {
+        let at = |ids: &HashMap<&'static str, String>| {
+            format!("/api/v1/mail/search?q=Quarterly&{param}={}", ids[param])
+        };
+        let foreign = a.get(&at(&b_ids)).await;
+        let absent = a.get(&at(&missing)).await;
+        let bad = a.get(&at(&malformed)).await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body, "{param}");
+        assert_eq!(foreign.body, bad.body, "{param}");
+        let own = b.get(&at(&b_ids)).await;
+        assert_eq!(own.status, StatusCode::OK, "{}", own.body);
+        assert_eq!(own.json()["total"], 1, "{}", own.body);
+    }
+    // Both mailboxes hold the same message: each finds only their own copy.
+    for (c, ids) in [(&mut a, &a_ids), (&mut b, &b_ids)] {
+        let found = c.get("/api/v1/mail/search?q=quarterly+numb").await;
+        assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+        let found = found.json();
+        assert_eq!(found["total"], 1, "{found}");
+        let item = &found["items"][0];
+        assert_eq!(item["id"], ids["conversationId"].as_str());
+        assert_eq!(item["accountId"], ids["accountId"].as_str());
+        assert_eq!(item["folderId"], ids["folderId"].as_str());
+        assert_eq!(item["subject"], "Quarterly Numbers");
+    }
+}
+
+/// Search: validation, the result shape, `no-store`, and the per-person rate
+/// limit and concurrency limit.
+#[tokio::test]
+async fn search_is_validated_private_and_limited() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let ids = ids_of(&mut c).await;
+
+    let r = c.get("/api/v1/mail/search?q=Hello").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let cache = r.headers.get("cache-control").unwrap().to_str().unwrap();
+    assert!(cache.contains("no-store"), "{cache}");
+    let page = r.json();
+    assert_eq!(page["total"], 1);
+    assert_eq!(
+        (page["offset"].clone(), page["limit"].clone()),
+        (json!(0), json!(50))
+    );
+    assert_eq!(page["items"][0]["messageCount"], 1);
+    assert_eq!(page["items"][0]["hasAttachments"], true);
+    assert!(page["items"][0]["participants"].is_array());
+
+    // Query syntax is plain text; punctuation alone finds nothing.
+    for q in ["Hello%20OR%20x", "%22Hello%22%20NOT", "NEAR(Hello", "---"] {
+        let r = c.get(&format!("/api/v1/mail/search?q={q}")).await;
+        assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
+        assert_eq!(r.json()["total"], 0, "{q}");
+    }
+    // Searching inside a folder; paging.
+    let r = c
+        .get(&format!(
+            "/api/v1/mail/search?q=hello&folderId={}&limit=1&offset=1",
+            ids["folderId"]
+        ))
+        .await
+        .json();
+    assert_eq!(
+        (r["total"].clone(), r["items"].clone()),
+        (json!(1), json!([]))
+    );
+
+    // Validation.
+    for (query, field, code) in [
+        ("", "q", "required"),
+        ("q=", "q", "required"),
+        ("q=%20%20", "q", "required"),
+        ("q=a&limit=0", "limit", "invalid"),
+        ("q=a&limit=101", "limit", "invalid"),
+        ("q=a&offset=-1", "offset", "invalid"),
+    ] {
+        let r = c.get(&format!("/api/v1/mail/search?{query}")).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{query}: {}",
+            r.body
+        );
+        let body = r.json();
+        assert_eq!(body["fields"][0]["field"], field, "{query}: {body}");
+        assert_eq!(body["fields"][0]["code"], code, "{query}: {body}");
+    }
+    let long = "a".repeat(201);
+    let many = ["word"; 11].join("+");
+    for q in [long.as_str(), many.as_str()] {
+        let r = c.get(&format!("/api/v1/mail/search?q={q}")).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+        assert_eq!(r.json()["fields"][0]["code"], "too_long");
+    }
+    // Searches finished (refused ones included) free their slots: the per-person
+    // concurrency count is back to zero. (The counting itself is unit-tested in
+    // `api::mail`, since a search cannot be held open from here.)
+    for _ in 0..=wemailit_server::mail::SEARCHES_PER_PERSON {
+        assert_eq!(
+            c.get("/api/v1/mail/search?q=Hello").await.status,
+            StatusCode::OK
+        );
+    }
+}
+
+/// Searches are rate limited per person.
+#[tokio::test]
+async fn searches_are_rate_limited_per_person() {
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.mail_search.max = 3;
+    let (_fakes, s) =
+        mailfake::start_with(FakeSmtpOptions::default(), |o| o, |b| b.throttle(&policies)).await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    for _ in 0..3 {
+        assert_eq!(
+            a.get("/api/v1/mail/search?q=x").await.status,
+            StatusCode::OK
+        );
+    }
+    let r = a.get("/api/v1/mail/search?q=x").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+    // Another person has their own budget.
+    assert_eq!(
+        b.get("/api/v1/mail/search?q=x").await.status,
+        StatusCode::OK
+    );
 }
 
 /// An administrator (a local account) has no mail of their own here and cannot

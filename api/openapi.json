@@ -4314,6 +4314,134 @@
         ]
       }
     },
+    "/mail/search": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Searches the mail the server has stored for you. It does not ask the mail\nserver, so mail that was not synced yet is not found. Looks at the subject,\nthe names and addresses of sender and recipients, the start of each\nmessage's text, and the whole text of messages that were opened before\n(while the server keeps them). Results are conversations, the one with the\nnewest matching message first.",
+        "description": "The words are never logged or audited.",
+        "operationId": "search",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "accountId",
+            "in": "query",
+            "description": "Only this account of yours. Default: all of them.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "folderId",
+            "in": "query",
+            "description": "Only this folder of yours (it may be Junk or Trash). Default: every\nfolder except Junk and Trash.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Conversations to skip. Default 0.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size, 1–100. Default 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The conversations found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchPageView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account or folder of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `offset` or `limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (too many searches) or `mail_busy` (other searches of yours are still running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/setup/complete": {
       "post": {
         "tags": [
@@ -6679,6 +6807,120 @@
           "user"
         ]
       },
+      "SearchPageView": {
+        "type": "object",
+        "description": "A page of search results, the conversation with the newest matching message\nfirst.",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchResultView"
+            },
+            "description": "The conversations."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Page size.",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Skipped.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "All conversations that match.",
+            "minimum": 0
+          }
+        }
+      },
+      "SearchResultView": {
+        "type": "object",
+        "description": "One conversation a search found, with the account and the folder of its\nnewest matching message.",
+        "required": [
+          "id",
+          "accountId",
+          "folderId",
+          "participants",
+          "messageCount",
+          "unreadCount",
+          "flagged",
+          "hasAttachments"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Account id."
+          },
+          "flagged": {
+            "type": "boolean",
+            "description": "Any message flagged."
+          },
+          "folderId": {
+            "type": "string",
+            "description": "Folder of the newest matching message."
+          },
+          "hasAttachments": {
+            "type": "boolean",
+            "description": "Any message with attachments."
+          },
+          "id": {
+            "type": "string",
+            "description": "Conversation id."
+          },
+          "latestDate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Date of the newest message (Unix seconds)."
+          },
+          "messageCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages (Junk and Trash are counted apart from the other folders).",
+            "minimum": 0
+          },
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailAddressView"
+            },
+            "description": "People in it."
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Start of the newest message's text."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Subject."
+          },
+          "unreadCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Unread messages.",
+            "minimum": 0
+          }
+        }
+      },
       "SecondStep": {
         "type": "string",
         "description": "What the second step of a sign-in was.",
@@ -8270,7 +8512,7 @@
     },
     {
       "name": "mail",
-      "description": "The signed-in person's own mail (reading, sync and sending). Not available to recovery sessions; administrators see only their own."
+      "description": "The signed-in person's own mail (reading, searching, sync and sending). Not available to recovery sessions; administrators see only their own."
     }
   ]
 }

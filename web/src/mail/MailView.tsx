@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useCompose } from "../compose/composeApi.ts";
 import { replyKey } from "../compose/composeState.ts";
@@ -9,8 +9,16 @@ import { ContactSidebar } from "./ContactSidebar.tsx";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
 import { MessageList } from "./MessageList.tsx";
-import type { ListFilter, ListSort, MailboxOverview, MailboxView } from "./model.ts";
+import type {
+  Conversation,
+  Folder,
+  ListFilter,
+  ListSort,
+  MailboxOverview,
+  MailboxView,
+} from "./model.ts";
 import { ReadingPane } from "./ReadingPane.tsx";
+import { parseSearch } from "./searchText.ts";
 
 /** Below this window width the contact sidebar starts collapsed, as in the mockup. */
 const SIDEBAR_MIN_WINDOW = 1280;
@@ -28,6 +36,34 @@ interface MailViewProps {
   onListInfo: (info: { total: number; selected: number } | null) => void;
   /** Override the starting sidebar state (tests); defaults to open on wide windows. */
   initialSidebarOpen?: boolean;
+  /** The search from the search box; empty: show the folder. */
+  search?: string;
+  /** Ends the search (choosing another folder does). */
+  onClearSearch?: () => void;
+}
+
+/** What the list shows: a folder's conversations or search results. */
+interface Listing {
+  conversations: Conversation[];
+  /** Search results only: every match, and how many of them the source returned. */
+  found?: { total: number; returned: number };
+}
+
+const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
+
+/** The heading of search results: what was searched, how many matched, and where. */
+function searchTitle(
+  text: string,
+  found: Listing["found"],
+  scope: string,
+): { title: string; meta: string } {
+  if (found === undefined) return { title: `Results For “${text}”`, meta: `Searching · ${scope}` };
+  if (found.total === 0) return { title: "No Results", meta: `For “${text}” · ${scope}` };
+  const count =
+    found.returned < found.total
+      ? `Newest ${String(found.returned)} Of ${plural(found.total, "Conversation", "Conversations")}`
+      : plural(found.total, "Conversation", "Conversations");
+  return { title: `Results For “${text}”`, meta: `${count} · ${scope}` };
 }
 
 function viewTitle(view: MailboxView, overview: MailboxOverview): { title: string; meta: string } {
@@ -63,19 +99,38 @@ function viewTitle(view: MailboxView, overview: MailboxOverview): { title: strin
   }
 }
 
+/**
+ * The folder a search covers alone: Junk and Trash are searched only from inside them;
+ * from anywhere else a search covers every other folder (undefined).
+ */
+function searchFolderOf(view: MailboxView, folders: Folder[]): string | undefined {
+  if (view.kind !== "folder") return undefined;
+  const role = folders.find((f) => f.id === view.folderId)?.role;
+  return role === "junk" || role === "trash" ? view.folderId : undefined;
+}
+
 /** Why the list is empty, in the words that are true for this source. */
 function EmptyList({
   overview,
   filtered,
   sample,
+  searching,
 }: {
   overview: MailboxOverview;
   filtered: boolean;
   sample: boolean;
+  searching: boolean;
 }) {
   let title = "No Conversations";
   let text = "This folder is empty.";
-  if (filtered) text = "Nothing here matches this filter.";
+  if (searching) {
+    title = "Nothing Found";
+    text = filtered
+      ? "None of the results match this filter."
+      : sample
+        ? "Nothing in the sample data matches these words."
+        : "Nothing in your synced mail matches these words. Mail that is not synced yet is not searched.";
+  } else if (filtered) text = "Nothing here matches this filter.";
   else if (sample) text = "The sample data has nothing in this folder.";
   else if (overview.accounts.length === 0) {
     title = "No Mailbox Yet";
@@ -94,7 +149,13 @@ function EmptyList({
   );
 }
 
-export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewProps) {
+export function MailView({
+  overview,
+  onListInfo,
+  initialSidebarOpen,
+  search = "",
+  onClearSearch,
+}: MailViewProps) {
   const source = useMailSource();
   const compose = useCompose();
   const [view, setView] = useState<MailboxView>({ kind: "unified-inbox" });
@@ -105,12 +166,37 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
     () => initialSidebarOpen ?? window.innerWidth >= SIDEBAR_MIN_WINDOW,
   );
 
-  const load = useCallback(
-    () => source.listConversations({ view, filter, sort }),
-    [source, view, filter, sort],
-  );
+  const searching = search !== "" && source.search !== undefined;
+  const searchFolderId = searchFolderOf(view, overview.folders);
+  const load = useCallback(async (): Promise<Listing> => {
+    if (searching && source.search) {
+      const found = await source.search({
+        text: search,
+        ...(searchFolderId === undefined ? {} : { folderId: searchFolderId }),
+        filter,
+        sort,
+      });
+      return {
+        conversations: found.conversations,
+        found: { total: found.total, returned: found.returned },
+      };
+    }
+    return { conversations: await source.listConversations({ view, filter, sort }) };
+  }, [source, view, filter, sort, searching, search, searchFolderId]);
   const listState = useAsync(load);
-  const conversations = asyncValue(listState) ?? [];
+  const listing = asyncValue(listState);
+  const conversations = listing?.conversations ?? [];
+  const terms = useMemo(() => (searching ? parseSearch(search) : undefined), [searching, search]);
+
+  // Focus inside the list stays there when its rows are replaced (new results, or the
+  // folder back after a search): a removed row would leave focus on the page body.
+  const listRef = useRef<HTMLElement>(null);
+  const listHadFocus = useRef(false);
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (!listHadFocus.current || (active !== null && active !== document.body)) return;
+    listRef.current?.querySelector<HTMLElement>('[role="option"][tabindex="0"]')?.focus();
+  }, [listing]);
   // Keep the open conversation while it is listed; otherwise open the first one.
   const selected = conversations.find((c) => c.id === selectedId) ?? conversations[0] ?? null;
 
@@ -145,7 +231,15 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
   const composing =
     compose.newOpen || (selected !== null && compose.drafts.has(replyKey(selected.id)));
 
-  const { title, meta } = viewTitle(view, overview);
+  const { title, meta } = searching
+    ? searchTitle(
+        search,
+        listState.status === "ready" ? listing?.found : undefined,
+        searchFolderId === undefined
+          ? "Except Junk And Trash"
+          : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
+      )
+    : viewTitle(view, overview);
   const now = source.now();
 
   return (
@@ -161,15 +255,29 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
         onSelect={(v) => {
           setView(v);
           setSelectedId(null);
+          onClearSearch?.();
         }}
       />
 
-      <section className="list-pane" aria-labelledby="list-title">
+      <section
+        className="list-pane"
+        aria-labelledby="list-title"
+        aria-busy={listState.status === "loading" ? true : undefined}
+        ref={listRef}
+        onFocus={() => {
+          listHadFocus.current = true;
+        }}
+        onBlur={(e) => {
+          if (e.relatedTarget !== null) listHadFocus.current = false;
+        }}
+      >
         <div className="list-header">
           <h2 id="list-title">{title}</h2>
-          <span className="meta">{meta}</span>
+          <span className="meta" title={meta}>
+            {meta}
+          </span>
         </div>
-        {view.kind === "quarantine" ? (
+        {view.kind === "quarantine" && !searching ? (
           <div className="pane-empty">
             <Icon name="shield" size="lg" />
             <h3 className="pane-empty__title">Not Available Yet</h3>
@@ -216,7 +324,9 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
 
             {listState.status === "error" ? (
               <div className="pane-empty" role="alert">
-                <h3 className="pane-empty__title">Cannot Load Conversations</h3>
+                <h3 className="pane-empty__title">
+                  {searching ? "Cannot Search" : "Cannot Load Conversations"}
+                </h3>
                 <p className="pane-empty__text">{listState.error}</p>
               </div>
             ) : !ready && conversations.length === 0 ? (
@@ -226,6 +336,7 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
                 overview={overview}
                 filtered={filter !== "all"}
                 sample={source.kind === "sample"}
+                searching={searching}
               />
             ) : (
               <MessageList
@@ -238,6 +349,7 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
                 accounts={overview.accounts}
                 tags={overview.tags}
                 now={now}
+                {...(terms ? { highlight: terms } : {})}
               />
             )}
           </>
@@ -245,13 +357,13 @@ export function MailView({ overview, onListInfo, initialSidebarOpen }: MailViewP
       </section>
 
       <ReadingPane
-        conversation={view.kind === "quarantine" ? null : selected}
+        conversation={view.kind === "quarantine" && !searching ? null : selected}
         owner={overview.owner}
         tags={overview.tags}
       />
 
       <ContactSidebar
-        conversation={view.kind === "quarantine" ? null : selected}
+        conversation={view.kind === "quarantine" && !searching ? null : selected}
         accounts={overview.accounts}
         open={sidebarOpen}
         onToggle={() => {

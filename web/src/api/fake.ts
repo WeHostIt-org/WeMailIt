@@ -13,6 +13,7 @@
  * of a production build: `main.tsx` only imports it in Vite dev mode.
  */
 
+import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { createHttpClients } from "./http.ts";
@@ -473,6 +474,8 @@ export class FakeServer implements ApiClients {
   readonly nextDownloads: FakeDownloadTrouble[] = [];
   /** Tests: message body requests wait for this before they are answered (null: at once). */
   bodyHold: Promise<void> | null = null;
+  /** Tests: every search answers `429 mail_busy` (the error state of the search results). */
+  failingSearch = false;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
   readonly failingBodies = new Set<string>();
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
@@ -2500,6 +2503,77 @@ export class FakeServer implements ApiClients {
     };
   }
 
+  /**
+   * GET /mail/search like the server's: the same validation, ids that are not the
+   * person's are `404`, Junk and Trash only when asked for by folder, newest match first.
+   * Searches subject, people, snippets and bodies of synced mail.
+   */
+  private searchMail(box: FakeMailbox | undefined, query: string): Answer {
+    if (this.failingSearch)
+      return err(429, "mail_busy", "Other searches of yours are still running.");
+    const params = new URLSearchParams(query);
+    const q = params.get("q") ?? "";
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    const offset = Number(params.get("offset") ?? "0");
+    const limit = Number(params.get("limit") ?? "50");
+    if (!Number.isInteger(offset) || offset < 0)
+      return problem("offset", "invalid", "Use a whole number (limit: 1 to 100).");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      return problem("limit", "invalid", "Use a whole number (limit: 1 to 100).");
+    if (q.trim() === "") return problem("q", "required", "Enter something to search for.");
+    const notFound = err(404, "not_found", "Not found.");
+    const accountId = params.get("accountId");
+    const folderId = params.get("folderId");
+    if (accountId !== null && accountId !== box?.account.id) return notFound;
+    const folder = folderId === null ? undefined : box?.folders.find((f) => f.id === folderId);
+    if (folderId !== null && !folder) return notFound;
+    const tooLong = searchProblem(q);
+    if (tooLong) return problem("q", "too_long", tooLong);
+    const terms = parseSearch(q);
+    const role = (id: string) => box?.folders.find((f) => f.id === id)?.role ?? null;
+    const found = (box?.synced ? box.conversations : [])
+      .filter((c) =>
+        folder
+          ? c.folderId === folder.id
+          : role(c.folderId) !== "junk" && role(c.folderId) !== "trash",
+      )
+      .filter((c) =>
+        c.messages.some((m) => {
+          const meta = m.meta as unknown as {
+            subject?: string | null;
+            snippet?: string | null;
+            from: { name?: string | null; address: string }[];
+            to: { name?: string | null; address: string }[];
+            cc: { name?: string | null; address: string }[];
+          };
+          const body = m.body as { text?: string | null };
+          return matches(
+            [
+              meta.subject ?? "",
+              ...[...meta.from, ...meta.to, ...meta.cc].flatMap((p) => [p.name ?? "", p.address]),
+              meta.snippet ?? "",
+              body.text ?? "",
+            ],
+            terms,
+          );
+        }),
+      )
+      .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
+    return ok({
+      items: found.slice(offset, offset + limit).map((c) => ({
+        ...c.summary,
+        accountId: box?.account.id ?? "",
+        folderId: c.folderId,
+      })),
+      total: found.length,
+      offset,
+      limit,
+    });
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -2515,6 +2589,7 @@ export class FakeServer implements ApiClients {
     const id = parts[1] ?? "";
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (route === "GET limits/") return ok(this.limits);
+    if (route === "GET search/") return this.searchMail(box, query);
     if (!box) return notFound;
     if (
       method === "GET" &&

@@ -19,7 +19,9 @@ mod migrations;
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use serde::de::DeserializeOwned;
@@ -30,6 +32,7 @@ use crate::error::{Error, Result};
 use crate::model::{
     Account, AccountId, Conversation, ConversationId, ConversationPage, ConversationSummary,
     EmailAddress, Folder, FolderId, FolderRole, MessageFlags, MessageId, MessageSummary, Paging,
+    SearchPage, SearchResult,
 };
 use crate::owner::OwnerId;
 use crate::thread::{normalize_subject, ThreadScope};
@@ -119,10 +122,50 @@ pub(crate) enum SendKeyState {
     Unknown,
 }
 
+/// What [`Store::search`] looks for, already checked by the engine.
+#[derive(Debug, Clone)]
+pub(crate) struct StoreSearch<'a> {
+    /// The FTS5 query ([`crate::search::fts_query`]); never raw user text.
+    pub fts: &'a str,
+    /// The accounts searched (all of them the caller's own and visible).
+    pub accounts: &'a [AccountId],
+    /// Only this folder (of one of `accounts`).
+    pub folder: Option<FolderId>,
+    /// Only folders of this scope (the folder's own when `folder` is set).
+    pub scope: ThreadScope,
+    pub paging: Paging,
+    /// Longest time the search may run; then it fails with [`Error::Timeout`].
+    pub timeout: Duration,
+}
+
+/// Virtual-machine steps between two checks of a connection's deadline.
+const PROGRESS_STEPS: i32 = 1000;
+
+/// Nanoseconds since a fixed point in this process (never 0 after start-up).
+fn monotonic_nanos() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    u64::try_from(start.elapsed().as_nanos())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+}
+
+/// Ends the deadline of a connection when dropped.
+struct DeadlineGuard<'a>(&'a AtomicU64);
+
+impl Drop for DeadlineGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Relaxed);
+    }
+}
+
 /// The SQLite-backed store.
 #[derive(Debug)]
 pub(crate) struct Store {
     conn: Connection,
+    /// When the statement running now must stop ([`monotonic_nanos`]); 0: no
+    /// limit. A progress handler interrupts any statement past it.
+    deadline: Arc<AtomicU64>,
 }
 const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_id, m.uid, \
      m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
@@ -134,6 +177,21 @@ fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Installs the progress handler that interrupts a statement running past the
+/// connection's deadline; returns the deadline to set.
+fn watch_deadline(conn: &mut Connection) -> Result<Arc<AtomicU64>> {
+    let deadline = Arc::new(AtomicU64::new(0));
+    let watched = deadline.clone();
+    conn.progress_handler(
+        PROGRESS_STEPS,
+        Some(move || {
+            let at = watched.load(Ordering::Relaxed);
+            at != 0 && monotonic_nanos() >= at
+        }),
+    )?;
+    Ok(deadline)
 }
 
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
@@ -238,7 +296,7 @@ impl Store {
     /// Opens an additional **read-only** connection to an already migrated
     /// database file (WAL mode: readers do not block the writer or each other).
     pub fn open_reader(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
@@ -250,7 +308,8 @@ impl Store {
                 "reader opened on an unmigrated database".into(),
             ));
         }
-        Ok(Self { conn })
+        let deadline = watch_deadline(&mut conn)?;
+        Ok(Self { conn, deadline })
     }
 
     /// Runs `f` in one read transaction, so multi-query reads see one snapshot.
@@ -271,7 +330,16 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrations::migrate(&mut conn)?;
-        Ok(Self { conn })
+        let deadline = watch_deadline(&mut conn)?;
+        Ok(Self { conn, deadline })
+    }
+
+    /// Sets a deadline for the statements run until the guard is dropped.
+    fn deadline_in(&self, timeout: Duration) -> (DeadlineGuard<'_>, u64) {
+        let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
+        let at = monotonic_nanos().saturating_add(nanos);
+        self.deadline.store(at, Ordering::Relaxed);
+        (DeadlineGuard(&self.deadline), at)
     }
 
     /// Every value in every table as text (tests check secrets never land here).
@@ -934,6 +1002,11 @@ impl Store {
     ///
     /// The account's cached bodies are kept within `quota` bytes by evicting the
     /// least recently used ones; a body larger than `quota` is not cached at all.
+    ///
+    /// `search_text` is the body's plain text for the search index (see
+    /// [`crate::search::body_text`]); it is kept with the cached body and goes with
+    /// it.
+    #[allow(clippy::too_many_arguments)]
     pub fn store_body(
         &mut self,
         id: MessageId,
@@ -941,6 +1014,7 @@ impl Store {
         raw: &[u8],
         has_attachments: bool,
         snippet: Option<&str>,
+        search_text: &str,
         quota: u64,
     ) -> Result<bool> {
         let tx = self.conn.transaction()?;
@@ -973,22 +1047,34 @@ impl Store {
             let at = now();
             tx.execute(
                 "INSERT INTO message_bodies (message_id, account_id, raw, size, fetched_at, \
-                   used_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5) \
+                   used_at, search_text) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6) \
                  ON CONFLICT (message_id) DO UPDATE SET raw = excluded.raw, \
                    size = excluded.size, fetched_at = excluded.fetched_at, \
-                   used_at = excluded.used_at",
+                   used_at = excluded.used_at, search_text = excluded.search_text",
                 params![
                     id.0,
                     expected.account_id.0,
                     raw,
                     i64::try_from(size).unwrap_or(i64::MAX),
-                    at
+                    at,
+                    search_text
                 ],
             )?;
             evict_bodies(&tx, expected.account_id, quota, id)?;
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Records the search text of a cached body that has none yet (cached before
+    /// the search index existed). `id` comes from an owner-checked lookup.
+    pub fn fill_search_text(&mut self, id: MessageId, search_text: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE message_bodies SET search_text = ?2 \
+             WHERE message_id = ?1 AND search_text IS NULL",
+            params![id.0, search_text],
+        )?;
+        Ok(())
     }
 
     /// Total bytes of cached bodies of an account.
@@ -1079,6 +1165,119 @@ impl Store {
             total: u32::try_from(total).unwrap_or(u32::MAX),
             paging,
         }))
+    }
+
+    /// Searches the index for conversations with a message matching
+    /// `search.fts` in `search.accounts` of `owner` (and `search.folder`, if set),
+    /// in folders of `search.scope` only. Newest matching message first. The
+    /// whole search runs under `search.timeout`; past it, it fails with
+    /// [`Error::Timeout`].
+    pub fn search(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
+        let (guard, at) = self.deadline_in(search.timeout);
+        let result = self.search_now(owner, search);
+        let expired = monotonic_nanos() >= at;
+        drop(guard);
+        match result {
+            Err(_) if expired => Err(Error::Timeout("searching the stored mail")),
+            other => other,
+        }
+    }
+
+    fn search_now(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
+        // The owner is checked in the query too, beside the engine's own check of
+        // the account list.
+        const HITS: &str = "FROM message_search \
+             JOIN messages m ON m.id = message_search.rowid \
+             JOIN folders f ON f.id = m.folder_id \
+             JOIN accounts a ON a.id = m.account_id \
+             WHERE message_search MATCH ?1 AND a.owner = ?2 \
+               AND m.account_id IN (SELECT value FROM json_each(?3)) \
+               AND (?4 IS NULL OR m.folder_id = ?4)";
+        let accounts = to_json(&search.accounts.iter().map(|a| a.0).collect::<Vec<_>>())?;
+        let folder = search.folder.map(|f| f.0);
+        let scope = search.scope.sql_value();
+        let total: i64 = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT COUNT(DISTINCT m.conversation_id) {HITS} AND {FOLDER_SCOPE_SQL} = ?5"
+            ))?
+            .query_row(
+                params![search.fts, owner.as_str(), accounts, folder, scope],
+                |r| r.get(0),
+            )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT m.conversation_id, m.account_id, m.folder_id, \
+               MAX(COALESCE(m.date, m.internal_date)) AS latest \
+             {HITS} AND {FOLDER_SCOPE_SQL} = ?5 \
+             GROUP BY m.conversation_id \
+             ORDER BY latest IS NULL, latest DESC, m.conversation_id DESC \
+             LIMIT ?6 OFFSET ?7"
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                search.fts,
+                owner.as_str(),
+                accounts,
+                folder,
+                scope,
+                search.paging.limit,
+                search.paging.offset
+            ],
+            |r| {
+                Ok((
+                    ConversationId(r.get(0)?),
+                    AccountId(r.get(1)?),
+                    FolderId(r.get(2)?),
+                ))
+            },
+        )?;
+        let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut items = Vec::with_capacity(rows.len());
+        for (id, account_id, folder_id) in rows {
+            items.push(SearchResult {
+                account_id,
+                folder_id,
+                conversation: self.conversation_summary(id, scope)?,
+            });
+        }
+        Ok(SearchPage {
+            items,
+            total: u32::try_from(total).unwrap_or(u32::MAX),
+            paging: search.paging,
+        })
+    }
+
+    /// A conversation as a folder listing shows it, over folders of `scope`.
+    fn conversation_summary(&self, id: ConversationId, scope: i64) -> Result<ConversationSummary> {
+        let (message_count, unread_count, flagged, has_attachments, latest_date) = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT COUNT(*), COALESCE(SUM(m.seen = 0), 0), COALESCE(MAX(m.flagged), 0), \
+                   COALESCE(MAX(m.has_attachments), 0), MAX(COALESCE(m.date, m.internal_date)) \
+                 FROM messages m JOIN folders f ON f.id = m.folder_id \
+                 WHERE m.conversation_id = ?1 AND {FOLDER_SCOPE_SQL} = ?2"
+            ))?
+            .query_row(params![id.0, scope], |r| {
+                Ok((
+                    u32_col(r, 0)?,
+                    u32_col(r, 1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                ))
+            })?;
+        let (subject, snippet, participants) = self.summary_parts(id, scope)?;
+        Ok(ConversationSummary {
+            id,
+            subject,
+            participants,
+            message_count,
+            unread_count,
+            flagged,
+            has_attachments,
+            latest_date,
+            snippet,
+        })
     }
 
     /// Subject (oldest message with one), snippet (newest message with one) and up to
@@ -1474,5 +1673,7 @@ fn delete_empty_conversations(tx: &Transaction<'_>, account: AccountId) -> Resul
     Ok(())
 }
 
+#[cfg(test)]
+mod search_tests;
 #[cfg(test)]
 mod tests;

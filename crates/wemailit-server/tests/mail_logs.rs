@@ -1,5 +1,6 @@
 //! Log capture for mail: mailbox passwords never reach the log, whether right or
-//! wrong, at sign-in, while syncing, or when a stored password is rejected.
+//! wrong, at sign-in, while syncing, or when a stored password is rejected; the
+//! words of a search reach neither the log nor the audit log.
 //!
 //! This file holds a single test because it installs a global `tracing` subscriber
 //! (at TRACE level, so the engine's spans and blocking-pool threads are captured).
@@ -66,6 +67,24 @@ async fn mailbox_passwords_never_reach_the_log() {
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 
+    // Searches: one that finds mail, one that finds nothing, one refused as too
+    // long, one with a foreign folder.
+    for (query, status) in [
+        (format!("q=Quarterly+{SEARCH_WORD}"), StatusCode::OK),
+        (format!("q={SEARCH_WORD}"), StatusCode::OK),
+        (
+            format!("q={}", SEARCH_WORD.repeat(20)),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("q={SEARCH_WORD}&folderId=987654321"),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let r = c.get(&format!("/api/v1/mail/search?{query}")).await;
+        assert_eq!(r.status, status, "{}", r.body);
+    }
+
     // Bea signs in; then her mailbox password changes, so the stored one is
     // rejected at the next sync.
     let mut b = s.client();
@@ -95,4 +114,28 @@ async fn mailbox_passwords_never_reach_the_log() {
             "a mailbox password reached the log"
         );
     }
+    assert!(
+        logged.contains("/api/v1/mail/search"),
+        "the search requests were captured"
+    );
+    assert!(
+        !logged.contains(SEARCH_WORD),
+        "a search word reached the log"
+    );
+    let audited: i64 = s
+        .state
+        .db()
+        .call(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE details LIKE ?1 OR action LIKE ?1",
+                [format!("%{SEARCH_WORD}%")],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(audited, 0, "a search word reached the audit log");
 }
+
+/// A distinctive search word, looked for in the log.
+const SEARCH_WORD: &str = "Zebrafinch7731";

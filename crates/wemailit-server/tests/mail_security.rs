@@ -123,6 +123,26 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
         checked += 1;
     }
     assert!(checked > 0);
+
+    // Search (a route without ids in its path) finds none of that mail, and the
+    // ids as search scope are "not found" like ids that do not exist.
+    let found = c.get("/api/v1/mail/search?q=Private").await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.json()["total"], 0, "{}", found.body);
+    assert_eq!(found.json()["items"], json!([]));
+    for (param, key) in [("accountId", "accountId"), ("folderId", "folderId")] {
+        let foreign = c
+            .get(&format!(
+                "/api/v1/mail/search?q=Private&{param}={}",
+                ids[key]
+            ))
+            .await;
+        let absent = c
+            .get(&format!("/api/v1/mail/search?q=Private&{param}=987654321"))
+            .await;
+        assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+        assert_eq!(foreign.body, absent.body);
+    }
 }
 
 /// Every mail route (reading, sending, limits, Sent-copy outcomes) answers `403
@@ -157,6 +177,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
     }
     for path in [
         "/mail/limits",
+        "/mail/search",
         "/mail/accounts/{accountId}/send",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
         "/mail/messages/{messageId}/attachments/{index}",
@@ -258,6 +279,10 @@ async fn a_custom_verifier_does_not_open_existing_mail() {
     let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let bea_ids = ids_of(&mut bea).await;
     assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_secrets").await, 1);
+    // Bea herself finds the message by searching.
+    let found = bea.get("/api/v1/mail/search?q=Private").await.json();
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["items"][0]["accountId"], bea_ids["accountId"]);
 
     let mut admin = s.client();
     admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
@@ -920,6 +945,22 @@ async fn sending_from_an_account_whose_trust_was_withdrawn_is_refused() {
     assert_eq!(servers.real_smtp.connections(), connections, "no contact");
     assert_eq!(servers.real_smtp.messages().len(), 1);
     assert_eq!(servers.attacker_smtp.messages().len(), 0);
+    // Search treats the account like the lists do: the stored mail stays
+    // visible to its owner, and asking for it contacts no server.
+    let folder = &bea_ids["folderId"];
+    let list = local
+        .get(&format!("/api/v1/mail/folders/{folder}/conversations"))
+        .await;
+    let found = local
+        .get(&format!(
+            "/api/v1/mail/search?q=Private&accountId={account}&folderId={folder}"
+        ))
+        .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.json()["total"], 1, "{}", found.body);
+    assert_eq!(found.json()["items"][0]["accountId"], account.as_str());
+    assert_eq!(servers.real_smtp.connections(), connections, "no contact");
     // The WeMailIt-password session itself goes on.
     assert_eq!(
         local.get("/api/v1/auth/session").await.status,

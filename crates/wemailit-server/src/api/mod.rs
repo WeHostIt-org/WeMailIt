@@ -526,6 +526,7 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mail::conversation,
         )
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
+        .mail(Method::GET, "/mail/search", mail::search)
         .mail(
             Method::GET,
             "/mail/messages/{messageId}/attachments/{index}",
@@ -879,6 +880,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::sync_folder,
         mail::conversation,
         mail::body,
+        mail::search,
         download::attachment,
         send::limits,
         send::send,
@@ -892,7 +894,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (reading, sync and sending). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync and sending). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

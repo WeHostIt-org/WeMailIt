@@ -51,14 +51,16 @@ use crate::mime::{extract_attachment, parse_message, ParsedMessage};
 use crate::model::{
     Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
     ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    MessageBody, MessageId, MessageSummary, Paging, SendReport, SentCopy,
+    MessageBody, MessageId, MessageSummary, Paging, SearchPage, SearchQuery, SendReport, SentCopy,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
+use crate::search;
 use crate::secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 use crate::smtp::client::SmtpConnector;
-use crate::store::{MessageLocation, RemoteFolder, SendKeyState, Store, MAX_FOLDERS};
+use crate::store::{MessageLocation, RemoteFolder, SendKeyState, Store, StoreSearch, MAX_FOLDERS};
 use crate::sync::{sync_folder, SyncBudget};
+use crate::thread::ThreadScope;
 
 /// The internal owner [`Engine::verify_login`] counts its connections under. Hosts
 /// must not use it for a real owner (the server's owners are `user:…`).
@@ -196,6 +198,17 @@ pub struct EngineLimits {
     /// Most idempotency keys remembered per account (the oldest completed ones are
     /// forgotten first). Default: 1000.
     pub max_send_keys_per_account: u32,
+    /// Longest search text [`OwnerHandle::search`] accepts, in characters; longer
+    /// text is refused. Default: 200.
+    pub max_search_chars: usize,
+    /// Most words in one search; more are refused. Default: 10.
+    pub max_search_words: usize,
+    /// Most conversations on one page of search results (at most
+    /// [`Paging::MAX_LIMIT`]). Default: 100.
+    pub max_search_results: u32,
+    /// Longest time one search may use the store; past it, it is stopped and fails
+    /// with [`ErrorCode::Timeout`]. Default: 3 seconds.
+    pub search_timeout: Duration,
 }
 
 impl Default for EngineLimits {
@@ -222,6 +235,10 @@ impl Default for EngineLimits {
             account_check_interval: Duration::from_mins(1),
             send_key_retention: Duration::from_hours(24),
             max_send_keys_per_account: 1000,
+            max_search_chars: 200,
+            max_search_words: 10,
+            max_search_results: 100,
+            search_timeout: Duration::from_secs(3),
         }
     }
 }
@@ -314,10 +331,35 @@ impl EngineLimits {
                 return Err(Error::invalid_config(field, "must be positive"));
             }
         }
+        self.validate_search()?;
         if self.send_key_retention < Duration::from_secs(1) {
             return Err(Error::invalid_config(
                 "limits.send_key_retention",
                 "must be at least one second",
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_search(&self) -> Result<()> {
+        for (field, value) in [
+            ("limits.max_search_chars", self.max_search_chars),
+            ("limits.max_search_words", self.max_search_words),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
+        }
+        if self.max_search_results == 0 || self.max_search_results > Paging::MAX_LIMIT {
+            return Err(Error::invalid_config(
+                "limits.max_search_results",
+                format!("must be between 1 and {}", Paging::MAX_LIMIT),
+            ));
+        }
+        if self.search_timeout.is_zero() {
+            return Err(Error::invalid_config(
+                "limits.search_timeout",
+                "must be positive",
             ));
         }
         Ok(())
@@ -1939,6 +1981,60 @@ impl Scope {
             .ok_or_else(|| folder_not_found(folder))
     }
 
+    pub(crate) async fn search(&self, query: SearchQuery) -> Result<SearchPage> {
+        let limits = &self.inner().limits;
+        let fts = search::fts_query(
+            &query.text,
+            limits.max_search_chars,
+            limits.max_search_words,
+        )?;
+        let paging = Paging {
+            offset: query.paging.offset,
+            limit: query.paging.limit.clamp(1, limits.max_search_results),
+        };
+        // The accounts searched: the one asked for, or all of the owner's that
+        // this scope sees. One lookup decides "not found" for another owner's
+        // account and a missing one alike.
+        let accounts: Vec<AccountId> = match query.account {
+            Some(id) => vec![self.account(id).await?.id],
+            None => self.accounts().await?.into_iter().map(|a| a.id).collect(),
+        };
+        let owner = self.owner.clone();
+        let timeout = limits.search_timeout;
+        self.db()
+            .read(move |s| {
+                let (folder, scope) = match query.folder {
+                    Some(id) => {
+                        let folder = s
+                            .folder(&owner, id)?
+                            .filter(|f| accounts.contains(&f.account_id))
+                            .ok_or_else(|| folder_not_found(id))?;
+                        (Some(id), ThreadScope::of(folder.role))
+                    }
+                    None => (None, ThreadScope::Regular),
+                };
+                let Some(fts) = fts else {
+                    return Ok(SearchPage {
+                        items: Vec::new(),
+                        total: 0,
+                        paging,
+                    });
+                };
+                s.search(
+                    &owner,
+                    &StoreSearch {
+                        fts: &fts,
+                        accounts: &accounts,
+                        folder,
+                        scope,
+                        paging,
+                        timeout,
+                    },
+                )
+            })
+            .await
+    }
+
     pub(crate) async fn conversation(&self, id: ConversationId) -> Result<Conversation> {
         let owner = self.owner.clone();
         let not_found = || Error::NotFound {
@@ -1969,7 +2065,16 @@ impl Scope {
 
     pub(crate) async fn fetch_body(&self, id: MessageId) -> Result<MessageBody> {
         match self.load_message(id).await? {
-            Loaded::Cached(raw) => Ok(blocking(move || parse_message(id, &raw)).await?.body),
+            Loaded::Cached(raw) => {
+                let body = blocking(move || parse_message(id, &raw)).await?.body;
+                // A body cached before the search index existed has no search
+                // text yet: record it now (a no-op otherwise).
+                let text = search::body_text(&body);
+                self.db()
+                    .call(move |s| s.fill_search_text(id, &text))
+                    .await?;
+                Ok(body)
+            }
             Loaded::Downloaded(_, parsed) => Ok(parsed.body),
         }
     }
@@ -2056,6 +2161,7 @@ impl Scope {
         .await?;
         let has_attachments = parsed.has_attachments;
         let snippet = parsed.snippet.clone();
+        let text = search::body_text(&parsed.body);
         let quota = self.inner().limits.body_cache_per_account;
         let (stored, raw) = self
             .db()
@@ -2066,6 +2172,7 @@ impl Scope {
                     &raw,
                     has_attachments,
                     snippet.as_deref(),
+                    &text,
                     quota,
                 )?;
                 Ok((stored, raw))
@@ -2476,6 +2583,7 @@ impl Scope {
         })
         .await?;
         let has_attachments = parsed.has_attachments;
+        let text = search::body_text(&parsed.body);
         let snippet = parsed.snippet;
         let quota = limits.body_cache_per_account;
         let stored = self
@@ -2487,6 +2595,7 @@ impl Scope {
                     &raw,
                     has_attachments,
                     snippet.as_deref(),
+                    &text,
                     quota,
                 )
             })
@@ -2702,6 +2811,27 @@ owner_operations! {
     /// the store fails.
     ListConversations => fn list_conversations(folder: FolderId, paging: Paging) -> ConversationPage;
 
+    /// Searches the owner's stored mail (nothing is asked of the mail server):
+    /// conversations with a message whose subject, sender or recipient names and
+    /// addresses, preview text or cached body text contain every word of
+    /// [`SearchQuery::text`] (see there), newest matching message first.
+    ///
+    /// Searches every account of the owner, or [`SearchQuery::account`]; every
+    /// folder except Junk and Trash, or only [`SearchQuery::folder`] (which may
+    /// be Junk or Trash). Results are conversations as a folder listing shows
+    /// them, at most [`EngineLimits::max_search_results`] per page. Text without
+    /// any word that can match finds nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account or folder (or a folder of
+    /// another account than the one given), [`ErrorCode::InvalidInput`] for text
+    /// longer than [`EngineLimits::max_search_chars`] or with more than
+    /// [`EngineLimits::max_search_words`] words, [`ErrorCode::Timeout`] when the
+    /// search takes longer than [`EngineLimits::search_timeout`],
+    /// [`ErrorCode::Internal`] if the store fails.
+    Search => fn search(query: SearchQuery) -> SearchPage;
+
     /// A conversation with all its messages (across folders), oldest first.
     ///
     /// # Errors
@@ -2866,6 +2996,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn search_text_and_paging_are_bounded() {
+        let handle = Engine::new().for_owner(OwnerId::local());
+        let page = handle.search(SearchQuery::new("   ")).await.unwrap();
+        assert_eq!((page.items.len(), page.total), (0, 0));
+        let page = handle.search(SearchQuery::new("- \" *")).await.unwrap();
+        assert_eq!(page.total, 0);
+        let limits = EngineLimits::default();
+        for text in [
+            "x".repeat(limits.max_search_chars + 1),
+            "x ".repeat(limits.max_search_words + 1),
+        ] {
+            let err = handle.search(SearchQuery::new(text)).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidInput);
+            assert_eq!(err.field, Some("search.text"));
+        }
+        let page = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: 0,
+                    limit: 10_000,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.paging.limit, limits.max_search_results);
+        let page = handle
+            .search(SearchQuery {
+                paging: Paging {
+                    offset: 0,
+                    limit: 0,
+                },
+                ..SearchQuery::new("x")
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.paging.limit, 1);
+    }
+
     #[test]
     fn invalid_limits_are_refused() {
         let options = |limits: EngineLimits| EngineOptions {
@@ -2883,7 +3053,7 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 13] = [
+        let bad: [fn(&mut EngineLimits); 18] = [
             |l| l.max_attachment_download_size = 0,
             |l| l.max_attachment_download_size = MAX_RESPONSE + 1,
             |l| l.max_body_fetches_per_account = 0,
@@ -2897,6 +3067,11 @@ mod tests {
             |l| l.account_checks_per_owner = 0,
             |l| l.account_check_interval = Duration::ZERO,
             |l| l.send_key_retention = Duration::ZERO,
+            |l| l.max_search_chars = 0,
+            |l| l.max_search_words = 0,
+            |l| l.max_search_results = 0,
+            |l| l.max_search_results = Paging::MAX_LIMIT + 1,
+            |l| l.search_timeout = Duration::ZERO,
         ];
         for change in bad {
             let mut limits = EngineLimits::default();
@@ -2973,6 +3148,7 @@ mod tests {
         assert_send(&handle.sync_folder(FolderId(1)));
         assert_send(&handle.fetch_body(MessageId(1)));
         assert_send(&handle.fetch_attachment(MessageId(1), 0));
+        assert_send(&handle.search(SearchQuery::new("x")));
         assert_send(&handle.remove_account(AccountId(1)));
         assert_send(&handle.send_message(AccountId(1), Draft::default(), None));
         assert_send(&handle.set_password(AccountId(1), Secret::from("x")));

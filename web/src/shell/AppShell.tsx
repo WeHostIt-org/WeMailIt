@@ -14,7 +14,10 @@ import { MODULES, type ModuleId } from "./modules.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
 import { StatusBar, type ListInfo } from "./StatusBar.tsx";
 import type { SyncState } from "./SyncChip.tsx";
-import { TopBar, type AccountProps } from "./TopBar.tsx";
+import { TopBar, type AccountProps, type SearchBox } from "./TopBar.tsx";
+
+/** How long typing must pause before the search runs. */
+export const SEARCH_DEBOUNCE_MS = 300;
 
 interface AppShellProps {
   prefs: PreferencesApi;
@@ -61,6 +64,40 @@ export function AppShell({
   const [listInfo, setListInfo] = useState<ListInfo | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  // The search box: what is typed, and the search that runs once typing pauses.
+  const [searchText, setSearchText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  useEffect(() => {
+    const text = searchText.trim();
+    if (text === "") return;
+    const timer = window.setTimeout(() => {
+      setSearchQuery(text);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchText]);
+  const clearSearch = useCallback(() => {
+    setSearchText("");
+    setSearchQuery("");
+  }, []);
+  const searchBox: SearchBox | undefined = source.search
+    ? {
+        value: searchText,
+        onChange: (value) => {
+          setSearchText(value);
+          // Cleared: back to the folder at once.
+          if (value.trim() === "") setSearchQuery("");
+          if (module !== "mail") setModule("mail");
+        },
+        onSubmit: () => {
+          setSearchQuery(searchText.trim());
+          if (module !== "mail") setModule("mail");
+        },
+        onEscape: clearSearch,
+      }
+    : undefined;
+
   const loadOverview = useCallback(() => source.getOverview(), [source]);
   const overviewState = useAsync(loadOverview);
   const overview = asyncValue(overviewState);
@@ -74,6 +111,7 @@ export function AppShell({
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
         searchRef.current?.focus();
+        searchRef.current?.select();
         return;
       }
       const target = MODULES.find((m) => m.shortcut !== undefined && String(m.shortcut) === e.key);
@@ -101,6 +139,7 @@ export function AppShell({
             overview={overview}
             prefs={prefs}
             searchRef={searchRef}
+            search={searchBox}
             account={account}
             sync={onSync ? { state: syncState, onSync: runSync } : undefined}
           />
@@ -110,6 +149,8 @@ export function AppShell({
               <MailView
                 overview={overview}
                 onListInfo={setListInfo}
+                search={searchBox ? searchQuery : ""}
+                onClearSearch={clearSearch}
                 {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
               />
             ) : (

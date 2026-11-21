@@ -89,7 +89,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/two_step.rs` | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs) |
 | `api/account.rs` | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions |
 | `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
-| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
+| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`GET /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
@@ -207,6 +207,27 @@ Security rules for this code, which reviews should check:
 
   A second sync of the same person is `409 sync_in_progress`; a sync not finished in
   20 seconds answers `202` with `status: running` and continues.
+
+  **Search** (`GET /mail/search?q&accountId&folderId&offset&limit`) searches the
+  engine's index of the person's stored mail through the same `MailAccess` handle, so
+  ownership, `MailScope` and withdrawn trust behave as for the lists (a
+  WeMailIt-password session keeps finding the stored mail of an account whose trust
+  was withdrawn; nothing contacts a mail server). It maps errors itself:
+
+  | Case | Status (`code`) |
+  |---|---|
+  | `q` missing or blank | `422 validation_failed`, field `q`, code `required` |
+  | `q` over `max_search_chars` / `max_search_words` (engine `invalid_input`) | `422 validation_failed`, field `q`, code `too_long` |
+  | the search ran past `search_timeout` (engine `timeout`) | `422 validation_failed`, field `q`, code `too_broad` (not `504`: no mail server is involved, and more words help) |
+  | bad `offset`, or `limit` outside 1 to `max_search_results` | `422 validation_failed`, field `offset` / `limit` |
+  | malformed, missing or another person's `accountId` / `folderId` | `404 not_found` (identical) |
+  | more than 120 searches a minute (`Policies::mail_search`) | `429 rate_limited` |
+  | `SEARCHES_PER_PERSON` (2) searches of the person running | `429 mail_busy` |
+
+  The words are never logged or audited: the request span (`lib.rs`, `TraceLayer`)
+  records the method and path only, never the query string, and the handler logs
+  nothing about `q`. Responses carry `Cache-Control: no-store` like every `/api/`
+  response (`headers.rs`).
 
   Sending maps some codes differently, because the client must know whether the
   message went out:
@@ -352,15 +373,24 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   victim's outgoing server); a WeMailIt-password session's send from an account
   whose trust was withdrawn is refused without contacting any server; recovery and
   single sign-on sessions get `403` on every `Mail` route; plus guesses, reserved
-  throttles, check and people caps and late rejections. `tests/migrations.rs` checks
+  throttles, check and people caps and late rejections. Search finds nothing of the
+  victim's after either re-point, and the victim's account and folder ids as search
+  scope are the `404` of a missing id. `tests/migrations.rs` checks
   that a `server.db` from before migrations 4, 5 and 6, and before the added-people
   migration (9), upgrades cleanly.
 
 `tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
-the mail routes are a reviewed list (reading, sync and sending; nothing changes stored
-mail), and that recovery sessions get `403` on all of them. The cross-owner test in
-`tests/mail.rs` covers the send and sent-copy routes too (with a valid body, so the
-owner's own send succeeds).
+the mail routes are a reviewed list (reading, searching, sync and sending; nothing
+changes stored mail), and that recovery sessions get `403` on all of them. The
+cross-owner test in `tests/mail.rs` covers the send and sent-copy routes too (with a
+valid body, so the owner's own send succeeds), and search, whose ids are in the query:
+another person's `accountId` / `folderId` give the body of a missing or malformed id,
+and each person finds only their own copy of the same message.
+`search_is_validated_private_and_limited` and `searches_are_rate_limited_per_person`
+cover validation, `no-store` and the rate limit; the per-person concurrency count is a
+unit test in `api/mail.rs` (a search cannot be held open from outside).
+`tests/mail_logs.rs` checks that a distinctive search word reaches neither the log
+(TRACE level) nor `audit_log`.
 
 ### Web UI Structure
 
@@ -371,13 +401,14 @@ The UI is the main mail window from the approved mockup
 |---|---|
 | `main.tsx`, `App.tsx` | Entry point; applies saved preferences, provides the mail source, loads the engine version |
 | `App.css` | Shell styles: rail, top bar, status bar, theme menu, module placeholders |
-| `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
+| `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K, the search box state and its 300 ms debounce), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
 | `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
 | `mail/source.ts` | The `MailSource` interface: everything the mail view reads |
 | `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests) |
 | `mail/serverSource.ts` | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()` |
 | `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
-| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar |
+| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading |
+| `mail/searchText.ts` | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits) |
 | `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes |
 | `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
 | `mail/mail.css` | Styles for the four panes |
@@ -404,6 +435,20 @@ anything as sample data. After **Sync**, `App` makes a new `ServerMailSource`, s
 view reloads. Bodies of server mail are loaded per message (`bodyText: null`, then
 `getBody`) and rendered as React text nodes only; the server never sends HTML.
 `renderApp()` in tests uses the sample source unless given `source: "server"`.
+
+**Search.** A source that can search implements the optional `MailSource.search`
+(`ServerMailSource` through `MailClient.search`, `GET /mail/search` with `limit=100`;
+`SampleMailSource` searches its data locally with `mail/searchText.ts`). Without it the
+search box stays inert (Not Available Yet). `AppShell` keeps the typed text and the
+search that runs after a 300 ms pause (Enter runs it at once; Escape or an empty box
+ends it; typing in another module switches to Mail). `MailView` then lists
+`search(...)` instead of the folder, with the list filter and sort applied to the
+results, and the heading "Results For “…”" (count and scope) or "No Results". From a
+Junk or Trash folder the search covers that folder only (`folderId`); elsewhere it
+covers every other folder. Choosing a folder ends the search. Matched words are marked
+with `<mark>` around React text nodes (`MessageList`), never HTML. The fake implements
+the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
+`?fake=search-busy` starts with it on.
 
 **Attachments.** `getBody` lists a message's attachments with the server's `index` as
 their id (inline parts are left out). A source that can download implements the
@@ -549,6 +594,7 @@ so a real authenticator app works with the setup key it shows):
 | `two-step-optional` | Signed in with it off: Account Security offers to turn it on |
 | `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
 | `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
+| `search-busy` | Signed in; every search answers `429 mail_busy` (the search error state) |
 
 Administration · Single Sign-On states (signed in as the administrator; open
 Administration from the account menu, then Single Sign-On in the side navigation). The
@@ -697,6 +743,8 @@ Engine API (all `async` except construction):
   `accounts()`, `set_password(..)`, `remove_account(..)` (local data and all secrets of
   the account; nothing on the server).
 - `list_folders(account)`, `sync_account(account)`, `sync_folder(folder)`.
+- `search(SearchQuery { text, account, folder, paging })` (see
+  [Resource Limits](#resource-limits), search index).
 - `list_conversations(folder, Paging)`, `conversation(id)`, `message(id)`,
   `fetch_body(message)`, `fetch_attachment(message, index) -> AttachmentContent`
   (transfer-decoded bytes plus the sender's file name and type, both untrusted; the
@@ -901,6 +949,9 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_body_size` | 64 MiB (at most 256 MiB) | Larger messages are not downloaded (`BodyTooLarge`); also the response limit of the body fetch. |
 | `max_body_fetches` / `max_body_fetches_per_account` | 16 / 2 | Concurrent `fetch_body` downloads; further calls wait. |
 | `body_cache_per_account` | 512 MiB | Cached bodies per account; least recently used are evicted, larger bodies are not cached. |
+| `max_search_chars` / `max_search_words` | 200 / 10 | Longest search text, in characters and in words (words without a letter or digit do not count). Longer text is refused (`invalid_input`, field `search.text`), never cut. |
+| `max_search_results` | 100 (at most `Paging::MAX_LIMIT`) | Largest page of `search`; larger requests are clamped. |
+| `search_timeout` | 3 s | A search running longer is stopped by SQLite's progress handler (`timeout`). |
 | `max_attachment_download_size` | 40 MiB (1 B to 256 MiB) | Largest decoded attachment `fetch_attachment` returns (`AttachmentTooLarge`, code `too_large`). The size is checked before decoding and again after. `fetch_attachment` reuses the body path: the cached raw message, or one `BODY.PEEK[]` download (which fills the cache, never sets `\Seen`, and is bounded by `max_body_size` and the body-fetch slots and timeouts); the part is then decoded off the async runtime. There is no separate attachment cache. |
 | `sync_budget` | 10 min | Soft: a sync stops between fetch batches and folders (`FolderSyncReport::partial`, `AccountSyncReport::deferred`); the next sync continues. At least one batch is always fetched. |
 | `sync_timeout` | 20 min | Hard limit of one sync or Sent-copy save (`Timeout`), at least `sync_budget`. |
@@ -913,6 +964,35 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
+
+**Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
+(`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,
+prefix indexes for 2 and 3 characters) with the columns `subject`, `people` (names and
+addresses of From, To and Cc) and `body` (the snippet plus `message_bodies.search_text`,
+the plain text of a cached body, at most 64 KiB, `search::MAX_SEARCH_TEXT_BYTES`). The
+view `message_search_source` builds a message's row, and triggers on `messages`
+(insert, delete, update of subject, addresses or snippet) and `message_bodies`
+(insert, delete, update of `search_text`) keep the index in step, so every write path
+(sync, expunge, folder reset, folder replacement, account removal, body cache and
+eviction) is covered. The migration fills the index for existing rows; bodies cached
+before it have no `search_text` and get it the next time they are opened
+(`Store::fill_search_text`). Contentless means the index stores no copy of the text.
+Bcc and attachment names are not indexed.
+
+`OwnerHandle::search(SearchQuery) -> SearchPage` (`model.rs`): each word of the text
+becomes one quoted FTS5 string (`"` doubled, control characters removed), so no
+operator, column filter or `NEAR` can be typed; the last word gets `*` (prefix). Words
+without a letter or digit are dropped; text with none left returns an empty page.
+Scope: the visible accounts of the handle (`restricted_to_imap` applies) or the one
+asked for (`not_found` otherwise); a folder must belong to one of them (`not_found`
+otherwise). Without a folder the Regular thread scope is searched, so Junk and Trash
+are left out; with a Junk or Trash folder, that folder's scope. Results are
+conversations ordered by their newest matching message (date, newest first; FTS5's
+`bm25` is not used), with the same `ConversationSummary` as the folder list and the
+account and folder of that message. Every reader and the writer connection has a
+progress handler (every 1000 VM steps) that stops a statement past the store's
+deadline, set for the length of a search only. The operation is in `owner_operations!`,
+so the cross-owner test covers it.
 
 One sync per account runs at a time; a second `sync_account` / `sync_folder` request
 for the account is refused as `busy` rather than queued.

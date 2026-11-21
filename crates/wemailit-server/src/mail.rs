@@ -40,6 +40,9 @@ pub const MAIL_DB_FILE_NAME: &str = "mail.db";
 /// Attachment downloads one person may have running at once.
 pub const DOWNLOADS_PER_PERSON: usize = 2;
 
+/// Mail searches one person may have running at once.
+pub const SEARCHES_PER_PERSON: usize = 2;
+
 /// Prefix of a mail secret's associated data.
 const SECRET_NAME_PREFIX: &str = "mail_account_secret/";
 

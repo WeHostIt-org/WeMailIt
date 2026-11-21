@@ -226,6 +226,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/messages/{messageId}/body",
       "/mail/messages/{messageId}/attachments/{index}",
       "/mail/limits",
+      "/mail/search",
       "/mail/accounts/{accountId}/send",
       "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
       "/auth/password",
@@ -946,6 +947,38 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
     expect(fake.exchanges.map((e) => e.status)).toEqual([
       200, 401, 200, 401, 401, 401, 401, 401, 401, 429, 200, 200, 204, 401, 200, 409,
+    ]);
+  });
+
+  it("search: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    const page = await mail.search({ q: "quarterly numb", offset: 0, limit: 100 });
+    expect(page).toMatchObject({ total: 1, offset: 0, limit: 100 });
+    expect(page.items[0]).toMatchObject({ id: "c2", accountId: "a1", folderId: "f1" });
+    expect(
+      await mail.search({ q: "welcome", accountId: "a1", folderId: "f1", offset: 0, limit: 1 }),
+    ).toMatchObject({ total: 1 });
+    expect((await mail.search({ q: "OR NEAR", offset: 0, limit: 10 })).total).toBe(0);
+    const refused = (params: Parameters<typeof mail.search>[0]) =>
+      mail.search(params).then(
+        () => null,
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      );
+    expect(await refused({ q: "a ".repeat(11), offset: 0, limit: 10 })).toBe(
+      "Use at most 200 characters and 10 words.",
+    );
+    expect(await refused({ q: "  ", offset: 0, limit: 10 })).toBe("Enter something to search for.");
+    expect(await refused({ q: "x", folderId: "not-mine", offset: 0, limit: 10 })).toMatch(
+      /no longer available/,
+    );
+    fake.failingSearch = true;
+    expect(await refused({ q: "x", offset: 0, limit: 10 })).toMatch(/Other searches/);
+    expectContract(fake);
+    expect(fake.exchanges.slice(-7).map((e) => e.status)).toEqual([
+      200, 200, 200, 422, 422, 404, 429,
     ]);
   });
 

@@ -126,7 +126,11 @@ describe("mail view with sample data", () => {
       "aria-disabled",
       "true",
     );
-    expect(screen.getByRole("searchbox", { name: "Search All Mail" })).toHaveAttribute(
+    // The sample data can be searched; More Filters (advanced search) cannot yet.
+    expect(screen.getByRole("searchbox", { name: "Search All Mail" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+    expect(screen.getByRole("button", { name: "More Filters" })).toHaveAttribute(
       "aria-disabled",
       "true",
     );
@@ -230,5 +234,9 @@ describe("mail view with another MailSource", () => {
     expect(screen.queryByText("Sample Data")).not.toBeInTheDocument();
     expect(screen.getByText(/Connected · imap\.example\.com/)).toBeInTheDocument();
     expect(await screen.findByText("Not in Your Contacts")).toBeInTheDocument();
+    // A source without search leaves the search box "Not Available Yet".
+    const box = screen.getByRole("searchbox", { name: "Search All Mail" });
+    expect(box).toHaveAttribute("aria-disabled", "true");
+    expect(box).toHaveAccessibleDescription("Not Available Yet");
   });
 });

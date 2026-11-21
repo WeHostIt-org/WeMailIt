@@ -54,6 +54,15 @@ const SINGLE_SIGN_ON: Record<string, NonNullable<FakeOptions["singleSignOn"]>> =
   "sso-added": { people: "mixed", newPeople: "administrator_added_only", invitations: 2 },
 };
 
+/**
+ * Search states (`?fake=search-…`), signed in. Searching itself works in every state: the
+ * fake searches its mailbox like the server (sign in with Mailbox Login and Sync first).
+ */
+const SEARCH: Record<string, { failing: boolean }> = {
+  // Every search answers 429 mail_busy: the error state of the results.
+  "search-busy": { failing: true },
+};
+
 export function devFakeProps(env: ImportMetaEnv): AppProps {
   // `?fake=signed-out` in the address picks another start state without a restart.
   const mode =
@@ -61,14 +70,17 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   const latency = Number(env.VITE_WEMAILIT_FAKE_LATENCY ?? "600");
   const twoStep = TWO_STEP[mode];
   const singleSignOn = SINGLE_SIGN_ON[mode];
+  const search = SEARCH[mode];
   const options: FakeOptions = {
-    start: singleSignOn ? "signedIn" : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
+    start:
+      singleSignOn || search ? "signedIn" : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
     latencyMs: Number.isFinite(latency) ? latency : 600,
     clock: () => Date.now() / 1000,
     ...(twoStep?.twoStep ? { twoStep: twoStep.twoStep } : {}),
     ...(singleSignOn ? { singleSignOn } : {}),
   };
   const clients = new FakeServer(options);
+  if (search?.failing) clients.failingSearch = true;
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);
   return mode === "desktop"
     ? { clients, runtime: "desktop", firstRun: memoryFirstRunStore(false) }

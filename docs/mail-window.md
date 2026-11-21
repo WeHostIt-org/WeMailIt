@@ -2,8 +2,9 @@
 
 > **Web client: your own mail.** After you sign in, the web client shows the mail the
 > WeMailIt server has synced for you. You can read it, download its attachments, and
-> write, reply to and forward messages (see [Writing and Sending](#writing-and-sending));
-> changing mail (moving, deleting, flags) is not available yet.
+> write, reply to and forward messages (see [Writing and Sending](#writing-and-sending)),
+> and search it (see [Searching](#searching)); changing mail (moving, deleting, flags)
+> is not available yet.
 >
 > **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
 > It shows a built-in, fictional sample mailbox so you can see how the window works.
@@ -17,7 +18,7 @@ From left to right:
 | Area | What it shows |
 |---|---|
 | Module rail | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Only Mail is built; the others show a "Not Available Yet" page. |
-| Top bar | New Message, search, sync status (the **Sync** button in the web client), density, theme and your account. |
+| Top bar | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account. |
 | Folder pane | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. |
 | Message list | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
 | Reading pane | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation. |
@@ -129,17 +130,62 @@ be edited meanwhile. Then:
 | Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy, or no password is saved for the mailbox because the mail server refused it or the administrator changed the mail server). Your message stays in the composer; fix it and press Send again. |
 | May Have Been Sent | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again. |
 
+## Searching
+
+Type in the search box at the top (or press **Ctrl+K** to go there). The search runs
+when you pause typing, or at once when you press **Enter**. The message list then shows
+the conversations that match, newest first, under **Results For "…"** with how many
+there are and where WeMailIt looked; the words found are shown in bold in each row.
+**No Results** means nothing matched. Click a result (or move to it and press Enter)
+to open it in the reading pane. **All**, **Unread**, **Flagged**, **Files** and the
+sort button work on the results too.
+
+Press **Escape** in the search box, or delete what you typed, to go back to the folder
+you were in. Choosing another folder also ends the search.
+
+**What is searched.** In the web client, the mail the WeMailIt server has synced for
+you, in your own mailboxes only. It looks at the subject, the names and addresses of
+the sender and the recipients (To and Cc), and the start of each message's text. The
+whole text of a message is searched once you have opened it, as long as the server
+keeps its copy of the full message (up to 512 MB of opened messages per mailbox by
+default; the ones opened longest ago are removed first). Bcc, attachment names and
+attachment contents are not searched. Mail that is not synced yet is not found: press
+Sync first. The desktop app searches its sample data the same way.
+
+**Junk and Trash** are left out, so spam does not fill your results. To search them,
+open Junk or Trash first and search from there: the search then covers only that
+folder.
+
+**How words match.** Type plain words: every word must appear, and the last word also
+finds longer words it starts (`quart` finds "Quarterly"), so you can search as you
+type. Upper and lower case do not matter, and neither do accents on Latin letters
+(`muller` finds "Müller"; accents on Greek letters do count). Punctuation splits words:
+`bob@example.org` finds that address. There are no search operators: `OR`, quotes,
+`*` or `-` are ordinary text. A search can have at most 200 characters and 10 words.
+Languages written without spaces between words (such as Chinese or Japanese) are only
+found by whole runs of text, not by single words inside them.
+
+**Limits.** At most 100 results are shown (the newest; the heading then says "Newest
+100 Of …": add words to narrow the search). A search that would take too long is
+stopped, with "This search takes too long. Add more words, or longer ones." Each person
+can run 2 searches at once and 120 a minute. Searches are never written to the
+server's log or audit log.
+
+**Not available yet**: searching on the mail server itself (IMAP SEARCH, for mail
+that is not synced), searching contacts and events, and advanced search (**More
+Filters**, for example by date or by sender only).
+
 ## What Works Today
 
-You can browse folders, filter and sort the list, open conversations, expand and
-collapse messages, sync (web client), write, reply to and forward messages (web
+You can browse folders, filter and sort the list, search, open conversations, expand
+and collapse messages, sync (web client), write, reply to and forward messages (web
 client), download attachments (web client), collapse the contact sidebar, and change
 the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
-Everything else is visible but **not available yet**: search, Archive, Delete, Tag,
-Flag, Save All and previewing attachments, contact actions, and reviewing quarantined
-messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
+Everything else is visible but **not available yet**: More Filters (advanced search),
+Archive, Delete, Tag, Flag, Save All and previewing attachments, contact actions, and
+reviewing quarantined messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
 as unavailable for assistive technology and show "Not Available Yet" when you point at
@@ -167,9 +213,10 @@ storage (for example in a private window), the choice applies until you close th
 | Home, End | Move to the first or last conversation |
 | Enter or Space | Open the focused conversation in the reading pane |
 | Ctrl+1 to Ctrl+5 | Switch to Mail, Calendar, Contacts, Tasks or Notes |
-| Ctrl+K | Go to search (search is not available yet); in the composer's message text, Insert Link |
+| Ctrl+K | Go to the search box; in the composer's message text, Insert Link |
+| Enter in the search box | Search now, without waiting |
 | Ctrl+Enter | Send (in the composer) |
-| Escape | Close the theme menu; in the composer, close a menu or suggestions, then close the message (asks first if it has text) |
+| Escape | In the search box, end the search and go back to the folder; close the theme menu; in the composer, close a menu or suggestions, then close the message (asks first if it has text) |
 | Shift+Ctrl+O | Pop the composer out, or bring it back |
 | Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Space | Bold, italic, underline, clear formatting (Formatted messages) |
 | Ctrl+Shift+8, Ctrl+Shift+7, Ctrl+Shift+9 | Bulleted list, numbered list, quote (Formatted messages) |

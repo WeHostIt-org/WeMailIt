@@ -46,6 +46,7 @@ pub mod model;
 pub mod net;
 pub mod owner;
 pub mod protocols;
+mod search;
 pub mod secret;
 mod smtp;
 mod store;
@@ -92,7 +93,8 @@ pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
     ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
     FolderId, FolderRole, FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary,
-    Paging, RejectedRecipient, SendReport, SentCopy, SyncStrategy,
+    Paging, RejectedRecipient, SearchPage, SearchQuery, SearchResult, SendReport, SentCopy,
+    SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

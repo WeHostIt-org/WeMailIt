@@ -183,6 +183,32 @@ export interface ConversationQuery {
   sort: ListSort;
 }
 
+/** A search of the mail, from the search box. */
+export interface SearchQuery {
+  /** What the person typed: plain words. */
+  text: string;
+  /**
+   * Search only this folder. Without one, every folder except Junk and Trash is searched;
+   * those are searched only from inside them.
+   */
+  folderId?: string;
+  filter: ListFilter;
+  sort: ListSort;
+}
+
+/** What a search found. */
+export interface SearchResults {
+  /** The matching conversations, filtered and sorted as asked. */
+  conversations: Conversation[];
+  /**
+   * Every matching conversation before the filter. More than `returned` when the source
+   * returns only the newest ones (the server: `SEARCH_PAGE_SIZE`).
+   */
+  total: number;
+  /** How many the source returned before the filter. */
+  returned: number;
+}
+
 export function sameView(a: MailboxView, b: MailboxView): boolean {
   switch (a.kind) {
     case "unified-inbox":

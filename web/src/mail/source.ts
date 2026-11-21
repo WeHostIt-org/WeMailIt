@@ -6,6 +6,8 @@ import type {
   MailboxOverview,
   Message,
   MessageBody,
+  SearchQuery,
+  SearchResults,
 } from "./model.ts";
 
 /**
@@ -30,6 +32,13 @@ export interface MailSource {
 
   /** Conversations for a folder, tag or virtual view, filtered and sorted. */
   listConversations(query: ConversationQuery): Promise<Conversation[]>;
+
+  /**
+   * Conversations whose messages match the search, the newest match first (then
+   * filtered and sorted as asked). Throws an error whose message can be shown as it is.
+   * Sources without it leave the search box as "Not Available Yet".
+   */
+  search?(query: SearchQuery): Promise<SearchResults>;
 
   /** The messages of one conversation, oldest first. */
   getMessages(conversationId: string): Promise<Message[]>;

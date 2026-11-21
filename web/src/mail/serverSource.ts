@@ -18,14 +18,44 @@ import type {
   Folder,
   MailboxOverview,
   Message,
+  ListFilter,
+  ListSort,
   MessageBody,
   Person,
+  SearchQuery,
+  SearchResults,
 } from "./model.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
 import type { MailSource } from "./source.ts";
+import { searchProblem } from "./searchText.ts";
 
 /** Conversations loaded per folder: the newest page. */
 export const PAGE_SIZE = 100;
+
+/** Search results loaded: the newest matches (the server's most per page). */
+export const SEARCH_PAGE_SIZE = 100;
+
+/** `list` with the list filter and sort applied. */
+function filterAndSort(list: Conversation[], filter: ListFilter, sort: ListSort): Conversation[] {
+  return list
+    .filter((c) => {
+      switch (filter) {
+        case "all":
+          return true;
+        case "unread":
+          return c.unread;
+        case "flagged":
+          return c.flagged;
+        case "attachments":
+          return c.hasAttachments;
+      }
+    })
+    .sort((a, b) =>
+      sort === "newest"
+        ? b.lastDate.getTime() - a.lastDate.getTime()
+        : a.lastDate.getTime() - b.lastDate.getTime(),
+    );
+}
 
 /** What one press of Sync did, over all accounts. */
 export type SyncReport =
@@ -181,31 +211,39 @@ export class ServerMailSource implements MailSource {
         return page.items.map((c) => this.conversation(c, f, own));
       }),
     );
-    return pages
-      .flat()
-      .filter((c) => (view.kind === "flagged" ? c.flagged : true))
-      .filter((c) => {
-        switch (query.filter) {
-          case "all":
-            return true;
-          case "unread":
-            return c.unread;
-          case "flagged":
-            return c.flagged;
-          case "attachments":
-            return c.hasAttachments;
-        }
-      })
-      .sort((a, b) =>
-        query.sort === "newest"
-          ? b.lastDate.getTime() - a.lastDate.getTime()
-          : a.lastDate.getTime() - b.lastDate.getTime(),
-      );
+    return filterAndSort(
+      pages.flat().filter((c) => (view.kind === "flagged" ? c.flagged : true)),
+      query.filter,
+      query.sort,
+    );
+  }
+
+  /** The server searches the mail it stores; the newest `SEARCH_PAGE_SIZE` are shown. */
+  async search(query: SearchQuery): Promise<SearchResults> {
+    // Refused here with the server's limits, without a request.
+    const problem = searchProblem(query.text);
+    if (problem) throw new Error(problem);
+    const { accounts } = await this.loadAccounts();
+    const own = new Set(accounts.map((a) => a.address.toLowerCase()));
+    const page = await this.client.search({
+      q: query.text,
+      ...(query.folderId === undefined ? {} : { folderId: query.folderId }),
+      offset: 0,
+      limit: SEARCH_PAGE_SIZE,
+    });
+    const found = page.items.map((item) =>
+      this.conversation(item, { id: item.folderId, accountId: item.accountId }, own),
+    );
+    return {
+      conversations: filterAndSort(found, query.filter, query.sort),
+      total: page.total,
+      returned: found.length,
+    };
   }
 
   private conversation(
     c: ConversationSummaryWire,
-    folder: MailFolderWire,
+    folder: Pick<MailFolderWire, "id" | "accountId">,
     own: Set<string>,
   ): Conversation {
     for (const p of c.participants) this.people?.add(p);

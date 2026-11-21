@@ -12,7 +12,7 @@ publish.workspace = true
 base64 = "0.23"
 imap-proto = "0.17"
 mail-parser = { version = "1", features = ["full_encoding"] }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "hooks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
 serde.workspace = true

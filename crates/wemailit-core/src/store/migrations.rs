@@ -228,6 +228,80 @@ CREATE TABLE send_keys (
 );
 CREATE INDEX send_keys_created ON send_keys (created_at);
 ",
+    // 4: local search. `message_search` is an FTS5 index over every stored
+    //    message: subject, people (names and addresses of sender and recipients)
+    //    and body (the preview text, plus the text of the cached body when there
+    //    is one). It is contentless (`content = ''`): it keeps only the index, no
+    //    copy of the text; `contentless_delete` lets a row be replaced or deleted.
+    //    Its rowid is `messages.id`. `message_search_source` computes a row from
+    //    the stored message, and the triggers keep the index in step with every
+    //    write: new mail, changed metadata or preview, body cached or evicted,
+    //    deleted messages, folders and accounts. `message_bodies.search_text` is
+    //    the plain text of a cached body (bounded; NULL until it was extracted).
+    //    Existing messages are indexed here; bodies cached before this version
+    //    become searchable once they are opened again.
+    r"
+ALTER TABLE message_bodies ADD COLUMN search_text TEXT;
+
+CREATE VIEW message_search_source AS
+SELECT m.id AS id,
+       COALESCE(m.subject, '') AS subject,
+       (SELECT COALESCE(group_concat(
+                  COALESCE(json_extract(p.value, '$.name'), '') || ' ' ||
+                  COALESCE(json_extract(p.value, '$.address'), ''), ' '), '')
+          FROM (SELECT value FROM json_each(m.from_json)
+                UNION ALL SELECT value FROM json_each(m.to_json)
+                UNION ALL SELECT value FROM json_each(m.cc_json)) p) AS people,
+       COALESCE(m.snippet, '') ||
+         COALESCE(' ' || (SELECT b.search_text FROM message_bodies b
+                          WHERE b.message_id = m.id), '') AS body
+FROM messages m;
+
+CREATE VIRTUAL TABLE message_search USING fts5(
+    subject, people, body,
+    content = '',
+    contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+INSERT INTO message_search (rowid, subject, people, body)
+    SELECT id, subject, people, body FROM message_search_source;
+
+CREATE TRIGGER message_search_insert AFTER INSERT ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_update
+AFTER UPDATE OF subject, from_json, to_json, cc_json, snippet ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM message_search WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER message_search_body_insert AFTER INSERT ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_update
+AFTER UPDATE OF search_text ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_delete AFTER DELETE ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body)
+        SELECT id, subject, people, body FROM message_search_source
+        WHERE id = old.message_id;
+END;
+",
 ];
 
 /// Brings the schema up to date.

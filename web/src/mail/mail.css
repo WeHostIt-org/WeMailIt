@@ -410,6 +410,13 @@
   color: var(--color-text-muted);
 }
 
+/* Searched words in results, as in the mockup's suggestion list: bold, no fill. */
+.msg mark {
+  background: none;
+  color: var(--color-text);
+  font-weight: var(--font-weight-bold);
+}
+
 .msg .ind {
   display: inline-flex;
   align-items: center;

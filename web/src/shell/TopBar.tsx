@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { KeyboardEvent, RefObject } from "react";
 
 import type { SessionUser } from "../api/types.ts";
 import type { MailboxOverview } from "../mail/model.ts";
@@ -7,6 +7,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
+import { MAX_SEARCH_CHARS } from "../mail/searchText.ts";
 import { useCompose } from "../compose/composeApi.ts";
 import { AccountMenu, type AccountPage } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
@@ -16,10 +17,21 @@ interface TopBarProps {
   overview: MailboxOverview | undefined;
   prefs: PreferencesApi;
   searchRef: RefObject<HTMLInputElement | null>;
+  /** The search box; without it (a source that cannot search) it is "Not Available Yet". */
+  search?: SearchBox | undefined;
   /** The signed-in person on the web; the avatar then opens a menu with Sign Out. */
   account?: AccountProps | undefined;
   /** The server's mail: the sync chip is then the Sync button. */
   sync?: SyncControl | undefined;
+}
+
+export interface SearchBox {
+  value: string;
+  onChange: (value: string) => void;
+  /** Enter: search now, without waiting for the pause in typing. */
+  onSubmit: () => void;
+  /** Escape: clear the search and return to the folder. */
+  onEscape: () => void;
 }
 
 export interface AccountProps {
@@ -29,8 +41,19 @@ export interface AccountProps {
   onOpenPage?: ((page: AccountPage) => void) | undefined;
 }
 
-export function TopBar({ overview, prefs, searchRef, account, sync }: TopBarProps) {
+export function TopBar({ overview, prefs, searchRef, search, account, sync }: TopBarProps) {
   const compose = useCompose();
+  const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (!search || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      search.onSubmit();
+    } else if (e.key === "Escape") {
+      // The browser would clear a search field itself; do it here so the folder returns.
+      e.preventDefault();
+      search.onEscape();
+    }
+  };
   return (
     <header className="topbar">
       {compose.available ? (
@@ -50,14 +73,31 @@ export function TopBar({ overview, prefs, searchRef, account, sync }: TopBarProp
         <label className="visually-hidden" htmlFor="search-input">
           Search All Mail
         </label>
-        <input
-          ref={searchRef}
-          id="search-input"
-          type="search"
-          placeholder="Search Mail, Contacts and Events"
-          readOnly
-          {...inertProps("Search")}
-        />
+        {search ? (
+          <input
+            ref={searchRef}
+            id="search-input"
+            type="search"
+            placeholder="Search Mail"
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={MAX_SEARCH_CHARS}
+            value={search.value}
+            onChange={(e) => {
+              search.onChange(e.target.value);
+            }}
+            onKeyDown={onSearchKey}
+          />
+        ) : (
+          <input
+            ref={searchRef}
+            id="search-input"
+            type="search"
+            placeholder="Search Mail"
+            readOnly
+            {...inertProps("Search")}
+          />
+        )}
         <span className="kbd" aria-hidden="true">
           Ctrl K
         </span>

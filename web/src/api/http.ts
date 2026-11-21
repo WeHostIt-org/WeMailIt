@@ -69,6 +69,8 @@ import {
   type MailFolderWire,
   type MailLimits,
   type MessageBodyWire,
+  type SearchPageWire,
+  type SearchParamsWire,
   type MethodAvailability,
   type SendRequestWire,
   type SendResult,
@@ -1313,6 +1315,45 @@ class HttpMailClient implements MailClient {
     if (!isObject(body) || objects(body.items) === null)
       throw new ApiError("Unexpected conversations from the server", 200);
     return body as unknown as ConversationPageWire;
+  }
+
+  /** GET /mail/search?q&accountId&folderId&offset&limit → 200 `SearchPageView`. */
+  async search(params: SearchParamsWire): Promise<SearchPageWire> {
+    const query = new URLSearchParams({ q: params.q });
+    if (params.accountId !== undefined) query.set("accountId", params.accountId);
+    if (params.folderId !== undefined) query.set("folderId", params.folderId);
+    query.set("offset", String(params.offset));
+    query.set("limit", String(params.limit));
+    const reply = await this.http.request("GET", `/mail/search?${query.toString()}`, "none");
+    if (reply.status === 422) {
+      const code = errorFields(reply.body)[0]?.code;
+      const text =
+        code === "too_long"
+          ? "Use at most 200 characters and 10 words."
+          : code === "too_broad"
+            ? "This search takes too long. Add more words, or longer ones."
+            : code === "required"
+              ? "Enter something to search for."
+              : "Searching failed: the server refused the request.";
+      throw new ApiError(text, 422, errorCode(reply.body));
+    }
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        "Other searches of yours are still running. Wait a moment and try again.",
+        429,
+        "mail_busy",
+      );
+    if (reply.status === 404)
+      throw new ApiError(
+        "This folder is no longer available. Sync to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, "Searching");
+    const body = reply.body;
+    if (!isObject(body) || objects(body.items) === null || typeof body.total !== "number")
+      throw new ApiError("Unexpected search results from the server", 200);
+    return body as unknown as SearchPageWire;
   }
 
   /** GET /mail/conversations/{id} → 200 `ConversationView`. */

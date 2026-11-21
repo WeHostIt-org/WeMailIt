@@ -28,6 +28,10 @@
 //!
 //! Reading: accounts, folders, conversations, messages, and message text. HTML
 //! bodies are **not** returned (they are not sanitised); `hasHtml` says one exists.
+//! Searching (`GET /mail/search`) looks through the mail the server has stored for
+//! the person (never the mail server), in the accounts the session sees; it is
+//! limited per person (at most [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON)
+//! at once, and a rate limit), and its words are never logged or audited.
 //! Attachments are listed with the text and downloaded one at a time as inert
 //! files (see [`super::download`]).
 //! Sync is rate limited per person, one at a time per person (`409
@@ -60,9 +64,10 @@ use serde::Serialize;
 use utoipa::{IntoParams, ToSchema};
 use wemailit_core::{
     AccountId, ConversationId, ErrorCode as MailCode, FolderId, MailError, MessageId, Paging,
+    SearchQuery,
 };
 
-pub use self::access::{DownloadSlot, MailAccess, SendSlot};
+pub use self::access::{DownloadSlot, MailAccess, SearchSlot, SendSlot};
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use crate::store::{self, SessionKind};
 use crate::AppState;
@@ -236,6 +241,23 @@ mod access {
                     map.remove(&self.user_id);
                 }
             }
+        }
+    }
+
+    /// One search of a person in progress; uncounted when dropped.
+    pub struct SearchSlot {
+        state: AppState,
+        user_id: i64,
+    }
+
+    impl Drop for SearchSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .searching()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            super::count_out(&mut map, self.user_id);
         }
     }
 
@@ -426,6 +448,37 @@ mod access {
                 "The server is handing out many attachments right now. Wait a moment and try \
                  again.",
             ))
+        }
+
+        /// Takes a search from the person's rate limit and counts it as running.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`, or `429 mail_busy` while the person has
+        /// [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON) searches
+        /// running.
+        pub fn begin_search(&self) -> Result<SearchSlot, AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let user_id = self.ctx.user_id;
+            let limit = state.throttle().policies.mail_search;
+            state
+                .throttle()
+                .hit(Scope::MailSearch, &user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))?;
+            let mut map = state
+                .searching()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !super::count_in(&mut map, user_id, crate::mail::SEARCHES_PER_PERSON) {
+                return Err(super::super::send::mail_busy(
+                    "Other searches of yours are still running. Wait a moment and try again.",
+                ));
+            }
+            Ok(SearchSlot {
+                state: state.clone(),
+                user_id,
+            })
         }
 
         /// Checks that one more message to `recipients` recipients fits in the
@@ -1324,4 +1377,280 @@ pub async fn sync_account(mail: MailAccess, Path(account): Path<String>) -> ApiR
 pub async fn sync_folder(mail: MailAccess, Path(folder): Path<String>) -> ApiResult<Response> {
     let id = FolderId(parse_id(&folder)?);
     run_sync(mail, SyncTarget::Folder(id)).await
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+/// Counts one more running request of `user` in `map`, unless `max` are running.
+fn count_in(map: &mut std::collections::HashMap<i64, usize>, user: i64, max: usize) -> bool {
+    let n = map.entry(user).or_insert(0);
+    if *n >= max {
+        return false;
+    }
+    *n += 1;
+    true
+}
+
+/// Uncounts one running request of `user` (see [`count_in`]).
+fn count_out(map: &mut std::collections::HashMap<i64, usize>, user: i64) {
+    if let Some(n) = map.get_mut(&user) {
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            map.remove(&user);
+        }
+    }
+}
+
+/// Default page size of `GET /mail/search`.
+pub const DEFAULT_SEARCH_PAGE: u32 = 50;
+
+/// One conversation a search found, with the account and the folder of its
+/// newest matching message.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultView {
+    /// Conversation id.
+    pub id: String,
+    /// Account id.
+    pub account_id: String,
+    /// Folder of the newest matching message.
+    pub folder_id: String,
+    /// Subject.
+    pub subject: Option<String>,
+    /// People in it.
+    pub participants: Vec<MailAddressView>,
+    /// Messages (Junk and Trash are counted apart from the other folders).
+    pub message_count: u32,
+    /// Unread messages.
+    pub unread_count: u32,
+    /// Any message flagged.
+    pub flagged: bool,
+    /// Any message with attachments.
+    pub has_attachments: bool,
+    /// Date of the newest message (Unix seconds).
+    pub latest_date: Option<i64>,
+    /// Start of the newest message's text.
+    pub snippet: Option<String>,
+}
+
+/// A page of search results, the conversation with the newest matching message
+/// first.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPageView {
+    /// The conversations.
+    pub items: Vec<SearchResultView>,
+    /// All conversations that match.
+    pub total: u32,
+    /// Skipped.
+    pub offset: u32,
+    /// Page size.
+    pub limit: u32,
+}
+
+/// The query of `GET /mail/search`.
+#[derive(Debug, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[allow(dead_code)] // documentation only; the query is parsed by `search_request`
+pub struct SearchParams {
+    /// The words to look for: at most 200 characters and 10 words. Taken as
+    /// plain words (no operators). Every word must match; the last one also
+    /// matches the start of a longer word. Case and accents are ignored.
+    q: String,
+    /// Only this account of yours. Default: all of them.
+    #[param(rename = "accountId")]
+    account_id: Option<String>,
+    /// Only this folder of yours (it may be Junk or Trash). Default: every
+    /// folder except Junk and Trash.
+    #[param(rename = "folderId")]
+    folder_id: Option<String>,
+    /// Conversations to skip. Default 0.
+    offset: Option<u32>,
+    /// Page size, 1–100. Default 50.
+    limit: Option<u32>,
+}
+
+fn search_problem(code: &str, message: &str) -> AppError {
+    let mut e = crate::settings::Errors::default();
+    e.add("q", code, message);
+    AppError::validation(e.into_vec())
+}
+
+/// Parses the query of `GET /mail/search`. A malformed account or folder id is
+/// "not found", like an unknown or foreign one.
+fn search_request(query: Option<&str>, max_page: u32) -> ApiResult<SearchQuery> {
+    let mut text: Option<String> = None;
+    let mut search = SearchQuery::new("");
+    search.paging = Paging {
+        offset: 0,
+        limit: DEFAULT_SEARCH_PAGE.min(max_page),
+    };
+    for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "q" => text = Some(v.into_owned()),
+            "accountId" => search.account = Some(AccountId(parse_id(&v)?)),
+            "folderId" => search.folder = Some(FolderId(parse_id(&v)?)),
+            "offset" | "limit" => match (k.as_ref(), v.parse::<u32>().ok()) {
+                ("offset", Some(n)) => search.paging.offset = n,
+                ("limit", Some(n)) if (1..=max_page).contains(&n) => search.paging.limit = n,
+                _ => {
+                    let mut e = crate::settings::Errors::default();
+                    e.add(
+                        k.into_owned(),
+                        "invalid",
+                        format!("Use a whole number (limit: 1 to {max_page})."),
+                    );
+                    return Err(AppError::validation(e.into_vec()));
+                }
+            },
+            _ => {}
+        }
+    }
+    match text {
+        Some(t) if !t.trim().is_empty() => search.text = t,
+        _ => return Err(search_problem("required", "Enter something to search for.")),
+    }
+    Ok(search)
+}
+
+/// Searches the mail the server has stored for you. It does not ask the mail
+/// server, so mail that was not synced yet is not found. Looks at the subject,
+/// the names and addresses of sender and recipients, the start of each
+/// message's text, and the whole text of messages that were opened before
+/// (while the server keeps them). Results are conversations, the one with the
+/// newest matching message first.
+///
+/// The words are never logged or audited.
+#[utoipa::path(
+    get,
+    path = "/mail/search",
+    tag = "mail",
+    security(("session" = [])),
+    params(SearchParams),
+    responses(
+        (status = 200, description = "The conversations found", body = SearchPageView),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session", body = ApiError),
+        (status = 404, description = "`not_found`: no such account or folder of yours", body = ApiError),
+        (status = 422, description = "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `offset` or `limit`", body = ApiError),
+        (status = 429, description = "`rate_limited` (too many searches) or `mail_busy` (other searches of yours are still running)", body = ApiError),
+    )
+)]
+pub async fn search(
+    mail: MailAccess,
+    RawQuery(query): RawQuery,
+) -> ApiResult<Json<SearchPageView>> {
+    let limits = mail.limits();
+    let request = search_request(query.as_deref(), limits.max_search_results)?;
+    let _slot = mail.begin_search()?;
+    let page = match mail.mail().search(request).await {
+        Ok(page) => page,
+        Err(e) if e.code == MailCode::InvalidInput => {
+            return Err(search_problem(
+                "too_long",
+                &format!(
+                    "Use at most {} characters and {} words.",
+                    limits.max_search_chars, limits.max_search_words
+                ),
+            ));
+        }
+        Err(e) if e.code == MailCode::Timeout => {
+            return Err(search_problem(
+                "too_broad",
+                "This search takes too long. Add more words, or longer ones.",
+            ));
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    Ok(Json(SearchPageView {
+        items: page
+            .items
+            .into_iter()
+            .map(|r| {
+                let c = r.conversation;
+                SearchResultView {
+                    id: c.id.0.to_string(),
+                    account_id: r.account_id.0.to_string(),
+                    folder_id: r.folder_id.0.to_string(),
+                    subject: c.subject,
+                    participants: addresses(&c.participants),
+                    message_count: c.message_count,
+                    unread_count: c.unread_count,
+                    flagged: c.flagged,
+                    has_attachments: c.has_attachments,
+                    latest_date: c.latest_date,
+                    snippet: c.snippet,
+                }
+            })
+            .collect(),
+        total: page.total,
+        offset: page.paging.offset,
+        limit: page.paging.limit,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_searches_are_counted_per_person() {
+        let mut map = std::collections::HashMap::new();
+        let max = crate::mail::SEARCHES_PER_PERSON;
+        for _ in 0..max {
+            assert!(count_in(&mut map, 1, max));
+        }
+        assert!(!count_in(&mut map, 1, max), "one more than the limit");
+        assert!(count_in(&mut map, 2, max), "another person has their own");
+        count_out(&mut map, 1);
+        assert!(
+            count_in(&mut map, 1, max),
+            "a finished search frees its slot"
+        );
+        for _ in 0..max {
+            count_out(&mut map, 1);
+        }
+        count_out(&mut map, 1);
+        assert!(!map.contains_key(&1), "no entry is left behind");
+        assert_eq!(map.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn search_queries_are_parsed() {
+        let q = search_request(
+            Some("q=hello+w%C3%B6rld&accountId=3&folderId=4&offset=5&limit=6"),
+            100,
+        )
+        .unwrap();
+        assert_eq!(q.text, "hello wörld");
+        assert_eq!(q.account, Some(AccountId(3)));
+        assert_eq!(q.folder, Some(FolderId(4)));
+        assert_eq!((q.paging.offset, q.paging.limit), (5, 6));
+        let q = search_request(Some("q=x"), 100).unwrap();
+        assert_eq!((q.paging.offset, q.paging.limit), (0, DEFAULT_SEARCH_PAGE));
+        for bad in ["q=x&accountId=abc", "q=x&folderId=0", "q=x&folderId=-1"] {
+            let err = search_request(Some(bad), 100).unwrap_err();
+            assert!(
+                matches!(err, AppError::Api { status, .. } if status == StatusCode::NOT_FOUND),
+                "{bad}"
+            );
+        }
+        for bad in [
+            None,
+            Some(""),
+            Some("q="),
+            Some("q=+"),
+            Some("q=x&limit=0"),
+            Some("q=x&limit=101"),
+            Some("q=x&offset=y"),
+        ] {
+            let err = search_request(bad, 100).unwrap_err();
+            assert!(
+                matches!(err, AppError::Api { status, .. } if status == StatusCode::UNPROCESSABLE_ENTITY),
+                "{bad:?}"
+            );
+        }
+    }
 }
