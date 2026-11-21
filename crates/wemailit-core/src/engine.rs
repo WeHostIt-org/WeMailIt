@@ -229,6 +229,18 @@ pub struct EngineLimits {
     /// images together (at least `max_html_image_size`, at most 64 MiB); the
     /// images past it are removed. Default: 5 MiB.
     pub max_html_images_total: usize,
+    /// Most attributes on all elements the HTML tree builder creates in one
+    /// sanitising pass, copies of recreated formatting elements included (1 to
+    /// 8 000 000); more is not shown ([`HtmlProblem::TooComplex`]).
+    /// Default: 400 000 (four per node at the default node bound).
+    pub max_html_attributes: usize,
+    /// Most attributes on one element seen by the tree builder (1 to 10 000);
+    /// more is not shown ([`HtmlProblem::TooComplex`]). Default: 256.
+    pub max_html_element_attributes: usize,
+    /// Most bytes of attribute names and values on all elements the tree
+    /// builder creates in one pass, as a multiple of the pass's input length
+    /// (1 to 16); more is not shown ([`HtmlProblem::TooComplex`]). Default: 2.
+    pub html_attribute_bytes_ratio: usize,
     /// Time budget of one [`OwnerHandle::render_html`] (parsing the message and
     /// sanitising); past it, the HTML is not shown ([`HtmlProblem::TimedOut`]).
     /// The sanitiser checks the deadline itself while it runs and stops; the
@@ -239,9 +251,9 @@ pub struct EngineLimits {
     /// engine; a call waits for a slot at most one second (or
     /// `connection_wait` when shorter), then fails as busy. Default: 4.
     pub max_html_renders: usize,
-    /// Sanitisations at once for one owner (at most `max_html_renders`); one
-    /// more fails as busy at once. Results already remembered need none.
-    /// Default: 2.
+    /// Sanitisations at once for one owner (at most half of
+    /// `max_html_renders`, or 1 when that is 1); one more fails as busy at
+    /// once. Results already remembered need none. Default: 2.
     pub max_html_renders_per_owner: usize,
     /// Sanitisations an owner may start in a burst (1 to 10 000); then one
     /// more per `html_render_interval`, and a call past that fails as busy.
@@ -285,6 +297,9 @@ impl Default for EngineLimits {
             max_html_depth: 256,
             max_html_image_size: 2 * 1024 * 1024,
             max_html_images_total: 5 * 1024 * 1024,
+            max_html_attributes: 400_000,
+            max_html_element_attributes: 256,
+            html_attribute_bytes_ratio: 2,
             html_time_budget: Duration::from_secs(2),
             max_html_renders: 4,
             max_html_renders_per_owner: 2,
@@ -401,6 +416,9 @@ impl EngineLimits {
             max_depth: self.max_html_depth,
             max_image_bytes: self.max_html_image_size,
             max_images_total: self.max_html_images_total,
+            max_attributes: self.max_html_attributes,
+            max_element_attributes: self.max_html_element_attributes,
+            attribute_bytes_ratio: self.html_attribute_bytes_ratio,
         }
     }
 
@@ -429,6 +447,21 @@ impl EngineLimits {
                 self.max_html_renders,
                 Self::MAX_CONCURRENCY,
             ),
+            (
+                "limits.max_html_attributes",
+                self.max_html_attributes,
+                8_000_000,
+            ),
+            (
+                "limits.max_html_element_attributes",
+                self.max_html_element_attributes,
+                10_000,
+            ),
+            (
+                "limits.html_attribute_bytes_ratio",
+                self.html_attribute_bytes_ratio,
+                16,
+            ),
         ] {
             if value == 0 || value > max {
                 return Err(Error::invalid_config(
@@ -449,12 +482,14 @@ impl EngineLimits {
                 "must be positive",
             ));
         }
+        // At most half of the engine's slots, so one person cannot hold them
+        // all (with a single slot, that one).
         if self.max_html_renders_per_owner == 0
-            || self.max_html_renders_per_owner > self.max_html_renders
+            || self.max_html_renders_per_owner > (self.max_html_renders / 2).max(1)
         {
             return Err(Error::invalid_config(
                 "limits.max_html_renders_per_owner",
-                "must be between 1 and limits.max_html_renders",
+                "must be between 1 and half of limits.max_html_renders",
             ));
         }
         if self.html_render_burst == 0 || self.html_render_burst > 10_000 {
@@ -2405,6 +2440,9 @@ impl Scope {
     /// sanitised now within the owner's and the engine's display limits. With
     /// `need_html`, never [`Remembered::ShownNotKept`].
     async fn html_outcome(&self, id: MessageId, need_html: bool) -> Result<Remembered> {
+        // Taken before the message is loaded: if entries are flushed after
+        // this (an account removed), the outcome is not remembered.
+        let epoch = self.inner().html_cache.epoch();
         let raw = match self.load_message(id).await? {
             Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
         };
@@ -2455,7 +2493,7 @@ impl Scope {
             let _permit = permit;
             let _running = running;
             let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
-            cache.put(&owner, id, version, &outcome);
+            cache.put(&owner, id, version, epoch, &outcome);
             Ok::<_, Error>(outcome)
         });
         let outcome = match tokio::time::timeout(budget + HTML_WAIT_GRACE, work).await {
@@ -3499,7 +3537,7 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 35] = [
+        let bad: [fn(&mut EngineLimits); 42] = [
             |l| l.max_html_size = 0,
             |l| l.max_html_size = 16 * 1024 * 1024 + 1,
             |l| l.max_html_elements = 0,
@@ -3514,6 +3552,13 @@ mod tests {
             |l| l.max_html_renders = EngineLimits::MAX_CONCURRENCY + 1,
             |l| l.max_html_renders_per_owner = 0,
             |l| l.max_html_renders_per_owner = l.max_html_renders + 1,
+            |l| l.max_html_renders_per_owner = l.max_html_renders / 2 + 1,
+            |l| l.max_html_attributes = 0,
+            |l| l.max_html_attributes = 8_000_001,
+            |l| l.max_html_element_attributes = 0,
+            |l| l.max_html_element_attributes = 10_001,
+            |l| l.html_attribute_bytes_ratio = 0,
+            |l| l.html_attribute_bytes_ratio = 17,
             |l| l.html_render_burst = 0,
             |l| l.html_render_burst = 10_001,
             |l| l.html_render_interval = Duration::ZERO,
@@ -3542,6 +3587,13 @@ mod tests {
             assert!(Engine::open(options(limits.clone())).is_err(), "{limits:?}");
         }
         assert!(Engine::open(options(EngineLimits::default())).is_ok());
+        // A single display slot may be one person's.
+        let one_slot = EngineLimits {
+            max_html_renders: 1,
+            max_html_renders_per_owner: 1,
+            ..EngineLimits::default()
+        };
+        assert!(Engine::open(options(one_slot)).is_ok());
     }
 
     #[test]

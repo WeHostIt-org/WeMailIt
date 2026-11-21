@@ -2,7 +2,7 @@
 //! every output must follow.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use html5ever::tendril::StrTendril;
@@ -16,7 +16,7 @@ use super::*;
 /// [`super::sanitize`] with a deadline a minute away.
 fn sanitize(
     html: &str,
-    inline: HashMap<String, Vec<u8>>,
+    inline: impl IntoIterator<Item = (String, Vec<u8>)>,
     limits: HtmlLimits,
 ) -> Result<SafeHtml, HtmlProblem> {
     super::sanitize(
@@ -61,7 +61,8 @@ pub(crate) fn case_html(case: &Value) -> String {
         return format!("{}x{}", "<div>".repeat(depth), "</div>".repeat(depth));
     }
     let times = usize::try_from(case["times"].as_u64().unwrap()).unwrap();
-    case["repeat"].as_str().unwrap().repeat(times)
+    let prefix = case["prefix"].as_str().unwrap_or_default();
+    format!("{prefix}{}", case["repeat"].as_str().unwrap().repeat(times))
 }
 
 fn problem_name(p: HtmlProblem) -> &'static str {
@@ -312,6 +313,9 @@ fn unbounded() -> bound::Bounds {
     bound::Bounds {
         max_nodes: usize::MAX / 2,
         max_depth: usize::MAX / 2,
+        max_attributes: usize::MAX / 2,
+        max_attribute_bytes: usize::MAX / 2,
+        max_element_attributes: usize::MAX / 2,
         deadline: Instant::now() + std::time::Duration::from_secs(600),
     }
 }
@@ -320,14 +324,16 @@ fn run_shape(html: &str) -> Result<bound::Shape, bound::Stop> {
     bound::run(html, unbounded())
 }
 
-/// `<p><b title=1></p><p><b title=2></p>…`: each `</p>` closes the `<b>` but
+/// `<p><b lang=l1></p><p><b lang=l2></p>…`: each `</p>` closes the `<b>` but
 /// leaves it among the active formatting elements, and each later `<b>`
 /// recreates all of them (they differ in their attributes, so the limit of
-/// three identical ones does not apply). Round k creates k elements.
+/// three identical ones does not apply). Round k creates k elements. (`lang`
+/// is allowed, so the pre-filter keeps it; with an attribute it drops, the
+/// `<b>`s would be identical and the tree builder would keep three.)
 fn reconstruction_rounds(rounds: usize) -> String {
     use std::fmt::Write as _;
     (1..=rounds).fold(String::new(), |mut s, i| {
-        let _ = write!(s, "<p><b title={i}></p>");
+        let _ = write!(s, "<p><b lang=l{i}></p>");
         s
     })
 }
@@ -344,8 +350,8 @@ fn formatting_reconstruction_is_counted_and_stopped_at_the_bound() {
     // most one more chunk.
     let bounds = bound::Bounds {
         max_nodes: 1000,
-        max_depth: usize::MAX / 2,
         deadline: Instant::now() + std::time::Duration::from_secs(60),
+        ..unbounded()
     };
     let (result, recorded, created) = bound::run_measured(&reconstruction_rounds(2000), bounds);
     assert_eq!(result, Err(bound::Stop::Nodes));
@@ -394,13 +400,17 @@ fn raw_text_names_inside_svg_do_not_hide_markup() {
                 max_nodes: 100_000,
                 max_depth: 512,
                 deadline: Instant::now() + std::time::Duration::from_secs(60),
+                ..unbounded()
             },
         );
         assert_eq!(result, Err(bound::Stop::Depth), "{name}");
         assert!(recorded < 600, "{name}: {recorded}");
+        // The pre-filter reads what follows these names as text (it does not
+        // know the namespace), so here the `div`s are escaped text inside the
+        // `svg`, which is removed: nothing is shown, quickly.
         assert_eq!(
-            sanitize(&html, HashMap::new(), limits()),
-            Err(HtmlProblem::TooComplex),
+            sanitize(&html, HashMap::new(), limits()).map(|s| s.html),
+            Ok(String::new()),
             "{name}"
         );
         assert!(
@@ -914,4 +924,479 @@ fn long_links_lose_their_address() {
         Some("mailto:ada@example.org")
     );
     assert_eq!(safe_link("mailto:?subject=a"), None);
+}
+
+// ------------------------------------------------- attributes, images, links
+
+/// `<p><b a0 … a(n-1)>x` followed by `<p>x` `r` times: every `x` recreates
+/// the `<b>` with all its attributes.
+fn attribute_copies(n: usize, r: usize) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::from("<p><b");
+    for i in 0..n {
+        let _ = write!(s, " a{i}");
+    }
+    s.push_str(">x");
+    s.push_str(&"<p>x".repeat(r));
+    s
+}
+
+/// The bounded run charges every element, copies included, for its
+/// attributes, and stops at the totals and at the count per element.
+#[test]
+fn attribute_copies_are_charged_and_stopped() {
+    // Six `<b>` (the first and five copies) of ten two-byte names.
+    let shape = run_shape(&attribute_copies(10, 5)).unwrap();
+    assert_eq!((shape.attributes, shape.attribute_bytes), (60, 120));
+    // `<html>` again adds missing attributes to the root: charged too.
+    let shape = run_shape("<html a=1 b=2><html c=3>").unwrap();
+    assert_eq!((shape.attributes, shape.attribute_bytes), (3, 6));
+    let bounded = |max_attributes, max_attribute_bytes, max_element_attributes| bound::Bounds {
+        max_attributes,
+        max_attribute_bytes,
+        max_element_attributes,
+        ..unbounded()
+    };
+    // The count: 101 copies of 100 attributes.
+    let html = attribute_copies(100, 100);
+    assert_eq!(
+        bound::run(&html, bounded(1000, usize::MAX, 256)),
+        Err(bound::Stop::Attributes)
+    );
+    // The bytes, at twice the input as `clean` sets them.
+    assert_eq!(
+        bound::run(&html, bounded(usize::MAX, 2 * html.len(), 256)),
+        Err(bound::Stop::Attributes)
+    );
+    // One element with too many.
+    assert_eq!(
+        bound::run(
+            &attribute_copies(300, 0),
+            bounded(usize::MAX, usize::MAX, 256)
+        ),
+        Err(bound::Stop::Attributes)
+    );
+    // Ordinary markup is far within: attributes at most the input's bytes.
+    let mail = "<table width=600 cellpadding=0><tr><td style=\"color:#333\" align=left>\
+                <a href=\"https://example.org/\"><img src=\"cid:a\" alt=\"Logo\" width=10>\
+                </a></td></tr></table>"
+        .repeat(50);
+    let shape = run_shape(&mail).unwrap();
+    assert!(shape.attribute_bytes < mail.len(), "{shape:?}");
+}
+
+/// Many distinct formatting elements with long attribute lists, then bare
+/// ones: each bare one compares (copying and sorting) the lists of all
+/// earlier ones, work the sink cannot interrupt. The per-element cap stops it
+/// at the first long list, and the work after the stop is one small chunk.
+#[test]
+fn long_attribute_lists_on_formatting_elements_stop_the_run_early() {
+    use std::fmt::Write as _;
+    let mut html = String::new();
+    for k in 0..100 {
+        html.push_str("<b");
+        for i in 0..600 {
+            let _ = write!(html, " a{i}");
+        }
+        let _ = write!(html, " k{k}>");
+    }
+    html.push_str(&"<b>".repeat(300));
+    let started = Instant::now();
+    let (result, _, created) = bound::run_measured(
+        &html,
+        bound::Bounds {
+            max_element_attributes: 256,
+            ..unbounded()
+        },
+    );
+    assert_eq!(result, Err(bound::Stop::Attributes));
+    // The fragment's root, the first `<b>`, and what one chunk adds.
+    assert!(created <= 3, "{created}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    // Through the sanitiser the pre-filter drops those attributes: identical
+    // `<b>`s compare in no time.
+    let started = Instant::now();
+    let r = sanitize(&html, HashMap::new(), limits());
+    assert!(
+        matches!(r, Ok(_) | Err(HtmlProblem::TooComplex)),
+        "{:?}",
+        r.map(|s| s.html.len())
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// The allowed attribute names of the pre-filter, all tags together.
+fn filter_names() -> HashSet<&'static str> {
+    let mut names: HashSet<&'static str> = GENERIC_ATTRIBUTES.iter().copied().collect();
+    for attrs in tag_attributes().values() {
+        names.extend(attrs.iter().copied());
+    }
+    names.insert("encoding");
+    names
+}
+
+fn filtered(html: &str) -> filter::Filtered {
+    filter::run(html, Instant::now() + std::time::Duration::from_secs(60)).unwrap()
+}
+
+#[test]
+fn the_pre_filter_keeps_only_attributes_the_sanitiser_can_keep() {
+    let out =
+        filtered("<p onclick=x() id=a class=b style=\"color:red\" data-x=1>a&amp;b &lt;c&gt;</p>");
+    assert_eq!(out.html, "<p style=\"color:red\">a&amp;b &lt;c&gt;</p>");
+    assert_eq!(out.dropped, 4);
+    // Per tag: `href` on `a` only; `img` attributes on `image` (read as
+    // `img`); `encoding` on `annotation-xml`; nothing on unknown elements.
+    assert_eq!(
+        filtered("<a href=\"https://x.example/\" src=y><p href=z><image src=\"cid:a\" alt='\"'>")
+            .html,
+        "<a href=\"https://x.example/\"><p><image src=\"cid:a\" alt=\"&quot;\">"
+    );
+    assert_eq!(
+        filtered("<math><annotation-xml encoding=\"text/html\" dir=rtl><custom dir=rtl lang=en>")
+            .html,
+        "<math><annotation-xml encoding=\"text/html\"><custom>"
+    );
+    // Comments, doctypes, processing instructions and CDATA are dropped.
+    assert_eq!(
+        filtered("<!doctype html><!-- c --><?php x ?><![CDATA[ d ]]>e").html,
+        "e"
+    );
+    // A CDATA section is a bogus comment to the first `>`; what follows is
+    // read again as markup, never hidden.
+    assert_eq!(
+        filtered("<svg><![CDATA[ > <b dir=rtl a=1> ]]>").html,
+        "<svg> <b dir=\"rtl\"> ]]&gt;"
+    );
+    // Values longer than the sanitiser accepts are dropped; images may be long.
+    let long_style = format!("color:red;{}", " ".repeat(MAX_STYLE_BYTES));
+    assert_eq!(
+        filtered(&format!("<b style=\"{long_style}\" dir=rtl>")).html,
+        "<b dir=\"rtl\">"
+    );
+    let long_href = format!("https://x.example/{}", "a".repeat(filter::MAX_VALUE_BYTES));
+    assert_eq!(filtered(&format!("<a href=\"{long_href}\">")).html, "<a>");
+    let long_src = format!("data:image/png;base64,{}", "A".repeat(100_000));
+    assert!(filtered(&format!("<img src=\"{long_src}\">"))
+        .html
+        .contains(&long_src));
+    // Raw text: escaped, so it can never become markup, and an unclosed
+    // comment inside does not swallow what follows the element.
+    assert_eq!(
+        filtered("<style><!--</style><b dir=rtl a=1>x</b>").html,
+        "<style>&lt;!--</style><b dir=\"rtl\">x</b>"
+    );
+    assert_eq!(
+        filtered("<textarea><b a=1>&amp;</textarea><plaintext><i dir=rtl>").html,
+        "<textarea>&lt;b a=1&gt;&amp;</textarea><plaintext>&lt;i dir=rtl&gt;"
+    );
+    // Self-closing tags keep their slash (it matters in foreign content).
+    assert_eq!(
+        filtered("<svg><path d=\"x\"/></svg>").html,
+        "<svg><path/></svg>"
+    );
+}
+
+/// Whatever the input, the output of the pre-filter, read by a tokenizer in
+/// the data state, has only allowed attribute names and at most
+/// `MAX_KEPT_ATTRIBUTES` per tag, and so does every element the tree builder
+/// creates from it.
+#[test]
+fn the_pre_filter_output_never_has_other_attributes() {
+    let names = filter_names();
+    let pieces = [
+        "<",
+        ">",
+        "</",
+        "/>",
+        "=",
+        "\"",
+        "'",
+        "`",
+        " ",
+        "\n",
+        "\0",
+        "a",
+        "b",
+        "p",
+        "img",
+        "image",
+        "svg",
+        "math",
+        "style",
+        "script",
+        "title",
+        "textarea",
+        "plaintext",
+        "xmp",
+        "noscript",
+        "iframe",
+        "table",
+        "td",
+        "font",
+        "annotation-xml",
+        "<!--",
+        "-->",
+        "--!>",
+        "<![CDATA[",
+        "]]>",
+        "<?",
+        "&",
+        "&lt;",
+        "&quot;",
+        "onerror",
+        "href",
+        "src",
+        "dir",
+        "rtl",
+        "color",
+        "x1",
+        "x2",
+        "x3",
+        "encoding",
+        "text/html",
+    ];
+    let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let strict = bound::Bounds {
+        max_element_attributes: filter::MAX_KEPT_ATTRIBUTES,
+        ..unbounded()
+    };
+    for round in 0..2000 {
+        let len = 5 + usize::try_from(next() % 80).unwrap();
+        let html: String = (0..len)
+            .map(|_| pieces[usize::try_from(next()).unwrap() % pieces.len()])
+            .collect();
+        let out = filtered(&html).html;
+        for (tag, attrs) in tags_of(&out) {
+            assert!(
+                attrs.len() <= filter::MAX_KEPT_ATTRIBUTES,
+                "round {round}: {html:?} -> {out:?}: {tag}"
+            );
+            for (name, _) in attrs {
+                assert!(
+                    names.contains(name.as_str()),
+                    "round {round}: {html:?} -> {out:?}: {tag} {name}"
+                );
+            }
+        }
+        assert_ne!(
+            bound::run(&out, strict),
+            Err(bound::Stop::Attributes),
+            "round {round}: {html:?} -> {out:?}"
+        );
+    }
+}
+
+/// A GIF of `bytes` bytes whose only frame's data is in 1-byte sub-blocks
+/// that never end: walking it takes a step per two bytes, then fails.
+fn endless_gif(bytes: usize) -> Vec<u8> {
+    let mut g = b"GIF89a\x01\x00\x01\x00\x00\x00\x00".to_vec();
+    g.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2]);
+    while g.len() + 2 <= bytes {
+        g.extend_from_slice(&[1, 0]);
+    }
+    g
+}
+
+/// A GIF of about `bytes` bytes with its data in 255-byte sub-blocks, as
+/// encoders write it.
+fn big_gif(bytes: usize) -> Vec<u8> {
+    let mut g = b"GIF89a\x01\x00\x01\x00\x00\x00\x00".to_vec();
+    g.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2]);
+    while g.len() + 256 <= bytes {
+        g.push(255);
+        g.extend_from_slice(&[0; 255]);
+    }
+    g.extend_from_slice(&[0, 0x3B]);
+    g
+}
+
+#[test]
+fn image_headers_are_walked_within_a_step_bound_and_without_overflow() {
+    use super::image::{fits, pixels, MAX_STEPS};
+    // Walking 1-byte sub-blocks stops at the step bound.
+    let steps = usize::try_from(MAX_STEPS).unwrap();
+    assert!(!fits(&endless_gif(2 * steps + 100)));
+    let mut ended = endless_gif(2 * steps - 100);
+    ended.extend_from_slice(&[0, 0x3B]);
+    assert!(fits(&ended), "just under the bound");
+    // A large GIF as encoders write it is fine.
+    assert!(fits(&big_gif(2 * 1024 * 1024)));
+    // Huge declared sizes with frames: refused, no overflow (a debug build
+    // panics on overflow).
+    assert!(!fits(&png_header(u32::MAX, u32::MAX, Some(100))));
+    assert!(!fits(&png_header(u32::MAX, 2, Some(100))));
+    // The pixels counted for the message: the canvas, or all frames.
+    assert_eq!(pixels(&png_header(100, 50, None)), Some(5000));
+    assert_eq!(pixels(&png_header(100, 50, Some(10))), Some(50_000));
+    assert_eq!(pixels(&gif(10, 10, 3)), Some(300));
+}
+
+/// Each inline part is judged once, whatever the number of `<img>` that show
+/// it; at most `MAX_IMAGE_SOURCES` sources are examined.
+#[test]
+fn inline_parts_are_judged_once_and_image_sources_are_capped() {
+    let refs = |id: &str, n: usize| format!("<img src=\"cid:{id}\">").repeat(n);
+    // A 2 MiB GIF that fails only at its end, shown 3000 times.
+    let inline = HashMap::from([("slow".to_owned(), endless_gif(2 * 1024 * 1024))]);
+    let started = Instant::now();
+    let r = sanitize(&refs("slow", 3000), inline, limits()).unwrap();
+    assert_eq!(r.images_removed, 3000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    // An accepted image: only the first `MAX_IMAGE_SOURCES` are examined.
+    let inline = HashMap::from([("Logo@Example.org".to_owned(), PNG.to_vec())]);
+    let r = sanitize(
+        &refs("logo@example.ORG", MAX_IMAGE_SOURCES + 500),
+        inline,
+        limits(),
+    )
+    .unwrap();
+    assert_eq!(r.html.matches("data:image/png").count(), MAX_IMAGE_SOURCES);
+    assert_eq!(r.images_removed, 500);
+    // Only the first `MAX_INLINE_PARTS` parts are judged.
+    let parts: Vec<(String, Vec<u8>)> = (0..MAX_INLINE_PARTS + 10)
+        .map(|i| (format!("p{i}"), PNG.to_vec()))
+        .collect();
+    let html = format!(
+        "{}{}",
+        refs("p0", 1),
+        refs(&format!("p{}", MAX_INLINE_PARTS + 5), 1)
+    );
+    let r = sanitize(&html, parts, limits()).unwrap();
+    assert_eq!(r.images_removed, 1, "{}", r.html);
+    // The first of two parts whose Content-IDs differ only in case wins.
+    let parts = vec![
+        ("A".to_owned(), PNG.to_vec()),
+        ("a".to_owned(), png_header(1, 2, None)),
+    ];
+    let r = sanitize(&refs("a", 1), parts, limits()).unwrap();
+    assert!(
+        r.html
+            .contains(&base64::engine::general_purpose::STANDARD.encode(PNG)),
+        "{}",
+        r.html
+    );
+}
+
+/// All embedded images of a message together declare at most
+/// `MAX_MESSAGE_PIXELS`.
+#[test]
+fn embedded_images_share_a_pixel_total() {
+    // 6000 × 6000 = 36 megapixels each: two fit in 100, the third does not.
+    let big = png_header(6000, 6000, None);
+    let inline = HashMap::from([("big".to_owned(), big.clone())]);
+    let r = sanitize(&"<img src=\"cid:big\">".repeat(3), inline, limits()).unwrap();
+    assert_eq!(r.html.matches("data:image/png").count(), 2);
+    assert_eq!(r.images_removed, 1);
+    // `data:` URLs count towards the same total.
+    let url = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&big)
+    );
+    let r = sanitize(
+        &format!("<img src=\"{url}\">").repeat(3),
+        HashMap::new(),
+        limits(),
+    )
+    .unwrap();
+    assert_eq!(r.html.matches("data:image/png").count(), 2);
+    assert_eq!(r.images_removed, 1);
+}
+
+/// Once the deadline has passed, the attribute filter keeps nothing and the
+/// pass fails as timed out; past its budget of new bytes, as too complex.
+#[test]
+fn the_attribute_filter_stops_at_the_deadline_and_at_its_byte_budget() {
+    let past = Instant::now();
+    let context = Context::new(HashMap::new(), limits(), past, 100, true);
+    assert_eq!(filter_attribute(&context, "p", "dir", "rtl"), None);
+    assert_eq!(context.counts().stop, Some(HtmlProblem::TimedOut));
+    let later = Instant::now() + std::time::Duration::from_secs(60);
+    let context = Context::new(HashMap::new(), limits(), later, 0, true);
+    let style = "color:red;".repeat(400);
+    let mut kept = 0;
+    while filter_attribute(&context, "b", "style", &style).is_some() {
+        kept += 1;
+    }
+    assert_eq!(kept, REWRITTEN_ALLOWANCE / sanitize_style(&style).len());
+    assert_eq!(context.counts().stop, Some(HtmlProblem::TooComplex));
+    // A panic is turned into "not shown".
+    assert_eq!(
+        guarded(|| panic!("boom")),
+        Err::<(), _>(HtmlProblem::Unsafe)
+    );
+}
+
+#[test]
+fn mailto_links_keep_one_plain_address() {
+    for (href, kept) in [
+        ("mailto:ada@example.org", Some("mailto:ada@example.org")),
+        (
+            "mailto:Ada.Love+news@mail.example.org?subject=x",
+            Some("mailto:Ada.Love+news@mail.example.org"),
+        ),
+        ("mailto:ada%40example.org", Some("mailto:ada@example.org")),
+        (
+            "mailto:ada@example.org#frag",
+            Some("mailto:ada@example.org"),
+        ),
+        ("mailto:ada@example.org,bob@example.org", None),
+        ("mailto:ada@example.org;bob@example.org", None),
+        ("mailto:ada@example.org%2Cbob@example.org", None),
+        ("mailto:ada@example.org%3Fbcc=eve@example.org", None),
+        ("mailto:ada@example.org%26bcc=eve@example.org", None),
+        ("mailto:ada%0D%0Abcc:eve@example.org", None),
+        ("mailto:ada%00@example.org", None),
+        ("mailto:ada%23@example.org", None),
+        ("mailto:%22a%20b%22@example.org", None),
+        ("mailto:ada@example..org", None),
+        ("mailto:ada@", None),
+        ("mailto:@example.org", None),
+        ("mailto:ada", None),
+        ("mailto:ada@exa%C3%A4mple.org", None),
+        ("mailto:ada@example.org%", None),
+    ] {
+        assert_eq!(safe_link(href).as_deref(), kept, "{href}");
+    }
+}
+
+#[test]
+fn table_spans_are_lowered() {
+    let out = sanitize(
+        "<table><colgroup span=500><col span=\" 7 \"></colgroup><tr>\
+         <td colspan=9999 rowspan=1001>a<td colspan=100 rowspan=1000>b<td colspan=x>c</table>",
+        HashMap::new(),
+        limits(),
+    )
+    .unwrap()
+    .html;
+    assert!(out.contains("<colgroup span=\"100\">"), "{out}");
+    assert!(out.contains("<col span=\" 7 \">"), "{out}");
+    assert!(
+        out.contains("<td colspan=\"100\" rowspan=\"1000\">a"),
+        "{out}"
+    );
+    assert!(
+        out.contains("<td colspan=\"100\" rowspan=\"1000\">b"),
+        "{out}"
+    );
+    assert!(out.contains("<td>c"), "{out}");
 }

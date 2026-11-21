@@ -69,12 +69,18 @@ your mailbox was added but has never been synced: press Sync.
     your privacy." There is no button to load them yet. Embedded pictures that are
     missing, of another type (such as SVG), too large (in bytes, or in size: more than
     40 megapixels or 8192 pixels on a side), animated with too many frames, or that
-    cannot be read are left out and counted too ("could not be shown").
+    cannot be read are left out and counted too ("could not be shown"), as are
+    pictures past 100 megapixels for the whole message and every picture after the
+    first 2000 in one message.
   - **Links** open in a new browser tab, only when they are web (`http://`, `https://`)
     or email (`mailto:`) links. Point at a link to see its real address in the browser's
     status bar. Links to anything else, and very long links, are removed (their text
-    stays). An email link keeps only its addresses: a subject, text or copies the
+    stays). An email link keeps only its address: a subject, text or copies the
     sender filled in are dropped, so writing to that address starts an empty message.
+    An email link to several people, or to an address with unusual characters, is
+    removed (its text stays).
+  - Table cells spanning very many columns or rows are shown spanning at most 100
+    columns or 1000 rows.
     Tooltips (the text shown when you point at something) are removed from the
     formatting, so a tooltip cannot pretend to be where a link goes.
   - Text the sender hides with formatting (for example white on white) stays hidden,
@@ -84,7 +90,9 @@ your mailbox was added but has never been synced: press Sync.
   - When a message's formatting is too large or too complex to show safely, took too
     long to prepare, or could not be made safe, its **plain text** is shown instead with
     a short note saying why. The raw HTML is never shown. The server remembers this for
-    a while, so opening the message again is quick.
+    a while, so opening the message again is quick; "took too long" is remembered for
+    only a few seconds, since the server may just have been busy, so opening the
+    message again shortly after tries once more.
   - If you open very many formatted messages in a short time (more than about 60 in a
     minute), or the server is preparing many messages at once, the next ones show their
     plain text with the note "The server is busy…"; open the message again a moment

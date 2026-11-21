@@ -624,23 +624,48 @@ document (`OwnerHandle::render_html`); both share one sanitisation through the
 engine's outcome cache (below), so opening a message sanitises it once.
 
 **Outcome cache** (`wemailit-core/src/html_cache.rs`). Outcomes (the refusal, or the
-sanitised HTML up to 8 MiB, or for a larger one only its status and counts) are kept in
+sanitised HTML up to 4 MiB, or for a larger one only its status and counts) are kept in
 memory, keyed by owner, message id and the body's version (its length and a SipHash of
 its bytes with a key chosen at random when the engine starts). A lookup happens only
 after the owner's own scoped load of the message succeeded and must match all three,
 so one person's result never answers for another, nor for other content. At most 1024
-entries and 64 MiB, least recently used first out; an owner's entries are dropped when
-one of their accounts is removed or a sync removes messages (or fails). Nothing is
-written to disk.
+entries and 64 MiB, least recently used first out, and at most a quarter of either per
+person: a person over their share loses their own oldest entries, never someone
+else's. A larger result shows by sanitising again, which counts against the person's
+display budget below like any other sanitisation. `timed_out` is remembered for 10
+seconds only (the machine may just have been busy), long enough that a message that
+always times out is not sanitised in a tight loop; every retry is charged to the
+display budget. A panic in the sanitiser is `unsafe` and remembered like the other
+refusals. An owner's entries are dropped when one of their accounts is removed or a
+sync removes messages (or fails); work that started before such a flush does not put
+its outcome back (an epoch counter, any owner's flush: simpler, and it only costs a
+sanitisation). Nothing is written to disk.
 
 **Display limits.** Only a sanitisation (a cache miss) counts: at most
 `max_html_renders_per_owner` (2) at once per person and `html_render_burst` (60, then
 one more per `html_render_interval`, 1 s) per person, then one of the engine's
-`max_html_renders` (4) slots, waited for at most one second. Any of these refusing
-gives `busy`: the body route reports `html.status: busy` and the frame route shows the
-text with a notice. The sanitiser stops itself at `html_time_budget` (it checks the
-deadline while the tree builder runs and between passes); the caller stops waiting one
-second later at most, and a late result is still cached.
+`max_html_renders` (4) slots, waited for at most one second; one person may hold at
+most half of the slots. Any of these refusing gives `busy`: the body route reports
+`html.status: busy` and the frame route shows the text with a notice. The sanitiser
+stops itself at `html_time_budget`: it checks the deadline between every stage (MIME
+parsing, inline parts, the pre-filter, each pass), while the tokenizer and the tree
+builder run, and in `ammonia`'s attribute filter, which keeps nothing once the deadline
+has passed and fails the pass. Each pass's bounded run gets a third of the time left,
+so that `ammonia`, which runs the same parser and more but cannot be interrupted, still
+fits. The caller stops waiting one second later at most, and a late result is still
+cached.
+
+**Worst case per sanitisation** (measured in a release build on the development
+machine with an allocation-counting allocator, default limits): a 2 MiB newsletter with
+5 MiB of inline images peaked at 72 MB above the starting heap and took 0.7 s; 98 000
+nodes at the node bound, 32 MB and 0.4 s; the attack shapes below are refused within
+0.4 s and 33 MB. Adding the largest contributions the measured shapes did not reach
+(400 000 copied attributes of about 40 bytes, 9 MiB of rewritten attribute values)
+gives an *estimated* bound of about 120 MB per sanitisation, so about 480 MB for the
+four engine-wide slots. That is why `max_html_renders` stays at 4 by default; raising
+it raises that total in proportion. Time: the deadline (2 s), plus at most one 128-byte
+chunk of tree building past it in the bounded run and one `ammonia` pass that started
+before it (estimated well under the remaining two thirds, not measured separately).
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
 
@@ -656,8 +681,13 @@ second later at most, and a late result is still cached.
   `formaction`, `xlink:href`, `background`, and `title` on any element (a tooltip on an
   element inside or around a link shows over the link and could fake its destination).
 - Links: parsed with the `url` crate; only `http`/`https` with a host and no user name
-  or password, and `mailto` with its addresses only (`?subject=`, `body=`, `cc=`,
-  `bcc=` and other header fields are dropped). Written back in the parser's canonical
+  or password, and `mailto` with one plain address only (`?subject=`, `body=`, `cc=`,
+  `bcc=` and other header fields are dropped; the percent-decoded address must be
+  `local@domain` with a local part of ASCII letters, digits and `. ! ' * + _ ~ -` and
+  dot-separated domain labels of letters, digits and `-`, so several recipients, a
+  decoded `?`, `&`, `,`, `;`, `#`, `%`, spaces or control characters refuse the link).
+  `colspan` and `span` are lowered to 100 and `rowspan` to 1000. Written back in the
+  parser's canonical
   form, with `rel="noopener noreferrer nofollow"` and `target="_blank"`; a link longer
   than 2048 bytes loses its address (its text stays). Relative URLs are dropped. The
   browser's status bar shows the real destination on hover.
@@ -670,7 +700,14 @@ second later at most, and a late result is still cached.
   logical screen and every frame, JPEG start-of-frame, WebP `VP8 `/`VP8L`/`VP8X`), an
   animation at most 100 frames (GIF, APNG) and 160 megapixels in all, animated WebP is
   refused, and a header that cannot be read refuses the image; the readers walk only
-  the capped bytes. Images are capped per image and in total in bytes, and embedded as
+  the capped bytes and at most 300 000 blocks, chunks or segments (a GIF of 1-byte
+  sub-blocks is refused rather than walked), with checked arithmetic. Each inline part
+  (at most 256 per message, in message order, the first of equal Content-IDs ignoring
+  case kept) is judged once before sanitising into a verdict and a pre-encoded
+  `data:` URL, so an `<img>` costs a map lookup however often the part is shown; at
+  most 2000 image sources are examined per message (the rest lose their source and
+  count as removed), and all embedded images together may declare at most 100
+  megapixels. Images are capped per image and in total in bytes, and embedded as
   a `data:image/…;base64` URL in the document, so the frame loads nothing. Anything
   else (relative paths, `file:`, `javascript:`…) is removed and counted
   (`imagesRemoved`); an `<img>` without `src` shows as a dashed box with its `alt`
@@ -705,30 +742,76 @@ second later at most, and a late result is still cached.
   no document. It counts every node the tree builder creates and the depth of every
   node attached (also when the adoption agency algorithm or foster parenting moves
   nodes), and stops at twice `max_html_elements` nodes, twice `max_html_depth`, a
-  bound on the work of such moves, or the deadline. Input is fed in 1 KiB chunks;
-  after a bound the sink records nothing and the next chunk is not fed. This catches
+  bound on the work of such moves, the attribute budgets, or its share of the
+  deadline. Every element created, copies of recreated formatting elements included,
+  and every `add_attrs_if_missing` (a repeated `<html>`), is charged its attribute
+  count and the bytes of the names and values: at most `max_html_attributes` in all,
+  `max_html_element_attributes` on one element and `html_attribute_bytes_ratio` times
+  the pass's input in bytes (the first pass: the message's own length). Without that,
+  `<p><b a1 … a1000>x` followed by `<p>x` repeated kept a thousand attributes (40 bytes
+  each in `ammonia`'s document) per four bytes of input: about 2 GB for a 210 KB
+  message, measured at small scale and extrapolated. Input is fed in 128-byte chunks
+  and the clock is read at every call that changes the tree (comparing a new
+  formatting element with the earlier ones copies and sorts their attribute lists
+  without any call to the sink); after a bound the sink records nothing and the next
+  chunk is not fed. This catches
   what a tokenizer count cannot: `<p><b title=1></p><p><b title=2></p>…` makes the
   tree builder recreate every earlier `<b>` in each round (quadratic: 1000 rounds,
   20 KB, would create half a million elements), and `<svg><style>` (or `plaintext`,
   `title`, `textarea`, `iframe`, `noembed`…) is an ordinary element in foreign content,
   after which markup goes on. `ammonia` runs the same parser on the same input, so it
   creates exactly the counted nodes.
+- **Pre-filter** (`html_filter.rs`, defence in depth, so that a miss in the bounded
+  run's model of `ammonia`'s memory cannot take the server down): before the first
+  pass, the html5ever tokenizer reads the message and the filter writes it out again
+  with only the attributes the sanitiser could keep on that element (plus `encoding` on
+  `annotation-xml`, which changes how the tree is built; `image` keeps `img`'s), values
+  at most as long as the sanitiser accepts (8 KiB, `style` 4 KiB, an image's `src`
+  unlimited), at most 16 per tag; comments, doctypes, processing instructions and
+  CDATA (a bogus comment to this tokenizer) are dropped, text is written with `&`, `<`
+  and `>` escaped and values with `&`, `"`, `<` and `>` escaped. So the only `<` in its
+  output start tags it wrote, and no later tokenizer, in any state, can find a tag with
+  other attributes: the tree builder never sees a long attribute list, whatever the
+  bounded run thinks. For fidelity the filter's tokenizer switches to raw text after
+  `style`, `script`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`,
+  `noscript` and `plaintext` as the tree builder does in HTML (all removed with their
+  content); in foreign content (`<svg><style>`) that text stays text where the tree
+  builder would read markup, which can only remove content. Then `ammonia`'s attribute
+  filter allows itself at most four times the pass's input plus 1 MiB of values it
+  writes anew (links, styles, lowered spans; images have their own limits), and fails
+  the pass beyond: an independent bound on what `ammonia` allocates for attributes
+  (the bounded run's byte budget is what stops `<p><b style="…4 KB…">x` + `<p>x`
+  repeated, which measured 8.7 KB of `ammonia` memory per copy). **Residual risk**: the
+  number of nodes `ammonia` builds still rests on the bounded run alone (an exact run
+  of the same parser, not an estimate), and `ammonia`'s own parse cannot be
+  interrupted. A hard memory ceiling was considered and not built: allocation failure
+  in a `GlobalAlloc` aborts the process on stable Rust (a hook to turn it into an
+  unwind is unstable, and unwinding out of an allocator is undefined behaviour), the
+  workspace forbids `unsafe` code, and running the sanitiser in a separate process
+  with an operating-system memory limit is a larger change.
 - Limits (`EngineLimits`, see [Resource Limits](#resource-limits)): size before
-  parsing; the bounded run; exact counts on the result; the deadline; a panic in the
-  sanitiser is `unsafe` (caught with `catch_unwind`; `html.rs` refuses to compile with
-  `panic = "abort"`, which would make that a crash).
+  parsing; the pre-filter; the bounded run; exact counts on the result; the deadline; a
+  panic in the pre-filter, the bounded run or `ammonia` is `unsafe` (caught with
+  `catch_unwind`; `html.rs` refuses to compile with `panic = "abort"`, which would make
+  that a crash).
 
-The shared corpus is `api/html-mail-vectors.json` (121 cases: script and event
+The shared corpus is `api/html-mail-vectors.json` (131 cases: script and event
 handler variants, `javascript:`/`vbscript:`/`data:` schemes with entity, whitespace
 and case tricks, namespace confusion (`svg`/`math`/`style`/`noscript`/`template`),
 comment and CDATA tricks, CSS attacks, `cid:` and `data:` images, protocol-relative
-and relative images, `title` around links, `mailto` header fields, deep nesting, size
-limits). `html_tests.rs` checks each case's expectation and the general rules (no
+and relative images, `title` around links, `mailto` header fields, several recipients
+and encoded smuggling, table spans, copied formatting elements with many or large
+attributes, deep nesting, size limits; a generated case is `prefix` followed by
+`repeat` `times` times). `html_tests.rs` checks each case's expectation and the general rules (no
 `<script`, no `on*=`, only allowed tags and attributes, only the three link schemes and
 raster `data:` images, styles that are fixed points), plus a deterministic random
 "tag soup" run. It also runs the formatting-reconstruction and `<svg>` families at
-small sizes (refused within the bound, never more nodes recorded than the bound) and
-images with crafted headers (tiny files declaring huge sizes or many frames).
+small sizes (refused within the bound, never more nodes recorded than the bound),
+attribute copies (charged and refused), a random run checking that no tokenizer or
+tree builder reading the pre-filter's output sees an attribute it should have
+dropped, images with crafted headers (tiny files declaring huge sizes or many frames,
+1-byte GIF sub-blocks, overflowing sizes), one inline part shown thousands of times,
+and the image source and pixel caps.
 
 **Known limit.** The frame shows mail the way mail programs do, including text the
 sender hides with allowed styling (`display:none`, white on white, tiny fonts). That
@@ -1182,10 +1265,11 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
 | `max_html_size` | 2 MiB (at most 16 MiB) | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown. |
 | `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. Before each `ammonia` pass a bounded run of the same tree builder stops at twice either (nodes it creates, nesting at any time), so no input makes the real pass build more. |
-| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames (fixed). |
-| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown). The sanitiser checks the deadline itself and stops; the caller waits one second more at most. |
-| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. |
-| `max_html_renders_per_owner` | 2 (at most `max_html_renders`) | Sanitisations at once per person; one more is `busy` at once. |
+| `max_html_attributes` / `max_html_element_attributes` / `html_attribute_bytes_ratio` | 400 000 / 256 / 2 (at most 8 000 000 / 10 000 / 16) | Attributes on all elements the tree builder creates in one pass (copies of recreated formatting elements included), on one element, and their names' and values' bytes as a multiple of the pass's input length; more is `too_complex`. Checked by the bounded run. |
+| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames, all together at most 100 megapixels per message, at most 256 inline parts and 2000 image sources per message (fixed). |
+| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown; remembered for 10 s). The sanitiser checks the deadline itself and stops (each bounded run gets a third of the time left); the caller waits one second more at most. |
+| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)). |
+| `max_html_renders_per_owner` | 2 (at most half of `max_html_renders`; 1 when that is 1) | Sanitisations at once per person; one more is `busy` at once. |
 | `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table

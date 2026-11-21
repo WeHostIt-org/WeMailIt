@@ -1,12 +1,12 @@
 //! MIME parsing on top of `mail-parser`: full message bodies, snippets, RFC 2047
 //! header decoding and dates.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
 
 use crate::error::{Error, Result};
-use crate::html::{raster_type, HtmlLimits, HtmlProblem};
+use crate::html::{raster_type, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
 use crate::model::{Attachment, AttachmentContent, HtmlOutcome, MessageBody, MessageId};
 use crate::thread::clean_message_id;
 
@@ -155,10 +155,21 @@ pub(crate) fn sanitized_html(
     if part.decoded_len() > limits.max_html_bytes {
         return Ok(HtmlOutcome::NotShown(HtmlProblem::TooLarge));
     }
+    let timed_out = || Ok(HtmlOutcome::NotShown(HtmlProblem::TimedOut));
+    if std::time::Instant::now() >= deadline {
+        return timed_out();
+    }
     let html = part.text().unwrap_or_default();
-    let mut inline = HashMap::new();
+    // In message order; the first part with a Content-ID wins. At most
+    // `MAX_INLINE_PARTS` parts with a Content-ID are looked at.
+    let mut inline: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen = HashSet::new();
     let mut total = 0usize;
-    for part in message.attachments() {
+    for part in message
+        .attachments()
+        .filter(|p| p.content_id().is_some())
+        .take(MAX_INLINE_PARTS)
+    {
         let Some(id) = part.content_id().and_then(clean_message_id) else {
             continue;
         };
@@ -170,8 +181,13 @@ pub(crate) fn sanitized_html(
         if data.len() > limits.max_image_bytes || raster_type(&data).is_none() {
             continue;
         }
-        total = total.saturating_add(data.len());
-        inline.entry(id).or_insert_with(|| data.into_owned());
+        if seen.insert(id.to_ascii_lowercase()) {
+            total = total.saturating_add(data.len());
+            inline.push((id, data.into_owned()));
+        }
+    }
+    if std::time::Instant::now() >= deadline {
+        return timed_out();
     }
     Ok(
         match crate::html::sanitize(&html, inline, limits, deadline) {

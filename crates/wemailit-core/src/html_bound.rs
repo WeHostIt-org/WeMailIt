@@ -22,6 +22,19 @@
 //!
 //! Since `ammonia` runs the same parser on the same input, it creates exactly
 //! the nodes counted here; input that passed cannot make it build more.
+//!
+//! Elements are charged for their attributes too: the tree builder copies an
+//! element's whole attribute list every time it recreates it (reconstruction,
+//! the adoption agency algorithm), so `<p><b a1 … a1000>x` followed by `<p>x`
+//! repeated keeps a thousand attributes per four bytes of input in `ammonia`'s
+//! document. Every element created (and every `add_attrs_if_missing`) is
+//! charged its attribute count and the bytes of their names and values, against
+//! a total count, a total of bytes and a count per element.
+//!
+//! The tree builder cannot be stopped inside a chunk, and some of its work
+//! makes no sink call (comparing a new formatting element with the earlier
+//! ones copies and sorts both attribute lists), so chunks are small
+//! ([`CHUNK`]) and the clock is read at every call that changes the tree.
 
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
@@ -31,10 +44,11 @@ use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{local_name, ns, Attribute, ExpandedName, QualName};
 
 /// Bytes fed to the parser between two checks of the bounds.
-pub(super) const CHUNK: usize = 1024;
+pub(super) const CHUNK: usize = 128;
 
-/// Nodes created (or subtree nodes revisited) between two looks at the clock.
-const CLOCK_EVERY: u64 = 1024;
+/// Calls that only ask (names, identity) between two looks at the clock;
+/// every call that changes the tree reads it.
+const CLOCK_EVERY: u64 = 256;
 
 /// The bounds of one run.
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +58,13 @@ pub(super) struct Bounds {
     pub max_nodes: usize,
     /// Deepest nesting of a node below the fragment's root.
     pub max_depth: usize,
+    /// Most attributes on all elements created together (copies included).
+    pub max_attributes: usize,
+    /// Most bytes of attribute names and values on all elements created
+    /// together (copies included).
+    pub max_attribute_bytes: usize,
+    /// Most attributes on one element.
+    pub max_element_attributes: usize,
     /// When to give up.
     pub deadline: Instant,
 }
@@ -58,6 +79,9 @@ pub(super) enum Stop {
     /// Moving nodes around (the adoption agency algorithm, foster parenting)
     /// took more than a few visits per node.
     Work,
+    /// More attributes (or attribute bytes) than the bounds allow, in all or on
+    /// one element.
+    Attributes,
     /// The deadline passed.
     Deadline,
 }
@@ -69,6 +93,10 @@ pub(super) struct Shape {
     pub nodes: usize,
     /// Deepest nesting of any node below the fragment root, at any time.
     pub depth: usize,
+    /// Attributes on the elements created (copies included).
+    pub attributes: usize,
+    /// Bytes of their names and values.
+    pub attribute_bytes: usize,
 }
 
 /// No node.
@@ -128,6 +156,10 @@ pub(super) struct Counter {
     deepest: Cell<usize>,
     /// Subtree nodes revisited to update depths after moves.
     work: Cell<usize>,
+    /// Attributes charged (also after the bound).
+    attributes: Cell<usize>,
+    /// Bytes of attribute names and values charged.
+    attribute_bytes: Cell<usize>,
     /// Operations since the clock was last read.
     ticks: Cell<u64>,
     next_dead: Cell<u32>,
@@ -142,6 +174,8 @@ impl Counter {
             created: Cell::new(0),
             deepest: Cell::new(0),
             work: Cell::new(0),
+            attributes: Cell::new(0),
+            attribute_bytes: Cell::new(0),
             ticks: Cell::new(0),
             next_dead: Cell::new(DEAD),
             stop: Cell::new(None),
@@ -158,16 +192,43 @@ impl Counter {
         self.stop.get().is_some()
     }
 
-    /// Counts `n` operations and reads the clock every [`CLOCK_EVERY`].
+    /// Counts `n` questions and reads the clock every [`CLOCK_EVERY`].
     fn tick(&self, n: u64) {
-        let t = self.ticks.get() + n;
+        let t = self.ticks.get().saturating_add(n);
         if t >= CLOCK_EVERY {
-            self.ticks.set(0);
-            if Instant::now() >= self.bounds.deadline {
-                self.halt(Stop::Deadline);
-            }
+            self.clock();
         } else {
             self.ticks.set(t);
+        }
+    }
+
+    /// Reads the clock.
+    fn clock(&self) {
+        self.ticks.set(0);
+        if !self.stopped() && Instant::now() >= self.bounds.deadline {
+            self.halt(Stop::Deadline);
+        }
+    }
+
+    /// Charges an element for `attrs`.
+    fn charge(&self, attrs: &[Attribute]) {
+        if attrs.is_empty() {
+            return;
+        }
+        if attrs.len() > self.bounds.max_element_attributes {
+            self.halt(Stop::Attributes);
+        }
+        let bytes = attrs.iter().fold(0usize, |sum, a| {
+            sum.saturating_add(a.name.prefix.as_ref().map_or(0, |p| p.len()))
+                .saturating_add(a.name.local.len())
+                .saturating_add(a.value.len())
+        });
+        let count = self.attributes.get().saturating_add(attrs.len());
+        let bytes = self.attribute_bytes.get().saturating_add(bytes);
+        self.attributes.set(count);
+        self.attribute_bytes.set(bytes);
+        if count > self.bounds.max_attributes || bytes > self.bounds.max_attribute_bytes {
+            self.halt(Stop::Attributes);
         }
     }
 
@@ -178,7 +239,7 @@ impl Counter {
         if created > self.bounds.max_nodes {
             self.halt(Stop::Nodes);
         }
-        self.tick(1);
+        self.clock();
         if self.stopped() {
             let id = self.next_dead.get();
             self.next_dead.set(id.saturating_add(1).max(DEAD));
@@ -329,6 +390,7 @@ impl Counter {
     }
 
     fn attach(&self, parent: u32, child: u32, before: u32) {
+        self.clock();
         if !self.live(parent) || !self.live(child) || parent == child {
             return;
         }
@@ -360,15 +422,12 @@ impl TreeSink for Counter {
     }
 
     fn elem_name<'a>(&'a self, target: &'a Handle) -> ExpandedName<'a> {
+        self.tick(1);
         target.name.expanded()
     }
 
-    fn create_element(
-        &self,
-        name: QualName,
-        _attrs: Vec<Attribute>,
-        flags: ElementFlags,
-    ) -> Handle {
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
+        self.charge(&attrs);
         self.element(name, &flags)
     }
 
@@ -381,6 +440,7 @@ impl TreeSink for Counter {
     }
 
     fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
+        self.clock();
         if let NodeOrText::AppendNode(child) = child {
             self.attach(parent.id, child.id, NONE);
         }
@@ -392,6 +452,7 @@ impl TreeSink for Counter {
         prev_element: &Handle,
         child: NodeOrText<Handle>,
     ) {
+        self.clock();
         let has_parent =
             self.live(element.id) && self.nodes.borrow()[element.id as usize].parent != NONE;
         if has_parent {
@@ -413,12 +474,14 @@ impl TreeSink for Counter {
     }
 
     fn same_node(&self, x: &Handle, y: &Handle) -> bool {
+        self.tick(1);
         x.id == y.id
     }
 
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
     fn append_before_sibling(&self, sibling: &Handle, new_node: NodeOrText<Handle>) {
+        self.clock();
         let NodeOrText::AppendNode(node) = new_node else {
             return;
         };
@@ -431,15 +494,22 @@ impl TreeSink for Counter {
         }
     }
 
-    fn add_attrs_if_missing(&self, _target: &Handle, _attrs: Vec<Attribute>) {}
+    /// `<html>` or `<body>` again: `ammonia`'s document adds the attributes it
+    /// does not have yet. Charged in full.
+    fn add_attrs_if_missing(&self, _target: &Handle, attrs: Vec<Attribute>) {
+        self.clock();
+        self.charge(&attrs);
+    }
 
     fn remove_from_parent(&self, target: &Handle) {
+        self.clock();
         if self.live(target.id) {
             Self::detach(&mut self.nodes.borrow_mut(), target.id);
         }
     }
 
     fn reparent_children(&self, node: &Handle, new_parent: &Handle) {
+        self.clock();
         if !self.live(node.id) || !self.live(new_parent.id) || node.id == new_parent.id {
             return;
         }
@@ -503,6 +573,8 @@ fn run_inner(html: &str, bounds: Bounds) -> (Result<Shape, Stop>, usize, usize) 
         None => Ok(Shape {
             nodes: sink.created.get(),
             depth: sink.deepest.get(),
+            attributes: sink.attributes.get(),
+            attribute_bytes: sink.attribute_bytes.get(),
         }),
     };
     measured(sink, result)

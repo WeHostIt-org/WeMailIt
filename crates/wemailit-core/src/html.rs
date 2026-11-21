@@ -28,8 +28,9 @@
 //!   with the WHATWG URL parser (which also strips the tab, newline and control
 //!   characters browsers ignore, so `java\tscript:` is `javascript:` and is
 //!   refused); `http(s)` links need a host and may not carry a user name or
-//!   password (`https://bank.example@evil.example`); `mailto:` links keep their
-//!   addresses only (no `?subject=`, `body=`, `cc=`, `bcc=`). The href is
+//!   password (`https://bank.example@evil.example`); `mailto:` links keep one
+//!   plain address only ([`mail_address`]; no `?subject=`, `body=`, `cc=`,
+//!   `bcc=`). The href is
 //!   replaced by the parser's serialisation (host in Punycode), and dropped
 //!   when longer than [`MAX_HREF_BYTES`]. Every link gets `target="_blank"`
 //!   and `rel="noopener noreferrer nofollow"`.
@@ -50,10 +51,17 @@
 //!
 //! # Limits
 //!
-//! HTML larger than [`HtmlLimits::max_html_bytes`] is not processed. Before
-//! each `ammonia` pass, the same tree builder runs on the same input into a
-//! counting sink ([`bound`]) that stops at twice the element and depth limits
-//! or at the deadline, so no input makes the real pass build more than that.
+//! HTML larger than [`HtmlLimits::max_html_bytes`] is not processed. A
+//! token-level pre-filter ([`filter`]) first writes the message out again with
+//! only the attributes the sanitiser could keep, so the tree builder never sees
+//! a long attribute list. Before each `ammonia` pass, the same tree builder
+//! runs on the same input into a counting sink ([`bound`]) that stops at twice
+//! the element and depth limits, at the attribute limits (copies included) or
+//! at a third of the time left, so no input makes the real pass build more than
+//! that. The attribute filter stops at the deadline and at a budget of bytes it
+//! writes anew. Inline parts are judged once ([`MAX_INLINE_PARTS`]), at most
+//! [`MAX_IMAGE_SOURCES`] image sources are examined, and all images together
+//! may declare at most [`image::MAX_MESSAGE_PIXELS`].
 //! The sanitised result must have at most [`HtmlLimits::max_elements`]
 //! elements and [`HtmlLimits::max_depth`] levels of nesting (counted on the
 //! serialised output, which closes every element).
@@ -261,6 +269,14 @@ pub(crate) struct HtmlLimits {
     pub max_image_bytes: usize,
     /// Most image bytes embedded in one message, all images together (decoded).
     pub max_images_total: usize,
+    /// Most attributes on all elements the tree builder creates in one pass
+    /// (copies of recreated formatting elements included).
+    pub max_attributes: usize,
+    /// Most attributes on one element.
+    pub max_element_attributes: usize,
+    /// Most bytes of attribute names and values on all elements the tree
+    /// builder creates in one pass, as a multiple of the pass's input length.
+    pub attribute_bytes_ratio: usize,
 }
 
 /// Why a message's HTML is not shown (the plain text is shown instead).
@@ -290,59 +306,144 @@ pub struct SafeHtml {
     pub images_removed: u32,
 }
 
-/// What happened to images while sanitising.
+/// Most inline parts of one message judged as images; `cid:` references to
+/// the others find nothing.
+pub(crate) const MAX_INLINE_PARTS: usize = 256;
+
+/// Most image sources examined in one message; the images past it lose their
+/// source and are counted as removed.
+pub(crate) const MAX_IMAGE_SOURCES: usize = 2000;
+
+/// What an inline part is worth as an image, judged once per message.
+#[derive(Debug)]
+enum Verdict {
+    /// Shown: its `data:` URL, decoded bytes and pixels.
+    Accepted {
+        url: String,
+        bytes: usize,
+        pixels: u64,
+    },
+    /// Not a raster image within the limits.
+    Refused,
+}
+
+/// What happened while sanitising (images, and why the filter stopped).
 #[derive(Debug, Default)]
 struct Counts {
     remote_blocked: u32,
     removed: u32,
     /// Decoded image bytes embedded so far.
     embedded_bytes: usize,
+    /// Image pixels embedded so far ([`image::pixels`]).
+    embedded_pixels: u64,
+    /// Image sources examined ([`MAX_IMAGE_SOURCES`]).
+    sources: usize,
+    /// Bytes of attribute values the filter wrote anew (images aside).
+    rewritten: usize,
+    /// Set when the filter stopped keeping anything: the deadline passed or
+    /// it wrote too much.
+    stop: Option<HtmlProblem>,
 }
 
-/// What the attribute filter needs: the message's inline image parts and the
-/// running counts.
+/// What the attribute filter needs: the message's judged inline parts, the
+/// limits of this pass and the running counts.
 struct Context {
-    /// Content-ID (without `<>`) to decoded bytes.
-    inline: HashMap<String, Vec<u8>>,
+    /// Lower-cased Content-ID (without `<>`) to verdict.
+    images: HashMap<String, Verdict>,
     limits: HtmlLimits,
+    deadline: Instant,
+    /// Most image bytes and pixels embedded (no limit in later passes, whose
+    /// images were counted in the first).
+    max_images_total: usize,
+    max_pixels_total: u64,
+    /// Most bytes of attribute values the filter may write anew.
+    max_rewritten: usize,
     counts: Mutex<Counts>,
 }
 
+impl Context {
+    /// The context of a pass over `base` bytes; `first` for the first pass.
+    fn new(
+        images: HashMap<String, Verdict>,
+        limits: HtmlLimits,
+        deadline: Instant,
+        base: usize,
+        first: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            images,
+            limits,
+            deadline,
+            max_images_total: if first {
+                limits.max_images_total
+            } else {
+                usize::MAX
+            },
+            max_pixels_total: if first {
+                image::MAX_MESSAGE_PIXELS
+            } else {
+                u64::MAX
+            },
+            max_rewritten: base
+                .saturating_mul(REWRITTEN_RATIO)
+                .saturating_add(REWRITTEN_ALLOWANCE),
+            counts: Mutex::new(Counts::default()),
+        })
+    }
+
+    fn counts(&self) -> std::sync::MutexGuard<'_, Counts> {
+        self.counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The attribute filter writes new values (links, styles, clamped numbers)
+/// of at most this many times the pass's input length, plus
+/// [`REWRITTEN_ALLOWANCE`]; past it the pass stops ([`HtmlProblem::TooComplex`]).
+/// Embedded images are bounded by the image limits instead. This bounds what
+/// `ammonia` allocates for attributes independently of the bounded run's
+/// model (a link is at most three times its input when percent-encoded).
+const REWRITTEN_RATIO: usize = 4;
+
+/// See [`REWRITTEN_RATIO`].
+const REWRITTEN_ALLOWANCE: usize = 1024 * 1024;
+
+/// Runs `f`, turning a panic into [`HtmlProblem::Unsafe`]. (Panics unwind in
+/// every profile of this workspace; see the `compile_error!` on
+/// `panic = "abort"` above.)
+fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, HtmlProblem> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| HtmlProblem::Unsafe)
+}
+
 /// Sanitises `html`, embedding the `inline` image parts (Content-ID without
-/// angle brackets → decoded bytes) that `cid:` URLs refer to. Gives up with
-/// [`HtmlProblem::TimedOut`] once `deadline` has passed (checked while the
-/// tree builder runs and between passes).
+/// angle brackets → decoded bytes, at most [`MAX_INLINE_PARTS`] considered,
+/// the first of equal Content-IDs ignoring case wins) that `cid:` URLs refer
+/// to. Gives up with [`HtmlProblem::TimedOut`] once `deadline` has passed
+/// (checked between stages, while the tokenizer and tree builder run, and in
+/// the attribute filter).
 ///
 /// # Errors
 ///
 /// The [`HtmlProblem`] that keeps it from being shown.
 pub(crate) fn sanitize(
     html: &str,
-    inline: HashMap<String, Vec<u8>>,
+    inline: impl IntoIterator<Item = (String, Vec<u8>)>,
     limits: HtmlLimits,
     deadline: Instant,
 ) -> Result<SafeHtml, HtmlProblem> {
     if html.len() > limits.max_html_bytes {
         return Err(HtmlProblem::TooLarge);
     }
-    let context = Arc::new(Context {
-        inline,
-        limits,
-        counts: Mutex::new(Counts::default()),
-    });
-    let mut current = clean(html, context.clone(), deadline)?;
+    let images = judge_images(inline, limits, deadline)?;
+    let filtered = guarded(|| filter::run(html, deadline))?.ok_or(HtmlProblem::TimedOut)?;
+    let context = Context::new(images, limits, deadline, html.len(), true);
+    // The first pass's attribute bytes are charged against the message's own
+    // length: the filter only escapes, so its output can be longer.
+    let mut current = clean(&filtered.html, html.len(), &context)?;
     // Later passes see images that are already `data:` URLs (or gone), so they
     // need no inline parts, and their bytes were counted once already.
-    let again = || {
-        Arc::new(Context {
-            inline: HashMap::new(),
-            limits: HtmlLimits {
-                max_images_total: usize::MAX,
-                ..limits
-            },
-            counts: Mutex::new(Counts::default()),
-        })
-    };
+    let again = |base: usize| Context::new(HashMap::new(), limits, deadline, base, false);
     // Sanitise the result again until it no longer changes. The second pass
     // usually gives the canonical form (when the first removes an attribute,
     // `ammonia` may leave the others in another order); a few inputs take
@@ -351,7 +452,7 @@ pub(crate) fn sanitize(
     // Output that has not settled after `MAX_PASSES` is refused.
     let mut passes = 1;
     loop {
-        let next = clean(&current, again(), deadline)?;
+        let next = clean(&current, current.len(), &again(current.len()))?;
         passes += 1;
         if next == current {
             break;
@@ -362,14 +463,14 @@ pub(crate) fn sanitize(
         }
         current = next;
     }
+    if Instant::now() >= deadline {
+        return Err(HtmlProblem::TimedOut);
+    }
     let (elements, depth) = measure(&current);
     if elements > limits.max_elements || depth > limits.max_depth {
         return Err(HtmlProblem::TooComplex);
     }
-    let counts = context
-        .counts
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let counts = context.counts();
     Ok(SafeHtml {
         html: current,
         remote_images_blocked: counts.remote_blocked,
@@ -424,22 +525,76 @@ const SCHEMES_TO_FILTER: &[&str] = &[
     "view-source",
 ];
 
+/// The judged inline parts (see [`Verdict`]): at most [`MAX_INLINE_PARTS`],
+/// keyed by lower-cased Content-ID, the first of equal keys kept.
+fn judge_images(
+    inline: impl IntoIterator<Item = (String, Vec<u8>)>,
+    limits: HtmlLimits,
+    deadline: Instant,
+) -> Result<HashMap<String, Verdict>, HtmlProblem> {
+    let mut images = HashMap::new();
+    for (id, data) in inline.into_iter().take(MAX_INLINE_PARTS) {
+        if Instant::now() >= deadline {
+            return Err(HtmlProblem::TimedOut);
+        }
+        images
+            .entry(id.to_ascii_lowercase())
+            .or_insert_with(|| judge(&data, limits.max_image_bytes));
+    }
+    Ok(images)
+}
+
+/// The verdict on one image's bytes: the size limit first, then the type,
+/// then its header.
+fn judge(data: &[u8], max_bytes: usize) -> Verdict {
+    if data.len() > max_bytes {
+        return Verdict::Refused;
+    }
+    let Some(kind) = raster_type(data) else {
+        return Verdict::Refused;
+    };
+    match image::pixels(data) {
+        Some(pixels) => Verdict::Accepted {
+            url: data_url(kind, data),
+            bytes: data.len(),
+            pixels,
+        },
+        None => Verdict::Refused,
+    }
+}
+
+fn data_url(kind: &str, data: &[u8]) -> String {
+    format!(
+        "data:{kind};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(data)
+    )
+}
+
 /// One `ammonia` pass with the allow-list, after the tree builder has been run
 /// within bounds on the same input ([`bound`]): twice the result's limits, as
-/// elements that are removed count there too.
-fn clean(html: &str, context: Arc<Context>, deadline: Instant) -> Result<String, HtmlProblem> {
+/// elements that are removed count there too, the attribute limits (bytes as a
+/// multiple of `base`), and a third of the time left, so that `ammonia`, which
+/// runs the same parser and more, has time to finish before the deadline.
+fn clean(html: &str, base: usize, context: &Arc<Context>) -> Result<String, HtmlProblem> {
     let limits = context.limits;
-    bound::run(
-        html,
-        bound::Bounds {
-            max_nodes: limits.max_elements.saturating_mul(2),
-            max_depth: limits.max_depth.saturating_mul(2),
-            deadline,
-        },
-    )
-    .map_err(|stop| match stop {
+    let deadline = context.deadline;
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(HtmlProblem::TimedOut);
+    }
+    let bounds = bound::Bounds {
+        max_nodes: limits.max_elements.saturating_mul(2),
+        max_depth: limits.max_depth.saturating_mul(2),
+        max_attributes: limits.max_attributes,
+        max_attribute_bytes: base.saturating_mul(limits.attribute_bytes_ratio),
+        max_element_attributes: limits.max_element_attributes,
+        deadline: now + deadline.saturating_duration_since(now) / 3,
+    };
+    guarded(|| bound::run(html, bounds))?.map_err(|stop| match stop {
         bound::Stop::Deadline => HtmlProblem::TimedOut,
-        bound::Stop::Nodes | bound::Stop::Depth | bound::Stop::Work => HtmlProblem::TooComplex,
+        bound::Stop::Nodes | bound::Stop::Depth | bound::Stop::Work | bound::Stop::Attributes => {
+            HtmlProblem::TooComplex
+        }
     })?;
     if Instant::now() >= deadline {
         return Err(HtmlProblem::TimedOut);
@@ -448,6 +603,7 @@ fn clean(html: &str, context: Arc<Context>, deadline: Instant) -> Result<String,
     let removed: HashSet<&str> = REMOVED_WITH_CONTENT.iter().copied().collect();
     let generic: HashSet<&str> = GENERIC_ATTRIBUTES.iter().copied().collect();
     let schemes: HashSet<&str> = SCHEMES_TO_FILTER.iter().copied().collect();
+    let filter_context = Arc::clone(context);
     let mut builder = ammonia::Builder::empty();
     builder
         .tags(tags)
@@ -462,40 +618,80 @@ fn clean(html: &str, context: Arc<Context>, deadline: Instant) -> Result<String,
         .set_tag_attribute_value("a", "target", "_blank")
         .strip_comments(true)
         .attribute_filter(move |element, attribute, value| {
-            filter_attribute(&context, element, attribute, value)
+            filter_attribute(&filter_context, element, attribute, value)
         });
     // `ammonia` panics only on an inconsistent configuration (which every test
     // run would show); a panic is still turned into "not shown", never into
-    // unsanitised output. (Panics unwind in every profile of this workspace;
-    // see the `compile_error!` on `panic = "abort"` above.)
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        builder.clean(html).to_string()
-    }))
-    .map_err(|_| HtmlProblem::Unsafe)
+    // unsanitised output.
+    let out = guarded(|| builder.clean(html).to_string())?;
+    if let Some(problem) = context.counts().stop {
+        return Err(problem);
+    }
+    Ok(out)
 }
 
 /// The attribute filter: returns the value to keep (possibly rewritten), or
-/// `None` to drop the attribute.
+/// `None` to drop the attribute. Once the deadline has passed, or the values
+/// it wrote anew exceed [`Context::max_rewritten`], it drops everything and
+/// the pass fails.
 fn filter_attribute<'u>(
     context: &Context,
     element: &str,
     attribute: &str,
     value: &'u str,
 ) -> Option<Cow<'u, str>> {
-    match (element, attribute) {
+    let mut counts = context.counts();
+    if counts.stop.is_some() {
+        return None;
+    }
+    if Instant::now() >= context.deadline {
+        counts.stop = Some(HtmlProblem::TimedOut);
+        return None;
+    }
+    let kept = match (element, attribute) {
         ("a", "href") => safe_link(value).map(Cow::Owned),
         // Set by the builder on every link before this filter runs; only those
         // exact values pass (the sender's own `target` and `rel` were already
         // dropped as not allowed).
         ("a", "target") => (value == "_blank").then_some(Cow::Borrowed(value)),
         ("a", "rel") => (value == LINK_REL).then_some(Cow::Borrowed(value)),
-        ("img", "src") => image_source(context, value).map(Cow::Owned),
+        ("img", "src") => return image_source(context, &mut counts, value).map(Cow::Owned),
         (_, "style") => {
             let style = sanitize_style(value);
             (!style.is_empty()).then_some(Cow::Owned(style))
         }
+        (_, "colspan" | "span") => clamp_number(value, MAX_COLSPAN),
+        (_, "rowspan") => clamp_number(value, MAX_ROWSPAN),
         _ => check_attribute(attribute, value).then_some(Cow::Borrowed(value)),
+    };
+    if let Some(Cow::Owned(new)) = &kept {
+        counts.rewritten = counts.rewritten.saturating_add(new.len());
+        if counts.rewritten > context.max_rewritten {
+            counts.stop = Some(HtmlProblem::TooComplex);
+            return None;
+        }
     }
+    kept
+}
+
+/// Largest `colspan` and `span` kept (larger ones are lowered to it).
+const MAX_COLSPAN: u32 = 100;
+
+/// Largest `rowspan` kept (larger ones are lowered to it).
+const MAX_ROWSPAN: u32 = 1000;
+
+/// A span count of 1–4 digits, lowered to `max`.
+fn clamp_number(value: &str, max: u32) -> Option<Cow<'_, str>> {
+    let v = value.trim();
+    if !is_small_number(v) {
+        return None;
+    }
+    let n: u32 = v.parse().ok()?;
+    Some(if n > max {
+        Cow::Owned(max.to_string())
+    } else {
+        Cow::Borrowed(value)
+    })
 }
 
 /// Longest free-text attribute value kept (`alt`, `summary`, `abbr`).
@@ -506,8 +702,7 @@ fn check_attribute(attribute: &str, value: &str) -> bool {
     let v = value.trim();
     match attribute {
         "width" | "height" => is_size(v),
-        "border" | "cellpadding" | "cellspacing" | "span" | "colspan" | "rowspan" | "start"
-        | "value" => is_small_number(v),
+        "border" | "cellpadding" | "cellspacing" | "start" | "value" => is_small_number(v),
         "size" => {
             // `font size` 1–7 (optionally relative), `hr size` in pixels.
             let digits = v.strip_prefix(['+', '-']).unwrap_or(v);
@@ -593,16 +788,37 @@ pub(crate) fn safe_link(value: &str) -> Option<String> {
             }
             url.as_str().to_owned()
         }
-        "mailto" => {
-            let to = url.path();
-            if to.is_empty() {
-                return None;
-            }
-            format!("mailto:{to}")
-        }
+        "mailto" => format!("mailto:{}", mail_address(url.path())?),
         _ => return None,
     };
     (kept.len() <= MAX_HREF_BYTES).then_some(kept)
+}
+
+/// The one address of a `mailto:` link's path (percent-decoded), when it is a
+/// plain `local@domain`: the local part of ASCII letters, digits and
+/// `. ! ' * + _ ~ -`, the domain of dot-separated labels of ASCII letters,
+/// digits and `-`. Anything else (several recipients, a decoded `?`, `&`,
+/// `,`, `;`, `#`, `%`, spaces or control characters, quoted local parts,
+/// non-ASCII) refuses the link, so a link cannot smuggle header fields past
+/// the dropped query (`%3Fbcc=`).
+fn mail_address(path: &str) -> Option<String> {
+    let decoded = String::from_utf8(percent_decode(path.as_bytes())?).ok()?;
+    let (local, domain) = decoded.split_once('@')?;
+    let local_ok = !local.is_empty()
+        && local.len() <= 64
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!'*+_~-".contains(&b));
+    let domain_ok = !domain.is_empty()
+        && domain.len() <= 255
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    (local_ok && domain_ok).then_some(decoded)
 }
 
 /// Whether an image source that is not `cid:` or `data:` names a remote
@@ -625,39 +841,64 @@ fn is_remote_source(value: &str) -> bool {
     }
 }
 
-/// The image source to keep (`data:` URL), counting what is removed.
-fn image_source(context: &Context, value: &str) -> Option<String> {
-    let mut counts = context
-        .counts
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+impl Counts {
+    /// Whether `bytes` more image bytes fit the message's total.
+    fn bytes_fit(&self, context: &Context, bytes: usize) -> bool {
+        self.embedded_bytes
+            .checked_add(bytes)
+            .is_some_and(|t| t <= context.max_images_total)
+    }
+
+    /// Counts one embedded image, when its bytes and pixels fit the totals.
+    fn embed(&mut self, context: &Context, bytes: usize, pixels: u64) -> bool {
+        let Some(total_pixels) = self.embedded_pixels.checked_add(pixels) else {
+            return false;
+        };
+        if !self.bytes_fit(context, bytes) || total_pixels > context.max_pixels_total {
+            return false;
+        }
+        self.embedded_bytes += bytes;
+        self.embedded_pixels = total_pixels;
+        true
+    }
+}
+
+/// The image source to keep (`data:` URL), counting what is removed. Only the
+/// first [`MAX_IMAGE_SOURCES`] are examined; `cid:` parts were judged once
+/// before sanitising ([`judge_images`]), and the totals are checked before a
+/// `data:` URL's header is read.
+fn image_source(context: &Context, counts: &mut Counts, value: &str) -> Option<String> {
+    if counts.sources >= MAX_IMAGE_SOURCES {
+        counts.removed += 1;
+        return None;
+    }
+    counts.sources += 1;
     let scheme = url::Url::parse(value).ok().map(|u| u.scheme().to_owned());
-    let bytes: Option<Cow<'_, [u8]>> = match scheme.as_deref() {
-        Some("cid") => content_id_of(value)
-            .and_then(|id| inline_part(&context.inline, &id))
-            .map(|data| Cow::Borrowed(data.as_slice())),
-        Some("data") => decode_data_url(value, context.limits.max_image_bytes).map(Cow::Owned),
+    let embedded = match scheme.as_deref() {
+        Some("cid") => {
+            match content_id_of(value).and_then(|id| context.images.get(&id.to_ascii_lowercase())) {
+                Some(Verdict::Accepted { url, bytes, pixels }) => {
+                    counts.embed(context, *bytes, *pixels).then(|| url.clone())
+                }
+                Some(Verdict::Refused) | None => None,
+            }
+        }
+        Some("data") => decode_data_url(value, context.limits.max_image_bytes).and_then(|data| {
+            let kind = raster_type(&data)?;
+            if !counts.bytes_fit(context, data.len()) {
+                return None;
+            }
+            let pixels = image::pixels(&data)?;
+            counts
+                .embed(context, data.len(), pixels)
+                .then(|| data_url(kind, &data))
+        }),
         _ if is_remote_source(value) => {
             counts.remote_blocked += 1;
             return None;
         }
         _ => None,
     };
-    let embedded = bytes.and_then(|data| {
-        let kind = raster_type(&data)?;
-        if !image::fits(&data) {
-            return None;
-        }
-        let total = counts.embedded_bytes.saturating_add(data.len());
-        if data.len() > context.limits.max_image_bytes || total > context.limits.max_images_total {
-            return None;
-        }
-        counts.embedded_bytes = total;
-        Some(format!(
-            "data:{kind};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&data)
-        ))
-    });
     if embedded.is_none() {
         counts.removed += 1;
     }
@@ -675,17 +916,6 @@ fn content_id_of(value: &str) -> Option<String> {
     let id = String::from_utf8(decoded).ok()?;
     let id = id.trim().trim_start_matches('<').trim_end_matches('>');
     (!id.is_empty()).then(|| id.to_owned())
-}
-
-/// The inline part with this Content-ID (compared exactly, then ignoring ASCII
-/// case, as mail programs do).
-fn inline_part<'a>(inline: &'a HashMap<String, Vec<u8>>, id: &str) -> Option<&'a Vec<u8>> {
-    inline.get(id).or_else(|| {
-        inline
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(id))
-            .map(|(_, v)| v)
-    })
 }
 
 fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
@@ -1240,6 +1470,9 @@ mod image;
 
 #[path = "html_bound.rs"]
 mod bound;
+
+#[path = "html_filter.rs"]
+mod filter;
 
 #[cfg(test)]
 #[path = "html_tests.rs"]
