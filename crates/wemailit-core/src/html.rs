@@ -54,11 +54,14 @@
 //! HTML larger than [`HtmlLimits::max_html_bytes`] is not processed. A
 //! token-level pre-filter ([`filter`]) first writes the message out again with
 //! only the attributes the sanitiser could keep, so the tree builder never sees
-//! a long attribute list. Before each `ammonia` pass, the same tree builder
+//! a long attribute list (it also drops U+0000, `selectedcontent` and tags with
+//! odd names; see there for the little this can change). Before each `ammonia` pass, the same tree builder
 //! runs on the same input into a counting sink ([`bound`]) that stops at twice
-//! the element and depth limits, at the attribute limits (copies included) or
-//! at a third of the time left, so no input makes the real pass build more than
-//! that. The attribute filter stops at the deadline and at a budget of bytes it
+//! the element and depth limits, at the attribute limits (copies included), at
+//! a budget of steps `ammonia`'s document takes over lists of children
+//! (finding a sibling to insert before, removing a child), at a count of
+//! parse errors (which `ammonia`'s document keeps) or at a third of the time
+//! left, so no input makes the real pass build more than that. The attribute filter stops at the deadline and at a budget of bytes it
 //! writes anew. Inline parts are judged once ([`MAX_INLINE_PARTS`]), at most
 //! [`MAX_IMAGE_SOURCES`] image sources are examined, and all images together
 //! may declare at most [`image::MAX_MESSAGE_PIXELS`].
@@ -275,9 +278,32 @@ pub(crate) struct HtmlLimits {
     /// Most attributes on one element.
     pub max_element_attributes: usize,
     /// Most bytes of attribute names and values on all elements the tree
-    /// builder creates in one pass, as a multiple of the pass's input length.
+    /// builder creates in one pass, as a multiple of the pass's input length
+    /// (plus [`ATTRIBUTE_BYTES_ALLOWANCE`]).
     pub attribute_bytes_ratio: usize,
+    /// Most steps `ammonia`'s document may take over lists of children and
+    /// attributes in one pass (finding siblings, inserting and removing
+    /// children; see [`bound`]).
+    pub max_tree_steps: usize,
+    /// Most parse errors in one pass (`ammonia`'s document keeps them all).
+    pub max_parse_errors: usize,
 }
+
+/// Attribute bytes allowed in one pass on top of
+/// [`HtmlLimits::attribute_bytes_ratio`] times its input: sloppy mail that
+/// leaves a `<font face=… size=… color=…>` open recreates it in every later
+/// paragraph, more bytes than the paragraph itself. Safe to allow: the
+/// attribute count bounds the copies and the filter's rewritten-bytes budget
+/// what each costs to rewrite.
+pub(crate) const ATTRIBUTE_BYTES_ALLOWANCE: usize = 1024 * 1024;
+
+/// Most bytes `html5ever`'s serialiser may scan, in one pass, past the `&`
+/// and 0xC2 bytes it escapes (see [`bound`]: for each, it looks for the next
+/// `<` or `>` in all the rest of the text node, so a long text of `&` or
+/// U+00A0 is quadratic; 2 MiB of `&` measured 113 s). At about 40 GB/s on the
+/// development machine, this is about 0.1 s; a 100 KB paragraph of `&nbsp;`
+/// scans about 0.3·10⁹.
+pub(crate) const MAX_ESCAPE_SCAN: u64 = 5_000_000_000;
 
 /// Why a message's HTML is not shown (the plain text is shown instead).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,7 +461,7 @@ pub(crate) fn sanitize(
     if html.len() > limits.max_html_bytes {
         return Err(HtmlProblem::TooLarge);
     }
-    let images = judge_images(inline, limits, deadline)?;
+    let images = guarded(|| judge_images(inline, limits, deadline))??;
     let filtered = guarded(|| filter::run(html, deadline))?.ok_or(HtmlProblem::TimedOut)?;
     let context = Context::new(images, limits, deadline, html.len(), true);
     // The first pass's attribute bytes are charged against the message's own
@@ -466,7 +492,7 @@ pub(crate) fn sanitize(
     if Instant::now() >= deadline {
         return Err(HtmlProblem::TimedOut);
     }
-    let (elements, depth) = measure(&current);
+    let (elements, depth) = guarded(|| measure(&current))?;
     if elements > limits.max_elements || depth > limits.max_depth {
         return Err(HtmlProblem::TooComplex);
     }
@@ -573,7 +599,8 @@ fn data_url(kind: &str, data: &[u8]) -> String {
 /// One `ammonia` pass with the allow-list, after the tree builder has been run
 /// within bounds on the same input ([`bound`]): twice the result's limits, as
 /// elements that are removed count there too, the attribute limits (bytes as a
-/// multiple of `base`), and a third of the time left, so that `ammonia`, which
+/// multiple of `base` plus [`ATTRIBUTE_BYTES_ALLOWANCE`]), the step and parse
+/// error budgets, and a third of the time left, so that `ammonia`, which
 /// runs the same parser and more, has time to finish before the deadline.
 fn clean(html: &str, base: usize, context: &Arc<Context>) -> Result<String, HtmlProblem> {
     let limits = context.limits;
@@ -586,15 +613,24 @@ fn clean(html: &str, base: usize, context: &Arc<Context>) -> Result<String, Html
         max_nodes: limits.max_elements.saturating_mul(2),
         max_depth: limits.max_depth.saturating_mul(2),
         max_attributes: limits.max_attributes,
-        max_attribute_bytes: base.saturating_mul(limits.attribute_bytes_ratio),
+        max_attribute_bytes: base
+            .saturating_mul(limits.attribute_bytes_ratio)
+            .saturating_add(ATTRIBUTE_BYTES_ALLOWANCE),
         max_element_attributes: limits.max_element_attributes,
+        max_steps: limits.max_tree_steps,
+        max_errors: limits.max_parse_errors,
+        max_escape_scan: MAX_ESCAPE_SCAN,
         deadline: now + deadline.saturating_duration_since(now) / 3,
     };
     guarded(|| bound::run(html, bounds))?.map_err(|stop| match stop {
         bound::Stop::Deadline => HtmlProblem::TimedOut,
-        bound::Stop::Nodes | bound::Stop::Depth | bound::Stop::Work | bound::Stop::Attributes => {
-            HtmlProblem::TooComplex
-        }
+        bound::Stop::Nodes
+        | bound::Stop::Depth
+        | bound::Stop::Work
+        | bound::Stop::Attributes
+        | bound::Stop::Steps
+        | bound::Stop::Errors
+        | bound::Stop::Escapes => HtmlProblem::TooComplex,
     })?;
     if Instant::now() >= deadline {
         return Err(HtmlProblem::TimedOut);

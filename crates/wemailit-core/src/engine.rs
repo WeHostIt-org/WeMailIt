@@ -239,8 +239,20 @@ pub struct EngineLimits {
     pub max_html_element_attributes: usize,
     /// Most bytes of attribute names and values on all elements the tree
     /// builder creates in one pass, as a multiple of the pass's input length
-    /// (1 to 16); more is not shown ([`HtmlProblem::TooComplex`]). Default: 2.
+    /// (1 to 16), plus 1 MiB; more is not shown ([`HtmlProblem::TooComplex`]).
+    /// Default: 2.
     pub html_attribute_bytes_ratio: usize,
+    /// Most steps the sanitiser's document may take over lists of children
+    /// and attributes in one pass (1 to 1 000 000 000): finding the sibling
+    /// to insert before, removing a child, moving children. Foster parenting
+    /// (content misplaced in a table) does this for every misplaced token, so
+    /// a wide document can make it quadratic; more is not shown
+    /// ([`HtmlProblem::TooComplex`]). Default: 50 000 000 (about 15 ms).
+    pub max_html_tree_steps: usize,
+    /// Most parse errors in one sanitising pass (1 to 10 000 000; the
+    /// sanitiser's document keeps them all); more is not shown
+    /// ([`HtmlProblem::TooComplex`]). Default: 100 000.
+    pub max_html_parse_errors: usize,
     /// Time budget of one [`OwnerHandle::render_html`] (parsing the message and
     /// sanitising); past it, the HTML is not shown ([`HtmlProblem::TimedOut`]).
     /// The sanitiser checks the deadline itself while it runs and stops; the
@@ -300,6 +312,8 @@ impl Default for EngineLimits {
             max_html_attributes: 400_000,
             max_html_element_attributes: 256,
             html_attribute_bytes_ratio: 2,
+            max_html_tree_steps: 50_000_000,
+            max_html_parse_errors: 100_000,
             html_time_budget: Duration::from_secs(2),
             max_html_renders: 4,
             max_html_renders_per_owner: 2,
@@ -419,6 +433,8 @@ impl EngineLimits {
             max_attributes: self.max_html_attributes,
             max_element_attributes: self.max_html_element_attributes,
             attribute_bytes_ratio: self.html_attribute_bytes_ratio,
+            max_tree_steps: self.max_html_tree_steps,
+            max_parse_errors: self.max_html_parse_errors,
         }
     }
 
@@ -461,6 +477,16 @@ impl EngineLimits {
                 "limits.html_attribute_bytes_ratio",
                 self.html_attribute_bytes_ratio,
                 16,
+            ),
+            (
+                "limits.max_html_tree_steps",
+                self.max_html_tree_steps,
+                1_000_000_000,
+            ),
+            (
+                "limits.max_html_parse_errors",
+                self.max_html_parse_errors,
+                10_000_000,
             ),
         ] {
             if value == 0 || value > max {
@@ -3537,7 +3563,11 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 42] = [
+        let bad: [fn(&mut EngineLimits); 46] = [
+            |l| l.max_html_tree_steps = 0,
+            |l| l.max_html_tree_steps = 1_000_000_001,
+            |l| l.max_html_parse_errors = 0,
+            |l| l.max_html_parse_errors = 10_000_001,
             |l| l.max_html_size = 0,
             |l| l.max_html_size = 16 * 1024 * 1024 + 1,
             |l| l.max_html_elements = 0,

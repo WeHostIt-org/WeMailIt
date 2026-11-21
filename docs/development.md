@@ -656,16 +656,25 @@ fits. The caller stops waiting one second later at most, and a late result is st
 cached.
 
 **Worst case per sanitisation** (measured in a release build on the development
-machine with an allocation-counting allocator, default limits): a 2 MiB newsletter with
-5 MiB of inline images peaked at 72 MB above the starting heap and took 0.7 s; 98 000
-nodes at the node bound, 32 MB and 0.4 s; the attack shapes below are refused within
-0.4 s and 33 MB. Adding the largest contributions the measured shapes did not reach
-(400 000 copied attributes of about 40 bytes, 9 MiB of rewritten attribute values)
-gives an *estimated* bound of about 120 MB per sanitisation, so about 480 MB for the
-four engine-wide slots. That is why `max_html_renders` stays at 4 by default; raising
-it raises that total in proportion. Time: the deadline (2 s), plus at most one 128-byte
-chunk of tree building past it in the bounded run and one `ammonia` pass that started
-before it (estimated well under the remaining two thirds, not measured separately).
+machine with an allocation-counting allocator, default limits, peak above the starting
+heap): a 2 MiB newsletter with 5 MiB of inline images, 69 MiB and 0.6 s; 98 000 nodes
+at the node bound, 39 MiB and 0.6 s; a table followed by 2 MiB of line feeds (the tree
+builder keeps one "pending table text" entry of about 24 bytes per token until the
+table text ends, in the bounded run and again in `ammonia`, one after the other),
+52 MiB and 1.0 s, shown; the same with 2 MiB of `&` or `<` (one token per character
+reference), 64 MiB, refused or timed out within 1 s; 2 MiB of U+0000, 2 MiB (156 MiB
+before the pre-filter dropped them). The pending table text cannot be refused earlier
+(the tree builder makes no sink call until the text ends) and is bounded by one entry
+per input byte. Adding the largest contributions the measured shapes did not reach
+(400 000 copied attributes of about 40 bytes, 9 MiB of rewritten attribute values,
+100 000 kept parse errors of up to about 60 bytes, 100 000 text nodes of about 140
+bytes) to the newsletter gives an *estimated* bound of about 120 MB per
+sanitisation, so about 480 MB for the four engine-wide slots. That is why
+`max_html_renders` stays at 4 by default; raising it raises that total in proportion.
+Time: the deadline (2 s), plus at most one 128-byte chunk of tree building past it in
+the bounded run and one `ammonia` pass that started before it; the step and escape
+budgets keep such a pass to well under a second (measured: the largest accepted
+inputs above take 0.2 to 0.4 s per pass).
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
 
@@ -737,17 +746,22 @@ before it (estimated well under the remaining two thirds, not measured separatel
   output is a fixed point.
 - **Bounded parsing** (`html_bound.rs`): before every `ammonia` pass the same parser
   (`html5ever::parse_fragment` in a `div` context with default options, as
-  `ammonia::Builder::clean` parses; a test checks both use the same html5ever in
+  `ammonia::Builder::clean` parses; the default has scripting on, so `noscript` is raw
+  text in both, which a test pins; a test checks both use the same html5ever in
   `Cargo.lock`) runs on the same input into a counting sink with integer handles and
   no document. It counts every node the tree builder creates and the depth of every
   node attached (also when the adoption agency algorithm or foster parenting moves
-  nodes), and stops at twice `max_html_elements` nodes, twice `max_html_depth`, a
-  bound on the work of such moves, the attribute budgets, or its share of the
-  deadline. Every element created, copies of recreated formatting elements included,
-  and every `add_attrs_if_missing` (a repeated `<html>`), is charged its attribute
-  count and the bytes of the names and values: at most `max_html_attributes` in all,
-  `max_html_element_attributes` on one element and `html_attribute_bytes_ratio` times
-  the pass's input in bytes (the first pass: the message's own length). Without that,
+  nodes), and stops at twice `max_html_elements` nodes (and as many text nodes),
+  twice `max_html_depth`, a bound on the work of such moves, the attribute budgets,
+  `max_html_tree_steps`, `max_html_parse_errors`, a fixed budget of serialiser scans,
+  or its share of the deadline. Every element created, copies of recreated formatting
+  elements included, and every `add_attrs_if_missing` (a repeated `<html>`), is
+  charged its attribute count and the bytes of the names and values: at most
+  `max_html_attributes` in all, `max_html_element_attributes` on one element and
+  `html_attribute_bytes_ratio` times the pass's input in bytes plus 1 MiB (the first
+  pass: the message's own length; the allowance lets sloppy mail that leaves a
+  `<font face=… size=… color=…>` open, recreated in every later paragraph, through,
+  while the count bounds the copies). Without that,
   `<p><b a1 … a1000>x` followed by `<p>x` repeated kept a thousand attributes (40 bytes
   each in `ammonia`'s document) per four bytes of input: about 2 GB for a 210 KB
   message, measured at small scale and extrapolated. Input is fed in 128-byte chunks
@@ -761,6 +775,27 @@ before it (estimated well under the remaining two thirds, not measured separatel
   `title`, `textarea`, `iframe`, `noembed`…) is an ordinary element in foreign content,
   after which markup goes on. `ammonia` runs the same parser on the same input, so it
   creates exactly the counted nodes.
+  **What `ammonia`'s document (`RcDom`) does that is not O(1)**, each charged:
+  `append_before_sibling` walks the parent's children to find the sibling and inserts
+  into them, for text too (foster parenting does this for every token misplaced in a
+  table: `<p>` × 100 000, `<table>`, then 1.8 million line feeds measured at small
+  scale as about 47 s of uninterruptible work in `ammonia`, in 2 MiB); a
+  `remove_from_parent` walks and removes; `reparent_children` moves every child;
+  `add_attrs_if_missing` walks the attributes. The sink keeps every node's child count
+  *including text nodes*, modelled exactly as `RcDom` makes and joins them (a test
+  checks the counts against a model of `RcDom` on random input), and charges the
+  parent's child count (plus one) per call against `max_html_tree_steps` (50 million
+  by default, about 15 ms). `RcDom` keeps every parse error until it is dropped (one
+  per byte for `<table><b>` and line feeds), counted against `max_html_parse_errors`
+  (100 000). `html5ever`'s serialiser, for every `&` or 0xC2 byte (U+00A0…) in a text
+  node, looks for the next `<` or `>` in all the rest of the node (2 MiB of `&`
+  measured 113 s); those scans are charged exactly for text and as an upper bound for
+  attribute values, against 5·10⁹ bytes (about 0.1 s). Fed in 128-byte chunks, the
+  tokenizer can only split text into more tokens than `ammonia`'s single read, so the
+  per-token counts here are at least `ammonia`'s. Everything else `RcDom` does per
+  call is O(1) (appending, joining text with an amortised push), and `ammonia`'s
+  cleaning walks each node once except `selectedcontent`, whose ancestors it walks
+  (the pre-filter drops that tag).
 - **Pre-filter** (`html_filter.rs`, defence in depth, so that a miss in the bounded
   run's model of `ammonia`'s memory cannot take the server down): before the first
   pass, the html5ever tokenizer reads the message and the filter writes it out again
@@ -769,10 +804,17 @@ before it (estimated well under the remaining two thirds, not measured separatel
   at most as long as the sanitiser accepts (8 KiB, `style` 4 KiB, an image's `src`
   unlimited), at most 16 per tag; comments, doctypes, processing instructions and
   CDATA (a bogus comment to this tokenizer) are dropped, text is written with `&`, `<`
-  and `>` escaped and values with `&`, `"`, `<` and `>` escaped. So the only `<` in its
-  output start tags it wrote, and no later tokenizer, in any state, can find a tag with
-  other attributes: the tree builder never sees a long attribute list, whatever the
-  bounded run thinks. For fidelity the filter's tokenizer switches to raw text after
+  and `>` escaped and values with `&`, `"`, `<` and `>` escaped, in double quotes. Tag
+  names are written as the tokenizer read them, so tags whose name has a character
+  outside `a`–`z`, `0`–`9`, `:`, `_`, `-` (`<a<b>`, `<x"y>`) are dropped (no element
+  the sanitiser keeps has such a name; the unknown element would be unwrapped anyway).
+  So every `<` in its output begins a tag it wrote, which reads back as itself, and no
+  later tokenizer, in any state, can find a tag with other attributes: the tree builder
+  never sees a long attribute list, whatever the bounded run thinks. It also drops
+  `selectedcontent` tags (unwrapped anyway; `ammonia` walks the ancestors of each) and
+  U+0000 in text (ignored by the tree builder in body and table content, kept as one
+  or two parse errors each; in a `colgroup` it would close the `colgroup`, the only
+  structural difference). For fidelity the filter's tokenizer switches to raw text after
   `style`, `script`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`,
   `noscript` and `plaintext` as the tree builder does in HTML (all removed with their
   content); in foreign content (`<svg><style>`) that text stays text where the tree
@@ -788,20 +830,24 @@ before it (estimated well under the remaining two thirds, not measured separatel
   in a `GlobalAlloc` aborts the process on stable Rust (a hook to turn it into an
   unwind is unstable, and unwinding out of an allocator is undefined behaviour), the
   workspace forbids `unsafe` code, and running the sanitiser in a separate process
-  with an operating-system memory limit is a larger change.
+  with an operating-system memory limit and a wall-clock kill is a larger change.
+  Three review passes each found a cost in `RcDom` or its serialiser that the
+  counting model had missed; that helper-process boundary is the owner's decision.
 - Limits (`EngineLimits`, see [Resource Limits](#resource-limits)): size before
   parsing; the pre-filter; the bounded run; exact counts on the result; the deadline; a
   panic in the pre-filter, the bounded run or `ammonia` is `unsafe` (caught with
   `catch_unwind`; `html.rs` refuses to compile with `panic = "abort"`, which would make
   that a crash).
 
-The shared corpus is `api/html-mail-vectors.json` (131 cases: script and event
+The shared corpus is `api/html-mail-vectors.json` (137 cases: script and event
 handler variants, `javascript:`/`vbscript:`/`data:` schemes with entity, whitespace
 and case tricks, namespace confusion (`svg`/`math`/`style`/`noscript`/`template`),
 comment and CDATA tricks, CSS attacks, `cid:` and `data:` images, protocol-relative
 and relative images, `title` around links, `mailto` header fields, several recipients
 and encoded smuggling, table spans, copied formatting elements with many or large
-attributes, deep nesting, size limits; a generated case is `prefix` followed by
+attributes, a `font` left open in every paragraph (shown), foster parenting before
+a table and a parse error per byte (refused), U+0000, odd tag names and
+`selectedcontent` (dropped, text kept), deep nesting, size limits; a generated case is `prefix` followed by
 `repeat` `times` times). `html_tests.rs` checks each case's expectation and the general rules (no
 `<script`, no `on*=`, only allowed tags and attributes, only the three link schemes and
 raster `data:` images, styles that are fixed points), plus a deterministic random
@@ -811,7 +857,13 @@ attribute copies (charged and refused), a random run checking that no tokenizer 
 tree builder reading the pre-filter's output sees an attribute it should have
 dropped, images with crafted headers (tiny files declaring huge sizes or many frames,
 1-byte GIF sub-blocks, overflowing sizes), one inline part shown thousands of times,
-and the image source and pixel caps.
+and the image source and pixel caps. A model of `RcDom` in the tests (children in a
+`Vec`, text nodes joined as `RcDom` joins them, its steps and the serialiser's scans
+counted as they happen) checks on 1500 random inputs and the node-moving shapes that
+the bounded run has exactly its child counts and text nodes and at least its steps,
+parse errors and scans; foster parenting (text, character references, elements), the
+adoption agency's removals and moves, the parse error flood and long runs of `&` and
+U+00A0 are run at small sizes (charged, then refused at the budget).
 
 **Known limit.** The frame shows mail the way mail programs do, including text the
 sender hides with allowed styling (`display:none`, white on white, tiny fonts). That
@@ -1265,7 +1317,8 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
 | `max_html_size` | 2 MiB (at most 16 MiB) | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown. |
 | `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. Before each `ammonia` pass a bounded run of the same tree builder stops at twice either (nodes it creates, nesting at any time), so no input makes the real pass build more. |
-| `max_html_attributes` / `max_html_element_attributes` / `html_attribute_bytes_ratio` | 400 000 / 256 / 2 (at most 8 000 000 / 10 000 / 16) | Attributes on all elements the tree builder creates in one pass (copies of recreated formatting elements included), on one element, and their names' and values' bytes as a multiple of the pass's input length; more is `too_complex`. Checked by the bounded run. |
+| `max_html_attributes` / `max_html_element_attributes` / `html_attribute_bytes_ratio` | 400 000 / 256 / 2 (at most 8 000 000 / 10 000 / 16) | Attributes on all elements the tree builder creates in one pass (copies of recreated formatting elements included), on one element, and their names' and values' bytes as a multiple of the pass's input length plus 1 MiB; more is `too_complex`. Checked by the bounded run. |
+| `max_html_tree_steps` / `max_html_parse_errors` | 50 000 000 / 100 000 (at most 1 000 000 000 / 10 000 000) | Steps the sanitiser's document takes over lists of children in one pass (finding the sibling to insert before, removing, moving children: foster parenting makes this quadratic in a wide document), and parse errors it keeps; more is `too_complex`. Checked by the bounded run. The serialiser's escape scans have a fixed budget (5·10⁹ bytes). |
 | `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames, all together at most 100 megapixels per message, at most 256 inline parts and 2000 image sources per message (fixed). |
 | `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown; remembered for 10 s). The sanitiser checks the deadline itself and stops (each bounded run gets a third of the time left); the caller waits one second more at most. |
 | `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)). |

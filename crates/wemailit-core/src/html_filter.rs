@@ -13,14 +13,40 @@
 //!
 //! # Why it cannot be bypassed
 //!
-//! The only `<` characters in the output start tags this filter wrote, with
-//! the filtered attribute list: text is written with `&`, `<` and `>` escaped,
-//! attribute values with `&`, `"`, `<` and `>` escaped, and comments, doctypes,
-//! processing instructions and CDATA sections (which this tokenizer reads as
-//! bogus comments) are dropped. So whatever state the next parser's tokenizer
-//! is in, it cannot find a tag here that is not one of those: this does not
-//! depend on the filter's tokenizer reading the input as the tree builder
-//! would.
+//! Every `<` in the output begins a tag this filter wrote: `<`, a tag name of
+//! only `a`–`z`, `0`–`9`, `:`, `_` and `-` (tags with any other character in
+//! their name are dropped, see below), then the filtered attribute list, each
+//! value in double quotes. Text is written with `&`, `<` and `>` escaped,
+//! attribute values with `&`, `"`, `<` and `>` escaped, and comments,
+//! doctypes, processing instructions and CDATA sections (which this tokenizer
+//! reads as bogus comments) are dropped. Such a tag reads back as itself in
+//! the data state: its name cannot hold whitespace, `/`, `>` or `<`, and its
+//! values cannot end early. So whatever state the next parser's tokenizer is
+//! in, it cannot find a tag with attributes this filter did not write: this
+//! does not depend on the filter's tokenizer reading the input as the tree
+//! builder would.
+//!
+//! # What is dropped besides attributes
+//!
+//! - Tags (start and end) whose name, as the tokenizer lower-cased it, has a
+//!   character outside `a`–`z`, `0`–`9`, `:`, `_`, `-` (`<a<b>`, `<x"y>`, `<é>`).
+//!   No element the sanitiser keeps or that changes how the tree is built has
+//!   such a name; the tree builder would make an unknown element, which the
+//!   sanitiser unwraps. Without the start tag its content goes to the parent
+//!   instead, the same after unwrapping (only whitespace in a table can land
+//!   in another place), and the end tag would have matched nothing.
+//! - `selectedcontent` tags: an unknown element to this tree builder, unwrapped
+//!   by the sanitiser, but `ammonia` walks all ancestors of each one looking for
+//!   a `select`.
+//! - U+0000 in text (the tokenizer reports it only in the data state; elsewhere
+//!   it is already U+FFFD): the tree builder ignores it in body and table
+//!   content anyway; in foreign content, the one place it makes U+FFFD,
+//!   everything is removed with the `svg` or `math` element; in a `colgroup` it
+//!   would close the `colgroup` (a following `col` then opens another one).
+//!   Joining the text on either side cannot make markup, since that text is
+//!   escaped. Left in, every one is a parse error (two in body) that
+//!   `ammonia`'s document keeps until it is dropped: 2 MiB of them kept
+//!   154 MiB.
 //!
 //! For fidelity, the tokenizer still switches to raw text, RCDATA, script data
 //! or plaintext after the start tags that make the HTML tree builder do so
@@ -28,7 +54,8 @@
 //! `noframes`, `noscript`, `plaintext`), whatever the namespace, so that an
 //! unclosed `<!--` inside a `<style>` block does not swallow the rest of the
 //! message as a comment. In the HTML namespace that is what the next parser
-//! does too, and all of these elements are removed with their content by the
+//! does too (it runs with scripting on, so `noscript` is raw text there as
+//! well), and all of these elements are removed with their content by the
 //! sanitiser; in foreign content (`<svg><style>`), where the next parser reads
 //! markup, it reads escaped text instead, which can only remove markup.
 //!
@@ -108,6 +135,15 @@ struct Filter {
     dropped: Cell<usize>,
 }
 
+/// A tag name the filter writes: not empty, only `a`–`z`, `0`–`9`, `:`, `_`
+/// and `-` (the tokenizer has lower-cased ASCII letters already).
+fn plain_tag_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-')
+        })
+}
+
 fn escape_text(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
@@ -139,6 +175,9 @@ impl TokenSink for Filter {
         match token {
             Token::TagToken(tag) => {
                 let name: &str = &tag.name;
+                if !plain_tag_name(name) || name == "selectedcontent" {
+                    return TokenSinkResult::Continue;
+                }
                 match tag.kind {
                     TagKind::StartTag => {
                         out.push('<');
@@ -185,10 +224,11 @@ impl TokenSink for Filter {
                 }
             }
             Token::CharacterTokens(text) => escape_text(&mut out, &text),
-            Token::NullCharacterToken => out.push('\0'),
-            // Comments (also bogus ones: `<?…>`, `<![CDATA[…`), doctypes,
-            // the end and parse errors write nothing.
-            Token::CommentToken(_)
+            // NUL (see the module documentation), comments (also bogus ones:
+            // `<?…>`, `<![CDATA[…`), doctypes, the end and parse errors write
+            // nothing.
+            Token::NullCharacterToken
+            | Token::CommentToken(_)
             | Token::DoctypeToken(_)
             | Token::EOFToken
             | Token::ParseError(_) => {}

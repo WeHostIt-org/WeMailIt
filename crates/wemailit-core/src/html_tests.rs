@@ -316,6 +316,9 @@ fn unbounded() -> bound::Bounds {
         max_attributes: usize::MAX / 2,
         max_attribute_bytes: usize::MAX / 2,
         max_element_attributes: usize::MAX / 2,
+        max_steps: usize::MAX / 2,
+        max_errors: usize::MAX / 2,
+        max_escape_scan: u64::MAX / 2,
         deadline: Instant::now() + std::time::Duration::from_secs(600),
     }
 }
@@ -1399,4 +1402,675 @@ fn table_spans_are_lowered() {
         "{out}"
     );
     assert!(out.contains("<td>c"), "{out}");
+}
+
+// ------------------------------------------- what `ammonia`'s document does
+
+/// A model of `ammonia`'s `RcDom` (its `rcdom.rs`) for the tests: children in
+/// a `Vec` per node, text nodes among them, and the steps it takes over those
+/// `Vec`s (walking to find a child, moving the ones after an insertion or a
+/// removal, moving children), counted as `RcDom` takes them. Node ids follow
+/// the order of creation, as in the bounded run.
+struct Model {
+    nodes: RefCell<Vec<ModelNode>>,
+    steps: std::cell::Cell<usize>,
+    texts: std::cell::Cell<usize>,
+    errors: std::cell::Cell<usize>,
+}
+
+#[derive(Default)]
+struct ModelNode {
+    parent: Option<usize>,
+    children: Vec<Kid>,
+    contents: Option<usize>,
+}
+
+/// A child in the model: a node, or a text node and its text.
+#[derive(PartialEq, Eq)]
+enum Kid {
+    Node(usize),
+    Text(String),
+}
+
+/// What `html5ever`'s serialiser scans for `text`: for every `&` or 0xC2
+/// byte, the rest of the text up to the next `<` or `>` (exactly as its
+/// `write_escaped` calls `memchr3`).
+fn serialiser_scan(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut total = 0;
+    for (i, b) in bytes.iter().enumerate() {
+        if *b == b'&' || *b == 0xC2 {
+            let rest = &bytes[i + 1..];
+            let to = rest
+                .iter()
+                .position(|c| matches!(c, b'<' | b'>'))
+                .unwrap_or(rest.len());
+            total += u64::try_from(to).unwrap();
+        }
+    }
+    total
+}
+
+#[derive(Clone)]
+struct ModelHandle {
+    id: usize,
+    name: html5ever::QualName,
+    integration_point: bool,
+}
+
+type Child = html5ever::interface::NodeOrText<ModelHandle>;
+
+impl Model {
+    fn new() -> Self {
+        Self {
+            nodes: RefCell::new(vec![ModelNode::default()]),
+            steps: std::cell::Cell::new(0),
+            texts: std::cell::Cell::new(0),
+            errors: std::cell::Cell::new(0),
+        }
+    }
+
+    fn add(&self) -> usize {
+        let mut nodes = self.nodes.borrow_mut();
+        nodes.push(ModelNode::default());
+        nodes.len() - 1
+    }
+
+    fn handle(id: usize) -> ModelHandle {
+        ModelHandle {
+            id,
+            name: html5ever::QualName::new(None, html5ever::ns!(), html5ever::local_name!("")),
+            integration_point: false,
+        }
+    }
+
+    fn step(&self, n: usize) {
+        self.steps.set(self.steps.get() + n);
+    }
+
+    /// `get_parent_and_index`: walks the parent's children up to `id`.
+    fn index(&self, id: usize) -> Option<(usize, usize)> {
+        let nodes = self.nodes.borrow();
+        let parent = nodes[id].parent?;
+        let i = nodes[parent]
+            .children
+            .iter()
+            .position(|c| *c == Kid::Node(id))
+            .unwrap();
+        self.step(i + 1);
+        Some((parent, i))
+    }
+
+    /// `remove_from_parent`.
+    fn remove(&self, id: usize) {
+        if let Some((parent, i)) = self.index(id) {
+            let mut nodes = self.nodes.borrow_mut();
+            let len = nodes[parent].children.len();
+            self.step(len - i - 1);
+            nodes[parent].children.remove(i);
+            nodes[id].parent = None;
+        }
+    }
+}
+
+impl html5ever::interface::TreeSink for Model {
+    type Handle = ModelHandle;
+    type Output = ();
+    type ElemName<'a> = html5ever::ExpandedName<'a>;
+
+    fn finish(self) {}
+
+    fn parse_error(&self, _msg: std::borrow::Cow<'static, str>) {
+        self.errors.set(self.errors.get() + 1);
+    }
+
+    fn get_document(&self) -> ModelHandle {
+        Self::handle(0)
+    }
+
+    fn elem_name<'a>(&'a self, target: &'a ModelHandle) -> html5ever::ExpandedName<'a> {
+        target.name.expanded()
+    }
+
+    fn create_element(
+        &self,
+        name: html5ever::QualName,
+        _attrs: Vec<html5ever::Attribute>,
+        flags: html5ever::interface::ElementFlags,
+    ) -> ModelHandle {
+        let id = self.add();
+        if flags.template {
+            let contents = self.add();
+            self.nodes.borrow_mut()[id].contents = Some(contents);
+        }
+        ModelHandle {
+            id,
+            name,
+            integration_point: flags.mathml_annotation_xml_integration_point,
+        }
+    }
+
+    fn create_comment(&self, _text: StrTendril) -> ModelHandle {
+        Self::handle(self.add())
+    }
+
+    fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> ModelHandle {
+        Self::handle(self.add())
+    }
+
+    fn append(&self, parent: &ModelHandle, child: Child) {
+        let mut nodes = self.nodes.borrow_mut();
+        match child {
+            Child::AppendText(text) => {
+                if let Some(Kid::Text(last)) = nodes[parent.id].children.last_mut() {
+                    last.push_str(&text);
+                } else {
+                    nodes[parent.id].children.push(Kid::Text(text.to_string()));
+                    self.texts.set(self.texts.get() + 1);
+                }
+            }
+            Child::AppendNode(node) => {
+                assert!(nodes[node.id].parent.is_none());
+                nodes[node.id].parent = Some(parent.id);
+                nodes[parent.id].children.push(Kid::Node(node.id));
+            }
+        }
+    }
+
+    fn append_based_on_parent_node(
+        &self,
+        element: &ModelHandle,
+        prev_element: &ModelHandle,
+        child: Child,
+    ) {
+        let has_parent = self.nodes.borrow()[element.id].parent.is_some();
+        if has_parent {
+            self.append_before_sibling(element, child);
+        } else {
+            self.append(prev_element, child);
+        }
+    }
+
+    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {}
+
+    fn get_template_contents(&self, target: &ModelHandle) -> ModelHandle {
+        Self::handle(self.nodes.borrow()[target.id].contents.unwrap())
+    }
+
+    fn same_node(&self, x: &ModelHandle, y: &ModelHandle) -> bool {
+        x.id == y.id
+    }
+
+    fn set_quirks_mode(&self, _mode: html5ever::interface::QuirksMode) {}
+
+    fn append_before_sibling(&self, sibling: &ModelHandle, child: Child) {
+        let (parent, i) = self.index(sibling.id).unwrap();
+        let entry = match child {
+            Child::AppendText(text) => {
+                if i > 0 {
+                    if let Kid::Text(prev) = &mut self.nodes.borrow_mut()[parent].children[i - 1] {
+                        prev.push_str(&text);
+                        return;
+                    }
+                }
+                self.texts.set(self.texts.get() + 1);
+                Kid::Text(text.to_string())
+            }
+            Child::AppendNode(node) => {
+                self.remove(node.id);
+                Kid::Node(node.id)
+            }
+        };
+        let mut nodes = self.nodes.borrow_mut();
+        let len = nodes[parent].children.len();
+        self.step(len - i);
+        if let Kid::Node(id) = entry {
+            nodes[id].parent = Some(parent);
+        }
+        nodes[parent].children.insert(i, entry);
+    }
+
+    fn add_attrs_if_missing(&self, _target: &ModelHandle, _attrs: Vec<html5ever::Attribute>) {}
+
+    fn remove_from_parent(&self, target: &ModelHandle) {
+        self.remove(target.id);
+    }
+
+    fn reparent_children(&self, node: &ModelHandle, new_parent: &ModelHandle) {
+        let mut nodes = self.nodes.borrow_mut();
+        let moved = std::mem::take(&mut nodes[node.id].children);
+        self.step(moved.len());
+        for kid in &moved {
+            if let Kid::Node(id) = kid {
+                nodes[*id].parent = Some(new_parent.id);
+            }
+        }
+        nodes[new_parent.id].children.extend(moved);
+    }
+
+    fn is_mathml_annotation_xml_integration_point(&self, handle: &ModelHandle) -> bool {
+        handle.integration_point
+    }
+}
+
+/// What the model saw for `html`, parsed all at once as `ammonia` parses.
+struct Modelled {
+    children: Vec<u32>,
+    steps: usize,
+    texts: usize,
+    errors: usize,
+    /// What the serialiser scans for all text nodes.
+    escape_scan: u64,
+}
+
+fn modelled(html: &str) -> Modelled {
+    let mut parser = html5ever::parse_fragment(
+        Model::new(),
+        html5ever::ParseOpts::default(),
+        html5ever::QualName::new(None, html5ever::ns!(html), html5ever::local_name!("div")),
+        vec![],
+        false,
+    );
+    html5ever::tendril::TendrilSink::process(&mut parser, StrTendril::from(html));
+    parser.tokenizer.end();
+    let model = &parser.tokenizer.sink.sink;
+    let children = model
+        .nodes
+        .borrow()
+        .iter()
+        .map(|n| u32::try_from(n.children.len()).unwrap())
+        .collect();
+    let escape_scan = model
+        .nodes
+        .borrow()
+        .iter()
+        .flat_map(|n| n.children.iter())
+        .map(|kid| match kid {
+            Kid::Text(text) => serialiser_scan(text),
+            Kid::Node(_) => 0,
+        })
+        .sum();
+    Modelled {
+        children,
+        steps: model.steps.get(),
+        texts: model.texts.get(),
+        errors: model.errors.get(),
+        escape_scan,
+    }
+}
+
+/// `<p>` × `p` (siblings), a table, `unit` × `n` misplaced in the table, `x`.
+/// Each unit is foster-parented: put before the table, found by walking the
+/// root's children from the front.
+fn foster(p: usize, n: usize, unit: &str) -> String {
+    format!("{}<table>{}x", "<p>".repeat(p), unit.repeat(n))
+}
+
+/// Shapes that move nodes and text, and random tag soup.
+fn model_inputs() -> Vec<String> {
+    let mut inputs: Vec<String> = [
+        "a<b>b</b>c<i>d",
+        "<table>a<tr>b<td>c</td>d</tr>e</table>f",
+        "<b><div><i><u>x</b>y</u></i></div>",
+        "<a><p><a>x</a></p></a><table><b>y<tr><td>z</table>",
+        "<template><div>x<div>y</div>z</div></template><div>y</div>",
+        "<table><b><tr><td>a</td></tr>b</b><i>c</table>",
+        "<b>x<br>y<br><div>z</b>w",
+        "<b><div>a<br>b<br>c</b>d",
+        "<table><colgroup>\0<col></table>",
+        "<p>a\0b<table>\0c</table>",
+        "<select><option>a<option>b</select>",
+        "<table><caption>a<table>b</table>c</caption></table>",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    inputs.push(foster(50, 50, "\n"));
+    inputs.push(foster(50, 50, "&amp;"));
+    inputs.push(foster(50, 50, "<br>"));
+    inputs.push(foster(50, 50, "a<br>"));
+    inputs.push(format!("<b>{}<div>x</b>", "<br>".repeat(50)));
+    inputs.push(format!("<b><div>{}</b>", "a<br>".repeat(50)));
+    let pieces = [
+        "<",
+        ">",
+        "</",
+        "/>",
+        "x",
+        " ",
+        "\n",
+        "\0",
+        "&amp;",
+        "<b>",
+        "</b>",
+        "<i>",
+        "</i>",
+        "<a>",
+        "</a>",
+        "<p>",
+        "</p>",
+        "<div>",
+        "</div>",
+        "<table>",
+        "</table>",
+        "<tr>",
+        "<td>",
+        "</td>",
+        "<caption>",
+        "<colgroup>",
+        "<col>",
+        "<template>",
+        "</template>",
+        "<select>",
+        "<option>",
+        "<svg>",
+        "<math>",
+        "<br>",
+        "<!--",
+        "-->",
+        "<html a=1>",
+        "<body b=2>",
+        "<li>",
+        "<ul>",
+        "<pre>",
+        "<frameset>",
+        "&nbsp;",
+        "\u{a0}",
+        "&lt;",
+        "&gt;",
+        "a&b",
+    ];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..1500 {
+        let len = 5 + usize::try_from(next() % 120).unwrap();
+        inputs.push(
+            (0..len)
+                .map(|_| pieces[usize::try_from(next()).unwrap() % pieces.len()])
+                .collect(),
+        );
+    }
+    inputs
+}
+
+/// The bounded run keeps the children `ammonia`'s document has (text nodes
+/// included) exactly, the same text nodes, at least its steps and parse
+/// errors, and at least the serialiser's scans (exactly without attributes),
+/// on the shapes that move nodes and on random tag soup.
+#[test]
+fn the_bounded_run_models_ammonias_document() {
+    for html in &model_inputs() {
+        let (shape, children) = bound::run_children(html, unbounded());
+        let shape = shape.unwrap();
+        let model = modelled(html);
+        assert_eq!(children, model.children, "{html:?}");
+        assert_eq!(shape.text_nodes, model.texts, "{html:?}");
+        assert!(
+            shape.steps >= model.steps,
+            "{html:?}: {shape:?}, {}",
+            model.steps
+        );
+        assert!(
+            shape.errors >= model.errors,
+            "{html:?}: {shape:?}, {}",
+            model.errors
+        );
+        assert!(
+            shape.escape_scan >= model.escape_scan,
+            "{html:?}: {shape:?}, {}",
+            model.escape_scan
+        );
+        if !html.contains('=') {
+            // Without attributes, exactly the text nodes' scans.
+            assert_eq!(shape.escape_scan, model.escape_scan, "{html:?}");
+        }
+    }
+}
+
+/// Foster parenting walks the table's parent's children for every misplaced
+/// token (`ammonia`'s document finds the table from the front): text one
+/// token per line feed or character reference, or elements. Charged as steps
+/// and stopped at the budget.
+#[test]
+fn foster_parenting_is_charged_and_stopped() {
+    let (p, n) = (1000, 1000);
+    for unit in ["\n", "&amp;", "<br>"] {
+        let shape = run_shape(&foster(p, n, unit)).unwrap();
+        // Each walks past the thousand paragraphs (and moves what follows).
+        assert!(shape.steps >= p * n, "{unit:?}: {shape:?}");
+        assert!(shape.steps < 3 * p * n, "{unit:?}: {shape:?}");
+        assert_eq!(
+            bound::run(
+                &foster(p, n, unit),
+                bound::Bounds {
+                    max_steps: p * n / 2,
+                    ..unbounded()
+                }
+            ),
+            Err(bound::Stop::Steps),
+            "{unit:?}"
+        );
+    }
+    // Text first in the table and then line feeds: read all at once, as
+    // `ammonia` reads, the tokenizer makes them one token, a single walk. Fed
+    // in chunks, a chunk that starts with a line feed makes one token per line
+    // feed again, so the bounded run counts more than `ammonia` does, never
+    // less.
+    let html = format!("{}<table>x{}", "<p>".repeat(p), "\n".repeat(n));
+    assert!(modelled(&html).steps < 4 * p);
+    assert!(run_shape(&html).unwrap().steps >= modelled(&html).steps);
+    // The adoption agency algorithm removes the `div` from a `b` with a
+    // thousand children, and moves a thousand children.
+    let shape = run_shape(&format!("<b>{}<div>x</b>", "<br>".repeat(n))).unwrap();
+    assert!(shape.steps >= n, "{shape:?}");
+    let shape = run_shape(&format!("<b><div>{}</b>", "<br>".repeat(n))).unwrap();
+    assert!(shape.steps >= n, "{shape:?}");
+    // Through the sanitiser with the default limits: ten thousand of each
+    // (50 KB) would be a hundred million steps; refused at the budget, fast.
+    // (The full 2 MiB, 1.8 million line feeds past 100 000 paragraphs, measured
+    // at small scale: about 47 s of uninterruptible work in `ammonia`.)
+    let started = Instant::now();
+    assert_eq!(
+        sanitize(&foster(10_000, 10_000, "\n"), HashMap::new(), limits()),
+        Err(HtmlProblem::TooComplex)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // Ordinary mail with stray text between table rows is far within.
+    let mail = format!(
+        "{}<table><tr><td>a</td></tr>&nbsp;<tr><td>b</td></tr> x </table>",
+        "<p>para</p>".repeat(200)
+    )
+    .repeat(20);
+    let shape = run_shape(&mail).unwrap();
+    assert!(shape.steps < limits().max_tree_steps / 100, "{shape:?}");
+    assert!(sanitize(&mail, HashMap::new(), limits()).is_ok());
+}
+
+/// `ammonia`'s document keeps every parse error: counted, and stopped at the
+/// budget. `<table><b>` and then line feeds is one error per byte.
+#[test]
+fn parse_errors_are_counted_and_stopped() {
+    let html = format!("<table><b>{}", "\n".repeat(1000));
+    let shape = run_shape(&html).unwrap();
+    assert!(shape.errors >= 1000, "{shape:?}");
+    assert!(shape.errors >= modelled(&html).errors);
+    assert_eq!(
+        bound::run(
+            &html,
+            bound::Bounds {
+                max_errors: 500,
+                ..unbounded()
+            }
+        ),
+        Err(bound::Stop::Errors)
+    );
+    // Through the sanitiser: 200 000 errors are over the default budget.
+    let html = format!("<table><b>{}", "\n".repeat(200_000));
+    assert_eq!(
+        sanitize(&html, HashMap::new(), limits()),
+        Err(HtmlProblem::TooComplex)
+    );
+}
+
+/// U+0000 is dropped by the pre-filter: it changes nothing shown, and each one
+/// was one or two parse errors kept by `ammonia`'s document (2 MiB of them
+/// kept 154 MiB).
+#[test]
+fn nul_characters_are_dropped_before_parsing() {
+    assert_eq!(
+        filtered("a\0b<p dir=rtl>\0</p>").html,
+        "ab<p dir=\"rtl\"></p>"
+    );
+    // Never joined into markup: the text around it is escaped.
+    assert_eq!(filtered("&\0lt;<\0b>").html, "&amp;lt;&lt;b&gt;");
+    // Elsewhere the tokenizer has already made it U+FFFD.
+    assert_eq!(
+        filtered("<p dir=\"r\0\">x</p><textarea>\0</textarea>").html,
+        "<p dir=\"r\u{FFFD}\">x</p><textarea>\u{FFFD}</textarea>"
+    );
+    let nuls = "\0".repeat(10_000);
+    assert_eq!(filtered(&nuls).html, "");
+    assert_eq!(run_shape(&filtered(&nuls).html).unwrap().errors, 0);
+    assert_eq!(
+        sanitize(&format!("<p>a{nuls}b</p>"), HashMap::new(), limits()).map(|s| s.html),
+        Ok("<p>ab</p>".to_owned())
+    );
+}
+
+/// Tags whose names have characters outside `a-z 0-9 : _ -` are dropped by the
+/// pre-filter (their content stays), and so is `selectedcontent`, whose
+/// ancestors `ammonia` walks one by one.
+#[test]
+fn odd_tag_names_and_selectedcontent_are_dropped_before_parsing() {
+    for (html, out) in [
+        ("<a<b dir=rtl>x</a<b>", "x"),
+        ("<x\"y>x</x\"y>", "x"),
+        ("<x=y>x", "x"),
+        ("<caf\u{e9}>x</caf\u{e9}>", "x"),
+        ("<b\u{0}>x", "x"),
+        ("<selectedcontent>x</selectedcontent>", "x"),
+        ("<DIV Dir=RTL>x</DIV>", "<div dir=\"RTL\">x</div>"),
+        ("<my-el:x_1>x</my-el:x_1>", "<my-el:x_1>x</my-el:x_1>"),
+        ("<h1>x</h1>", "<h1>x</h1>"),
+    ] {
+        assert_eq!(filtered(html).html, out, "{html:?}");
+    }
+    // Every `<` in the output begins a tag with a plain name.
+    let out = filtered("<a<script>alert(1)</a<script><svg:x-y_1/>");
+    for (i, _) in out.html.match_indices('<') {
+        let rest = &out.html[i + 1..];
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        let name: String = rest
+            .chars()
+            .take_while(|c| !matches!(c, ' ' | '/' | '>'))
+            .collect();
+        assert!(
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b":_-".contains(&b)),
+            "{out:?}"
+        );
+    }
+    // Shown as the text it held.
+    assert_eq!(
+        sanitize(
+            "<div><selectedcontent>a</selectedcontent><x!y>b</x!y></div>",
+            HashMap::new(),
+            limits()
+        )
+        .map(|s| s.html),
+        Ok("<div>ab</div>".to_owned())
+    );
+}
+
+/// The bounded run parses as `ammonia` does, with scripting on (the default
+/// options of both): `noscript` is raw text, not markup.
+#[test]
+fn both_parsers_run_with_scripting_on() {
+    assert!(
+        html5ever::ParseOpts::default()
+            .tree_builder
+            .scripting_enabled
+    );
+    // The context element, the root and the `noscript`; its content is text.
+    assert_eq!(run_shape("<noscript><b><i><u>x").unwrap().nodes, 3);
+    assert_eq!(
+        modelled("<noscript><b><i><u>x").children.len(),
+        // The document and the same three.
+        4
+    );
+}
+
+/// Sloppy mail that leaves a `font` open recreates it, with its attributes,
+/// in every later paragraph: more attribute bytes than twice the input, within
+/// the fixed allowance on top.
+#[test]
+fn a_font_left_open_is_recreated_within_the_allowance() {
+    let html = format!(
+        "<p><font face=\"Arial, Helvetica, sans-serif\" size=\"2\" color=\"#333333\">a</p>{}",
+        "<p>short line</p>".repeat(2000)
+    );
+    let shape = run_shape(&html).unwrap();
+    assert!(shape.attribute_bytes > 2 * html.len(), "{shape:?}");
+    assert!(shape.attribute_bytes < 2 * html.len() + ATTRIBUTE_BYTES_ALLOWANCE);
+    let out = sanitize(&html, HashMap::new(), limits()).unwrap().html;
+    assert_eq!(out.matches("<font").count(), 2001);
+}
+
+/// `html5ever`'s serialiser looks for the next `<` or `>` in the rest of a
+/// text node for every `&` or 0xC2 byte (U+00A0…) in it: quadratic in a long
+/// text of them. Charged exactly, and stopped at the budget.
+#[test]
+fn the_serialisers_escape_scans_are_charged_and_stopped() {
+    let html = format!("<p>{}</p>", "&amp;".repeat(1000));
+    let shape = run_shape(&html).unwrap();
+    // 1000 `&`, each scanning the rest of the text.
+    assert_eq!(shape.escape_scan, 999 * 1000 / 2);
+    assert_eq!(shape.escape_scan, modelled(&html).escape_scan);
+    // A `<` settles the ones before it.
+    let html = format!("<p>{}</p>", "&amp;&lt;".repeat(1000));
+    assert_eq!(run_shape(&html).unwrap().escape_scan, 0);
+    let html = format!("<p>{}</p>", "\u{a0}".repeat(1000));
+    assert_eq!(
+        run_shape(&html).unwrap().escape_scan,
+        modelled(&html).escape_scan
+    );
+    assert_eq!(
+        bound::run(
+            &html,
+            bound::Bounds {
+                max_escape_scan: 1000,
+                ..unbounded()
+            }
+        ),
+        Err(bound::Stop::Escapes)
+    );
+    // Through the sanitiser: 150 000 `&` (150 KB) would scan 1.1 * 10^10 bytes
+    // per pass, over the budget (2 MiB of them: about 50 s per pass that cannot
+    // be interrupted); refused.
+    let started = Instant::now();
+    assert_eq!(
+        sanitize(&"&".repeat(150_000), HashMap::new(), limits()),
+        Err(HtmlProblem::TooComplex)
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    // A 100 KB paragraph of `&nbsp;` is far within.
+    let html = format!("<p>{}</p>", "&nbsp;".repeat(17_000));
+    let shape = run_shape(&html).unwrap();
+    assert!(shape.escape_scan < MAX_ESCAPE_SCAN / 10, "{shape:?}");
+    assert!(sanitize(&html, HashMap::new(), limits()).is_ok());
 }

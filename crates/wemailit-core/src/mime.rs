@@ -323,6 +323,26 @@ JVBERi0xLjQK\r\n\
         assert_eq!(parsed.snippet.as_deref(), Some("Schöne Grüße"));
     }
 
+    /// A base64 `text/html` part keeps its NUL characters through the MIME
+    /// parser (so they reach the sanitiser, whose pre-filter drops them).
+    #[test]
+    fn nul_characters_in_an_html_part_reach_the_sanitiser_and_are_dropped() {
+        let raw = b"From: a@example.org\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+PHA+YQAAAGI8L3A+\r\n";
+        let message = MessageParser::new().parse(&raw[..]).unwrap();
+        let part = message.html_body().next().unwrap();
+        assert_eq!(part.text().as_deref(), Some("<p>a\0\0\0b</p>"));
+        let limits = crate::engine::EngineLimits::default().html_limits();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        match sanitized_html(raw, limits, deadline).unwrap() {
+            HtmlOutcome::Shown(safe) => assert_eq!(safe.html, "<p>ab</p>"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn decodes_encoded_words() {
         assert_eq!(
