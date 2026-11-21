@@ -278,13 +278,13 @@ pub struct EngineLimits {
     /// 1 second.
     pub html_render_interval: Duration,
     /// Memory limit of one HTML worker process, in bytes, with
-    /// [`HtmlWorker::Process`] (64 MiB to 64 GiB, and at least twice the sum
-    /// of `max_html_size` and `max_html_images_total`); a worker that needs
-    /// more is stopped and the message is not shown
-    /// ([`HtmlProblem::TooComplex`]). The largest measured sanitisations at
-    /// the default limits peak at about 70 MB above the starting heap; the
-    /// estimated bound is about 120 MB. Up to `max_html_renders` workers run at
-    /// once. Default: 384 MiB.
+    /// [`HtmlWorker::Process`] (at least
+    /// [`EngineLimits::min_html_worker_memory`], 250 MiB at the default HTML
+    /// limits, and at most 64 GiB); a worker that needs more is stopped and the
+    /// message is not shown ([`HtmlProblem::TooComplex`]). The largest
+    /// measured sanitisations at the default limits peak at about 60 to 70 MB;
+    /// the estimated bound is about 120 MB. Up to `max_html_renders` workers
+    /// run at once. Default: 256 MiB.
     pub html_worker_memory: u64,
 }
 
@@ -331,7 +331,7 @@ impl Default for EngineLimits {
             max_html_renders_per_owner: 2,
             html_render_burst: 60,
             html_render_interval: Duration::from_secs(1),
-            html_worker_memory: 384 * 1024 * 1024,
+            html_worker_memory: 256 * 1024 * 1024,
         }
     }
 }
@@ -547,18 +547,17 @@ impl EngineLimits {
     }
 
     fn validate_html_worker(&self) -> Result<()> {
-        // The worker holds the request (the HTML and the images) and works on
-        // copies of it; below this it could refuse every message.
-        let least = (2 * (self.max_html_size as u64 + self.max_html_images_total as u64))
-            .max(Self::MIN_HTML_WORKER_MEMORY);
+        let least = self.min_html_worker_memory();
         if self.html_worker_memory < least || self.html_worker_memory > Self::MAX_HTML_WORKER_MEMORY
         {
             return Err(Error::invalid_config(
                 "limits.html_worker_memory",
                 format!(
-                    "must be between {least} and {} bytes (64 MiB, or twice the sum of \
-                     limits.max_html_size and limits.max_html_images_total if more, \
-                     to 64 GiB)",
+                    "must be between {least} bytes ({} MiB: 128 MiB plus 36 times \
+                     limits.max_html_size plus 10 times limits.max_html_images_total, what \
+                     the largest messages the HTML limits let through need) and {} bytes \
+                     (64 GiB)",
+                    least.div_ceil(1024 * 1024),
                     Self::MAX_HTML_WORKER_MEMORY
                 ),
             ));
@@ -566,8 +565,39 @@ impl EngineLimits {
         Ok(())
     }
 
-    /// Smallest [`EngineLimits::html_worker_memory`].
-    pub const MIN_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024;
+    /// Smallest [`EngineLimits::html_worker_memory`] for these HTML limits:
+    /// [`EngineLimits::MIN_HTML_WORKER_MEMORY`] plus 36 times
+    /// `max_html_size` plus 10 times `max_html_images_total` (250 MiB at the
+    /// defaults). Below it, messages the HTML limits let through could be
+    /// refused for memory.
+    ///
+    /// Measured (debug build on Windows through the worker's capped
+    /// allocator, so the Rust heap only, the worker's copies of the request
+    /// included; the smallest limit at which each message still shows, by
+    /// bisection, 1 MiB steps): a table followed by 2 MiB of line feeds,
+    /// 57 MiB, about 28.5 bytes per HTML byte, the worst shown shape per byte;
+    /// 2 MB of ordinary newsletter HTML, 17 MiB (9 per byte); 4.8 MiB of
+    /// inline PNGs with almost no HTML, 40 MiB (8.3 per image byte: the
+    /// request and its decoded copy, the base64 `data:` URL, and that URL
+    /// again in every pass's document and output); the two together, 60 MiB;
+    /// 98 000 nodes, 19 MiB. So 36 per HTML byte and 10 per image byte (the
+    /// measured worst with about a quarter more for shapes not measured), and
+    /// a base of 128 MiB for what the sanitiser's other bounds allow whatever
+    /// the size (about 45 MB of copied attributes, rewritten values, kept
+    /// parse errors and text nodes in the estimated bound), the sanitising
+    /// thread's 8 MiB stack, the executable's data, and on Linux the C
+    /// library's arenas, which `RLIMIT_DATA` also counts. Messages that would
+    /// be refused anyway (too complex, timed out) may be refused for memory
+    /// instead; the outcome is the same.
+    pub fn min_html_worker_memory(&self) -> u64 {
+        Self::MIN_HTML_WORKER_MEMORY
+            .saturating_add((self.max_html_size as u64).saturating_mul(36))
+            .saturating_add((self.max_html_images_total as u64).saturating_mul(10))
+    }
+
+    /// The base of [`EngineLimits::min_html_worker_memory`] (what any
+    /// sanitisation may need whatever the message's size).
+    pub const MIN_HTML_WORKER_MEMORY: u64 = 128 * 1024 * 1024;
 
     /// Largest [`EngineLimits::html_worker_memory`].
     pub const MAX_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024 * 1024;
@@ -1042,6 +1072,38 @@ const HTML_SLOT_WAIT: Duration = Duration::from_secs(1);
 /// the sanitiser, which checks the deadline itself and stops.
 const HTML_WAIT_GRACE: Duration = Duration::from_secs(1);
 
+/// What a sanitisation that timed out costs of the owner's display budget
+/// ([`EngineLimits::html_render_burst`]), the one taken to start it included.
+/// It held a display slot for the whole budget (and with a worker process the
+/// kill grace), about three seconds, where an ordinary message holds one for a
+/// few milliseconds: at the default refill of one per second, someone opening
+/// only messages that time out holds one slot about a third of the time, not
+/// all of the time, so two people cannot keep all four slots taken.
+pub(crate) const TIMED_OUT_RENDER_COST: u32 = 10;
+
+/// What a finished sanitisation does with its outcome: remembers it, and if
+/// it timed out (it held its slot for the whole budget) charges the owner
+/// [`TIMED_OUT_RENDER_COST`] starts of the display budget in all (one was
+/// taken to start it).
+fn remember_html_outcome(
+    cache: Arc<HtmlCache>,
+    starts: Arc<Mutex<RateLimiter>>,
+    owner: OwnerId,
+    id: MessageId,
+    version: crate::html_cache::Version,
+    epoch: u64,
+) -> impl FnOnce(&HtmlOutcome) + Send + 'static {
+    move |outcome| {
+        if matches!(outcome, HtmlOutcome::NotShown(HtmlProblem::TimedOut)) {
+            starts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .charge(&owner, TIMED_OUT_RENDER_COST - 1, Instant::now());
+        }
+        cache.put(&owner, id, version, epoch, outcome);
+    }
+}
+
 /// One running sanitisation of an owner; the count goes down when dropped.
 struct HtmlRunning {
     map: Arc<Mutex<HashMap<OwnerId, usize>>>,
@@ -1162,6 +1224,26 @@ impl RateLimiter {
         true
     }
 
+    /// Takes up to `n` more of `owner`'s tokens (down to none): a cost found
+    /// out after the call that [`RateLimiter::try_take`] already admitted.
+    fn charge(&mut self, owner: &OwnerId, n: u32, now: Instant) {
+        let (burst, interval) = (self.burst, self.interval);
+        let bucket = self.buckets.get(owner).map_or(
+            Bucket {
+                tokens: burst,
+                at: now,
+            },
+            |b| Self::refill(burst, interval, *b, now),
+        );
+        self.buckets.insert(
+            owner.clone(),
+            Bucket {
+                tokens: bucket.tokens.saturating_sub(n),
+                ..bucket
+            },
+        );
+    }
+
     #[cfg(test)]
     fn tracked(&self) -> usize {
         self.buckets.len()
@@ -1185,8 +1267,9 @@ struct Inner {
     html_renders: Arc<Semaphore>,
     /// Sanitisations running per owner ([`EngineLimits::max_html_renders_per_owner`]).
     html_running: Arc<Mutex<HashMap<OwnerId, usize>>>,
-    /// Sanitisations started per owner ([`EngineLimits::html_render_burst`]).
-    html_starts: Mutex<RateLimiter>,
+    /// Sanitisations started per owner ([`EngineLimits::html_render_burst`]);
+    /// shared with the work so that a time-out is charged when it is known.
+    html_starts: Arc<Mutex<RateLimiter>>,
     /// Outcomes of recent sanitisations ([`HtmlCache`]).
     html_cache: Arc<HtmlCache>,
     /// Where sanitising runs ([`EngineOptions::html_worker`]).
@@ -1528,7 +1611,10 @@ impl Engine {
                 body_fetches,
                 html_renders,
                 html_running: Arc::new(Mutex::new(HashMap::new())),
-                html_starts: Mutex::new(RateLimiter::new(limits_html_burst, limits_html_interval)),
+                html_starts: Arc::new(Mutex::new(RateLimiter::new(
+                    limits_html_burst,
+                    limits_html_interval,
+                ))),
                 html_cache: Arc::new(HtmlCache::default()),
                 html_worker,
                 connections,
@@ -2562,8 +2648,14 @@ impl Scope {
         .map_err(|_| Error::Internal("display limiter closed".into()))?;
         let limits = inner.limits.html_limits();
         let budget = inner.limits.html_time_budget;
-        let cache = inner.html_cache.clone();
-        let owner = self.owner.clone();
+        let remember = remember_html_outcome(
+            inner.html_cache.clone(),
+            inner.html_starts.clone(),
+            self.owner.clone(),
+            id,
+            version,
+            epoch,
+        );
         // The work keeps its slots until it has really ended (with a worker
         // process: until the worker has been reaped), and remembers its
         // outcome itself, also when this call stops waiting for it.
@@ -2573,7 +2665,7 @@ impl Scope {
                     let _permit = permit;
                     let _running = running;
                     let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
-                    cache.put(&owner, id, version, epoch, &outcome);
+                    remember(&outcome);
                     Ok::<_, Error>(outcome)
                 }),
                 budget + HTML_WAIT_GRACE,
@@ -2603,7 +2695,7 @@ impl Scope {
                                 }
                             }
                         };
-                        cache.put(&owner, id, version, epoch, &outcome);
+                        remember(&outcome);
                         Ok::<_, Error>(outcome)
                     }),
                     // The worker is killed at the deadline plus its grace; one
@@ -3653,7 +3745,10 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 46] = [
+        let bad: [fn(&mut EngineLimits); 49] = [
+            |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
+            |l| l.html_worker_memory = 64 * 1024 * 1024,
+            |l| l.html_worker_memory = EngineLimits::MAX_HTML_WORKER_MEMORY + 1,
             |l| l.max_html_tree_steps = 0,
             |l| l.max_html_tree_steps = 1_000_000_001,
             |l| l.max_html_parse_errors = 0,
@@ -3786,6 +3881,58 @@ mod tests {
         let much_later = start + Duration::from_hours(1);
         assert!(limiter.try_take(&alice, much_later));
         assert_eq!(limiter.tracked(), 1);
+    }
+
+    /// A cost found out afterwards (a timed-out display) takes more of the
+    /// owner's tokens, down to none, and they come back at the usual rate.
+    #[test]
+    fn rate_limiter_charges_a_late_cost() {
+        let start = Instant::now();
+        let mut limiter = RateLimiter::new(10, Duration::from_secs(1));
+        let alice = OwnerId::new("user:alice").unwrap();
+        let bob = OwnerId::new("user:bob").unwrap();
+        assert!(limiter.try_take(&alice, start));
+        limiter.charge(&alice, TIMED_OUT_RENDER_COST - 1, start);
+        assert!(!limiter.try_take(&alice, start), "the time-out used it all");
+        assert!(limiter.try_take(&bob, start), "others are not affected");
+        // More than is left: down to none, not below.
+        limiter.charge(&bob, 100, start);
+        assert!(!limiter.try_take(&bob, start));
+        let later = start + Duration::from_secs(1);
+        assert!(limiter.try_take(&bob, later), "refilled from none");
+        assert!(limiter.try_take(&alice, later));
+        assert!(!limiter.try_take(&alice, later));
+    }
+
+    /// The worker's memory minimum follows the HTML limits, and the default
+    /// meets it.
+    #[test]
+    fn the_worker_memory_minimum_follows_the_html_limits() {
+        const MIB: u64 = 1024 * 1024;
+        let d = EngineLimits::default();
+        assert_eq!(d.min_html_worker_memory(), 250 * MIB);
+        assert_eq!(d.html_worker_memory, 256 * MIB);
+        assert!(d.html_worker_memory >= d.min_html_worker_memory());
+        let largest = EngineLimits {
+            max_html_size: 16 * 1024 * 1024,
+            max_html_image_size: 64 * 1024 * 1024,
+            max_html_images_total: 64 * 1024 * 1024,
+            ..EngineLimits::default()
+        };
+        assert_eq!(
+            largest.min_html_worker_memory(),
+            (128 + 36 * 16 + 10 * 64) * MIB
+        );
+        let options = |limits: EngineLimits| EngineOptions {
+            limits,
+            ..EngineOptions::new(StoreLocation::InMemory, Arc::new(MemorySecretStore::new()))
+        };
+        let mut l = largest.clone();
+        l.html_worker_memory = l.min_html_worker_memory();
+        assert!(Engine::open(options(l.clone())).is_ok());
+        l.html_worker_memory -= 1;
+        let err = Engine::open(options(l)).unwrap_err().to_string();
+        assert!(err.contains("html_worker_memory"), "{err}");
     }
 
     /// The engine's futures must be `Send`: the server runs them on a

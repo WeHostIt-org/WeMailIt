@@ -171,16 +171,44 @@ opening the message again starts no new process.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `WEMAILIT_HTML_WORKER_MEMORY_MB` | `384` | Memory limit of one helper process, in MiB (64–65536). Up to 4 run at once (2 per person), so allow up to 4 × this value (about 1.5 GiB at the default) on top of the server's own memory in the worst case; a typical message needs a few MiB. Lower it only if messages that should show start appearing as text. |
-| `WEMAILIT_HTML_WORKER` | `process` | `process`, or `in-process` for development only: HTML mail is then cleaned inside the server, without the memory limit or the kill, and the server logs a warning. Do not use `in-process` in production. |
+| `WEMAILIT_HTML_WORKER_MEMORY_MB` | `256` | Memory limit of one helper process, in MiB (250–65536). 250 MiB is what the largest messages the HTML limits let through need (2 MiB of HTML with 5 MiB of inline images; the heaviest measured needed about 60 MiB, plus room for shapes not measured); a lower value stops the server at start with a message saying so. A typical message needs a few MiB. See **Memory planning** below. |
+| `WEMAILIT_HTML_WORKER` | `process` | `process`, or `in-process` for development only: HTML mail is then cleaned inside the server, without the memory limit or the kill. A release build refuses to start with `in-process` unless `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` is also set (see below); a development build only logs a warning. |
+| `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` | unset | Set to `1` to let a release build start with `WEMAILIT_HTML_WORKER=in-process`, for example to diagnose a host where the helper process cannot start. Never needed otherwise: without the helper process, one hostile message can take the whole server down. |
 
-The memory limit is an operating-system limit on Linux (the container). On Windows and
-macOS (development builds) it is a limit in the server's memory allocator instead. At
-start the server logs which applies, and checks once that the helper process starts;
-if it cannot (for example the executable is on a `noexec` mount), it logs an error and
-HTML mail is shown as text. The helper needs no shell, no writable file and no extra
-permission: it runs as the same user, under the same read-only filesystem and
-`no-new-privileges` settings, so the shipped `compose.yaml` and image need no change.
+**Memory planning.** Up to 4 helper processes run at once (2 per person), each limited
+to `WEMAILIT_HTML_WORKER_MEMORY_MB`: plan for **4 × 256 MiB = 1 GiB** at the default on
+top of the server's own memory in the worst case (4 × the value you set if you change
+it). They exist only while a message is being prepared (well under a second each), and
+results are remembered. Give the container a memory limit that covers the server plus
+that total, for example `mem_limit: 2g` in `compose.yaml` (a commented suggestion is in
+the shipped file), so that a surprise stays inside the container. Each helper process
+asks the kernel to stop it first when memory runs out (`oom_score_adj` 1000), so the
+server keeps running and only that message is shown as text.
+
+**Production is the Linux container.** On Linux the memory limit is an operating-system
+limit (`RLIMIT_DATA`, with `RLIMIT_AS` and a CPU-time limit as backstops), the helper
+process is kept out of core dumps, and it is the kernel's first choice when memory runs
+out. The Windows (and macOS) build's limit is for development only: it is a limit in
+the server's memory allocator, which counts the Rust heap but not thread stacks, and
+there is no CPU-time limit (the wall-clock kill still applies). Do not deploy the
+Windows build as a server.
+
+At start the server logs which limits apply, and checks once that the helper process
+starts and works; if it cannot (for example the executable is on a `noexec` mount), it
+logs an error and HTML mail is shown as text. A helper process that cannot start or set
+up its limits later (memory pressure, for example) makes the message show as text with
+a "try again" notice, is not remembered, and is logged as an error at most once a
+minute. The helper needs no shell, no writable file and no extra permission: it runs as
+the same user, under the same read-only filesystem and `no-new-privileges` settings, so
+the shipped `compose.yaml` and image need no change.
+
+**Upgrading.** On Linux the server starts its helper processes from its own running
+image (`/proc/self/exe`), so replacing the executable on disk (an upgrade in place)
+does not affect a running server: it keeps using the version it started with until it
+is restarted, and then uses the new one. With the container image, upgrading replaces
+the container anyway. On other platforms the server starts the file it was started
+from, so restart it after replacing that file; until then, HTML mail may be shown as
+text with a notice if the old server and the new file do not match.
 
 Other mail limits (time limits, cache sizes) use the engine's built-in values and
 cannot be changed. Two of them matter for planning: Mailbox Login checks also wait for

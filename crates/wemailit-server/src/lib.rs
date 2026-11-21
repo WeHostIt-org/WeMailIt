@@ -533,6 +533,8 @@ fn tighten_existing_dir(dir: &Path) {
             return;
         }
     };
+    // Group and other permission bits; written as a mask because that is how modes are read.
+    #[allow(clippy::verbose_bit_mask)]
     if mode & 0o077 == 0 {
         return;
     }

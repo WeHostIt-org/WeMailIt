@@ -42,6 +42,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # Memory: the server itself plus up to 4 HTML mail helper processes of
+    # WEMAILIT_HTML_WORKER_MEMORY_MB (256 MiB) each, so about 1 GiB more in the
+    # worst case (see "Memory planning" in docs/install.md). A container limit
+    # keeps that from reaching the rest of the host; when it is reached, the
+    # kernel stops a helper process first (they ask to be its first choice), not
+    # the server.
+    # mem_limit: 2g
 
 networks:
   # A network of its own with a fixed gateway, so the trusted proxy address

@@ -21,7 +21,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
-use wemailit_core::{HtmlInput, HtmlWorker, WorkerCommand};
+use wemailit_core::{HtmlWorker, WorkerCommand};
 use wemailit_server::{
     api,
     config::{Config, LogFormat},
@@ -60,8 +60,9 @@ Configuration is read from environment variables:
   WEMAILIT_MAILBOX_LOGIN_CONCURRENCY      mailbox password checks at once (default 4)
   WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE       people Mailbox Login may create (default 1000)
   WEMAILIT_SSO_MAX_PEOPLE                 people single sign-on may create (default 1000)
-  WEMAILIT_HTML_WORKER_MEMORY_MB          memory per HTML mail display  (default 384)
+  WEMAILIT_HTML_WORKER_MEMORY_MB          memory per HTML mail display  (default 256, at least 250)
   WEMAILIT_HTML_WORKER                    process | in-process (development only)
+  WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS   1 to let a release build use in-process
 ";
 
 /// The HTML mail worker's memory limit where the operating system gives none
@@ -141,7 +142,7 @@ fn html_worker() -> ExitCode {
         return ExitCode::from(wemailit_core::html_worker::EXIT_BAD_REQUEST);
     }
     ExitCode::from(wemailit_core::html_worker_main(
-        stdin.lock(),
+        stdin,
         std::io::stdout().lock(),
         HEAP_LIMIT,
     ))
@@ -326,6 +327,8 @@ async fn serve(config: Config) -> Result<()> {
 /// `html-worker`), unless `WEMAILIT_HTML_WORKER=in-process`.
 fn html_worker_setting(config: &Config) -> Result<HtmlWorker> {
     if config.html_in_process {
+        // A release build gets here only with WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS
+        // set (see config.rs).
         tracing::warn!(
             "WEMAILIT_HTML_WORKER is in-process: HTML mail is sanitised inside the server \
              process, without a memory limit or a kill. Use this only for development."
@@ -342,24 +345,20 @@ fn html_worker_setting(config: &Config) -> Result<HtmlWorker> {
     Ok(HtmlWorker::Process(command))
 }
 
-/// Sanitises a tiny message once with `worker`, so that a helper process that
-/// cannot start (a read-only or `noexec` mount, a missing executable) is
+/// Sanitises a tiny message once with `worker`
+/// ([`wemailit_core::html_worker::self_check`]), so that a helper process
+/// that cannot start (a read-only or `noexec` mount, a missing executable) is
 /// reported at start-up rather than at the first message. Not fatal: HTML
 /// mail is then shown as text with a notice.
 async fn check_html_worker(worker: &HtmlWorker, limits: &wemailit_core::EngineLimits) {
     if *worker == HtmlWorker::InProcess {
         return;
     }
-    let input = HtmlInput {
-        html: "<p>WeMailIt</p>".to_owned(),
-        inline: Vec::new(),
-    };
-    match wemailit_core::html_worker::sanitize_html(worker, input, limits).await {
-        Ok(Ok(safe)) if safe.html == "<p>WeMailIt</p>" => {}
-        other => tracing::error!(
-            result = ?other.map(|r| r.map(|_| "unexpected output")),
+    if let Err(problem) = wemailit_core::html_worker::self_check(worker, limits).await {
+        tracing::error!(
+            %problem,
             "the HTML mail helper process does not work; HTML mail will be shown as text"
-        ),
+        );
     }
 }
 

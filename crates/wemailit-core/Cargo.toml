@@ -30,9 +30,12 @@ cssparser = { version = "0.38", default-features = false }
 url = "2"
 
 # The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
-# Object that kills the worker with the server on Windows.
+# Object that kills the worker with the server on Windows. `rustix` (Linux
+# only, `process` for prctl) marks the worker non-dumpable without `unsafe` in
+# this workspace.
 [target.'cfg(target_os = "linux")'.dependencies]
 rlimit = "0.11"
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2.1"

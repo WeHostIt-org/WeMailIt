@@ -14,10 +14,16 @@
 //! and each owner may use at most a share of either ([`OWNER_SHARE`]): an owner
 //! over their share loses their own oldest entries, never someone else's.
 //!
-//! A timed-out sanitisation is remembered only for [`TIMED_OUT_TTL`] (the
-//! machine may just have been busy), long enough that a message that always
-//! times out is not sanitised again in a tight loop; each new try is charged
-//! to the owner's display budget like any other sanitisation.
+//! A timed-out sanitisation is remembered only for a while (the machine may
+//! just have been busy): [`TIMED_OUT_TTLS`] gives 10 seconds the first time,
+//! then 1 minute, then 10 minutes for every further time-out of the same
+//! message at the same body version in a row. A message that always times out
+//! therefore holds a display slot (about three seconds each try) less and less
+//! often. The count starts again when the body changes, when the message is
+//! shown or refused for another reason, or when its entry is evicted; an
+//! expired time-out stays in the cache (answering nothing) only to carry the
+//! count. Each new try is also charged to the owner's display budget, a
+//! time-out several times over (see `engine.rs`).
 //!
 //! An outcome computed while an owner's entries were flushed (an account
 //! removed during the work) is not remembered: [`HtmlCache::put`] takes the
@@ -49,8 +55,14 @@ pub(crate) const OWNER_SHARE: usize = 4;
 /// showing it sanitises again, charged to the owner's display budget.
 pub(crate) const MAX_ENTRY_HTML: usize = MAX_BYTES / OWNER_SHARE / 4;
 
-/// How long a timed-out outcome is remembered.
-pub(crate) const TIMED_OUT_TTL: Duration = Duration::from_secs(10);
+/// How long a timed-out outcome is remembered: the first time-out of a
+/// message at a body version, the second in a row, and the third and every
+/// later one.
+pub(crate) const TIMED_OUT_TTLS: [Duration; 3] = [
+    Duration::from_secs(10),
+    Duration::from_mins(1),
+    Duration::from_mins(10),
+];
 
 /// Bytes counted for an entry besides its HTML.
 const ENTRY_OVERHEAD: usize = 256;
@@ -63,7 +75,7 @@ pub(crate) struct Caps {
     pub owner_entries: usize,
     pub owner_bytes: usize,
     pub entry_html: usize,
-    pub timed_out_ttl: Duration,
+    pub timed_out_ttls: [Duration; 3],
 }
 
 impl Default for Caps {
@@ -74,7 +86,7 @@ impl Default for Caps {
             owner_entries: MAX_ENTRIES / OWNER_SHARE,
             owner_bytes: MAX_BYTES / OWNER_SHARE,
             entry_html: MAX_ENTRY_HTML,
-            timed_out_ttl: TIMED_OUT_TTL,
+            timed_out_ttls: TIMED_OUT_TTLS,
         }
     }
 }
@@ -104,8 +116,11 @@ struct Entry {
     remembered: Remembered,
     bytes: usize,
     used: u64,
-    /// When a timed-out outcome is forgotten.
+    /// When a timed-out outcome stops answering.
     expires: Option<Instant>,
+    /// Time-outs of this message at this version in a row, this one included
+    /// (0 for any other outcome).
+    timeouts: u32,
 }
 
 /// One owner's use of the cache.
@@ -210,19 +225,29 @@ impl HtmlCache {
         id: MessageId,
         version: Version,
     ) -> Option<Remembered> {
+        self.get_at(owner, id, version, Instant::now())
+    }
+
+    fn get_at(
+        &self,
+        owner: &OwnerId,
+        id: MessageId,
+        version: Version,
+        now: Instant,
+    ) -> Option<Remembered> {
         let mut state = self.lock();
         state.clock += 1;
-        let now = state.clock;
+        let clock = state.clock;
         let key = (owner.clone(), id);
         let entry = state.entries.get_mut(&key)?;
         if entry.version != version {
             return None;
         }
-        if entry.expires.is_some_and(|at| Instant::now() >= at) {
-            state.remove(&key);
+        if entry.expires.is_some_and(|at| now >= at) {
+            // Kept (it answers nothing) to carry the time-out count.
             return None;
         }
-        entry.used = now;
+        entry.used = clock;
         Some(entry.remembered.clone())
     }
 
@@ -236,6 +261,18 @@ impl HtmlCache {
         epoch: u64,
         outcome: &HtmlOutcome,
     ) {
+        self.put_at(owner, id, version, epoch, outcome, Instant::now());
+    }
+
+    fn put_at(
+        &self,
+        owner: &OwnerId,
+        id: MessageId,
+        version: Version,
+        epoch: u64,
+        outcome: &HtmlOutcome,
+        now: Instant,
+    ) {
         let remembered = match outcome {
             HtmlOutcome::Shown(safe) if safe.html.len() > self.caps.entry_html => {
                 Remembered::ShownNotKept {
@@ -245,8 +282,7 @@ impl HtmlCache {
             }
             other => Remembered::Outcome(other.clone()),
         };
-        let expires = matches!(outcome, HtmlOutcome::NotShown(HtmlProblem::TimedOut))
-            .then(|| Instant::now() + self.caps.timed_out_ttl);
+        let timed_out = matches!(outcome, HtmlOutcome::NotShown(HtmlProblem::TimedOut));
         let bytes = ENTRY_OVERHEAD
             + owner.as_str().len()
             + match &remembered {
@@ -260,7 +296,20 @@ impl HtmlCache {
         state.clock += 1;
         let used = state.clock;
         let key = (owner.clone(), id);
-        state.remove(&key);
+        let earlier = state.remove(&key);
+        let (timeouts, expires) = if timed_out {
+            // In a row: the entry it replaces timed out too, at this version.
+            let before = earlier
+                .filter(|e| e.version == version)
+                .map_or(0, |e| e.timeouts);
+            let timeouts = before.saturating_add(1);
+            let step = usize::try_from(timeouts - 1)
+                .unwrap_or(usize::MAX)
+                .min(self.caps.timed_out_ttls.len() - 1);
+            (timeouts, Some(now + self.caps.timed_out_ttls[step]))
+        } else {
+            (0, None)
+        };
         state.insert(
             key,
             Entry {
@@ -269,6 +318,7 @@ impl HtmlCache {
                 bytes,
                 used,
                 expires,
+                timeouts,
             },
         );
         // The owner's share first, from their own oldest entries (the new one
@@ -339,7 +389,7 @@ mod tests {
             owner_entries: entries,
             owner_bytes: bytes,
             entry_html,
-            timed_out_ttl: TIMED_OUT_TTL,
+            timed_out_ttls: TIMED_OUT_TTLS,
         }
     }
 
@@ -428,12 +478,13 @@ mod tests {
             "within the time to live"
         );
         let c = HtmlCache::new(Caps {
-            timed_out_ttl: Duration::ZERO,
+            timed_out_ttls: [Duration::ZERO; 3],
             ..Caps::default()
         });
         c.put(&a, MessageId(1), v, 0, &timed_out);
         assert_eq!(c.get(&a, MessageId(1), v), None, "expired");
-        assert_eq!((c.len(), c.bytes()), (0, 0));
+        // Kept only to count time-outs in a row: it holds no HTML.
+        assert_eq!(c.bytes(), ENTRY_OVERHEAD + "alice".len());
         // Other refusals stay.
         c.put(
             &a,
@@ -443,6 +494,53 @@ mod tests {
             &HtmlOutcome::NotShown(HtmlProblem::TooComplex),
         );
         assert!(c.get(&a, MessageId(2), v).is_some());
+    }
+
+    /// A message that keeps timing out is remembered longer each time (10 s,
+    /// 1 min, then 10 min), so it holds a display slot less and less often;
+    /// a new body version, another outcome or eviction starts again at 10 s.
+    #[test]
+    fn repeated_time_outs_are_remembered_longer() {
+        let a = owner("alice");
+        let timed_out = HtmlOutcome::NotShown(HtmlProblem::TimedOut);
+        let c = HtmlCache::default();
+        let v = c.version(b"x");
+        let id = MessageId(1);
+        let t0 = Instant::now();
+        // Time-out n at `at`; remembered until exactly `at + ttl`.
+        let lasts = |at: Instant, ttl: Duration| {
+            c.put_at(&a, id, v, 0, &timed_out, at);
+            assert!(c
+                .get_at(&a, id, v, at + ttl.saturating_sub(Duration::from_millis(1)))
+                .is_some());
+            assert_eq!(c.get_at(&a, id, v, at + ttl), None, "expired after {ttl:?}");
+            at + ttl
+        };
+        let t1 = lasts(t0, Duration::from_secs(10));
+        let t2 = lasts(t1, Duration::from_mins(1));
+        let t3 = lasts(t2, Duration::from_mins(10));
+        let t4 = lasts(t3, Duration::from_mins(10));
+        // A new body version starts again.
+        let v2 = c.version(b"y");
+        c.put_at(&a, id, v2, 0, &timed_out, t4);
+        assert!(c.get_at(&a, id, v2, t4 + Duration::from_secs(9)).is_some());
+        assert_eq!(c.get_at(&a, id, v2, t4 + Duration::from_secs(10)), None);
+        // So does another outcome in between.
+        c.put_at(&a, id, v2, 0, &timed_out, t4);
+        c.put_at(&a, id, v2, 0, &HtmlOutcome::NoHtml, t4);
+        c.put_at(&a, id, v2, 0, &timed_out, t4);
+        assert_eq!(c.get_at(&a, id, v2, t4 + Duration::from_secs(10)), None);
+        // And eviction (here: the owner's entries flushed).
+        c.put_at(&a, id, v2, 0, &timed_out, t4);
+        c.forget_owner(&a);
+        c.put_at(&a, id, v2, c.epoch(), &timed_out, t4);
+        assert_eq!(c.get_at(&a, id, v2, t4 + Duration::from_secs(10)), None);
+        // Another message's count is its own.
+        c.put_at(&a, MessageId(2), v2, c.epoch(), &timed_out, t4);
+        assert_eq!(
+            c.get_at(&a, MessageId(2), v2, t4 + Duration::from_secs(10)),
+            None
+        );
     }
 
     /// One owner filling the cache evicts only their own entries.

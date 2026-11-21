@@ -25,8 +25,9 @@
 //! | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once (server-wide) |
 //! | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates (1–1000000) |
 //! | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people single sign-on creates (1–1000000) |
-//! | `WEMAILIT_HTML_WORKER` | `process` | `process`: HTML mail is sanitised in a helper process with a memory limit and a kill; `in-process`: inside the server (development only) |
-//! | `WEMAILIT_HTML_WORKER_MEMORY_MB` | `384` | Memory limit of one HTML mail helper process, in MiB (64–65536) |
+//! | `WEMAILIT_HTML_WORKER` | `process` | `process`: HTML mail is sanitised in a helper process with a memory limit and a kill; `in-process`: inside the server (development only; refused by a release build unless `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` is `1`) |
+//! | `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` | `false` | Lets a release build start with `WEMAILIT_HTML_WORKER=in-process` |
+//! | `WEMAILIT_HTML_WORKER_MEMORY_MB` | `256` | Memory limit of one HTML mail helper process, in MiB (250–65536) |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -218,11 +219,54 @@ impl MailLimits {
         if !(1..=64).contains(&limits.mailbox_login_concurrency) {
             bail!("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY must be 1 to 64");
         }
-        if !(64..=65_536).contains(&limits.html_worker_memory_mb) {
-            bail!("WEMAILIT_HTML_WORKER_MEMORY_MB must be 64 to 65536");
+        let least = html_worker_memory_min_mb();
+        if !(least..=65_536).contains(&limits.html_worker_memory_mb) {
+            bail!(
+                "WEMAILIT_HTML_WORKER_MEMORY_MB must be {least} to 65536, got {}: below {least} \
+                 MiB the largest messages the HTML mail limits let through (2 MiB of HTML \
+                 with 5 MiB of inline images) could be shown as text for lack of memory",
+                limits.html_worker_memory_mb
+            );
         }
         Ok(limits)
     }
+}
+
+/// The smallest `WEMAILIT_HTML_WORKER_MEMORY_MB`: the engine's minimum for its
+/// default HTML limits (which the server does not change), in whole MiB.
+pub fn html_worker_memory_min_mb() -> u64 {
+    wemailit_core::EngineLimits::default()
+        .min_html_worker_memory()
+        .div_ceil(1024 * 1024)
+}
+
+/// The variable that, in a release build, allows `WEMAILIT_HTML_WORKER=in-process`.
+pub const ALLOW_IN_PROCESS: &str = "WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS";
+
+/// `WEMAILIT_HTML_WORKER` (`value`) with `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS`
+/// (`allow`): whether HTML mail is sanitised inside the server. In a release
+/// build (`release`) `in-process` is refused unless `allow` is `1`/`true`; a
+/// debug build only warns at start.
+fn parse_html_worker(value: Option<&str>, allow: Option<&str>, release: bool) -> Result<bool> {
+    let in_process = match value.map(str::trim) {
+        None | Some("" | "process") => false,
+        Some("in-process") => true,
+        Some(other) => bail!(
+            "WEMAILIT_HTML_WORKER must be process or in-process (development only), got {other:?}"
+        ),
+    };
+    let allowed = parse_bool(ALLOW_IN_PROCESS, allow)?;
+    if in_process && release && !allowed {
+        bail!(
+            "WEMAILIT_HTML_WORKER=in-process is refused in a release build: HTML mail would \
+             then be cleaned inside the server process, without the helper process's memory \
+             limit and kill, so one hostile message could take the whole server down. Remove \
+             WEMAILIT_HTML_WORKER (the default, process, is what production needs). If you \
+             really want it, for example to diagnose a host where the helper process cannot \
+             start, also set {ALLOW_IN_PROCESS}=1."
+        );
+    }
+    Ok(in_process)
 }
 
 impl Config {
@@ -344,13 +388,11 @@ impl Config {
         if !(1..=1_000_000).contains(&sso_max_people) {
             bail!("WEMAILIT_SSO_MAX_PEOPLE must be 1 to 1000000");
         }
-        let html_in_process = match lookup("WEMAILIT_HTML_WORKER").as_deref().map(str::trim) {
-            None | Some("" | "process") => false,
-            Some("in-process") => true,
-            Some(other) => bail!(
-                "WEMAILIT_HTML_WORKER must be process or in-process (development only), got {other:?}"
-            ),
-        };
+        let html_in_process = parse_html_worker(
+            lookup("WEMAILIT_HTML_WORKER").as_deref(),
+            lookup(ALLOW_IN_PROCESS).as_deref(),
+            !cfg!(debug_assertions),
+        )?;
         Ok(Self {
             bind,
             web_dir,
@@ -385,8 +427,68 @@ mod tests {
         assert!(!cfg.html_in_process, "the helper process by default");
         assert_eq!(
             cfg.mail.options().limits.html_worker_memory,
-            384 * 1024 * 1024
+            256 * 1024 * 1024
         );
+    }
+
+    /// Finding 7: the memory minimum follows what the default HTML limits
+    /// need, with a message that says why.
+    #[test]
+    fn the_worker_memory_minimum_is_what_the_html_limits_need() {
+        assert_eq!(html_worker_memory_min_mb(), 250);
+        let with = |v: &'static str| {
+            Config::from_lookup(move |k| (k == "WEMAILIT_HTML_WORKER_MEMORY_MB").then(|| v.into()))
+        };
+        let err = with("64").unwrap_err().to_string();
+        assert!(err.contains("250 to 65536"), "{err}");
+        assert!(err.contains("inline images"), "{err}");
+        assert!(with("249").is_err());
+        assert_eq!(
+            with("250")
+                .unwrap()
+                .mail
+                .options()
+                .limits
+                .html_worker_memory,
+            250 * 1024 * 1024
+        );
+        // What the server accepts, the engine accepts.
+        let mut limits = wemailit_core::EngineLimits::default();
+        limits.html_worker_memory = 250 * 1024 * 1024;
+        assert!(limits.html_worker_memory >= limits.min_html_worker_memory());
+    }
+
+    /// Finding 13: a release build refuses `in-process` unless it is
+    /// explicitly allowed; a debug build accepts it (and warns at start).
+    #[test]
+    fn in_process_html_cleaning_needs_a_second_variable_in_release_builds() {
+        // Release.
+        let err = parse_html_worker(Some("in-process"), None, true)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(ALLOW_IN_PROCESS), "{err}");
+        assert!(err.contains("release build"), "{err}");
+        assert!(parse_html_worker(Some("in-process"), Some("0"), true).is_err());
+        assert!(parse_html_worker(Some("in-process"), Some("false"), true).is_err());
+        assert!(parse_html_worker(Some("in-process"), Some("yes"), true).is_err());
+        assert!(parse_html_worker(Some("in-process"), Some("1"), true).unwrap());
+        assert!(parse_html_worker(Some("in-process"), Some("true"), true).unwrap());
+        assert!(!parse_html_worker(Some("process"), None, true).unwrap());
+        assert!(!parse_html_worker(None, None, true).unwrap());
+        // Allowing it does not turn it on.
+        assert!(!parse_html_worker(None, Some("1"), true).unwrap());
+        // Debug.
+        assert!(parse_html_worker(Some("in-process"), None, false).unwrap());
+        assert!(!parse_html_worker(Some(""), None, false).unwrap());
+        assert!(parse_html_worker(Some("thread"), Some("1"), false).is_err());
+        // Through the configuration, in this (test, debug) build.
+        if cfg!(debug_assertions) {
+            assert!(
+                Config::from_lookup(|k| (k == "WEMAILIT_HTML_WORKER").then(|| "in-process".into()))
+                    .unwrap()
+                    .html_in_process
+            );
+        }
     }
 
     #[test]
@@ -432,11 +534,12 @@ mod tests {
         assert!(bad("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER", "lots"));
         assert!(bad("WEMAILIT_HTML_WORKER", "thread"));
         assert!(bad("WEMAILIT_HTML_WORKER_MEMORY_MB", "63"));
+        assert!(bad("WEMAILIT_HTML_WORKER_MEMORY_MB", "64"));
         assert!(bad("WEMAILIT_HTML_WORKER_MEMORY_MB", "65537"));
+        assert!(bad(ALLOW_IN_PROCESS, "perhaps"));
         let set = |k: &'static str, v: &'static str| {
             Config::from_lookup(move |key| (key == k).then(|| v.into())).unwrap()
         };
-        assert!(set("WEMAILIT_HTML_WORKER", "in-process").html_in_process);
         assert!(!set("WEMAILIT_HTML_WORKER", "process").html_in_process);
         assert_eq!(
             set("WEMAILIT_HTML_WORKER_MEMORY_MB", "512")
