@@ -8,6 +8,9 @@
 //! wemailit-server reset-two-step <email> [--reason <text>]
 //!                                 turn off two-step verification for one person
 //! ```
+//!
+//! Internal, not in the help: `wemailit-server html-worker` is the HTML mail
+//! helper process the server starts itself ([`html_worker`]).
 
 use std::{
     io::{Read, Write},
@@ -18,6 +21,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
+use wemailit_core::{HtmlInput, HtmlWorker, WorkerCommand};
 use wemailit_server::{
     api,
     config::{Config, LogFormat},
@@ -56,9 +60,28 @@ Configuration is read from environment variables:
   WEMAILIT_MAILBOX_LOGIN_CONCURRENCY      mailbox password checks at once (default 4)
   WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE       people Mailbox Login may create (default 1000)
   WEMAILIT_SSO_MAX_PEOPLE                 people single sign-on may create (default 1000)
+  WEMAILIT_HTML_WORKER_MEMORY_MB          memory per HTML mail display  (default 384)
+  WEMAILIT_HTML_WORKER                    process | in-process (development only)
 ";
 
+/// The HTML mail worker's memory limit where the operating system gives none
+/// (Linux uses `setrlimit`, see `wemailit_core::html_worker`): the system
+/// allocator behind a counter. Unlimited in the server; the worker sets its
+/// limit before it reads its request, and an allocation past it aborts the
+/// worker.
+#[cfg(not(target_os = "linux"))]
+#[global_allocator]
+static ALLOCATOR: cap::Cap<std::alloc::System> = cap::Cap::new(std::alloc::System, usize::MAX);
+
+/// The hidden subcommand that starts an HTML mail worker (see [`html_worker`]).
+const HTML_WORKER: &str = "html-worker";
+
 fn main() -> ExitCode {
+    // Before anything else, and without reading the configuration: the worker
+    // does nothing but its one request.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(HTML_WORKER)) {
+        return html_worker();
+    }
     let arg = std::env::args().nth(1);
     let result = match arg.as_deref() {
         None => run_server(),
@@ -99,6 +122,43 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// `html-worker`: not for people (not in the help). The server starts its own
+/// executable with this subcommand to sanitise one HTML message in a separate
+/// process with a memory limit (`wemailit_core::html_worker`). It reads one
+/// request from standard input, writes one response to standard output and
+/// exits: no configuration, no logging, no database, no network. It refuses
+/// any further argument and a terminal on standard input.
+fn html_worker() -> ExitCode {
+    use std::io::IsTerminal;
+    if std::env::args_os().count() != 2 {
+        eprintln!("{HTML_WORKER} takes no arguments");
+        return ExitCode::from(wemailit_core::html_worker::EXIT_BAD_REQUEST);
+    }
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        eprintln!("{HTML_WORKER} is started by wemailit-server itself; it is not a command");
+        return ExitCode::from(wemailit_core::html_worker::EXIT_BAD_REQUEST);
+    }
+    ExitCode::from(wemailit_core::html_worker_main(
+        stdin.lock(),
+        std::io::stdout().lock(),
+        HEAP_LIMIT,
+    ))
+}
+
+/// Sets the worker's allocator limit ([`ALLOCATOR`]).
+#[cfg(not(target_os = "linux"))]
+fn set_heap_limit(bytes: u64) -> bool {
+    usize::try_from(bytes).is_ok_and(|limit| ALLOCATOR.set_limit(limit).is_ok())
+}
+
+/// The allocator limit the worker gets: none on Linux (the operating system
+/// limits it there).
+#[cfg(not(target_os = "linux"))]
+const HEAP_LIMIT: Option<&dyn Fn(u64) -> bool> = Some(&set_heap_limit);
+#[cfg(target_os = "linux")]
+const HEAP_LIMIT: Option<&dyn Fn(u64) -> bool> = None;
 
 enum ResetError {
     Usage(String),
@@ -235,6 +295,8 @@ async fn serve(config: Config) -> Result<()> {
     options.public_origin = config.public_origin.clone();
     options.audit_limits = config.audit_limits;
     options.mail = config.mail.options();
+    options.mail.html_worker = html_worker_setting(&config)?;
+    check_html_worker(&options.mail.html_worker, &options.mail.limits).await;
     options.sso.max_people = config.sso_max_people;
     let state = AppState::open(options, keys)?;
     let _housekeeping = state.spawn_housekeeping();
@@ -258,6 +320,47 @@ async fn serve(config: Config) -> Result<()> {
         .context("server error")?;
     tracing::info!("shut down cleanly");
     Ok(())
+}
+
+/// How HTML mail is sanitised: in a helper process (this executable's
+/// `html-worker`), unless `WEMAILIT_HTML_WORKER=in-process`.
+fn html_worker_setting(config: &Config) -> Result<HtmlWorker> {
+    if config.html_in_process {
+        tracing::warn!(
+            "WEMAILIT_HTML_WORKER is in-process: HTML mail is sanitised inside the server \
+             process, without a memory limit or a kill. Use this only for development."
+        );
+        return Ok(HtmlWorker::InProcess);
+    }
+    let command = WorkerCommand::current_exe(HTML_WORKER)
+        .context("finding this executable to start the HTML mail helper process")?;
+    tracing::info!(
+        memory_limit_mb = config.mail.html_worker_memory_mb,
+        limits = wemailit_core::html_worker::worker_memory_limit_kind(HEAP_LIMIT.is_some()),
+        "HTML mail is sanitised in a helper process with a memory limit and a wall-clock kill"
+    );
+    Ok(HtmlWorker::Process(command))
+}
+
+/// Sanitises a tiny message once with `worker`, so that a helper process that
+/// cannot start (a read-only or `noexec` mount, a missing executable) is
+/// reported at start-up rather than at the first message. Not fatal: HTML
+/// mail is then shown as text with a notice.
+async fn check_html_worker(worker: &HtmlWorker, limits: &wemailit_core::EngineLimits) {
+    if *worker == HtmlWorker::InProcess {
+        return;
+    }
+    let input = HtmlInput {
+        html: "<p>WeMailIt</p>".to_owned(),
+        inline: Vec::new(),
+    };
+    match wemailit_core::html_worker::sanitize_html(worker, input, limits).await {
+        Ok(Ok(safe)) if safe.html == "<p>WeMailIt</p>" => {}
+        other => tracing::error!(
+            result = ?other.map(|r| r.map(|_| "unexpected output")),
+            "the HTML mail helper process does not work; HTML mail will be shown as text"
+        ),
+    }
 }
 
 async fn shutdown_signal() {

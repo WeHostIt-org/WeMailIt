@@ -12,7 +12,7 @@
 use axum::http::StatusCode;
 use serde_json::json;
 use wemailit_core::testing::{FakeImap, FakeSmtp, FakeSmtpOptions};
-use wemailit_core::TestHooks;
+use wemailit_core::{HtmlWorker, TestHooks, WorkerCommand};
 use wemailit_server::mail::MailOptions;
 
 use super::{TestServer, ADMIN_EMAIL, ADMIN_PASSWORD};
@@ -28,6 +28,13 @@ pub const BEA_PASSWORD: &str = "Mailbox-Secret-Bea-9w3Kp7";
 /// `a.pdf`), and a set-up server
 /// whose Mail Server is that fake.
 pub async fn start() -> (FakeImap, TestServer) {
+    start_with_mail(|o| o).await
+}
+
+/// [`start`], with `mail` applied to the mail options.
+pub async fn start_with_mail(
+    mail: impl FnOnce(MailOptions) -> MailOptions,
+) -> (FakeImap, TestServer) {
     let fake = FakeImap::start().await;
     fake.add_user(ADA, ADA_PASSWORD);
     fake.add_user(BEA, BEA_PASSWORD);
@@ -37,10 +44,20 @@ pub async fn start() -> (FakeImap, TestServer) {
         "Quarterly Numbers",
         "Hello, the numbers are attached.",
     );
-    let s = TestServer::builder().mail(options(&fake)).build();
+    let s = TestServer::builder().mail(mail(options(&fake))).build();
     s.set_up().await;
     point_mail_server(&s, fake.port()).await;
     (fake, s)
+}
+
+/// `o` with HTML mail sanitised by the server binary's own helper process
+/// (`wemailit-server html-worker`), as the server runs it.
+pub fn process_worker(mut o: MailOptions) -> MailOptions {
+    o.html_worker = HtmlWorker::Process(WorkerCommand::new(
+        env!("CARGO_BIN_EXE_wemailit-server"),
+        ["html-worker"],
+    ));
+    o
 }
 
 /// Mail options whose engine trusts `fake`'s certificate.

@@ -652,8 +652,9 @@ parsing, inline parts, the pre-filter, each pass), while the tokenizer and the t
 builder run, and in `ammonia`'s attribute filter, which keeps nothing once the deadline
 has passed and fails the pass. Each pass's bounded run gets a third of the time left,
 so that `ammonia`, which runs the same parser and more but cannot be interrupted, still
-fits. The caller stops waiting one second later at most, and a late result is still
-cached.
+fits. The caller stops waiting one second later at most (with the helper process,
+see **Containment** below: the worker is killed one second after the deadline and the
+caller waits one more), and a late result is still cached.
 
 **Worst case per sanitisation** (measured in a release build on the development
 machine with an allocation-counting allocator, default limits, peak above the starting
@@ -675,6 +676,104 @@ Time: the deadline (2 s), plus at most one 128-byte chunk of tree building past 
 the bounded run and one `ammonia` pass that started before it; the step and escape
 budgets keep such a pass to well under a second (measured: the largest accepted
 inputs above take 0.2 to 0.4 s per pass).
+
+**Containment** (`wemailit-core/src/html_worker.rs`). The limits above are a model of
+what `ammonia` and `html5ever` cost, and each review of that model found a cost it had
+missed. So the server does not run the sanitiser in its own process: each sanitisation
+(a cache miss) runs in a short-lived helper process, and a miss in the model costs one
+message shown as text, not the server. The in-process limits all still apply inside
+the helper; the helper is the backstop, not a replacement.
+
+- **Who runs it.** `EngineOptions::html_worker`: `HtmlWorker::InProcess` (the default:
+  tests, the desktop app) or `HtmlWorker::Process(WorkerCommand { program, args })`.
+  The `wemailit-server` binary passes its own executable (`std::env::current_exe`,
+  `/proc/self/exe` on Linux) with the hidden subcommand `html-worker`, unless
+  `WEMAILIT_HTML_WORKER=in-process` (development only; it logs a warning). The core
+  does not depend on the server: the server's `main` calls
+  `wemailit_core::html_worker_main(stdin, stdout, heap_limit)` for `html-worker`
+  before anything else (no configuration, logging, database, network or secrets),
+  refuses further arguments and a terminal on standard input (exit 2), and the
+  subcommand is not in `--help`. At start-up the server sanitises a tiny message once
+  through the helper and logs an error if that fails (HTML mail is then shown as
+  text), and logs which limits apply on this platform.
+- **The worker's limits**, set after reading a fixed 20-byte preamble (magic, protocol
+  version, memory limit, CPU seconds) and **before** reading the request:
+  - Linux: `RLIMIT_DATA` = the memory limit. This is the one that bounds heap growth:
+    since Linux 4.7 it counts every private writable mapping, so glibc's `brk` heap,
+    its `mmap`ed large blocks and per-thread arenas (reserved `PROT_NONE`, counted as
+    they are made writable) and thread stacks alike; an allocation past it fails and
+    Rust aborts the worker. `RLIMIT_AS` (address space) = the limit plus 1 GiB, only a
+    backstop for older kernels, because address space also counts the executable,
+    libraries and arena reservations that are never filled, so a tight `RLIMIT_AS`
+    would refuse ordinary messages. `RLIMIT_CPU` = the time left plus 2 s (soft; hard
+    one more), a second kill should the parent die; `RLIMIT_NOFILE` 16;
+    `RLIMIT_FSIZE` 0; `RLIMIT_CORE` 0. Limits are only lowered, never raised. Through
+    the `rlimit` crate.
+  - Every other platform (Windows, macOS): no operating-system memory limit is used
+    (the `win32job` crate, the maintained safe Job Object wrapper, offers no
+    per-process memory limit, and calling the API directly would need `unsafe`). The
+    server binary there installs a capped global allocator (`cap` crate, unlimited in
+    the server); the worker sets the cap to the memory limit and an allocation past it
+    aborts the worker. This bounds the Rust heap, which is where the sanitiser
+    allocates; it does not count thread stacks. On Windows the parent also puts each
+    worker in a Job Object with kill-on-close (`win32job`), so a server that dies
+    leaves no worker behind.
+  - Everywhere: the parent's wall-clock kill (below).
+- **Starting it** (`html_worker::run`): `tokio::process::Command` with
+  `kill_on_drop(true)`, `env_clear()` (on Windows `SystemRoot` only), working directory
+  `/` (Windows: the executable's directory), standard input and output piped and
+  standard error discarded (never logged), no other handles (Rust opens every file
+  and socket close-on-exec or not inheritable; SQLite opens with `O_CLOEXEC`), no
+  console window on Windows. The sanitising thread has an 8 MiB stack (in-process: the
+  runtime's 2 MiB blocking threads).
+- **Protocol** (little-endian; a frame is magic, `u32` payload length, payload, `u64`
+  FNV-1a checksum of the payload). Request: the preamble, then a frame `WMHq` holding
+  the ten `HtmlLimits` as `u64`, the time left in microseconds, the HTML, and the
+  inline parts (Content-ID, bytes), at most 128 MiB; the worker refuses anything after
+  it. The MIME parsing stays in the server (it already parses every message for the
+  body); judging the inline images, which parses hostile bytes, happens in the worker
+  as part of `sanitize`. Response: a frame `WMHr` holding `0, problem` or `1, remote
+  images blocked, images removed, HTML`. The parent reads at most `16 ×
+  max_html_size + 2 × max_html_images_total + 256 × max_html_elements + 1 MiB`
+  (about 56 MiB at the defaults, far above any sanitised output) and accepts a result
+  only from exactly one complete frame whose checksum matches **and** exit status 0;
+  a worker killed while writing never yields a partial document.
+- **Outcomes.** A valid answer is the worker's own outcome. Killed at the deadline plus
+  1 s (the worker checks the deadline itself and normally answers `timed_out` first)
+  is `timed_out`, remembered for 10 s like any `timed_out`. Killed by a limit, crashed,
+  a non-zero exit, or a truncated, malformed or oversized answer is `too_complex`,
+  remembered, so a poison message is not retried on every open. A worker that cannot
+  be started is `busy` (the text with a notice), not remembered, logged once without
+  content. The display slots (per person and engine-wide) and the burst budget apply
+  unchanged and are held until the worker has been reaped; the caller stops waiting at
+  the deadline plus 2 s at most.
+- **Trust.** The worker's output is used as sanitised HTML: it is the same code on the
+  same input, and moving it to another process changes only what a failure costs. A
+  worker taken over by memory corruption in the parser could write anything, exactly
+  as the same code in-process could (and would then own the server); the frame's
+  sandbox and content policy stay the second line of defence for that case. What the
+  parent does not trust is that the worker *finished*: only a complete, checked frame
+  from a worker that exited normally counts.
+- **Memory.** `EngineLimits::html_worker_memory`, `WEMAILIT_HTML_WORKER_MEMORY_MB`,
+  default 384 MiB (64 MiB to 64 GiB, and at least twice the HTML and image limits
+  together): the measured worst cases above (69 MiB, 52 to 64 MiB) and the estimated
+  bound (about 120 MB) with room for the request itself, the allocator's overhead and
+  the binary. At most `max_html_renders` (4) workers run at once: plan for 4 × 384 MiB
+  in the worst case, though a worker uses only what its message needs.
+- **Cost** (release build on the development machine, Windows 11, medians of 41
+  runs, 9 for the largest; in-process → helper process): a 12-byte message 0.07 ms →
+  45 ms; a 33 KB newsletter 6.4 → 50 ms; 250 KB 48 → 94 ms; 1.3 MB 244 → 308 ms. So
+  about 45 ms per sanitisation (65 ms for the largest), almost all of it starting a
+  process on Windows; Linux was not measured (process start-up there is usually a few
+  milliseconds). It is paid once per message: outcomes are remembered. A worker pool
+  would remove the start-up cost but keep state between messages; it is not built,
+  and is a possible follow-up if the cost shows on Linux.
+- **What it does not bound**: the server's own MIME parsing of the message (as for the
+  body); the copy of the request the server holds while the worker runs; on platforms
+  other than Linux, memory a worker uses outside the Rust heap (thread stacks), and
+  CPU time beyond the wall-clock kill. A worker that has been taken over can still do
+  what the server's user may do for up to the deadline (it is not a sandbox: no
+  seccomp, namespaces or separate user).
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
 
@@ -826,13 +925,15 @@ inputs above take 0.2 to 0.4 s per pass).
   repeated, which measured 8.7 KB of `ammonia` memory per copy). **Residual risk**: the
   number of nodes `ammonia` builds still rests on the bounded run alone (an exact run
   of the same parser, not an estimate), and `ammonia`'s own parse cannot be
-  interrupted. A hard memory ceiling was considered and not built: allocation failure
-  in a `GlobalAlloc` aborts the process on stable Rust (a hook to turn it into an
-  unwind is unstable, and unwinding out of an allocator is undefined behaviour), the
-  workspace forbids `unsafe` code, and running the sanitiser in a separate process
-  with an operating-system memory limit and a wall-clock kill is a larger change.
-  Three review passes each found a cost in `RcDom` or its serialiser that the
-  counting model had missed; that helper-process boundary is the owner's decision.
+  interrupted. Four review passes each found a cost in `RcDom`, its serialiser or the
+  tree builder that the counting model had missed, so the server now runs the
+  sanitiser in a helper process with a memory limit and a wall-clock kill (see
+  **Containment** above): a cost the model misses ends that one worker, and the
+  message is shown as text (`too_complex` or `timed_out`). What remains: each worker
+  may use up to its memory limit (four at once by default), the parent's own MIME
+  parsing is not contained, on platforms other than Linux the limit is the allocator's
+  (Rust heap only, no CPU limit), and with `WEMAILIT_HTML_WORKER=in-process` or in the
+  desktop app the in-process model is the only defence.
 - Limits (`EngineLimits`, see [Resource Limits](#resource-limits)): size before
   parsing; the pre-filter; the bounded run; exact counts on the result; the deadline; a
   panic in the pre-filter, the bounded run or `ammonia` is `unsafe` (caught with
@@ -1321,9 +1422,10 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_html_tree_steps` / `max_html_parse_errors` | 50 000 000 / 100 000 (at most 1 000 000 000 / 10 000 000) | Steps the sanitiser's document takes over lists of children in one pass (finding the sibling to insert before, removing, moving children: foster parenting makes this quadratic in a wide document), and parse errors it keeps; more is `too_complex`. Checked by the bounded run. The serialiser's escape scans have a fixed budget (5·10⁹ bytes). |
 | `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. Each must also declare at most 40 megapixels, 8192 pixels a side and 100 animation frames, all together at most 100 megapixels per message, at most 256 inline parts and 2000 image sources per message (fixed). |
 | `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown; remembered for 10 s). The sanitiser checks the deadline itself and stops (each bounded run gets a third of the time left); the caller waits one second more at most. |
-| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)). |
+| `max_html_renders` | 4 | Sanitisations at once in the engine; a call waits up to one second (or `connection_wait` when shorter), then `busy`. Cached outcomes need none. Each takes an estimated 120 MB at most (see [HTML Mail](#html-mail)); with the helper process, each is one worker of at most `html_worker_memory`. |
 | `max_html_renders_per_owner` | 2 (at most half of `max_html_renders`; 1 when that is 1) | Sanitisations at once per person; one more is `busy` at once. |
 | `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
+| `html_worker_memory` | 384 MiB (64 MiB to 64 GiB, at least twice `max_html_size` plus `max_html_images_total` together) | Memory limit of one HTML worker process with `HtmlWorker::Process` (`RLIMIT_DATA` on Linux, a capped allocator elsewhere); a worker past it is stopped and the message is `too_complex`. See [HTML Mail](#html-mail), **Containment**. |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
 (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,

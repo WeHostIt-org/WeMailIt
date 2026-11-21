@@ -25,6 +25,8 @@
 //! | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once (server-wide) |
 //! | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates (1–1000000) |
 //! | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people single sign-on creates (1–1000000) |
+//! | `WEMAILIT_HTML_WORKER` | `process` | `process`: HTML mail is sanitised in a helper process with a memory limit and a kill; `in-process`: inside the server (development only) |
+//! | `WEMAILIT_HTML_WORKER_MEMORY_MB` | `384` | Memory limit of one HTML mail helper process, in MiB (64–65536) |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -82,6 +84,9 @@ pub struct Config {
     pub mail: MailLimits,
     /// Most people single sign-on creates.
     pub sso_max_people: u32,
+    /// `true` only when `WEMAILIT_HTML_WORKER` is `in-process` (development):
+    /// HTML mail is then sanitised inside the server process.
+    pub html_in_process: bool,
 }
 
 /// The mail engine limits an operator can change (`WEMAILIT_MAIL_*`).
@@ -103,6 +108,8 @@ pub struct MailLimits {
     pub mailbox_login_concurrency: usize,
     /// Most people Mailbox Login creates.
     pub mailbox_login_max_people: u32,
+    /// Memory limit of one HTML mail helper process, in MiB.
+    pub html_worker_memory_mb: u64,
 }
 
 impl Default for MailLimits {
@@ -117,6 +124,7 @@ impl Default for MailLimits {
             max_attachment_mb: engine.max_attachment_download_size / (1024 * 1024),
             mailbox_login_concurrency: crate::mail::MailOptions::default().verify_concurrency,
             mailbox_login_max_people: crate::mail::MailOptions::default().max_mailbox_people,
+            html_worker_memory_mb: engine.html_worker_memory / (1024 * 1024),
         }
     }
 }
@@ -133,6 +141,7 @@ impl MailLimits {
         options.limits.max_attachment_download_size = self.max_attachment_mb * 1024 * 1024;
         options.verify_concurrency = self.mailbox_login_concurrency;
         options.max_mailbox_people = self.mailbox_login_max_people;
+        options.limits.html_worker_memory = self.html_worker_memory_mb * 1024 * 1024;
         options
     }
 
@@ -180,6 +189,11 @@ impl MailLimits {
                 get("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE").as_deref(),
                 d.mailbox_login_max_people,
             )?,
+            html_worker_memory_mb: parse_number(
+                "WEMAILIT_HTML_WORKER_MEMORY_MB",
+                get("WEMAILIT_HTML_WORKER_MEMORY_MB").as_deref(),
+                d.html_worker_memory_mb,
+            )?,
         };
         if !(1..=1_000_000).contains(&limits.mailbox_login_max_people) {
             bail!("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE must be 1 to 1000000");
@@ -203,6 +217,9 @@ impl MailLimits {
         }
         if !(1..=64).contains(&limits.mailbox_login_concurrency) {
             bail!("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY must be 1 to 64");
+        }
+        if !(64..=65_536).contains(&limits.html_worker_memory_mb) {
+            bail!("WEMAILIT_HTML_WORKER_MEMORY_MB must be 64 to 65536");
         }
         Ok(limits)
     }
@@ -327,6 +344,13 @@ impl Config {
         if !(1..=1_000_000).contains(&sso_max_people) {
             bail!("WEMAILIT_SSO_MAX_PEOPLE must be 1 to 1000000");
         }
+        let html_in_process = match lookup("WEMAILIT_HTML_WORKER").as_deref().map(str::trim) {
+            None | Some("" | "process") => false,
+            Some("in-process") => true,
+            Some(other) => bail!(
+                "WEMAILIT_HTML_WORKER must be process or in-process (development only), got {other:?}"
+            ),
+        };
         Ok(Self {
             bind,
             web_dir,
@@ -339,6 +363,7 @@ impl Config {
             audit_limits,
             mail,
             sso_max_people,
+            html_in_process,
         })
     }
 }
@@ -357,6 +382,11 @@ mod tests {
         assert!(cfg.secure_cookies);
         assert!(cfg.trusted_proxies.is_empty());
         assert_eq!(cfg.public_origin, None);
+        assert!(!cfg.html_in_process, "the helper process by default");
+        assert_eq!(
+            cfg.mail.options().limits.html_worker_memory,
+            384 * 1024 * 1024
+        );
     }
 
     #[test]
@@ -400,6 +430,22 @@ mod tests {
         assert!(bad("WEMAILIT_MAILBOX_LOGIN_CONCURRENCY", "0"));
         assert!(bad("WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE", "0"));
         assert!(bad("WEMAILIT_MAIL_MAX_ACCOUNTS_PER_USER", "lots"));
+        assert!(bad("WEMAILIT_HTML_WORKER", "thread"));
+        assert!(bad("WEMAILIT_HTML_WORKER_MEMORY_MB", "63"));
+        assert!(bad("WEMAILIT_HTML_WORKER_MEMORY_MB", "65537"));
+        let set = |k: &'static str, v: &'static str| {
+            Config::from_lookup(move |key| (key == k).then(|| v.into())).unwrap()
+        };
+        assert!(set("WEMAILIT_HTML_WORKER", "in-process").html_in_process);
+        assert!(!set("WEMAILIT_HTML_WORKER", "process").html_in_process);
+        assert_eq!(
+            set("WEMAILIT_HTML_WORKER_MEMORY_MB", "512")
+                .mail
+                .options()
+                .limits
+                .html_worker_memory,
+            512 * 1024 * 1024
+        );
     }
 
     #[test]

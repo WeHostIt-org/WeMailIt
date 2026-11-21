@@ -38,13 +38,30 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
 
+# The HTML mail worker's memory limit where the operating system gives none
+# (everything but Linux, which uses setrlimit): a capped global allocator, see
+# src/main.rs and wemailit_core::html_worker.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cap = "0.1"
+
 [dev-dependencies]
 # The engine's fake IMAP server and test trust roots, for the integration tests
 # only. Never a normal dependency: the feature refuses to build in release mode.
 wemailit-core = { workspace = true, features = ["test-support"] }
-tokio = { workspace = true, features = ["test-util", "io-util"] }
+tokio = { workspace = true, features = ["test-util", "io-util", "process"] }
 # The local fake identity provider of the single sign-on tests: its certificate.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+# A misbehaving HTML worker for the containment tests (tests/html_worker.rs). It
+# needs the engine's test-support feature, which only the dev-dependency above
+# enables, so it is built for tests and never by `cargo build --release -p
+# wemailit-server`. It is not part of the server binary.
+[[bin]]
+name = "wemailit-test-html-worker"
+path = "test-support/html_worker_helper.rs"
+required-features = ["wemailit-core/test-support"]
+test = false
+doc = false
 
 [lints]
 workspace = true

@@ -18,7 +18,7 @@ rustls-platform-verifier = "0.7"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "sync", "time", "rt"] }
+tokio = { workspace = true, features = ["io-util", "sync", "time", "rt", "process"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 tracing.workspace = true
 zeroize = "1"
@@ -28,6 +28,14 @@ ammonia = { version = "4.2.5", default-features = false }
 html5ever = { version = "0.40", default-features = false }
 cssparser = { version = "0.38", default-features = false }
 url = "2"
+
+# The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
+# Object that kills the worker with the server on Windows.
+[target.'cfg(target_os = "linux")'.dependencies]
+rlimit = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+win32job = "2.1"
 
 [features]
 # Test support for other crates' tests: the fake IMAP server

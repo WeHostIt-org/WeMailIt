@@ -8,6 +8,11 @@
 //! recovery and single sign-on sessions, and accounts whose trust was withdrawn
 //! are also covered for this route by the route-table driven tests in `mail.rs`
 //! and `mail_security.rs`.
+//!
+//! Every server here sanitises in the server binary's own helper process
+//! (`wemailit-server html-worker`), as the server does by default; the corpus
+//! test also runs in-process. The worker's protocol and containment are tested
+//! in `html_worker.rs`.
 
 mod common;
 
@@ -226,7 +231,7 @@ fn assert_inert(doc: &str) {
 
 #[tokio::test]
 async fn an_html_message_is_sanitised_into_an_isolated_frame_document() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = mailfake::start_with_mail(mailfake::process_worker).await;
     let html = "<p onclick=\"alert(1)\">Hello <b>Ada</b></p>\
         <script>fetch('/api/v1/mail/accounts')</script>\
         <img src=\"cid:logo@example.net\" alt=\"Logo\">\
@@ -300,7 +305,7 @@ async fn an_html_message_is_sanitised_into_an_isolated_frame_document() {
 
 #[tokio::test]
 async fn only_get_from_a_same_origin_frame_is_answered() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = mailfake::start_with_mail(mailfake::process_worker).await;
     fake.add_raw_message(
         "INBOX",
         &html_message("html-2@example.net", "Frame Rules", "<p>Hi</p>", ""),
@@ -371,7 +376,7 @@ async fn only_get_from_a_same_origin_frame_is_answered() {
 
 #[tokio::test]
 async fn another_persons_missing_and_malformed_messages_look_the_same() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = mailfake::start_with_mail(mailfake::process_worker).await;
     fake.add_raw_message(
         "INBOX",
         &html_message(
@@ -412,7 +417,8 @@ async fn another_persons_missing_and_malformed_messages_look_the_same() {
 
 #[tokio::test]
 async fn plain_text_messages_and_oversized_html_show_escaped_text() {
-    let (fake, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+    let (fake, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |o| {
+        let mut o = mailfake::process_worker(o);
         o.limits.max_html_size = 4096;
         o
     })
@@ -491,6 +497,13 @@ Content-Type: text/html; charset=utf-8\r\n\
 /// document's body is exactly the sanitiser's output.
 #[tokio::test]
 async fn corpus_vectors_come_out_of_the_route_as_out_of_the_sanitiser() {
+    corpus_through_the_route(mailfake::process_worker).await;
+    corpus_through_the_route(|o| o).await;
+}
+
+async fn corpus_through_the_route(
+    worker: impl FnOnce(wemailit_server::mail::MailOptions) -> wemailit_server::mail::MailOptions,
+) {
     let corpus: Value =
         serde_json::from_str(include_str!("../../../api/html-mail-vectors.json")).unwrap();
     let cases: Vec<&Value> = corpus["cases"]
@@ -501,7 +514,7 @@ async fn corpus_vectors_come_out_of_the_route_as_out_of_the_sanitiser() {
         .take(40)
         .collect();
     assert!(cases.len() >= 30, "enough vectors with an exact result");
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = mailfake::start_with_mail(worker).await;
     for (i, case) in cases.iter().enumerate() {
         fake.add_raw_message(
             "INBOX",
@@ -538,7 +551,7 @@ async fn corpus_vectors_come_out_of_the_route_as_out_of_the_sanitiser() {
 /// The UI's own pages state where frames may come from.
 #[tokio::test]
 async fn the_app_policy_allows_frames_only_from_itself() {
-    let (_fake, s) = mailfake::start().await;
+    let (_fake, s) = mailfake::start_with_mail(mailfake::process_worker).await;
     let mut c = s.client();
     let r = c.get("/").await;
     let csp = header_of(&r, "content-security-policy");
@@ -552,7 +565,8 @@ async fn the_app_policy_allows_frames_only_from_itself() {
 /// again without one.
 #[tokio::test]
 async fn displays_share_one_sanitisation_within_the_persons_budget() {
-    let (fake, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+    let (fake, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |o| {
+        let mut o = mailfake::process_worker(o);
         o.limits.html_render_burst = 1;
         o.limits.html_render_interval = std::time::Duration::from_secs(3600);
         o

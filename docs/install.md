@@ -162,6 +162,26 @@ start with a message naming the variable.
 | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates automatically (1–1000000). When reached, a Mailbox Login for a new address gets the usual `401` and an `auth.mailbox_people_limit` audit entry; people already created keep signing in. |
 | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people Single Sign-On creates (1–1000000). When reached, a sign-in with a new identity is refused (`auth.sso_refused`, reason `people_limit`); people already linked keep signing in. See [Sign-In](sign-in.md#single-sign-on). |
 
+**HTML mail.** Each time a formatted (HTML) message is prepared for display, the server
+cleans it in a short-lived helper process: the same `wemailit-server` executable,
+started by the server itself with a memory limit and stopped if it runs past the
+display time limit (2 seconds, plus 1). A message that would need more is shown as
+plain text with a notice, and the server is not affected. Results are remembered, so
+opening the message again starts no new process.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_HTML_WORKER_MEMORY_MB` | `384` | Memory limit of one helper process, in MiB (64–65536). Up to 4 run at once (2 per person), so allow up to 4 × this value (about 1.5 GiB at the default) on top of the server's own memory in the worst case; a typical message needs a few MiB. Lower it only if messages that should show start appearing as text. |
+| `WEMAILIT_HTML_WORKER` | `process` | `process`, or `in-process` for development only: HTML mail is then cleaned inside the server, without the memory limit or the kill, and the server logs a warning. Do not use `in-process` in production. |
+
+The memory limit is an operating-system limit on Linux (the container). On Windows and
+macOS (development builds) it is a limit in the server's memory allocator instead. At
+start the server logs which applies, and checks once that the helper process starts;
+if it cannot (for example the executable is on a `noexec` mount), it logs an error and
+HTML mail is shown as text. The helper needs no shell, no writable file and no extra
+permission: it runs as the same user, under the same read-only filesystem and
+`no-new-privileges` settings, so the shipped `compose.yaml` and image need no change.
+
 Other mail limits (time limits, cache sizes) use the engine's built-in values and
 cannot be changed. Two of them matter for planning: Mailbox Login checks also wait for
 their own pool of 8 mail server connections (separate from the connections used for

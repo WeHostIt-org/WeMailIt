@@ -7,6 +7,7 @@ use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
 
 use crate::error::{Error, Result};
 use crate::html::{raster_type, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
+use crate::html_worker::HtmlInput;
 use crate::model::{Attachment, AttachmentContent, HtmlOutcome, MessageBody, MessageId};
 use crate::thread::clean_message_id;
 
@@ -143,6 +144,39 @@ pub(crate) fn sanitized_html(
     limits: HtmlLimits,
     deadline: std::time::Instant,
 ) -> Result<HtmlOutcome> {
+    Ok(match prepare_html(raw, limits, deadline)? {
+        HtmlPrepared::Done(outcome) => outcome,
+        HtmlPrepared::Sanitise(input) => {
+            match crate::html::sanitize(&input.html, input.inline, limits, deadline) {
+                Ok(safe) => HtmlOutcome::Shown(safe),
+                Err(problem) => HtmlOutcome::NotShown(problem),
+            }
+        }
+    })
+}
+
+/// What [`prepare_html`] found: an outcome already, or the sanitiser's input.
+#[derive(Debug)]
+pub(crate) enum HtmlPrepared {
+    /// No HTML part, or one refused before sanitising.
+    Done(HtmlOutcome),
+    /// The HTML part and the inline image parts, for [`crate::html::sanitize`]
+    /// (in this process or in a worker, see [`crate::html_worker`]).
+    Sanitise(HtmlInput),
+}
+
+/// The MIME half of [`sanitized_html`]: parses the message and collects the
+/// HTML part and its inline raster image parts, or the outcome when there is
+/// nothing to sanitise (no HTML part, too large, past the deadline).
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed.
+pub(crate) fn prepare_html(
+    raw: &[u8],
+    limits: HtmlLimits,
+    deadline: std::time::Instant,
+) -> Result<HtmlPrepared> {
     let message = MessageParser::new()
         .parse(raw)
         .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
@@ -150,16 +184,21 @@ pub(crate) fn sanitized_html(
         .html_body()
         .find(|p| matches!(p.kind(), PartKind::Html))
     else {
-        return Ok(HtmlOutcome::NoHtml);
+        return Ok(HtmlPrepared::Done(HtmlOutcome::NoHtml));
     };
+    let not_shown = |problem| Ok(HtmlPrepared::Done(HtmlOutcome::NotShown(problem)));
     if part.decoded_len() > limits.max_html_bytes {
-        return Ok(HtmlOutcome::NotShown(HtmlProblem::TooLarge));
+        return not_shown(HtmlProblem::TooLarge);
     }
-    let timed_out = || Ok(HtmlOutcome::NotShown(HtmlProblem::TimedOut));
     if std::time::Instant::now() >= deadline {
-        return timed_out();
+        return not_shown(HtmlProblem::TimedOut);
     }
     let html = part.text().unwrap_or_default();
+    // The sanitiser's first check, made here so that a worker is not started
+    // for it.
+    if html.len() > limits.max_html_bytes {
+        return not_shown(HtmlProblem::TooLarge);
+    }
     // In message order; the first part with a Content-ID wins. At most
     // `MAX_INLINE_PARTS` parts with a Content-ID are looked at.
     let mut inline: Vec<(String, Vec<u8>)> = Vec::new();
@@ -187,14 +226,12 @@ pub(crate) fn sanitized_html(
         }
     }
     if std::time::Instant::now() >= deadline {
-        return timed_out();
+        return not_shown(HtmlProblem::TimedOut);
     }
-    Ok(
-        match crate::html::sanitize(&html, inline, limits, deadline) {
-            Ok(safe) => HtmlOutcome::Shown(safe),
-            Err(problem) => HtmlOutcome::NotShown(problem),
-        },
-    )
+    Ok(HtmlPrepared::Sanitise(HtmlInput {
+        html: html.into_owned(),
+        inline,
+    }))
 }
 
 /// What the sync extracts from the partial header and body fetched with each new

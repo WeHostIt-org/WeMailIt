@@ -47,9 +47,12 @@ use crate::config::AccountConfig;
 use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::html::{HtmlLimits, HtmlProblem};
 use crate::html_cache::{HtmlCache, Remembered};
+use crate::html_worker::HtmlWorker;
 use crate::imap::conn::MAX_RESPONSE;
 use crate::imap::session::{too_many_folders, Connector, Session};
-use crate::mime::{extract_attachment, parse_message, sanitized_html, ParsedMessage};
+use crate::mime::{
+    extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
+};
 use crate::model::{
     Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
     ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
@@ -274,6 +277,15 @@ pub struct EngineLimits {
     /// How often an owner gets back one sanitisation of the burst. Default:
     /// 1 second.
     pub html_render_interval: Duration,
+    /// Memory limit of one HTML worker process, in bytes, with
+    /// [`HtmlWorker::Process`] (64 MiB to 64 GiB, and at least twice the sum
+    /// of `max_html_size` and `max_html_images_total`); a worker that needs
+    /// more is stopped and the message is not shown
+    /// ([`HtmlProblem::TooComplex`]). The largest measured sanitisations at
+    /// the default limits peak at about 70 MB above the starting heap; the
+    /// estimated bound is about 120 MB. Up to `max_html_renders` workers run at
+    /// once. Default: 384 MiB.
+    pub html_worker_memory: u64,
 }
 
 impl Default for EngineLimits {
@@ -319,6 +331,7 @@ impl Default for EngineLimits {
             max_html_renders_per_owner: 2,
             html_render_burst: 60,
             html_render_interval: Duration::from_secs(1),
+            html_worker_memory: 384 * 1024 * 1024,
         }
     }
 }
@@ -530,8 +543,34 @@ impl EngineLimits {
                 "must be positive",
             ));
         }
+        self.validate_html_worker()
+    }
+
+    fn validate_html_worker(&self) -> Result<()> {
+        // The worker holds the request (the HTML and the images) and works on
+        // copies of it; below this it could refuse every message.
+        let least = (2 * (self.max_html_size as u64 + self.max_html_images_total as u64))
+            .max(Self::MIN_HTML_WORKER_MEMORY);
+        if self.html_worker_memory < least || self.html_worker_memory > Self::MAX_HTML_WORKER_MEMORY
+        {
+            return Err(Error::invalid_config(
+                "limits.html_worker_memory",
+                format!(
+                    "must be between {least} and {} bytes (64 MiB, or twice the sum of \
+                     limits.max_html_size and limits.max_html_images_total if more, \
+                     to 64 GiB)",
+                    Self::MAX_HTML_WORKER_MEMORY
+                ),
+            ));
+        }
         Ok(())
     }
+
+    /// Smallest [`EngineLimits::html_worker_memory`].
+    pub const MIN_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024;
+
+    /// Largest [`EngineLimits::html_worker_memory`].
+    pub const MAX_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024 * 1024;
 
     fn validate_search(&self) -> Result<()> {
         for (field, value) in [
@@ -573,20 +612,25 @@ pub struct EngineOptions {
     /// [`ConnectPolicy::server`]; the desktop app passes
     /// [`ConnectPolicy::desktop`].
     pub policy: ConnectPolicy,
+    /// How HTML mail is sanitised ([`OwnerHandle::render_html`]). Default:
+    /// [`HtmlWorker::InProcess`]; the server passes [`HtmlWorker::Process`]
+    /// (see `html_worker.rs`).
+    pub html_worker: HtmlWorker,
     /// Test hooks. Without the `test-support` feature (every production build)
     /// this is an empty value with nothing to set, so it changes nothing.
     pub test_hooks: TestHooks,
 }
 
 impl EngineOptions {
-    /// Options with the default [`EngineLimits`] and the `server`
-    /// [`ConnectPolicy`].
+    /// Options with the default [`EngineLimits`], the `server`
+    /// [`ConnectPolicy`] and in-process HTML sanitising.
     pub fn new(store: StoreLocation, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
             store,
             secrets,
             limits: EngineLimits::default(),
             policy: ConnectPolicy::server(),
+            html_worker: HtmlWorker::InProcess,
             test_hooks: TestHooks::default(),
         }
     }
@@ -1145,6 +1189,8 @@ struct Inner {
     html_starts: Mutex<RateLimiter>,
     /// Outcomes of recent sanitisations ([`HtmlCache`]).
     html_cache: Arc<HtmlCache>,
+    /// Where sanitising runs ([`EngineOptions::html_worker`]).
+    html_worker: HtmlWorker,
     /// Mail-server connections, engine-wide and per owner.
     connections: Arc<ConnectionLimiter>,
     /// Connections of password checks ([`Engine::verify_login`]), apart from
@@ -1389,6 +1435,7 @@ impl Engine {
             Connector::default(),
             SmtpConnector::default(),
             EngineLimits::default(),
+            HtmlWorker::InProcess,
         )
     }
 
@@ -1423,6 +1470,7 @@ impl Engine {
             connector,
             smtp,
             options.limits,
+            options.html_worker,
         ))
     }
 
@@ -1432,6 +1480,7 @@ impl Engine {
         connector: Connector,
         smtp: SmtpConnector,
         limits: EngineLimits,
+        html_worker: HtmlWorker,
     ) -> Self {
         let body_fetches = Arc::new(Semaphore::new(
             limits
@@ -1481,6 +1530,7 @@ impl Engine {
                 html_running: Arc::new(Mutex::new(HashMap::new())),
                 html_starts: Mutex::new(RateLimiter::new(limits_html_burst, limits_html_interval)),
                 html_cache: Arc::new(HtmlCache::default()),
+                html_worker,
                 connections,
                 verify_connections,
                 checks,
@@ -1732,6 +1782,7 @@ impl Engine {
             connector,
             smtp,
             limits,
+            HtmlWorker::InProcess,
         )
         .scope(OwnerId::local())
     }
@@ -2513,16 +2564,55 @@ impl Scope {
         let budget = inner.limits.html_time_budget;
         let cache = inner.html_cache.clone();
         let owner = self.owner.clone();
-        // The work keeps its slots until it has really ended, and remembers its
+        // The work keeps its slots until it has really ended (with a worker
+        // process: until the worker has been reaped), and remembers its
         // outcome itself, also when this call stops waiting for it.
-        let work = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let _running = running;
-            let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
-            cache.put(&owner, id, version, epoch, &outcome);
-            Ok::<_, Error>(outcome)
-        });
-        let outcome = match tokio::time::timeout(budget + HTML_WAIT_GRACE, work).await {
+        let (work, wait) = match inner.html_worker.clone() {
+            HtmlWorker::InProcess => (
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let _running = running;
+                    let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
+                    cache.put(&owner, id, version, epoch, &outcome);
+                    Ok::<_, Error>(outcome)
+                }),
+                budget + HTML_WAIT_GRACE,
+            ),
+            HtmlWorker::Process(command) => {
+                let memory = inner.limits.html_worker_memory;
+                (
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _running = running;
+                        let deadline = std::time::Instant::now() + budget;
+                        let prepared =
+                            blocking(move || prepare_html(&raw, limits, deadline)).await?;
+                        let outcome = match prepared {
+                            HtmlPrepared::Done(outcome) => outcome,
+                            HtmlPrepared::Sanitise(input) => {
+                                // Not started: not remembered, so the next
+                                // display tries again.
+                                match crate::html_worker::run(
+                                    &command, &input, limits, memory, deadline,
+                                )
+                                .await
+                                .map_err(|_| crate::html_worker::unavailable())?
+                                {
+                                    Ok(safe) => HtmlOutcome::Shown(safe),
+                                    Err(problem) => HtmlOutcome::NotShown(problem),
+                                }
+                            }
+                        };
+                        cache.put(&owner, id, version, epoch, &outcome);
+                        Ok::<_, Error>(outcome)
+                    }),
+                    // The worker is killed at the deadline plus its grace; one
+                    // more for killing and reaping it.
+                    budget + crate::html_worker::KILL_GRACE + HTML_WAIT_GRACE,
+                )
+            }
+        };
+        let outcome = match tokio::time::timeout(wait, work).await {
             Ok(Ok(result)) => result?,
             Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
             Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),

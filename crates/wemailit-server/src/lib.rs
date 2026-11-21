@@ -211,6 +211,7 @@ impl AppState {
         );
         engine_options.limits = options.mail.limits.clone();
         engine_options.policy = policy;
+        engine_options.html_worker = options.mail.html_worker.clone();
         engine_options.test_hooks = options.mail.test_hooks.clone();
         // Test builds only: the engine's test hooks (never in a release build) may
         // trust a test certificate; the single sign-on client uses the same.

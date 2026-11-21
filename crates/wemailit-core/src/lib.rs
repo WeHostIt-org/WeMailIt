@@ -44,6 +44,7 @@ pub mod engine;
 pub mod error;
 mod html;
 mod html_cache;
+pub mod html_worker;
 mod imap;
 mod mime;
 pub mod model;
@@ -94,6 +95,7 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{Error, ErrorCode, MailError, Result};
 pub use html::{HtmlProblem, SafeHtml};
+pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
     ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,

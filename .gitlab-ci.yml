@@ -85,6 +85,15 @@ rust:release-has-no-test-code:
         echo "the release server contains test-support code" >&2
         exit 1
       fi
+    # The misbehaving HTML worker of the containment tests needs test-support
+    # (required-features), so a release build never makes it; and the hidden
+    # html-worker subcommand is not in the help.
+    - test ! -e target/release/wemailit-test-html-worker
+    - |
+      if target/release/wemailit-server --help | grep -q 'html-worker'; then
+        echo "the help shows the internal html-worker subcommand" >&2
+        exit 1
+      fi
 
 .web:
   image: node:24-trixie-slim

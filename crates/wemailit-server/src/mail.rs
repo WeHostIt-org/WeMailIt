@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use wemailit_core::{
-    AccountConfig, AccountId, ConnectPolicy, EngineLimits, OwnerId, Secret, SecretKey, SecretStore,
-    ServerEndpoint, TestHooks, TransportSecurity as CoreSecurity,
+    AccountConfig, AccountId, ConnectPolicy, EngineLimits, HtmlWorker, OwnerId, Secret, SecretKey,
+    SecretStore, ServerEndpoint, TestHooks, TransportSecurity as CoreSecurity,
 };
 
 use crate::clock::Clock;
@@ -98,6 +98,11 @@ pub struct MailOptions {
     /// without a WeMailIt person fail with the uniform `401` (recorded in the
     /// audit log); people who exist are unaffected.
     pub max_mailbox_people: u32,
+    /// How HTML mail is sanitised. Default (tests and library use):
+    /// [`HtmlWorker::InProcess`]; the `wemailit-server` binary sets
+    /// [`HtmlWorker::Process`] with its own executable unless
+    /// `WEMAILIT_HTML_WORKER` is `in-process` (see `wemailit_core::html_worker`).
+    pub html_worker: HtmlWorker,
     /// Test hooks; empty (and inert) in every production build.
     pub test_hooks: TestHooks,
 }
@@ -117,6 +122,7 @@ impl Default for MailOptions {
             sent_copy_wait: Duration::from_secs(5),
             verify_per_client: 2,
             max_mailbox_people: 1000,
+            html_worker: HtmlWorker::InProcess,
             test_hooks: TestHooks::default(),
         }
     }
