@@ -57,10 +57,27 @@ your mailbox was added but has never been synced: press Sync.
   folders except Junk and Trash. There are no tags and no Quarantine for these mailboxes
   yet, so neither is shown.
 - Each folder lists its newest 100 conversations.
-- Messages are shown **as plain text only**. Formatting and HTML are never displayed:
-  a message that has only an HTML version says "This message is formatted (HTML) only.
-  Showing formatted messages is not available yet." Remote images and links in HTML are
-  therefore never loaded.
+- **Formatted (HTML) messages** are shown with their formatting, in a box of their own
+  inside the message. The server first removes everything that could run code, track
+  you or pretend to be WeMailIt (scripts, forms, embedded pages, style sheets, most
+  styling), and the box is locked down so that nothing in it can reach WeMailIt or your
+  sign-in. What stays: text, headings, lists, tables, links, colours and simple
+  formatting, and pictures sent inside the message (PNG, JPEG, GIF or WebP).
+  - **Remote images are always blocked**: pictures the sender would load from the
+    internet (often used to see when and where you read a message) are not loaded. The
+    message says how many were blocked, for example "3 remote images blocked to protect
+    your privacy." There is no button to load them yet. Embedded pictures that are
+    missing, of another type (such as SVG) or too large are left out and counted too.
+  - **Links** open in a new browser tab, only when they are web (`http://`, `https://`)
+    or email (`mailto:`) links. Point at a link to see its real address in the browser's
+    status bar. Links to anything else are removed (their text stays).
+  - The box has a fixed height; scroll inside it, or drag its lower right corner to
+    make it taller. Press Tab to move into it and through its links.
+  - When a message's formatting is too large or too complex to show safely, took too
+    long to prepare, or could not be made safe, its **plain text** is shown instead with
+    a short note saying why. The raw HTML is never shown.
+  - There is no switch between the formatted and the plain-text version yet.
+- Messages without formatting are shown as plain text, as before.
 - **Attachments** are listed by name and size under the message. Click one to download
   it: your browser saves it as a file (it is never opened or shown inside WeMailIt), the
   message is not marked as read, and the chip says "Downloading…" meanwhile. One

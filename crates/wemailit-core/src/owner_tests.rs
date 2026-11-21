@@ -186,6 +186,11 @@ async fn attempt(
             handle.fetch_attachment(ids.cached, 0).await.map(drop),
             handle.fetch_attachment(ids.message, 0).await.map(drop),
         ],
+        Operation::RenderHtml => vec![
+            // From the cached body (store only) and from one that would be downloaded.
+            handle.render_html(ids.cached).await.map(drop),
+            handle.render_html(ids.message).await.map(drop),
+        ],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)

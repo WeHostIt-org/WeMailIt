@@ -994,13 +994,84 @@ pub struct MailAttachmentView {
 pub struct MessageBodyView {
     /// Message id.
     pub message_id: String,
-    /// The plain-text part, if the message has one. Show it as text, never as HTML.
+    /// The plain text: the text part, or, for a message with only an HTML part,
+    /// its text as converted by the server. Show it as text, never as HTML. This
+    /// is also what Reply and Forward quote.
     pub text: Option<String>,
-    /// The message also (or only) has an HTML part. It is not returned: HTML is not
-    /// sanitised yet.
+    /// The message also (or only) has an HTML part. The HTML itself is never
+    /// returned here; see `html`.
     pub has_html: bool,
+    /// How the HTML part can be shown, when there is one: the sanitised document
+    /// is at `GET /mail/messages/{messageId}/html`, to be loaded only into a
+    /// sandboxed frame.
+    pub html: Option<MessageHtmlView>,
     /// Attachments.
     pub attachments: Vec<MailAttachmentView>,
+}
+
+/// Whether a message's HTML can be shown, and what was left out of it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageHtmlView {
+    /// `ready`: the frame document shows the sanitised HTML. Otherwise it
+    /// shows the plain text with a notice, because the HTML is `too_large`,
+    /// `too_complex`, `timed_out` (took too long to sanitise) or `unsafe`
+    /// (could not be made safe), or the server was `busy` preparing other
+    /// messages (the frame document tries again, and shows the text if the
+    /// server is still busy).
+    pub status: MessageHtmlStatus,
+    /// Remote images that are not loaded (always blocked).
+    pub remote_images_blocked: u32,
+    /// Other images left out: missing or unsupported embedded images, or over
+    /// the size limits.
+    pub images_removed: u32,
+}
+
+/// See [`MessageHtmlView::status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageHtmlStatus {
+    /// Shown as sanitised HTML.
+    Ready,
+    /// Larger than the limit; the text is shown.
+    TooLarge,
+    /// Too many elements or nested too deeply; the text is shown.
+    TooComplex,
+    /// Took longer than the time budget; the text is shown.
+    TimedOut,
+    /// Could not be made safe; the text is shown.
+    Unsafe,
+    /// The server's display slots were busy.
+    Busy,
+}
+
+impl MessageHtmlView {
+    fn not_shown(status: MessageHtmlStatus) -> Self {
+        Self {
+            status,
+            remote_images_blocked: 0,
+            images_removed: 0,
+        }
+    }
+
+    /// The view of a rendering, `None` when the message has no HTML.
+    pub(super) fn of(outcome: wemailit_core::HtmlOutcome) -> Option<Self> {
+        use wemailit_core::{HtmlOutcome, HtmlProblem};
+        Some(match outcome {
+            HtmlOutcome::NoHtml => return None,
+            HtmlOutcome::Shown(safe) => Self {
+                status: MessageHtmlStatus::Ready,
+                remote_images_blocked: safe.remote_images_blocked,
+                images_removed: safe.images_removed,
+            },
+            HtmlOutcome::NotShown(problem) => Self::not_shown(match problem {
+                HtmlProblem::TooLarge => MessageHtmlStatus::TooLarge,
+                HtmlProblem::TooComplex => MessageHtmlStatus::TooComplex,
+                HtmlProblem::TimedOut => MessageHtmlStatus::TimedOut,
+                HtmlProblem::Unsafe => MessageHtmlStatus::Unsafe,
+            }),
+        })
+    }
 }
 
 /// Whether a sync finished within the request.
@@ -1234,8 +1305,9 @@ pub async fn conversation(
     }))
 }
 
-/// The text of a message (downloaded from the mail server on first use). HTML is
-/// not returned.
+/// The text of a message (downloaded from the mail server on first use), and
+/// whether its HTML can be shown. The HTML itself is never returned here: the
+/// sanitised document is at `GET /mail/messages/{messageId}/html`.
 #[utoipa::path(
     get,
     path = "/mail/messages/{messageId}/body",
@@ -1269,10 +1341,27 @@ pub async fn body(
         }
         Err(e) => return Err(mail_error(&e)),
     };
+    // Sanitised here only to report the status and the counts; the frame
+    // document sanitises again (nothing sanitised is stored).
+    let html = if body.html.is_some() {
+        match mail.mail().render_html(id).await {
+            Ok(r) => MessageHtmlView::of(r.outcome),
+            Err(e) if e.code == MailCode::Busy => {
+                Some(MessageHtmlView::not_shown(MessageHtmlStatus::Busy))
+            }
+            Err(e) if e.code == MailCode::AuthenticationFailed => {
+                return Err(mail.password_rejected(summary.account_id).await);
+            }
+            Err(e) => return Err(mail_error(&e)),
+        }
+    } else {
+        None
+    };
     Ok(Json(MessageBodyView {
         message_id: body.message_id.0.to_string(),
         text: body.text,
         has_html: body.html.is_some(),
+        html,
         attachments: body
             .attachments
             .into_iter()

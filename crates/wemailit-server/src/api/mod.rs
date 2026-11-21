@@ -48,6 +48,7 @@ pub mod download;
 pub mod error;
 pub mod extract;
 pub mod mail;
+pub mod mail_html;
 pub mod mailbox_login;
 pub mod oidc;
 pub mod send;
@@ -526,6 +527,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mail::conversation,
         )
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/html",
+            mail_html::message_document,
+        )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
             Method::GET,
@@ -880,6 +886,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::sync_folder,
         mail::conversation,
         mail::body,
+        mail_html::message_document,
         mail::search,
         download::attachment,
         send::limits,

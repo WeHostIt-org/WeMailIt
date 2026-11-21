@@ -4218,7 +4218,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "The text of a message (downloaded from the mail server on first use). HTML is\nnot returned.",
+        "summary": "The text of a message (downloaded from the mail server on first use), and\nwhether its HTML can be shown. The HTML itself is never returned here: the\nsanitised document is at `GET /mail/messages/{messageId}/html`.",
         "operationId": "body",
         "parameters": [
           {
@@ -4318,6 +4318,164 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/html": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "A message as a document for the reading pane's sandboxed frame: the\nsanitised HTML, or the plain text with a notice when the message has no\nHTML or it cannot be shown safely. Never the raw HTML. Load it only as the\n`src` of `<iframe sandbox=\"allow-popups allow-popups-to-escape-sandbox\">`;\nbrowsers that say the request is anything else get `403`. Errors are\ndocuments too. `HEAD` answers `405`.",
+        "operationId": "message_document",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`none`"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`default-src 'none'; img-src data:; style-src 'sha256-…'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-popups allow-popups-to-escape-sandbox`"
+              },
+              "Referrer-Policy": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-referrer`"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              },
+              "X-Frame-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`SAMEORIGIN`"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated` (JSON); a document when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (JSON): a recovery or single sign-on session, or not a same-origin frame load",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "A document: no such message of yours",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`HEAD` is not supported; empty body, `Allow: GET`"
+          },
+          "413": {
+            "description": "A document: the message is larger than this server downloads",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A document: the mail server rejected the stored password",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A document: the mail connections are busy (busy display slots give the text instead)",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A document: the mail server could not be reached",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "A document: the mail server did not answer in time",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
                 }
               }
             }
@@ -6358,7 +6516,18 @@
           },
           "hasHtml": {
             "type": "boolean",
-            "description": "The message also (or only) has an HTML part. It is not returned: HTML is not\nsanitised yet."
+            "description": "The message also (or only) has an HTML part. The HTML itself is never\nreturned here; see `html`."
+          },
+          "html": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MessageHtmlView",
+                "description": "How the HTML part can be shown, when there is one: the sanitised document\nis at `GET /mail/messages/{messageId}/html`, to be loaded only into a\nsandboxed frame."
+              }
+            ]
           },
           "messageId": {
             "type": "string",
@@ -6369,7 +6538,50 @@
               "string",
               "null"
             ],
-            "description": "The plain-text part, if the message has one. Show it as text, never as HTML."
+            "description": "The plain text: the text part, or, for a message with only an HTML part,\nits text as converted by the server. Show it as text, never as HTML. This\nis also what Reply and Forward quote."
+          }
+        }
+      },
+      "MessageDocument": {
+        "type": "string",
+        "description": "The `OpenAPI` schema of the document (documentation only)."
+      },
+      "MessageHtmlStatus": {
+        "type": "string",
+        "description": "See [`MessageHtmlView::status`].",
+        "enum": [
+          "ready",
+          "too_large",
+          "too_complex",
+          "timed_out",
+          "unsafe",
+          "busy"
+        ]
+      },
+      "MessageHtmlView": {
+        "type": "object",
+        "description": "Whether a message's HTML can be shown, and what was left out of it.",
+        "required": [
+          "status",
+          "remoteImagesBlocked",
+          "imagesRemoved"
+        ],
+        "properties": {
+          "imagesRemoved": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Other images left out: missing or unsupported embedded images, or over\nthe size limits.",
+            "minimum": 0
+          },
+          "remoteImagesBlocked": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Remote images that are not loaded (always blocked).",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/MessageHtmlStatus",
+            "description": "`ready`: the frame document shows the sanitised HTML. Otherwise it\nshows the plain text with a notice, because the HTML is `too_large`,\n`too_complex`, `timed_out` (took too long to sanitise) or `unsafe`\n(could not be made safe), or the server was `busy` preparing other\nmessages (the frame document tries again, and shows the text if the\nserver is still busy)."
           }
         }
       },

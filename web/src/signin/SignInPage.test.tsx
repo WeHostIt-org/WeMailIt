@@ -157,10 +157,12 @@ describe("sign-in page", () => {
     // Bodies are text: markup in a message stays visible text, never elements.
     expect(await screen.findByText("<b>Tags stay text</b>")).toBeInTheDocument();
     expect(document.querySelector(".mail-body b")).toBeNull();
-    // A message that is HTML only says so instead of rendering it.
+    // A message that is HTML only, where no frame document can be served (the fake), says
+    // so instead of rendering it.
     expect(
-      await screen.findByText(/formatted \(HTML\) only\. Showing formatted messages/),
+      await screen.findByText(/formatted \(HTML\) only, and its formatting cannot be shown here/),
     ).toBeInTheDocument();
+    expect(document.querySelector("iframe")).toBeNull();
     // The sync went out with the session's CSRF token, which the fake checks.
     expect(fake.exchanges.find((e) => e.path === "/mail/accounts/a1/sync")?.status).toBe(200);
   });

@@ -474,6 +474,27 @@ pub struct MessageBody {
     pub attachments: Vec<Attachment>,
 }
 
+/// A message's HTML part prepared for display
+/// ([`OwnerHandle::render_html`](crate::OwnerHandle::render_html)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageHtml {
+    /// The message.
+    pub message_id: MessageId,
+    /// What can be shown.
+    pub outcome: HtmlOutcome,
+}
+
+/// What [`MessageHtml`] holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HtmlOutcome {
+    /// The message has no HTML part.
+    NoHtml,
+    /// The sanitised HTML.
+    Shown(crate::SafeHtml),
+    /// The HTML cannot be shown safely; show the plain text instead.
+    NotShown(crate::HtmlProblem),
+}
+
 /// How a folder was synchronised.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

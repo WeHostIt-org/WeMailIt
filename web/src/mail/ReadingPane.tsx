@@ -12,6 +12,7 @@ import { inertProps } from "../ui/inertProps.ts";
 import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
+import { HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
 import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
 
@@ -362,7 +363,7 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
 
       {expanded &&
         (m.bodyText === null ? (
-          <LoadedContent messageId={m.id} bodyId={bodyId} />
+          <LoadedContent messageId={m.id} bodyId={bodyId} sender={m.from.name} />
         ) : (
           <MessageContent
             messageId={m.id}
@@ -376,7 +377,10 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
   );
 }
 
-/** A plain-text body with its signature and attachments. */
+/**
+ * A body with its signature and attachments: plain text, or, with `frame`, the server's
+ * sanitised HTML document in a sandboxed frame.
+ */
 function MessageContent({
   messageId,
   bodyId,
@@ -384,6 +388,7 @@ function MessageContent({
   signature,
   attachments,
   note,
+  frame,
 }: {
   messageId?: string;
   bodyId: string;
@@ -391,9 +396,11 @@ function MessageContent({
   signature?: string | undefined;
   attachments: Attachment[];
   note?: string | undefined;
+  frame?: { src: string; title: string } | undefined;
 }) {
-  // Plain text only: every line is rendered as a React text node, never as HTML. The
-  // attachments' names are the sender's and are text too.
+  // Text is rendered as React text nodes, never as HTML; HTML only ever reaches the
+  // sandboxed frame, as the server's sanitised document. The attachments' names are the
+  // sender's and are text too.
   const { download, downloading, failure } = useAttachmentDownload(messageId);
   const blocks = bodyBlocks(text);
   const totalSize = attachments.reduce((sum, a) => sum + a.sizeBytes, 0);
@@ -401,24 +408,26 @@ function MessageContent({
     <>
       <div className="mail-body" id={bodyId}>
         {note && <p className="sig">{note}</p>}
-        {blocks.map((block, i) =>
-          block.kind === "list" ? (
-            <ul key={i}>
-              {block.items.map((item, j) => (
-                <li key={j}>{item}</li>
-              ))}
-            </ul>
-          ) : (
-            <p key={i}>
-              {block.lines.map((line, j) => (
-                <span key={j}>
-                  {j > 0 && <br />}
-                  {line}
-                </span>
-              ))}
-            </p>
-          ),
-        )}
+        {frame && <HtmlFrame src={frame.src} title={frame.title} />}
+        {!frame &&
+          blocks.map((block, i) =>
+            block.kind === "list" ? (
+              <ul key={i}>
+                {block.items.map((item, j) => (
+                  <li key={j}>{item}</li>
+                ))}
+              </ul>
+            ) : (
+              <p key={i}>
+                {block.lines.map((line, j) => (
+                  <span key={j}>
+                    {j > 0 && <br />}
+                    {line}
+                  </span>
+                ))}
+              </p>
+            ),
+          )}
         {signature && (
           <p className="sig">
             {signature.split("\n").map((line, j) => (
@@ -532,10 +541,37 @@ function useAttachmentDownload(messageId: string | undefined) {
 }
 
 /**
- * A body loaded on its own (the server's mail): plain text only. HTML is never shown;
- * when a message has only HTML, it says so.
+ * The server's sanitised HTML document in a sandboxed frame. Its size is fixed by the
+ * style sheet (no script measures the content): it scrolls inside, and can be made taller
+ * by dragging its corner. Keyboard users reach its links after the message header, in
+ * document order.
  */
-function LoadedContent({ messageId, bodyId }: { messageId: string; bodyId: string }) {
+function HtmlFrame({ src, title }: { src: string; title: string }) {
+  return (
+    <iframe
+      className="mail-frame"
+      src={src}
+      title={title}
+      sandbox={HTML_FRAME_SANDBOX}
+      referrerPolicy="no-referrer"
+    />
+  );
+}
+
+/**
+ * A body loaded on its own (the server's mail). A message with HTML that the server could
+ * sanitise is shown in the sandboxed frame, with a note when images were left out;
+ * otherwise its plain text is shown, with a note saying why the formatting is not.
+ */
+function LoadedContent({
+  messageId,
+  bodyId,
+  sender,
+}: {
+  messageId: string;
+  bodyId: string;
+  sender: string;
+}) {
   const source = useMailSource();
   const load = useCallback(() => source.getBody(messageId), [source, messageId]);
   const state = useAsync(load);
@@ -554,10 +590,23 @@ function LoadedContent({ messageId, bodyId }: { messageId: string; bodyId: strin
         <p className="sig">Loading Message…</p>
       </div>
     );
-  const note =
+  const html = body.html;
+  if (html?.status === "ready" && html.src !== null)
+    return (
+      <MessageContent
+        messageId={messageId}
+        bodyId={bodyId}
+        text=""
+        attachments={body.attachments}
+        note={imagesNote(html)}
+        frame={{ src: html.src, title: `Message From ${sender}` }}
+      />
+    );
+  const problem = html && html.status !== "ready" ? HTML_PROBLEM_NOTES[html.status] : undefined;
+  const missing =
     body.text === null
       ? body.hasHtml
-        ? "This message is formatted (HTML) only. Showing formatted messages is not available yet."
+        ? "This message is formatted (HTML) only, and its formatting cannot be shown here."
         : "This message has no text."
       : undefined;
   return (
@@ -566,7 +615,7 @@ function LoadedContent({ messageId, bodyId }: { messageId: string; bodyId: strin
       bodyId={bodyId}
       text={body.text ?? ""}
       attachments={body.attachments}
-      note={note}
+      note={[problem, missing].filter(Boolean).join(" ") || undefined}
     />
   );
 }

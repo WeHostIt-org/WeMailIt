@@ -430,6 +430,12 @@ describe("contract with api/openapi.json", () => {
     const page = await mail.conversations(inbox, { offset: 0, limit: 50 });
     const conversation = await mail.conversation(page.items[0]?.id ?? "");
     for (const m of conversation.messages) await mail.body(m.id);
+    // The frame document is loaded by the sandboxed frame, not fetched: its address is
+    // the contract's path, and only GET is offered.
+    const framed = new FakeServer({ htmlFrames: true }).mail.htmlUrl("m/2");
+    expect(framed).toBe("/api/v1/mail/messages/m%2F2/html");
+    expect(Object.keys(spec.paths["/mail/messages/{messageId}/html"] ?? {})).toEqual(["get"]);
+    expect(mail.htmlUrl("m2")).toBeNull();
     await expect(mail.conversations(inbox, { offset: 0, limit: 0 })).rejects.toThrow();
     await expect(mail.body("not-mine")).rejects.toMatchObject({ status: 404 });
     await expect(mail.folders("not-mine")).rejects.toMatchObject({ status: 404 });
@@ -458,11 +464,12 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.accounts()).rejects.toMatchObject({ status: 403 });
     await expect(mail.attachment(withFiles, 0)).rejects.toMatchObject({ status: 403 });
     expectContract(fake);
-    // Bodies are text: nothing in any answer is HTML to render.
+    // Bodies are text and the HTML status: nothing in any answer is HTML to render.
     for (const e of fake.exchanges.filter((x) => x.path.endsWith("/body") && x.status === 200))
       expect(Object.keys(e.response as object).sort()).toEqual([
         "attachments",
         "hasHtml",
+        "html",
         "messageId",
         "text",
       ]);

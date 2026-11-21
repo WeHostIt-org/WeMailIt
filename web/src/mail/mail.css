@@ -652,6 +652,30 @@
   font-size: var(--font-size-sm);
 }
 
+/* HTML mail: the server's sanitised document in a sandboxed frame. Mail is designed for
+   a light page, so the frame stays light in the dark theme too. No script sizes it: it
+   has a fixed height, scrolls inside, and can be dragged taller. */
+.mail-frame {
+  display: block;
+  width: 100%;
+  height: var(--mail-frame-h);
+  min-height: var(--mail-frame-min-h);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-mail-frame-bg);
+  resize: vertical;
+  overflow: auto;
+}
+
+.mail-frame:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.mail-body .sig + .mail-frame {
+  margin-top: var(--space-4);
+}
+
 .mail.collapsed {
   padding-top: var(--space-5);
   padding-bottom: var(--space-5);

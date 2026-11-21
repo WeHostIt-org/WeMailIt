@@ -35,11 +35,14 @@
 //! - `tls` (private): TLS configuration shared by IMAP and SMTP.
 //! - `sync` (private): the folder sync algorithm.
 //! - `mime` (private): MIME parsing with `mail-parser`.
+//! - `html` (private): the allow-list HTML sanitiser for displaying mail
+//!   ([`OwnerHandle::render_html`]).
 
 pub mod compose;
 pub mod config;
 pub mod engine;
 pub mod error;
+mod html;
 mod imap;
 mod mime;
 pub mod model;
@@ -89,12 +92,13 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{Error, ErrorCode, MailError, Result};
+pub use html::{HtmlProblem, SafeHtml};
 pub use model::{
     Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
     ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
-    FolderId, FolderRole, FolderSyncReport, MessageBody, MessageFlags, MessageId, MessageSummary,
-    Paging, RejectedRecipient, SearchControl, SearchPage, SearchQuery, SearchResult, SendReport,
-    SentCopy, SyncStrategy,
+    FolderId, FolderRole, FolderSyncReport, HtmlOutcome, MessageBody, MessageFlags, MessageHtml,
+    MessageId, MessageSummary, Paging, RejectedRecipient, SearchControl, SearchPage, SearchQuery,
+    SearchResult, SendReport, SentCopy, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

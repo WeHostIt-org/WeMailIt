@@ -89,12 +89,35 @@ export interface Message {
   attachments: Attachment[];
 }
 
-/** A message body loaded on its own. Always plain text: HTML is never shown. */
+/**
+ * How a message's HTML part can be shown. The HTML itself never reaches the app: the
+ * server sanitises it into a document that only a sandboxed frame loads.
+ */
+export interface MessageHtml {
+  /**
+   * `ready`: the sanitised document can be shown. Otherwise the text is shown with a
+   * notice saying why.
+   */
+  status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
+  /** The frame document's address; null when the source cannot serve one (the fake API). */
+  src: string | null;
+  /** Remote images not loaded (always blocked). */
+  remoteImagesBlocked: number;
+  /** Other images left out (missing, unsupported or too large). */
+  imagesRemoved: number;
+}
+
+/**
+ * A message body loaded on its own: plain text, and how its HTML can be shown (only in a
+ * sandboxed frame, never in the app's page).
+ */
 export interface MessageBody {
-  /** null: the message has no plain-text part. */
+  /** null: the message has no text. This is also what Reply and Forward quote. */
   text: string | null;
-  /** The message also (or only) has an HTML part, which is not shown. */
+  /** The message also (or only) has an HTML part. */
   hasHtml: boolean;
+  /** How the HTML part can be shown; null without one. */
+  html: MessageHtml | null;
   attachments: Attachment[];
 }
 

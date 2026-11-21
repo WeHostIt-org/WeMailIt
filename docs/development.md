@@ -385,6 +385,20 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   `a_slow_reader_is_cut_off_at_the_download_deadline`); after trust is withdrawn, a WeMailIt-password session
   still gets a cached message but an uncached one is refused without a connection, and
   the Mailbox Login session has ended (`401`).
+- **HTML mail** (`tests/html_mail.rs`) covers: the frame document's headers (its own
+  CSP, `X-Frame-Options: SAMEORIGIN`, `nosniff`, `no-store`, `no-referrer`,
+  `Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`, no cookies); a
+  hostile message (script, event handlers, `javascript:` link, remote, missing and SVG
+  images, `position:fixed` and `url(` in a style) comes out inert with the inline PNG
+  embedded and the counts in the body's `html`; `HEAD` is `405`, a `Range` request gets
+  the whole document; `Sec-Fetch-Dest` other than `iframe` or `Sec-Fetch-Site` other
+  than `same-origin` is `403` before any lookup; no session is the JSON `401`; another
+  person's, a missing and malformed ids give the identical `404` document; oversized
+  HTML is `too_large` and the frame shows the escaped text with a notice (never the
+  raw HTML); a plain-text message has `html: null`; 40 vectors of the shared corpus
+  come out of the route exactly as out of the sanitiser; the UI policy has `frame-src
+  'self'`. The table-driven sweeps in `mail.rs` and `mail_security.rs` cover the route
+  for ownership, recovery and single sign-on sessions, and withdrawn trust.
 - **The mail-path security review** (`tests/mail_security.rs`) runs the review's
   attacks against two fake server pairs, the real one and one an administrator
   controls: re-pointing Mailbox Login or the Mail Server opens none of the victim's
@@ -430,7 +444,7 @@ The UI is the main mail window from the approved mockup
 | `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
 | `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading |
 | `mail/searchText.ts` | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits) |
-| `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes |
+| `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes (`ReadingPane.tsx` shows HTML mail in a sandboxed frame; its helpers are in `htmlFrame.ts`) |
 | `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
 | `mail/mail.css` | Styles for the four panes |
 | `preferences/` | Theme and density: load and save (localStorage, wrapped in try/catch), apply as `data-theme` / `data-density` on `<html>` |
@@ -454,7 +468,10 @@ browser, `App` gives a signed-in person a `ServerMailSource` (kind `"engine"`, s
 connected there. Only while the source's `kind` is `"sample"` does the UI label
 anything as sample data. After **Sync**, `App` makes a new `ServerMailSource`, so every
 view reloads. Bodies of server mail are loaded per message (`bodyText: null`, then
-`getBody`) and rendered as React text nodes only; the server never sends HTML.
+`getBody`) and rendered as React text nodes only; the server never sends HTML to the
+app. A message whose HTML the server could sanitise (`MessageBody.html.status ===
+"ready"`) is shown in a sandboxed `<iframe>` that loads the server's frame document
+(see [HTML Mail](#html-mail)).
 `renderApp()` in tests uses the sample source unless given `source: "server"`.
 
 **Search.** A source that can search implements the optional `MailSource.search`
@@ -560,8 +577,8 @@ control to fake behaviour; make it inert until the feature exists.
 
 **CSP.** The desktop app's Content Security Policy, and the one `wemailit-server`
 sends with the web UI, are `script-src 'self'; style-src 'self'` with no
-`unsafe-inline` (the server's also has `connect-src 'self'` and `frame-ancestors
-'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
+`unsafe-inline` (the server's also has `connect-src 'self'`, `frame-src 'self'` for
+the HTML mail frame, and `frame-ancestors 'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
 scripts. The only runtime styles are genuinely dynamic values set through the CSSOM (the
 storage and attachment meter widths and the tooltip position), which the policy allows.
 
@@ -588,6 +605,112 @@ run until a local flag (`wemailit.firstRunDone` in localStorage) is set.
 **Secrets.** Setup and sign-in passwords, client secrets, the Mailcow API key and the
 Setup Code live only in React state and request bodies: never in localStorage,
 sessionStorage, URLs or logs. Tests check this.
+
+### HTML Mail
+
+HTML mail is hostile input. It is sanitised on the server, in Rust, and shown only in
+a sandboxed frame whose document has its own strict policy. The app's page never
+receives HTML.
+
+**Flow.** `GET /mail/messages/{messageId}/body` returns the plain text (what Reply
+and Forward quote, and what search indexes, both unchanged) and `html: { status,
+remoteImagesBlocked, imagesRemoved }` (`null` without an HTML part). For `ready`, the
+reading pane renders `<iframe src="/api/v1/mail/messages/{id}/html" sandbox="allow-popups
+allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" title="Message From …">`.
+Every other status (`too_large`, `too_complex`, `timed_out`, `unsafe`, `busy`) shows the
+text in the app with a notice; the frame document falls back the same way. Both
+routes sanitise afresh (nothing sanitised is stored); `max_html_renders` bounds the
+work.
+
+**Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
+
+- An allow-list of formatting elements (text, headings, lists, tables, `a`, `img`,
+  `font`, `center`…). `script`, `style`, `iframe`, `object`, `embed`, forms and
+  controls, `base`, `meta`, `link`, `svg`, `math`, `template`, `noscript`, `title`,
+  `xmp`, `plaintext` and similar are removed **with their content**; other unknown
+  elements are unwrapped (their text stays). Comments are dropped.
+- Attributes: per element (`a href`; `img src alt width height border`; table and font
+  presentation attributes) plus `align dir lang style title valign` anywhere, each
+  value checked (sizes, small numbers, colours, keyword sets, text up to 1000
+  characters). Never kept: event handlers, `id`, `name`, `class`, `srcdoc`, `srcset`,
+  `ping`, `formaction`, `xlink:href`, `background`, `title` on links (it could fake the
+  destination).
+- Links: parsed with the `url` crate; only `http`/`https` with a host and no user name
+  or password, and `mailto`. Written back in the parser's canonical form, with `rel=
+  "noopener noreferrer nofollow"` and `target="_blank"`. Relative URLs are dropped.
+  The browser's status bar shows the real destination on hover.
+- Images: `http`/`https` sources are removed and counted (`remoteImagesBlocked`);
+  `cid:` references are resolved against the message's own inline parts (exact, then
+  case-insensitive Content-ID); `data:` sources must be base64. Either way the bytes are
+  sniffed (PNG, JPEG, GIF, WebP only; never SVG), capped per image and in total, and
+  embedded as a `data:image/…;base64` URL in the document, so the frame loads nothing.
+  Anything else is removed and counted (`imagesRemoved`); an `<img>` without `src`
+  shows as a dashed box with its `alt` text.
+- CSS: `<style>` blocks are dropped. Inline `style` attributes are **kept through a
+  parsed allow-list** (cssparser): colours, fonts, text, margins, padding, borders,
+  widths and heights, table and list properties, `display` (a few values), `float`,
+  `clear`. Non-negative lengths with caps (2000 px, 100 em…; no viewport units),
+  colours as `#hex`, names or `rgb()`/`hsl()` with plain numbers. No `url(`,
+  `expression`, `@import`, `behavior`, escapes (any backslash refuses the attribute),
+  `position`, offsets, `z-index`, `transform`, `background`, `opacity` or `cursor`.
+  Every value is re-written from checked tokens, so the output is canonical.
+- **Mutation XSS and idempotence**: the result is parsed and cleaned again (the
+  canonical pass), and a third pass must give the identical text, or the result is
+  refused (`unsafe`, the text is shown). The corpus test checks that every output is a
+  fixed point.
+- Limits (`EngineLimits`, see [Resource Limits](#resource-limits)): size before
+  parsing; a linear tokenizer pre-scan for elements and depth before the tree builder
+  (html5ever's tree builder is quadratic on deep nesting); exact counts on the result;
+  a time budget around the blocking task; a panic in the sanitiser is `unsafe`.
+
+The shared corpus is `api/html-mail-vectors.json` (110 cases: script and event
+handler variants, `javascript:`/`vbscript:`/`data:` schemes with entity, whitespace
+and case tricks, namespace confusion (`svg`/`math`/`style`/`noscript`/`template`),
+comment and CDATA tricks, CSS attacks, `cid:` and `data:` images, deep nesting, size
+limits). `html_tests.rs` checks each case's expectation and the general rules (no
+`<script`, no `on*=`, only allowed tags and attributes, only the three link schemes and
+raster `data:` images, styles that are fixed points), plus a deterministic random
+"tag soup" run.
+
+**The frame document** (`wemailit-server/src/api/mail_html.rs`): a fixed head
+(`<meta charset>`, `<meta name=referrer content=no-referrer>`, one fixed `<style>`
+whose SHA-256 is in the policy) and the sanitised body, or the escaped text with a
+notice. Headers: `Content-Security-Policy: default-src 'none'; img-src data:;
+style-src 'sha256-…'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action
+'none'; frame-ancestors 'self'; sandbox allow-popups allow-popups-to-escape-sandbox`,
+`X-Frame-Options: SAMEORIGIN`, `nosniff`, `no-store`, `Referrer-Policy: no-referrer`,
+`Cross-Origin-Resource-Policy: same-origin`, `Accept-Ranges: none`. The handler marks
+its response with `FrameDocument`, and `headers::security_headers` then sets this
+policy instead of the API's (only under `/api/`). `HEAD` is `405`. Errors are small
+documents with the same status (the `404` is identical for foreign, missing and
+malformed ids); unauthenticated, recovery and single sign-on requests get the usual
+JSON `401`/`403` from the access guard.
+
+**How the frame authenticates.** It does not need anything of its own: loading an
+`<iframe>` from the app's page is a same-origin navigation, so the browser sends the
+`SameSite=Lax` session cookie, and the route is an ordinary `Mail` route. Nothing
+inside the frame authenticates, because the document loads no subresources (images
+are embedded). So there is **no token** to leak, replay or log, and no separate image
+route. A request the browser marks as not a same-origin frame load (`Sec-Fetch-Dest`
+not `iframe`, or `Sec-Fetch-Site` not `same-origin`) is `403`, so another site cannot
+open the document even as a top-level page.
+
+**Isolation.** No `allow-scripts` and no `allow-same-origin`: the document runs no
+script and has an opaque origin, so it cannot read the app's cookies, storage or DOM,
+even if something got past the sanitiser. `allow-popups` and
+`allow-popups-to-escape-sandbox` are there only so that links can open in a new tab as
+normal pages. The UI policy gained `frame-src 'self'` (already allowed by
+`default-src 'self'`; stated so a later change cannot widen it).
+
+**Layout and accessibility.** No script measures the document, so the frame has a
+fixed height (`--mail-frame-h`, 480 px), scrolls inside and can be dragged taller
+(`resize: vertical`). The document is always light (mail is designed for a light page);
+in the dark theme the frame is a light panel with a border. The frame's `title` is
+"Message From <sender>"; it sits in the tab order after the message header.
+
+**Not built** (the approved mockup has no control for them): loading remote images
+(they are always blocked; the count is shown), and a switch between the formatted and
+the plain-text version.
 
 ### Trying Setup And Sign-In Without A Server
 
@@ -812,8 +935,9 @@ Security rules the engine follows, and reviews should check:
   `add_account`. Only test builds (`#[cfg(test)]`) can enable it, for the fake servers
   and local test servers. The SMTP client additionally refuses to authenticate on a
   connection without TLS outside test builds.
-- `MessageBody::html` is the sender's HTML, **unsanitised**. The UI must sanitise it
-  and block remote content. `Draft::html` is sent as given.
+- `MessageBody::html` is the sender's HTML, **unsanitised**; it is never sent to a
+  client. HTML is shown only through `render_html` (the sanitiser in `html.rs`, see
+  [HTML Mail](#html-mail)). `Draft::html` is sent as given.
 - Outgoing messages: every header value, display name, address and attachment file name
   is checked for CR, LF, NUL and other control characters (header injection); attachment
   content types must be a bare `type/subtype`. Bcc addresses are never in the
@@ -985,6 +1109,11 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
 | `send_key_retention` / `max_send_keys_per_account` | 24 h / 1000 | Idempotency keys remembered. |
+| `max_html_size` | 2 MiB (at most 16 MiB) | Largest HTML part sanitised (decoded size, checked before decoding the text); larger is `too_large` and the text is shown. |
+| `max_html_elements` / `max_html_depth` | 50 000 / 256 (at most 1 000 000 / 512) | Most elements and deepest nesting of the sanitised result; more is `too_complex`. A linear pre-scan refuses input with more than twice either before the HTML5 tree builder runs (its cost grows with the square of the nesting). |
+| `max_html_image_size` / `max_html_images_total` | 2 MiB / 5 MiB (total at least the per-image size, at most 64 MiB) | Embedded (`cid:` and `data:`) images inlined into the frame document, each and together; larger ones are left out and counted. |
+| `html_time_budget` | 2 s | Sanitising longer gives `timed_out` (the text is shown). The work runs on a blocking thread, which finishes on its own. |
+| `max_html_renders` | 4 | Sanitisations at once; a call waits up to `connection_wait`, then `busy`. |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
 (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,
@@ -1204,6 +1333,11 @@ On Windows, run it from Git Bash. `cargo test` fails while the committed file is
 date, and `pnpm test` in `web/` fails while the web client does not match it (see
 [Trying Setup And Sign-In Without A Server](#trying-setup-and-sign-in-without-a-server)).
 The running server also serves it at `/api/v1/openapi.json`.
+
+`GET /mail/messages/{messageId}/html` is in the contract but is not called by
+`http.ts`: the client only builds its address (`MailClient.htmlUrl`) for the frame's
+`src`. The fake API has no frame documents, so its `htmlUrl` is `null` (the reading
+pane then shows the text) unless created with `htmlFrames: true` (tests).
 
 ## Container Image
 

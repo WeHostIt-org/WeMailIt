@@ -110,6 +110,7 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/folders/{folderId}/sync"),
     ("GET", "/mail/conversations/{conversationId}"),
     ("GET", "/mail/messages/{messageId}/body"),
+    ("GET", "/mail/messages/{messageId}/html"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
 ];
 

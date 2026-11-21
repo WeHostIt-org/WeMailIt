@@ -45,13 +45,15 @@ use tokio::time::Instant;
 use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
 use crate::config::AccountConfig;
 use crate::error::{Error, ErrorCode, MailError, Result};
+use crate::html::{HtmlLimits, HtmlProblem};
 use crate::imap::conn::MAX_RESPONSE;
 use crate::imap::session::{too_many_folders, Connector, Session};
-use crate::mime::{extract_attachment, parse_message, ParsedMessage};
+use crate::mime::{extract_attachment, parse_message, sanitized_html, ParsedMessage};
 use crate::model::{
     Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
     ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    MessageBody, MessageId, MessageSummary, Paging, SearchPage, SearchQuery, SendReport, SentCopy,
+    HtmlOutcome, MessageBody, MessageHtml, MessageId, MessageSummary, Paging, SearchPage,
+    SearchQuery, SendReport, SentCopy,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -209,6 +211,32 @@ pub struct EngineLimits {
     /// Longest time one search may use the store; past it, it is stopped and fails
     /// with [`ErrorCode::Timeout`]. Default: 3 seconds.
     pub search_timeout: Duration,
+    /// Largest HTML part [`OwnerHandle::render_html`] sanitises, in bytes after
+    /// decoding (1 B to 16 MiB); a larger one is not shown
+    /// ([`HtmlProblem::TooLarge`]). Default: 2 MiB.
+    pub max_html_size: usize,
+    /// Most elements in sanitised HTML (1 to 1 000 000); more is not shown
+    /// ([`HtmlProblem::TooComplex`]). Default: 50 000.
+    pub max_html_elements: usize,
+    /// Deepest nesting of elements in sanitised HTML (1 to 512); deeper is not
+    /// shown ([`HtmlProblem::TooComplex`]). Default: 256.
+    pub max_html_depth: usize,
+    /// Largest image embedded in sanitised HTML (an inline `cid:` part or a
+    /// `data:` URL), decoded; larger ones are removed. Default: 2 MiB.
+    pub max_html_image_size: usize,
+    /// Most image bytes embedded in the sanitised HTML of one message, all
+    /// images together (at least `max_html_image_size`, at most 64 MiB); the
+    /// images past it are removed. Default: 5 MiB.
+    pub max_html_images_total: usize,
+    /// Time budget of one [`OwnerHandle::render_html`] (parsing the message and
+    /// sanitising); past it, the HTML is not shown ([`HtmlProblem::TimedOut`])
+    /// and the work finishes in the background, still holding its slot.
+    /// Default: 2 seconds.
+    pub html_time_budget: Duration,
+    /// [`OwnerHandle::render_html`] calls sanitising at once in the whole
+    /// engine; a call waits for a slot at most `connection_wait`, then fails as
+    /// busy. Default: 4.
+    pub max_html_renders: usize,
 }
 
 impl Default for EngineLimits {
@@ -239,6 +267,13 @@ impl Default for EngineLimits {
             max_search_words: 10,
             max_search_results: 100,
             search_timeout: Duration::from_secs(3),
+            max_html_size: 2 * 1024 * 1024,
+            max_html_elements: 50_000,
+            max_html_depth: 256,
+            max_html_image_size: 2 * 1024 * 1024,
+            max_html_images_total: 5 * 1024 * 1024,
+            html_time_budget: Duration::from_secs(2),
+            max_html_renders: 4,
         }
     }
 }
@@ -332,10 +367,70 @@ impl EngineLimits {
             }
         }
         self.validate_search()?;
+        self.validate_html()?;
         if self.send_key_retention < Duration::from_secs(1) {
             return Err(Error::invalid_config(
                 "limits.send_key_retention",
                 "must be at least one second",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The sanitiser's limits.
+    pub(crate) fn html_limits(&self) -> HtmlLimits {
+        HtmlLimits {
+            max_html_bytes: self.max_html_size,
+            max_elements: self.max_html_elements,
+            max_depth: self.max_html_depth,
+            max_image_bytes: self.max_html_image_size,
+            max_images_total: self.max_html_images_total,
+        }
+    }
+
+    fn validate_html(&self) -> Result<()> {
+        const MIB: usize = 1024 * 1024;
+        for (field, value, max) in [
+            ("limits.max_html_size", self.max_html_size, 16 * MIB),
+            (
+                "limits.max_html_elements",
+                self.max_html_elements,
+                1_000_000,
+            ),
+            ("limits.max_html_depth", self.max_html_depth, 512),
+            (
+                "limits.max_html_image_size",
+                self.max_html_image_size,
+                64 * MIB,
+            ),
+            (
+                "limits.max_html_images_total",
+                self.max_html_images_total,
+                64 * MIB,
+            ),
+            (
+                "limits.max_html_renders",
+                self.max_html_renders,
+                Self::MAX_CONCURRENCY,
+            ),
+        ] {
+            if value == 0 || value > max {
+                return Err(Error::invalid_config(
+                    field,
+                    format!("must be between 1 and {max}"),
+                ));
+            }
+        }
+        if self.max_html_images_total < self.max_html_image_size {
+            return Err(Error::invalid_config(
+                "limits.max_html_images_total",
+                "must be at least limits.max_html_image_size",
+            ));
+        }
+        if self.html_time_budget.is_zero() {
+            return Err(Error::invalid_config(
+                "limits.html_time_budget",
+                "must be positive",
             ));
         }
         Ok(())
@@ -892,6 +987,8 @@ struct Inner {
     gates: Mutex<HashMap<AccountId, Arc<Gate>>>,
     /// Body downloads of the whole engine.
     body_fetches: Arc<Semaphore>,
+    /// HTML sanitising of the whole engine ([`OwnerHandle::render_html`]).
+    html_renders: Arc<Semaphore>,
     /// Mail-server connections, engine-wide and per owner.
     connections: Arc<ConnectionLimiter>,
     /// Connections of password checks ([`Engine::verify_login`]), apart from
@@ -1185,6 +1282,11 @@ impl Engine {
                 .max_body_fetches
                 .clamp(1, EngineLimits::MAX_CONCURRENCY),
         ));
+        let html_renders = Arc::new(Semaphore::new(
+            limits
+                .max_html_renders
+                .clamp(1, EngineLimits::MAX_CONCURRENCY),
+        ));
         let connections = Arc::new(ConnectionLimiter::new(
             limits
                 .max_connections
@@ -1217,6 +1319,7 @@ impl Engine {
                 detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
                 body_fetches,
+                html_renders,
                 connections,
                 verify_connections,
                 checks,
@@ -2146,6 +2249,36 @@ impl Scope {
             })
     }
 
+    pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        let inner = self.inner();
+        let limits = inner.limits.html_limits();
+        let permit = tokio::time::timeout(
+            inner.limits.connection_wait,
+            inner.html_renders.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| Error::Busy("too many messages are being prepared for display".into()))?
+        .map_err(|_| Error::Internal("display limiter closed".into()))?;
+        // The work keeps its slot until it has really ended, also when the time
+        // budget below gives up on it: abandoned work still counts.
+        let work = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            sanitized_html(&raw, limits)
+        });
+        let outcome = match tokio::time::timeout(inner.limits.html_time_budget, work).await {
+            Ok(Ok(result)) => result?,
+            Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
+            Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),
+        };
+        Ok(MessageHtml {
+            message_id: id,
+            outcome,
+        })
+    }
+
     /// The complete message: from the body cache, or downloaded (and cached)
     /// like [`OwnerHandle::fetch_body`] does.
     async fn load_message(&self, id: MessageId) -> Result<Loaded> {
@@ -2932,6 +3065,27 @@ owner_operations! {
     /// [`Attachment::index`]: crate::Attachment::index
     FetchAttachment => fn fetch_attachment(id: MessageId, index: u32) -> AttachmentContent;
 
+    /// The message's HTML part, sanitised for display (see `html.rs` and
+    /// `docs/development.md`, "HTML Mail"): only inert formatting, links to
+    /// `http`, `https` and `mailto` only, inline (`cid:`) and `data:` images
+    /// embedded as `data:` URLs when they are PNG, JPEG, GIF or WebP, remote
+    /// images removed and counted, inline styles reduced to an allow-list. Takes
+    /// the complete message like [`OwnerHandle::fetch_attachment`] (from the body
+    /// cache, or downloaded and cached, without setting `\Seen`).
+    ///
+    /// [`HtmlOutcome::NoHtml`] when the message has no HTML part;
+    /// [`HtmlOutcome::NotShown`] when it is over a limit
+    /// ([`EngineLimits::max_html_size`], [`EngineLimits::max_html_elements`],
+    /// [`EngineLimits::max_html_depth`], [`EngineLimits::html_time_budget`]) or
+    /// the result is not stable: show the plain text then, never the raw HTML.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::fetch_body`]; [`ErrorCode::Busy`] when
+    /// [`EngineLimits::max_html_renders`] are running for longer than
+    /// [`EngineLimits::connection_wait`].
+    RenderHtml => fn render_html(id: MessageId) -> MessageHtml;
+
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
     /// Returns as soon as the SMTP server has accepted the message: the
@@ -3142,7 +3296,19 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 18] = [
+        let bad: [fn(&mut EngineLimits); 30] = [
+            |l| l.max_html_size = 0,
+            |l| l.max_html_size = 16 * 1024 * 1024 + 1,
+            |l| l.max_html_elements = 0,
+            |l| l.max_html_elements = 1_000_001,
+            |l| l.max_html_depth = 0,
+            |l| l.max_html_depth = 513,
+            |l| l.max_html_image_size = 0,
+            |l| l.max_html_images_total = 0,
+            |l| l.max_html_images_total = l.max_html_image_size - 1,
+            |l| l.html_time_budget = Duration::ZERO,
+            |l| l.max_html_renders = 0,
+            |l| l.max_html_renders = EngineLimits::MAX_CONCURRENCY + 1,
             |l| l.max_attachment_download_size = 0,
             |l| l.max_attachment_download_size = MAX_RESPONSE + 1,
             |l| l.max_body_fetches_per_account = 0,

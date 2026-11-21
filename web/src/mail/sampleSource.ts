@@ -170,6 +170,7 @@ export class SampleMailSource implements MailSource {
     return Promise.resolve({
       text: message.bodyText,
       hasHtml: false,
+      html: null,
       attachments: message.attachments,
     });
   }

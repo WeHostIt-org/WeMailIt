@@ -44,7 +44,8 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Desktop app on Windows (first run, mail window with sample data) | Builds from source |
 | Desktop app on Linux | Not yet tested |
 | Mail window: folders, threaded list, reading pane, theme, density | Available |
-| Reading your own mail in the web client (plain text, manual Sync; see [The Mail Window](mail-window.md)) | Available |
+| Reading your own mail in the web client (manual Sync; see [The Mail Window](mail-window.md)) | Available |
+| Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; loading remote images and a plain-text switch planned |
 | Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
 | Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
 | Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server; desktop app planned |

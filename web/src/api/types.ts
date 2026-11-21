@@ -755,11 +755,29 @@ export interface MailAttachmentWire {
   inline: boolean;
 }
 
-/** Wire: `MessageBodyView`. The server never sends HTML; `hasHtml` says there is some. */
+/** Wire: `MessageHtmlView`: whether the HTML part can be shown, and what was left out. */
+export interface MessageHtmlWire {
+  /**
+   * `ready`: the frame document shows the sanitised HTML. Otherwise it shows the text
+   * with a notice (too large, too complex, took too long, could not be made safe, or the
+   * server was busy).
+   */
+  status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
+  /** Remote images not loaded (always blocked). */
+  remoteImagesBlocked: number;
+  /** Other images left out (missing, unsupported or too large). */
+  imagesRemoved: number;
+}
+
+/**
+ * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
+ * some, and `html` how it can be shown (in the sandboxed frame, from `htmlUrl`).
+ */
 export interface MessageBodyWire {
   messageId: string;
   text?: string | null;
   hasHtml: boolean;
+  html?: MessageHtmlWire | null;
   attachments: MailAttachmentWire[];
 }
 
@@ -900,6 +918,12 @@ export interface MailClient {
    */
   search(params: SearchParamsWire): Promise<SearchPageWire>;
   body(messageId: string): Promise<MessageBodyWire>;
+  /**
+   * The address of the message's frame document (sanitised HTML, or its text), to be used
+   * only as the `src` of the sandboxed frame. null: this client cannot serve one (the
+   * fake API), so the text is shown instead.
+   */
+  htmlUrl(messageId: string): string | null;
   /**
    * The bytes of one attachment (`index` from `MailAttachmentWire`). Throws an `ApiError`
    * whose message can be shown as it is (too large, busy, gone…).

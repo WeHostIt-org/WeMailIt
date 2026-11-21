@@ -140,6 +140,12 @@ export interface FakeOptions {
    * development passes the real clock so codes from a real authenticator app work.
    */
   clock?: () => number;
+  /**
+   * true: `mail.htmlUrl` gives the real server's address of the frame document, as
+   * the HTTP client does (tests check the frame; nothing loads it). By default null: no
+   * server serves frame documents to the fake, so the reading pane shows the text.
+   */
+  htmlFrames?: boolean;
 }
 
 export interface FakeTwoStep {
@@ -587,7 +593,10 @@ export class FakeServer implements ApiClients {
     });
     this.setup = clients.setup;
     this.auth = clients.auth;
-    this.mail = clients.mail;
+    const mail = clients.mail;
+    this.mail = options.htmlFrames
+      ? mail
+      : Object.assign(Object.create(mail) as MailClient, { htmlUrl: () => null });
     this.twoStep = clients.twoStep;
     this.account = clients.account;
     this.admin = clients.admin;
@@ -2762,7 +2771,8 @@ export class FakeServer implements ApiClients {
         const message = box.synced
           ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === id)
           : undefined;
-        return message ? ok(message.body) : notFound;
+        // The server sends `html: null` for a message without HTML.
+        return message ? ok({ html: null, ...(message.body as object) }) : notFound;
       }
       default:
         return err(404, "not_found", "No such API endpoint");
@@ -2892,7 +2902,13 @@ function fakeMailbox(email: string): FakeMailbox {
               snippet: "A formatted follow-up.",
               size: 900,
             },
-            body: { messageId: "m2", text: null, hasHtml: true, attachments: [] },
+            body: {
+              messageId: "m2",
+              text: null,
+              hasHtml: true,
+              html: { status: "ready", remoteImagesBlocked: 3, imagesRemoved: 1 },
+              attachments: [],
+            },
           },
         ],
       },
@@ -2928,6 +2944,8 @@ function fakeMailbox(email: string): FakeMailbox {
               messageId: "m3",
               text: "The numbers are attached.",
               hasHtml: true,
+              // Shown as text with a notice.
+              html: { status: "too_complex", remoteImagesBlocked: 0, imagesRemoved: 0 },
               attachments: [
                 {
                   index: 0,

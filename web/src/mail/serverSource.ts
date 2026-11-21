@@ -288,6 +288,7 @@ export class ServerMailSource implements MailSource {
     return {
       text: body.text ?? null,
       hasHtml: body.hasHtml,
+      html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
       attachments: body.attachments.filter((a) => !a.inline).map(attachment),
     };
   }

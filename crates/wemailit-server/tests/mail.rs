@@ -124,7 +124,8 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
         "Hello, the numbers are attached."
     );
     assert_eq!(body["hasHtml"], false);
-    assert!(body.get("html").is_none(), "HTML is never returned");
+    assert!(body["html"].is_null(), "no HTML part, no HTML status");
+    assert!(body.get("htmlSource").is_none() && !body.to_string().contains("<p"));
 
     // Paging is validated.
     let r = c

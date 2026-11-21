@@ -70,6 +70,7 @@ import {
   type MailFolderWire,
   type MailLimits,
   type MessageBodyWire,
+  type MessageHtmlWire,
   type SearchPageWire,
   type SearchParamsWire,
   type MethodAvailability,
@@ -118,6 +119,31 @@ function str(value: unknown): string | undefined {
 /** `code` of the server's `ApiError` body. */
 export function errorCode(body: unknown): string | undefined {
   return isObject(body) ? str(body.code) : undefined;
+}
+
+const HTML_STATUSES: readonly MessageHtmlWire["status"][] = [
+  "ready",
+  "too_large",
+  "too_complex",
+  "timed_out",
+  "unsafe",
+  "busy",
+];
+
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+/** The `html` field of `MessageBodyView`; anything unexpected is null (show the text). */
+export function parseHtmlStatus(value: unknown): MessageHtmlWire | null {
+  if (!isObject(value)) return null;
+  const status = HTML_STATUSES.find((s) => s === value.status);
+  if (status === undefined) return null;
+  return {
+    status,
+    remoteImagesBlocked: count(value.remoteImagesBlocked),
+    imagesRemoved: count(value.imagesRemoved),
+  };
 }
 
 function errorMessage(body: unknown): string {
@@ -1398,7 +1424,10 @@ class HttpMailClient implements MailClient {
     return body as unknown as ConversationWire;
   }
 
-  /** GET /mail/messages/{id}/body → 200 `MessageBodyView` (text only, never HTML). */
+  /**
+   * GET /mail/messages/{id}/body → 200 `MessageBodyView` (text and the HTML status, never
+   * HTML). An `html` field that is not as described is dropped, so the text is shown.
+   */
   async body(messageId: string): Promise<MessageBodyWire> {
     const body = await this.get(
       `/mail/messages/${encodeURIComponent(messageId)}/body`,
@@ -1406,7 +1435,12 @@ class HttpMailClient implements MailClient {
     );
     if (!isObject(body) || typeof body.hasHtml !== "boolean")
       throw new ApiError("Unexpected message from the server", 200);
-    return body as unknown as MessageBodyWire;
+    return { ...(body as unknown as MessageBodyWire), html: parseHtmlStatus(body.html) };
+  }
+
+  /** GET /mail/messages/{id}/html: the frame document, loaded only by the sandboxed frame. */
+  htmlUrl(messageId: string): string {
+    return `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html`;
   }
 
   /**

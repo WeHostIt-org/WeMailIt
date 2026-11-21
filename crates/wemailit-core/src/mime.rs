@@ -1,10 +1,13 @@
 //! MIME parsing on top of `mail-parser`: full message bodies, snippets, RFC 2047
 //! header decoding and dates.
 
+use std::collections::HashMap;
+
 use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
 
 use crate::error::{Error, Result};
-use crate::model::{Attachment, AttachmentContent, MessageBody, MessageId};
+use crate::html::{raster_type, HtmlLimits, HtmlProblem};
+use crate::model::{Attachment, AttachmentContent, HtmlOutcome, MessageBody, MessageId};
 use crate::thread::clean_message_id;
 
 /// Maximum snippet length in bytes.
@@ -123,6 +126,53 @@ pub(crate) fn extract_attachment(
         content_type: content_type_of(&part),
         data,
     }))
+}
+
+/// The HTML part of a complete message, sanitised for display with its inline
+/// raster image parts embedded (see [`crate::html`]).
+///
+/// The size limit is checked on the decoded part before it is copied; inline
+/// image parts are collected only while they fit the image limits and only
+/// when their bytes are PNG, JPEG, GIF or WebP.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed.
+pub(crate) fn sanitized_html(raw: &[u8], limits: HtmlLimits) -> Result<HtmlOutcome> {
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let Some(part) = message
+        .html_body()
+        .find(|p| matches!(p.kind(), PartKind::Html))
+    else {
+        return Ok(HtmlOutcome::NoHtml);
+    };
+    if part.decoded_len() > limits.max_html_bytes {
+        return Ok(HtmlOutcome::NotShown(HtmlProblem::TooLarge));
+    }
+    let html = part.text().unwrap_or_default();
+    let mut inline = HashMap::new();
+    let mut total = 0usize;
+    for part in message.attachments() {
+        let Some(id) = part.content_id().and_then(clean_message_id) else {
+            continue;
+        };
+        let size = part.decoded_len();
+        if size > limits.max_image_bytes || total.saturating_add(size) > limits.max_images_total {
+            continue;
+        }
+        let data = part.decoded();
+        if data.len() > limits.max_image_bytes || raster_type(&data).is_none() {
+            continue;
+        }
+        total = total.saturating_add(data.len());
+        inline.entry(id).or_insert_with(|| data.into_owned());
+    }
+    Ok(match crate::html::sanitize(&html, inline, limits) {
+        Ok(safe) => HtmlOutcome::Shown(safe),
+        Err(problem) => HtmlOutcome::NotShown(problem),
+    })
 }
 
 /// What the sync extracts from the partial header and body fetched with each new

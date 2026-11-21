@@ -22,6 +22,7 @@
   --color-bg-chrome: #f3f5f7; /* canvas: Graphite's top bar sits on the canvas */
   --color-surface: #ffffff; /* panel */
   --color-surface-raised: #ffffff; /* panel: cards, inputs */
+  --color-mail-frame-bg: #ffffff; /* the HTML mail document is always light, in both themes */
   --color-surface-sunken: #edf1f4; /* panel-raised: header rows, badges, insets */
   --color-surface-hover: #edf1f4; /* panel-raised: hover on list rows */
   --color-surface-selected: #e0f4f7; /* selected */
@@ -175,6 +176,8 @@
   --avatar-md: 32px;
   --avatar-lg: 52px;
   --control-h: 30px;
+  --mail-frame-h: 480px; /* the HTML mail frame: fixed (no script measures it), resizable */
+  --mail-frame-min-h: 120px;
   --search-w: 520px;
   --meter-w: 96px;
   --meter-h: 5px;

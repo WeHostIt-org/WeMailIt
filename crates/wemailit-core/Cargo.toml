@@ -24,6 +24,10 @@ tracing.workspace = true
 zeroize = "1"
 # Only for the `test-support` feature (the fake IMAP server's certificate).
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+ammonia = { version = "4.2.5", default-features = false }
+html5ever = { version = "0.40", default-features = false }
+cssparser = { version = "0.38", default-features = false }
+url = "2"
 
 [features]
 # Test support for other crates' tests: the fake IMAP server
