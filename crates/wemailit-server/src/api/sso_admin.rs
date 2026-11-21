@@ -46,8 +46,9 @@
 //! (`sso.link_removed`). An administrator cannot remove their own link. The
 //! removed identity is remembered (`sso_removed_identities`): "Create An Account
 //! Automatically" does not make it a new person (`link_removed`) until the
-//! person is allowed to re-link or the identity is linked again (an added
-//! person).
+//! identity is linked again (the person re-links with a permission, or an added
+//! person). Allowing a re-link alone does not lift it, so a permission that is
+//! cancelled or expires unused leaves the identity blocked.
 //!
 //! # Add Person
 //!
@@ -70,6 +71,8 @@
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
+
+use std::collections::BTreeSet;
 
 use axum::{
     extract::{Path, State},
@@ -205,9 +208,15 @@ pub struct SsoProviderPeople {
     pub your_session: bool,
 }
 
+/// The `409 conflict` message when a provider's `version` is stale (Change
+/// Provider, and `PUT /admin/settings/sign-in` with a `version`).
+pub(super) const STALE_PROVIDER: &str = "This provider was changed by someone else after you \
+     opened the form, so nothing was saved. Close the form and open Change Provider again to \
+     see the current settings.";
+
 /// An opaque value that changes whenever the provider's stored settings or
 /// "Allow Administrators" change (the Change Provider form's optimistic check).
-fn provider_version(p: &StoredProvider, allow_administrators: bool) -> String {
+pub(super) fn provider_version(p: &StoredProvider, allow_administrators: bool) -> String {
     let digest = crate::crypto::sha256(format!("{p:?}|{allow_administrators}").as_bytes());
     crate::crypto::b64url(&digest[..16])
 }
@@ -747,6 +756,15 @@ pub struct RemoveProviderInput {
     /// `409 conflict`. Default `false`.
     #[serde(default)]
     pub remove_identity_links: bool,
+    /// The ids of the people the administrator was shown would lose their link
+    /// (the provider's people with status `linked` on `GET
+    /// /admin/single-sign-on`). When given, the removal goes ahead only if
+    /// exactly these people are linked when it is made (compared inside its
+    /// transaction, in any order); otherwise `409 conflict` with the field code
+    /// `links_at_risk` and nothing is removed. Optional; the web client always
+    /// sends it.
+    #[serde(default)]
+    pub expected_linked_people: Option<Vec<String>>,
 }
 
 /// A person who would lose their link.
@@ -809,6 +827,7 @@ fn stored_input(
             new_people: p.new_people,
             require_verified_email: p.require_verified_email,
             private_network: p.private_network,
+            version: None,
         })
         .collect();
     Ok(SignInMethodsInput {
@@ -957,9 +976,7 @@ pub async fn change_provider(
                 return Ok(Err(AppError::new(
                     StatusCode::CONFLICT,
                     ErrorCode::Conflict,
-                    "This provider was changed by someone else after you opened the form, so \
-                     nothing was saved. Close the form and open Change Provider again to see \
-                     the current settings.",
+                    STALE_PROVIDER,
                 )));
             }
             let (input, index) = changed_input(&tx, &before, &old, body)?;
@@ -1138,7 +1155,7 @@ pub async fn check_provider(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`, `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`: no such provider", body = ApiError),
-        (status = 409, description = "`conflict`: the provider has links and `removeIdentityLinks` is not `true`, or it is the only way left to sign in; nothing was removed", body = ApiError),
+        (status = 409, description = "`conflict`: the provider has links and `removeIdentityLinks` is not `true`, or `expectedLinkedPeople` is given and is not exactly the people linked now (both with the field code `links_at_risk`), or it is the only way left to sign in; nothing was removed", body = ApiError),
         (status = 422, description = "`validation_failed`: the remaining sign-in settings are not valid", body = ApiError),
     )
 )]
@@ -1187,6 +1204,26 @@ pub async fn remove_provider(
                     checks.links_at_risk,
                     "removeIdentityLinks",
                 )));
+            }
+            // The links removed must be those of exactly the people the
+            // administrator agreed to, as they are now.
+            if let Some(expected) = &body.expected_linked_people {
+                let linked: BTreeSet<String> = store::sso_people(&tx, &old.public_id, now)?
+                    .into_iter()
+                    .filter(|row| row.link.is_some())
+                    .map(|row| row.user.public_id)
+                    .collect();
+                let expected: BTreeSet<String> = expected.iter().cloned().collect();
+                if linked != expected {
+                    let mut changed =
+                        super::admin::links_conflict(checks.links_at_risk, "expectedLinkedPeople");
+                    if let AppError::Api { body, .. } = &mut changed {
+                        "The people linked to this provider changed after you looked. \
+                         Check who loses their link now, then try again."
+                            .clone_into(&mut body.message);
+                    }
+                    return Ok(Err(changed));
+                }
             }
             // Removing a provider always needs it (`SaveChecks::needs_proof`).
             if checks.needs_proof() && current.session.confirmed_until <= now {

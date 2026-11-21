@@ -3022,6 +3022,167 @@ async fn two_pending_sign_ins_for_one_invitation_make_one_person() {
     assert_eq!(count(&s, "SELECT count(*) FROM sso_invitations").await, 0);
 }
 
+/// The administrator signed in with a two-step code (the policy asks everyone)
+/// and confirmed it is them with another.
+async fn admin_with_code(s: &TestServer) -> Client<'_> {
+    let secret = give_two_step(s, ADMIN_EMAIL).await;
+    let mut a = s.client();
+    a.ip = SocketAddr::from(([203, 0, 113, 200], 40000));
+    let r = a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert!(r.status.is_success(), "{}", r.body);
+    let r = enter_code(&mut a, &secret, 0).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let step = wemailit_server::two_step::step_at(s.clock.now()) + 1;
+    let code = wemailit_server::two_step::code_at(&secret, step);
+    let r = a
+        .post("/api/v1/account/confirm", &json!({ "code": code }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a
+}
+
+/// The reason of the last refused single sign-on, read from the audit log.
+async fn last_refusal(s: &TestServer) -> String {
+    s.state
+        .db()
+        .call(|c| {
+            Ok(c.query_row(
+                "SELECT json_extract(details, '$.reason') FROM audit_log
+                  WHERE action = 'auth.sso_refused' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap()
+}
+
+/// A sign-in that claims the invitation a minute before it expires.
+async fn claim_just_before_expiry<'a>(
+    s: &'a TestServer,
+    idp: &FakeIdp,
+) -> (Client<'a>, Client<'a>) {
+    added_with_second_step(s).await;
+    s.clock
+        .advance(wemailit_server::store::SSO_INVITATION_SECONDS - 60);
+    let mut b = browser(s, 1);
+    first_step(&mut b, idp, token(s, "sub-lee", LEE)).await;
+    assert_eq!(count(s, CLAIMED).await, 1);
+    // A fresh administrator session (the first one has expired by now).
+    let a = admin_with_code(s).await;
+    (a, b)
+}
+
+#[tokio::test]
+async fn a_claim_made_before_expiry_can_still_finish_within_the_set_up_window() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let (_a, mut b) = claim_just_before_expiry(&s, &idp).await;
+    s.clock.advance(10 * 60);
+    let r = set_up_and_finish(&mut b).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(signed_in_as(&mut b).await, LEE);
+    assert_eq!(count(&s, PROVISIONAL).await, 0);
+}
+
+/// Signing in again and again (each sign-in a fresh pending sign-in) does not
+/// keep a claimed invitation alive past its expiry plus the set-up window.
+#[tokio::test]
+async fn a_claimed_invitation_does_not_outlive_its_expiry_and_set_up_window() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let (_a, _b) = claim_just_before_expiry(&s, &idp).await;
+    let set_up = wemailit_server::two_step::PENDING_SET_UP_SECONDS;
+    // Within the window, a second browser continues the joining.
+    s.clock.advance(set_up - 60);
+    let mut b2 = browser(&s, 2);
+    first_step(&mut b2, &idp, token(&s, "sub-lee", LEE)).await;
+    s.clock.advance(set_up - 60);
+    let mut b3 = browser(&s, 3);
+    first_step(&mut b3, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(count(&s, PROVISIONAL).await, 1);
+    // Past the invitation's expiry plus the window: refused, the provisional
+    // person goes, and the sign-in still open cannot finish.
+    s.clock.advance(set_up - 60);
+    let mut b4 = browser(&s, 4);
+    let r = sign_in(&mut b4, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_refused(&r, &b4);
+    assert_eq!(last_refusal(&s).await, "not_added");
+    assert_ne!(set_up_and_finish(&mut b3).await.status, StatusCode::OK);
+    assert_eq!(session(&mut b3).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(count(&s, PROVISIONAL).await, 0);
+    assert_eq!(count(&s, CLAIMED).await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 1);
+}
+
+/// The open sign-in alone (no new sign-in) cannot finish past the bound either.
+#[tokio::test]
+async fn an_open_sign_in_cannot_finish_after_the_claim_has_ended() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let (_a, _b) = claim_just_before_expiry(&s, &idp).await;
+    let set_up = wemailit_server::two_step::PENDING_SET_UP_SECONDS;
+    // Pending sign-ins chained within the window; the last lives past the bound.
+    s.clock.advance(set_up - 60);
+    let mut b1 = browser(&s, 2);
+    first_step(&mut b1, &idp, token(&s, "sub-lee", LEE)).await;
+    s.clock.advance(set_up - 60);
+    let mut b2 = browser(&s, 3);
+    first_step(&mut b2, &idp, token(&s, "sub-lee", LEE)).await;
+    s.clock.advance(5 * 60);
+    let r = set_up_and_finish(&mut b2).await;
+    assert_ne!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(session(&mut b2).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(count(&s, PROVISIONAL).await, 0);
+}
+
+/// A claimed invitation is listed, and can be cancelled, after its own expiry.
+#[tokio::test]
+async fn a_claimed_invitation_is_listed_and_cancellable_after_its_expiry() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let (mut a, mut b) = claim_just_before_expiry(&s, &idp).await;
+    s.clock.advance(120);
+    let listed = invitations(&mut a).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    let invitation = listed[0]["id"].as_str().unwrap().to_owned();
+    let provider = provider_id(&mut a).await;
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/invitations/{invitation}/cancel"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, PROVISIONAL).await, 0);
+    assert_eq!(count(&s, "SELECT count(*) FROM pending_sign_ins").await, 0);
+    assert_eq!(
+        b.get("/api/v1/auth/two-step").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    // An unclaimed expired invitation is still neither listed nor cancellable.
+    assert_eq!(
+        add_person(&mut a, "Kim", "kim@example.net").await.status,
+        StatusCode::OK
+    );
+    let kim = invitations(&mut a).await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.clock
+        .advance(wemailit_server::store::SSO_INVITATION_SECONDS + 1);
+    let mut a = admin_with_code(&s).await;
+    assert_eq!(invitations(&mut a).await, Vec::<Value>::new());
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/invitations/{kim}/cancel"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+}
+
 #[tokio::test]
 async fn a_provisional_person_cannot_be_signed_in_to_another_way() {
     let idp = FakeIdp::start().await;
@@ -3678,17 +3839,63 @@ async fn a_removed_link_does_not_come_back_as_a_new_person() {
     let mut c = browser(&s, 3);
     let r = sign_in(&mut c, &idp, token(&s, "sub-kim", "kim@example.net")).await;
     assert_signed_in(&r, &c);
-    // Allowing Sam to re-link clears the block: Sam re-links, and the same
-    // account is no longer refused.
+    // Allowing Sam to re-link does not by itself lift the block: while the
+    // permission stands, the account under another address is still refused.
     assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_removed_identities").await,
+        1
+    );
+    let mut c = browser(&s, 4);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", "sam.new@example.net")).await;
+    assert_refused(&r, &c);
+    assert_eq!(refusals(&s).await.last().unwrap(), "link_removed");
+    // Sam re-links for real: the new link clears the block.
+    let mut c = browser(&s, 5);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    assert_eq!(signed_in_as(&mut c).await, SAM);
     assert_eq!(
         count(&s, "SELECT count(*) FROM sso_removed_identities").await,
         0
     );
-    let mut c = browser(&s, 4);
-    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
-    assert_signed_in(&r, &c);
-    assert_eq!(signed_in_as(&mut c).await, SAM);
+}
+
+/// A Remove Link, then a re-link permission that is cancelled, or left to
+/// expire, without being used: the removed identity is still not made a new
+/// person under "Create An Account Automatically".
+#[tokio::test]
+async fn an_unused_relink_permission_keeps_the_removed_identity_blocked() {
+    for expire in [false, true] {
+        let idp = FakeIdp::start().await;
+        let s = server(&idp).await;
+        let mut c = browser(&s, 1);
+        let r = sign_in(&mut c, &idp, Spec::person("sub-sam", SAM)).await;
+        assert_signed_in(&r, &c);
+        let mut a = admin(&s).await;
+        a.confirm_password(ADMIN_PASSWORD).await;
+        assert_eq!(remove_link(&mut a, &s, SAM).await.status, StatusCode::OK);
+        assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
+        if expire {
+            s.clock.advance(wemailit_server::store::RELINK_SECONDS + 1);
+        } else {
+            assert_eq!(cancel(&mut a, &s, SAM).await.status, StatusCode::OK);
+        }
+        assert_eq!(
+            count(&s, "SELECT count(*) FROM sso_removed_identities").await,
+            1,
+            "expired: {expire}"
+        );
+        let mut c = browser(&s, 2);
+        let r = sign_in(&mut c, &idp, token(&s, "sub-sam", "sam.new@example.net")).await;
+        assert_refused(&r, &c);
+        assert_eq!(
+            refusals(&s).await.last().unwrap(),
+            "link_removed",
+            "expired: {expire}"
+        );
+        assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    }
 }
 
 #[tokio::test]
@@ -3716,6 +3923,96 @@ async fn adding_the_person_lets_a_removed_identity_in() {
         count(&s, "SELECT count(*) FROM sso_removed_identities").await,
         0
     );
+}
+
+/// `PUT /admin/settings/sign-in` with a provider's `version` (from the Single
+/// Sign-On page) refuses to overwrite a change someone saved since; without one
+/// it saves as before.
+#[tokio::test]
+async fn sign_in_settings_refuse_a_stale_provider_version() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    let opened = a.get(PAGE).await.json()["providers"][0]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    // Someone renames the provider after the settings were read.
+    let r = edit(&mut a, |p| p["buttonName"] = json!("Renamed Elsewhere")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["providers"][0]["buttonName"] = json!("Company Login");
+    body["singleSignOn"]["providers"][0]["version"] = json!(opened);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(
+        r.body
+            .contains("changed by someone else after you opened the form"),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        a.get(PAGE).await.json()["providers"][0]["buttonName"],
+        "Renamed Elsewhere"
+    );
+    // The current version saves; so does a body without one.
+    let now = a.get(PAGE).await.json()["providers"][0]["version"].clone();
+    body["singleSignOn"]["providers"][0]["version"] = now;
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut body = sign_in_body(&a.get("/api/v1/admin/settings/sign-in").await.json());
+    body["singleSignOn"]["providers"][0]["buttonName"] = json!("No Version");
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// Remove Provider with the people the administrator saw would lose their link:
+/// refused when someone else is linked by then (or someone has gone), so links
+/// nobody agreed to are never removed.
+#[tokio::test]
+async fn remove_provider_refuses_when_the_linked_people_changed() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, Spec::person("sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let sam = person_id(&s, SAM).await;
+    // Kim links after the administrator opened the dialog that showed only Sam.
+    let mut c = browser(&s, 2);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-kim", "kim@example.net")).await;
+    assert_signed_in(&r, &c);
+    let kim = person_id(&s, "kim@example.net").await;
+    let provider = provider_id(&mut a).await;
+    let url = format!("{PAGE}/providers/{provider}/remove");
+    for expected in [json!([sam]), json!([sam, kim, "someone-else"]), json!([])] {
+        let r = a
+            .post(
+                &url,
+                &json!({ "removeIdentityLinks": true, "expectedLinkedPeople": expected }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{expected}: {}", r.body);
+        assert_eq!(
+            r.json()["fields"][0]["code"],
+            "links_at_risk",
+            "{expected}: {}",
+            r.body
+        );
+        assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 2);
+        assert_eq!(count(&s, "SELECT count(*) FROM sso_providers").await, 1);
+    }
+    // Exactly the people linked now, in any order: removed.
+    let r = a
+        .post(
+            &url,
+            &json!({ "removeIdentityLinks": true, "expectedLinkedPeople": [kim, sam] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
 }
 
 #[tokio::test]

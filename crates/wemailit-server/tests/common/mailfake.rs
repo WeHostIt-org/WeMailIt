@@ -65,6 +65,9 @@ pub async fn point_mail_servers(s: &TestServer, imap: u16, smtp: u16) {
         a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
         StatusCode::OK
     );
+    // Mailbox Login checks passwords against the Mail Server: moving it needs
+    // "Confirm It Is You".
+    a.confirm_password(ADMIN_PASSWORD).await;
     let r = a
         .put(
             "/api/v1/admin/settings/mail-server",

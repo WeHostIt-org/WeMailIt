@@ -89,7 +89,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/two_step.rs` | The pending sign-in between the password and the session: the `PendingSignIn` guard and cookie, `/auth/two-step/*` (code, recovery code, required set-up, recovery codes, finish, cancel), the per-account code lock, trusted browsers, deferred "add the mailbox automatically" (module docs) |
 | `api/account.rs` | `/account/*`: Account Security, "Confirm It Is You" (the proof stored on the session row), setting up / replacing / turning off two-step verification, new recovery codes, trusted browsers and sessions |
 | `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
-| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`GET /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
+| `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
@@ -208,7 +208,10 @@ Security rules for this code, which reviews should check:
   A second sync of the same person is `409 sync_in_progress`; a sync not finished in
   20 seconds answers `202` with `status: running` and continues.
 
-  **Search** (`GET /mail/search?q&accountId&folderId&offset&limit`) searches the
+  **Search** (`POST /mail/search`, JSON body `SearchRequest { q, accountId?,
+  folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
+  every session POST; it changes nothing and is a POST only so the words stay out of
+  the URL) searches the
   engine's index of the person's stored mail through the same `MailAccess` handle, so
   ownership, `MailScope` and withdrawn trust behave as for the lists (a
   WeMailIt-password session keeps finding the stored mail of an account whose trust
@@ -219,15 +222,28 @@ Security rules for this code, which reviews should check:
   | `q` missing or blank | `422 validation_failed`, field `q`, code `required` |
   | `q` over `max_search_chars` / `max_search_words` (engine `invalid_input`) | `422 validation_failed`, field `q`, code `too_long` |
   | the search ran past `search_timeout` (engine `timeout`) | `422 validation_failed`, field `q`, code `too_broad` (not `504`: no mail server is involved, and more words help) |
-  | bad `offset`, or `limit` outside 1 to `max_search_results` | `422 validation_failed`, field `offset` / `limit` |
+  | body not JSON, an unknown field, or a field of the wrong type (`offset: -1`) | `400 invalid_body` (names the field, never echoes a value) |
+  | not `application/json` | `415 unsupported_media_type` |
+  | `limit` outside 1 to `max_search_results` | `422 validation_failed`, field `limit` |
   | malformed, missing or another person's `accountId` / `folderId` | `404 not_found` (identical) |
   | more than 120 searches a minute (`Policies::mail_search`) | `429 rate_limited` |
-  | `SEARCHES_PER_PERSON` (2) searches of the person running | `429 mail_busy` |
+  | `SEARCHES_PER_PERSON` (2) searches of the person running | `429 mail_busy` ("Other searches of yours…") |
+  | `SEARCHES_SERVER_WIDE` (2) searches running on the whole server | `429 mail_busy` ("The server is running many searches…") |
 
-  The words are never logged or audited: the request span (`lib.rs`, `TraceLayer`)
-  records the method and path only, never the query string, and the handler logs
-  nothing about `q`. Responses carry `Cache-Control: no-store` like every `/api/`
-  response (`headers.rs`).
+  The per-person count and the server-wide permit (`AppState::search_permits`) are
+  taken in the handler and moved into the engine's store work
+  (`SearchControl::hold`), so they count until the SQLite query has ended, not until
+  the response future ends; at most 2 of the store's 4 read connections are ever
+  searching. If the request is dropped (the client went away, or the request
+  deadline), `CancelOnDrop` sets the query's cancel flag and the store's progress
+  handler stops the query at its next check (`SEARCH_CANCELLED`).
+
+  The words are never logged or audited by WeMailIt: they are in the body, the
+  request span (`lib.rs`, `TraceLayer`) records the method and path only, body errors
+  name the field but never its value, and the handler logs nothing about `q`. Because
+  they are not in the URL, a reverse proxy's access log and browser history do not
+  see them either; a proxy configured to log request bodies would. Responses carry
+  `Cache-Control: no-store` like every `/api/` response (`headers.rs`).
 
   Sending maps some codes differently, because the client must know whether the
   message went out:
@@ -361,7 +377,12 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   right-to-left override, 400 characters, `text/html`, SVG); another person's message
   and a missing attachment give the same `404` as a missing message; an attachment over
   `WEMAILIT_MAIL_MAX_ATTACHMENT_MB` is `413`; the per-person and server-wide download
-  limits are `429 mail_busy`; after trust is withdrawn, a WeMailIt-password session
+  limits are `429 mail_busy` and more than 60 downloads a minute `429 rate_limited`; on
+  a real TCP socket, a request pipelined behind a slow download is never answered
+  (`Connection: close`) and does not lift the deadline, a slow reader is cut off at the
+  deadline (the socket is reset), and the download slot is held until the connection
+  has ended (`a_pipelined_request_does_not_lift_the_download_deadline`,
+  `a_slow_reader_is_cut_off_at_the_download_deadline`); after trust is withdrawn, a WeMailIt-password session
   still gets a cached message but an uncached one is refused without a connection, and
   the Mailbox Login session has ended (`401`).
 - **The mail-path security review** (`tests/mail_security.rs`) runs the review's
@@ -383,7 +404,7 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
 the mail routes are a reviewed list (reading, searching, sync and sending; nothing
 changes stored mail), and that recovery sessions get `403` on all of them. The
 cross-owner test in `tests/mail.rs` covers the send and sent-copy routes too (with a
-valid body, so the owner's own send succeeds), and search, whose ids are in the query:
+valid body, so the owner's own send succeeds), and search, whose ids are in the body:
 another person's `accountId` / `folderId` give the body of a missing or malformed id,
 and each person finds only their own copy of the same message.
 `search_is_validated_private_and_limited` and `searches_are_rate_limited_per_person`
@@ -437,7 +458,7 @@ view reloads. Bodies of server mail are loaded per message (`bodyText: null`, th
 `renderApp()` in tests uses the sample source unless given `source: "server"`.
 
 **Search.** A source that can search implements the optional `MailSource.search`
-(`ServerMailSource` through `MailClient.search`, `GET /mail/search` with `limit=100`;
+(`ServerMailSource` through `MailClient.search`, `POST /mail/search` with `limit: 100`;
 `SampleMailSource` searches its data locally with `mail/searchText.ts`). Without it the
 search box stays inert (Not Available Yet). `AppShell` keeps the typed text and the
 search that runs after a 300 ms pause (Enter runs it at once; Escape or an empty box
@@ -979,6 +1000,21 @@ before it have no `search_text` and get it the next time they are opened
 (`Store::fill_search_text`). Contentless means the index stores no copy of the text.
 Bcc and attachment names are not indexed.
 
+Store migration 5 rebuilds the index (table, view and triggers; a contentless table
+cannot be altered, so every stored message is indexed again) with a fourth column,
+`account`, holding one token per row, `a<account id>`. The search's MATCH expression
+is `account : ("a1" OR "a2") AND {subject people body} : (<words>)`
+(`store::search_match`): the index itself narrows to the searcher's accounts, so other
+accounts' rows are never joined, counted or sorted, and the typed words match only the
+text columns (an `a17` typed as a word does not match the account column). FTS5 still
+reads each word's whole posting list, which includes other accounts' row ids; isolating
+that too would need one index per owner (or a custom tokenizer prefixing every token
+with its account), which is not done. `search_tests.rs` covers the narrowing
+(`the_index_narrows_to_the_searched_accounts`) and the migration from version 4
+(`migration_5_rebuilds_the_index_with_the_account`). Words the Rust side keeps but
+SQLite's tokenizer drops (symbols such as `Ⓐ`) give no results, never an error; beside
+real words they are ignored (`words_sqlite_does_not_index_find_nothing_without_an_error`).
+
 `OwnerHandle::search(SearchQuery) -> SearchPage` (`model.rs`): each word of the text
 becomes one quoted FTS5 string (`"` doubled, control characters removed), so no
 operator, column filter or `NEAR` can be typed; the last word gets `*` (prefix). Words
@@ -991,8 +1027,11 @@ conversations ordered by their newest matching message (date, newest first; FTS5
 `bm25` is not used), with the same `ConversationSummary` as the folder list and the
 account and folder of that message. Every reader and the writer connection has a
 progress handler (every 1000 VM steps) that stops a statement past the store's
-deadline, set for the length of a search only. The operation is in `owner_operations!`,
-so the cross-owner test covers it.
+deadline, set for the length of a search only, or once the search's cancel flag is set
+(`SearchQuery::control`, `SearchControl::cancel`; the server sets it when the request
+is dropped). Whatever the caller hands to `SearchControl::hold` (the server's search
+slots) moves into the blocking store work and is dropped only when that work has
+ended. The operation is in `owner_operations!`, so the cross-owner test covers it.
 
 One sync per account runs at a time; a second `sync_account` / `sync_folder` request
 for the account is refused as `busy` rather than queued.

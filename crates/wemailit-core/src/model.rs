@@ -289,6 +289,9 @@ pub struct SearchQuery {
     /// Which page of results. The limit is capped at
     /// [`EngineLimits::max_search_results`](crate::EngineLimits::max_search_results).
     pub paging: Paging,
+    /// Lets the caller stop the search and keep something alive exactly as long
+    /// as its store work runs. Default: nothing.
+    pub control: SearchControl,
 }
 
 impl SearchQuery {
@@ -300,9 +303,79 @@ impl SearchQuery {
             account: None,
             folder: None,
             paging: Paging::default(),
+            control: SearchControl::default(),
         }
     }
 }
+
+/// Control over a running search ([`SearchQuery::control`]), shared by its
+/// clones.
+///
+/// - [`cancel`](Self::cancel) stops the store query at its next progress check
+///   (every few thousand SQLite steps): a caller that gave up (its request was
+///   dropped) does not keep a store connection busy until the search timeout.
+/// - [`hold`](Self::hold) hands a value to the search, which drops it when its
+///   store work has ended, even if the caller stopped waiting earlier: a
+///   caller's count of running searches (its slot) then matches the store work
+///   that really runs. A value the search never took (it failed before reaching
+///   the store) is dropped with the last clone.
+#[derive(Clone, Default)]
+pub struct SearchControl {
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    held: std::sync::Arc<std::sync::Mutex<Option<Box<dyn Send>>>>,
+}
+
+impl SearchControl {
+    /// Stops the search (see the type docs).
+    pub fn cancel(&self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether [`cancel`](Self::cancel) was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Hands `value` to the search (see the type docs); replaces a value given
+    /// before.
+    pub fn hold(&self, value: impl Send + 'static) {
+        *self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(value));
+    }
+
+    /// Takes the held value (the search, when its store work starts).
+    pub(crate) fn take_held(&self) -> Option<Box<dyn Send>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// The flag the store's progress handler checks.
+    pub(crate) fn flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.cancelled.clone()
+    }
+}
+
+impl std::fmt::Debug for SearchControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SearchControl")
+            .field("cancelled", &self.is_cancelled())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two controls are equal when they are clones of each other.
+impl PartialEq for SearchControl {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+}
+
+impl Eq for SearchControl {}
 
 /// One conversation a search found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

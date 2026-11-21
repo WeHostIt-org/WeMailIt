@@ -1047,18 +1047,22 @@ class HttpAdminClient implements AdminClient {
   }
 
   /**
-   * POST …/providers/{p}/remove { removeIdentityLinks } → 200 the page [needs proof]; 409
-   * `links_at_risk` it has links and they were not agreed to; other 409 refused; 404.
+   * POST …/providers/{p}/remove { removeIdentityLinks, expectedLinkedPeople? } → 200 the
+   * page [needs proof]; 409 `links_at_risk` it has links and they were not agreed to, or
+   * the people linked now are not exactly `expectedLinkedPeople`; other 409 refused; 404.
    */
   async removeProvider(
     providerId: string,
     removeIdentityLinks: boolean,
+    expectedLinkedPeople?: string[],
   ): Promise<RemoveProviderResult> {
     const reply = await this.http.request(
       "POST",
       `/admin/single-sign-on/providers/${encodeURIComponent(providerId)}/remove`,
       "session",
-      { removeIdentityLinks },
+      expectedLinkedPeople === undefined
+        ? { removeIdentityLinks }
+        : { removeIdentityLinks, expectedLinkedPeople },
     );
     if (reply.status === 409 && linksAtRisk(reply.body)) return { kind: "linksAtRisk" };
     return this.pageResult(reply, "Removing the provider");
@@ -1339,14 +1343,15 @@ class HttpMailClient implements MailClient {
     return body as unknown as ConversationPageWire;
   }
 
-  /** GET /mail/search?q&accountId&folderId&offset&limit → 200 `SearchPageView`. */
+  /**
+   * POST /mail/search `SearchRequest` → 200 `SearchPageView`. The words travel in the
+   * body, never the URL, so they stay out of proxy logs and browser history.
+   */
   async search(params: SearchParamsWire): Promise<SearchPageWire> {
-    const query = new URLSearchParams({ q: params.q });
-    if (params.accountId !== undefined) query.set("accountId", params.accountId);
-    if (params.folderId !== undefined) query.set("folderId", params.folderId);
-    query.set("offset", String(params.offset));
-    query.set("limit", String(params.limit));
-    const reply = await this.http.request("GET", `/mail/search?${query.toString()}`, "none");
+    const request: SearchParamsWire = { q: params.q, offset: params.offset, limit: params.limit };
+    if (params.accountId !== undefined) request.accountId = params.accountId;
+    if (params.folderId !== undefined) request.folderId = params.folderId;
+    const reply = await this.http.request("POST", "/mail/search", "session", request);
     if (reply.status === 422) {
       const code = errorFields(reply.body)[0]?.code;
       const text =
@@ -1359,9 +1364,13 @@ class HttpMailClient implements MailClient {
               : "Searching failed: the server refused the request.";
       throw new ApiError(text, 422, errorCode(reply.body));
     }
+    // Busy is either this person's own searches or the whole server's; the server
+    // says which.
     if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
       throw new ApiError(
-        "Other searches of yours are still running. Wait a moment and try again.",
+        /^The server is running many searches/.test(errorMessage(reply.body))
+          ? "The server is running many searches right now. Wait a moment and try again."
+          : "Other searches of yours are still running. Wait a moment and try again.",
         429,
         "mail_busy",
       );

@@ -302,6 +302,85 @@ CREATE TRIGGER message_search_body_delete AFTER DELETE ON message_bodies BEGIN
         WHERE id = old.message_id;
 END;
 ",
+    // 5: the search index gets an `account` column holding one token per row,
+    //    `a<account id>`, so a search narrows to the searcher's accounts inside
+    //    the FTS query itself (`account : ("a1" OR "a2") AND {subject people
+    //    body} : (...)`): rows of other accounts are never joined, counted or
+    //    sorted. The table, its source view and its triggers are rebuilt and
+    //    every stored message is indexed again (the index is contentless, so it
+    //    cannot be altered in place). A message never changes account.
+    r"
+DROP TRIGGER message_search_insert;
+DROP TRIGGER message_search_update;
+DROP TRIGGER message_search_delete;
+DROP TRIGGER message_search_body_insert;
+DROP TRIGGER message_search_body_update;
+DROP TRIGGER message_search_body_delete;
+DROP TABLE message_search;
+DROP VIEW message_search_source;
+
+CREATE VIEW message_search_source AS
+SELECT m.id AS id,
+       COALESCE(m.subject, '') AS subject,
+       (SELECT COALESCE(group_concat(
+                  COALESCE(json_extract(p.value, '$.name'), '') || ' ' ||
+                  COALESCE(json_extract(p.value, '$.address'), ''), ' '), '')
+          FROM (SELECT value FROM json_each(m.from_json)
+                UNION ALL SELECT value FROM json_each(m.to_json)
+                UNION ALL SELECT value FROM json_each(m.cc_json)) p) AS people,
+       COALESCE(m.snippet, '') ||
+         COALESCE(' ' || (SELECT b.search_text FROM message_bodies b
+                          WHERE b.message_id = m.id), '') AS body,
+       'a' || m.account_id AS account
+FROM messages m;
+
+CREATE VIRTUAL TABLE message_search USING fts5(
+    subject, people, body, account,
+    content = '',
+    contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2',
+    prefix = '2 3'
+);
+
+INSERT INTO message_search (rowid, subject, people, body, account)
+    SELECT id, subject, people, body, account FROM message_search_source;
+
+CREATE TRIGGER message_search_insert AFTER INSERT ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_update
+AFTER UPDATE OF subject, from_json, to_json, cc_json, snippet, account_id ON messages BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.id;
+END;
+
+CREATE TRIGGER message_search_delete AFTER DELETE ON messages BEGIN
+    DELETE FROM message_search WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER message_search_body_insert AFTER INSERT ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_update
+AFTER UPDATE OF search_text ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = new.message_id;
+END;
+
+CREATE TRIGGER message_search_body_delete AFTER DELETE ON message_bodies BEGIN
+    INSERT OR REPLACE INTO message_search (rowid, subject, people, body, account)
+        SELECT id, subject, people, body, account FROM message_search_source
+        WHERE id = old.message_id;
+END;
+",
 ];
 
 /// Brings the schema up to date.

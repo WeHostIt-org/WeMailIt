@@ -269,10 +269,13 @@ describe("contract with api/openapi.json", () => {
       .filter(([path]) => path.startsWith("/mail/"))
       .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
       .filter((route) => !route.startsWith("GET "));
+    // Search is a POST only so its words travel in the body, not the URL; it
+    // changes nothing.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/folders/{folderId}/sync",
+      "POST /mail/search",
     ]);
   });
 
@@ -880,7 +883,16 @@ describe("contract with api/openapi.json", () => {
       kind: "stale",
     });
     expect(await admin.removeProvider(pid, false)).toEqual({ kind: "linksAtRisk" });
-    expect(await admin.removeProvider(pid, true)).toMatchObject({
+    // Only for exactly the people linked now.
+    const linkedNow = (await admin.singleSignOn()).providers[0]?.people
+      .filter((p) => p.status === "linked")
+      .map((p) => p.id);
+    expect(linkedNow?.length).toBeGreaterThan(0);
+    expect(await admin.removeProvider(pid, true, [])).toEqual({ kind: "linksAtRisk" });
+    expect(await admin.removeProvider(pid, true, [...(linkedNow ?? []), "someone-else"])).toEqual({
+      kind: "linksAtRisk",
+    });
+    expect(await admin.removeProvider(pid, true, linkedNow)).toMatchObject({
       kind: "ok",
       page: { providers: [] },
     });
@@ -997,6 +1009,20 @@ describe("contract with api/openapi.json", () => {
     expect(fake.exchanges.slice(-7).map((e) => e.status)).toEqual([
       200, 200, 200, 422, 422, 404, 429,
     ]);
+    // The words travel in a JSON body, never in the URL.
+    const searches = fake.exchanges.filter((e) => e.path.startsWith("/mail/search"));
+    expect(searches).toHaveLength(7);
+    for (const e of searches) {
+      expect(e.method).toBe("POST");
+      expect(e.path).toBe("/mail/search");
+    }
+    expect(searches[1]?.request).toEqual({
+      q: "welcome",
+      accountId: "a1",
+      folderId: "f1",
+      offset: 0,
+      limit: 1,
+    });
   });
 
   it("a server with Local Accounts off answers method_disabled", async () => {

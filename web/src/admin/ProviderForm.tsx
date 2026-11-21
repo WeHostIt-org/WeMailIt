@@ -944,8 +944,8 @@ export function ProviderForm({
         <RemoveProviderDialog
           provider={provider}
           onlyProvider={onlyProvider}
-          remove={(agreed) =>
-            proof(`remove ${name}`, () => admin.removeProvider(provider.id, agreed))
+          remove={(agreed, expected) =>
+            proof(`remove ${name}`, () => admin.removeProvider(provider.id, agreed, expected))
           }
           linkedNow={async () =>
             (await admin.singleSignOn()).providers
@@ -1170,7 +1170,11 @@ function RemoveProviderDialog({
 }: {
   provider: SsoProviderPeople;
   onlyProvider: boolean;
-  remove: (removeIdentityLinks: boolean) => Promise<RemoveProviderResult | null>;
+  /** `expectedLinkedPeople`: the ids of the people the box was ticked for. */
+  remove: (
+    removeIdentityLinks: boolean,
+    expectedLinkedPeople?: string[],
+  ) => Promise<RemoveProviderResult | null>;
   /** The people linked to this provider now, from the server. */
   linkedNow: () => Promise<{ id: string; name: string; email: string }[]>;
   onCancel: () => void;
@@ -1193,6 +1197,14 @@ function RemoveProviderDialog({
   const run = async () => {
     setBusy(true);
     setError(null);
+    // Someone else is linked now (or someone has gone): show who, untick the box.
+    const changed = (now: { id: string; name: string; email: string }[]) => {
+      setLinked(now);
+      setOk(false);
+      setError(
+        `${now.length === 1 ? "1 person is" : `${String(now.length)} people are`} linked to ${name} now. Check who loses their link, then tick the box again.`,
+      );
+    };
     try {
       let result = await remove(false);
       if (result?.kind === "linksAtRisk") {
@@ -1201,14 +1213,14 @@ function RemoveProviderDialog({
         const same =
           ok && now.length === linked.length && now.every((p) => linked.some((l) => l.id === p.id));
         if (!same) {
-          setLinked(now);
-          setOk(false);
-          setError(
-            `${now.length === 1 ? "1 person is" : `${String(now.length)} people are`} linked to ${name} now. Check who loses their link, then tick the box again.`,
-          );
+          changed(now);
           return;
         }
-        result = await remove(true);
+        // The server compares these ids with who is linked inside the removal itself.
+        result = await remove(
+          true,
+          linked.map((l) => l.id),
+        );
       }
       if (result === null) return;
       switch (result.kind) {
@@ -1216,7 +1228,7 @@ function RemoveProviderDialog({
           onDone(result.page, n);
           return;
         case "linksAtRisk":
-          setError("Something changed meanwhile. Cancel and try again.");
+          changed(await linkedNow());
           return;
         case "refused":
           setError(result.message);

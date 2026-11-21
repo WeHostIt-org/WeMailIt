@@ -148,6 +148,8 @@ struct Inner {
     download_permits: Arc<tokio::sync::Semaphore>,
     /// Server-wide permits for send requests in progress.
     send_permits: Arc<tokio::sync::Semaphore>,
+    /// Server-wide permits for mail searches in progress.
+    search_permits: Arc<tokio::sync::Semaphore>,
     /// Sent-copy outcomes by idempotency key (see `api::send`).
     sent_copies: Mutex<api::send::SentCopyRegistry>,
     /// Mailbox Login "add the mailbox automatically" waiting for the second step.
@@ -228,6 +230,7 @@ impl AppState {
                 send_permits: Arc::new(tokio::sync::Semaphore::new(
                     options.mail.send_concurrency.max(1),
                 )),
+                search_permits: Arc::new(tokio::sync::Semaphore::new(mail::SEARCHES_SERVER_WIDE)),
                 mailbox_clients: Mutex::new(std::collections::HashMap::new()),
                 mail_options: options.mail,
                 syncing: Mutex::new(HashSet::new()),
@@ -325,6 +328,27 @@ impl AppState {
     /// Server-wide permits for attachment downloads in progress.
     pub(crate) fn download_permits(&self) -> &Arc<tokio::sync::Semaphore> {
         &self.inner.download_permits
+    }
+
+    /// How many attachment downloads hold a server-wide slot now (they count
+    /// until their connection has ended).
+    pub fn downloads_running(&self) -> usize {
+        self.inner
+            .mail_options
+            .download_concurrency
+            .max(1)
+            .saturating_sub(self.inner.download_permits.available_permits())
+    }
+
+    /// Server-wide permits for mail searches in progress.
+    pub(crate) fn search_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.search_permits
+    }
+
+    /// How many mail searches hold a server-wide slot now (they count until
+    /// their store work has ended, even when the request was dropped).
+    pub fn searches_running(&self) -> usize {
+        mail::SEARCHES_SERVER_WIDE.saturating_sub(self.inner.search_permits.available_permits())
     }
 
     /// Sent-copy outcomes by idempotency key.

@@ -105,7 +105,7 @@ const MAIL: &[(&str, &str)] = &[
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
     ),
     ("GET", "/mail/limits"),
-    ("GET", "/mail/search"),
+    ("POST", "/mail/search"),
     ("GET", "/mail/folders/{folderId}/conversations"),
     ("POST", "/mail/folders/{folderId}/sync"),
     ("GET", "/mail/conversations/{conversationId}"),

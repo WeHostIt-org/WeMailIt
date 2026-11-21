@@ -622,9 +622,15 @@ export interface AdminClient {
   checkProvider(providerId: string, change: ProviderChange): Promise<CheckProviderResult>;
   /**
    * Needs a fresh proof; `refused`: it is the only way left to sign in; `linksAtRisk`:
-   * it has links and `removeIdentityLinks` was false (send true once the person agreed).
+   * it has links and `removeIdentityLinks` was false (send true once the person agreed), or
+   * the people linked now are not exactly `expectedLinkedPeople` (the ids the person agreed
+   * would lose their link).
    */
-  removeProvider(providerId: string, removeIdentityLinks: boolean): Promise<RemoveProviderResult>;
+  removeProvider(
+    providerId: string,
+    removeIdentityLinks: boolean,
+    expectedLinkedPeople?: string[],
+  ): Promise<RemoveProviderResult>;
   /** One person's link to one provider; needs a fresh proof. */
   removeLink(providerId: string, userId: string): Promise<RelinkResult>;
   /** Only for providers set to "Only People An Administrator Has Added"; needs a fresh proof. */
@@ -705,7 +711,7 @@ export interface SearchPageWire {
   limit: number;
 }
 
-/** The query of `GET /mail/search`. */
+/** Wire: `SearchRequest`, the JSON body of `POST /mail/search`. */
 export interface SearchParamsWire {
   /** Plain words, at most 200 characters and 10 words. */
   q: string;

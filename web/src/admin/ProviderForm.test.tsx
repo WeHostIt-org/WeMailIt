@@ -369,11 +369,45 @@ describe("administration: change provider", () => {
       ),
     ).toBeVisible();
     expect(screen.getByRole("heading", { name: "Single Sign-On Is Not Set Up" })).toBeVisible();
-    // Asked first without agreeing; the links go only after the server named them.
-    expect(fake.sent(`${EDIT}/remove`)).toEqual([
-      { removeIdentityLinks: false },
-      { removeIdentityLinks: true },
-    ]);
+    // Asked first without agreeing; the links go only after the server named them, and
+    // only for exactly the people the box was ticked for (the server compares).
+    const sent = fake.sent(`${EDIT}/remove`) as {
+      removeIdentityLinks: boolean;
+      expectedLinkedPeople?: string[];
+    }[];
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toEqual({ removeIdentityLinks: false });
+    expect(sent[1]?.removeIdentityLinks).toBe(true);
+    expect([...(sent[1]?.expectedLinkedPeople ?? [])].sort()).toEqual(["u-lc", "u-mh", "u3"]);
+  });
+
+  it("does not remove links when someone links between the check and the removal", async () => {
+    const { fake } = await openForm({ people: "mixed" });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Provider" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Example SSO And Its 3 Links?",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: "I Understand 3 People Will Lose Their Link" }),
+    );
+    // Someone links after the dialog re-read who is linked, before the removal itself.
+    const original = fake.admin.singleSignOn.bind(fake.admin);
+    let reads = 0;
+    fake.admin.singleSignOn = async () => {
+      const page = await original();
+      reads += 1;
+      if (reads === 1) fake.linkSsoPerson("Jamie Ross");
+      return page;
+    };
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove Provider" }));
+    await confirmWithPassword();
+    expect(await within(dialog).findByText(/4 people are linked to Example SSO now/)).toBeVisible();
+    expect(
+      within(dialog).getByRole("checkbox", { name: "I Understand 4 People Will Lose Their Link" }),
+    ).not.toBeChecked();
+    const sent = fake.exchanges.filter((e) => e.path === `${EDIT}/remove`);
+    expect(sent.map((e) => e.status)).toEqual([409, 409]);
+    expect(screen.getByRole("dialog")).toBeVisible();
   });
 
   it("shows who is linked now when someone linked after the page loaded, and asks again", async () => {

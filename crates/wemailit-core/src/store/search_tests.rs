@@ -109,6 +109,7 @@ fn search_in(
             scope: folder.map_or(ThreadScope::Regular, |f| f.1),
             paging,
             timeout: Duration::from_secs(10),
+            cancel: None,
         },
     )
 }
@@ -651,6 +652,7 @@ fn a_slow_search_is_stopped() {
                 scope: ThreadScope::Regular,
                 paging: Paging::first(100),
                 timeout: Duration::from_nanos(1),
+                cancel: None,
             },
         )
         .unwrap_err();
@@ -662,6 +664,58 @@ fn a_slow_search_is_stopped() {
         .message(&l(), f.id_of(f.inbox, 1))
         .unwrap()
         .is_some());
+}
+
+/// A search its caller gave up on stops at the next progress check, long
+/// before its timeout, and the connection works normally afterwards.
+#[test]
+fn a_cancelled_search_is_stopped() {
+    let mut f = fixture();
+    let messages: Vec<_> = (1..=20_000)
+        .map(|i| mail(i, &format!("Common words {i}"), i64::from(i)))
+        .collect();
+    f.store.insert_messages(f.inbox, &messages).unwrap();
+    let fts = fts_query("common", 200, 10).unwrap().unwrap();
+    let accounts = [f.account];
+    let search = |cancel: Arc<AtomicBool>| StoreSearch {
+        fts: &fts,
+        accounts: &accounts,
+        folder: None,
+        scope: ThreadScope::Regular,
+        paging: Paging::first(100),
+        timeout: Duration::from_secs(60),
+        cancel: Some(cancel),
+    };
+    // Cancelled before it starts: nothing runs.
+    let flag = Arc::new(AtomicBool::new(true));
+    assert_eq!(
+        f.store.search(&l(), &search(flag)).unwrap_err(),
+        SEARCH_CANCELLED
+    );
+    // Cancelled while it runs: the progress handler stops it.
+    let flag = Arc::new(AtomicBool::new(false));
+    let watched = f.store.interrupt.clone();
+    let setter = std::thread::spawn({
+        let flag = flag.clone();
+        move || {
+            // Wait until the search has handed its flag to the connection.
+            while watched.lock().unwrap().is_none() {
+                std::thread::yield_now();
+            }
+            flag.store(true, Ordering::Relaxed);
+        }
+    });
+    let started = Instant::now();
+    let err = f.store.search(&l(), &search(flag)).unwrap_err();
+    setter.join().unwrap();
+    assert_eq!(err, SEARCH_CANCELLED);
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(
+        f.store.interrupt.lock().unwrap().is_none(),
+        "the flag is gone"
+    );
+    // The connection works normally afterwards.
+    assert_eq!(f.find("common").len(), 100);
 }
 
 /// Migration 4: a database from before the index gets every stored message
@@ -746,5 +800,171 @@ fn migration_4_indexes_existing_messages() {
         [8]
     );
     drop(reader);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Words the Rust side keeps (letters to `char::is_alphanumeric`) but SQLite's
+/// tokenizer drops (symbols such as the circled letter) give no results, never
+/// an error, on the bundled SQLite; beside a real word they are ignored, as
+/// SQLite ignores an empty phrase.
+#[test]
+fn words_sqlite_does_not_index_find_nothing_without_an_error() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Harbour Notice", 100)])
+        .unwrap();
+    for (text, total) in [
+        ("\u{24B6}", 0),
+        ("\u{24B6}\u{24B7}", 0),
+        ("\u{24B6} \u{24B7}", 0),
+        ("\u{24B6} harbour", 1),
+        ("harbour \u{24B6}", 1),
+    ] {
+        let page = search_in(&f.store, &l(), &[f.account], None, text, Paging::first(10));
+        assert!(page.is_ok(), "{text:?}: {page:?}");
+        assert_eq!(page.unwrap().total, total, "{text:?}");
+    }
+}
+
+/// The FTS query itself is narrowed to the searched accounts: the `account`
+/// column holds `a<id>` for each row, and the search's MATCH expression
+/// requires one of them, with the words only in the text columns.
+#[test]
+fn the_index_narrows_to_the_searched_accounts() {
+    let mut f = fixture();
+    let bob = OwnerId::new("user:bob").unwrap();
+    let (bobs, folders) = add_account(&mut f.store, &bob, "bob@example.org");
+    let bob_inbox = folders
+        .iter()
+        .find(|x| x.role == Some(FolderRole::Inbox))
+        .unwrap()
+        .id;
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Invoice Ada", 100)])
+        .unwrap();
+    f.store
+        .insert_messages(
+            bob_inbox,
+            &[mail(1, "Invoice Bob", 100), mail(2, "Invoice Bob Two", 200)],
+        )
+        .unwrap();
+    let rows = |q: &str| -> i64 {
+        f.store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM message_search WHERE message_search MATCH ?1",
+                [q],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let fts = fts_query("invoice", 200, 10).unwrap().unwrap();
+    assert_eq!(rows(&fts), 3, "every account's rows match the words alone");
+    assert_eq!(rows(&search_match(&[f.account], &fts)), 1);
+    assert_eq!(rows(&search_match(&[bobs], &fts)), 2);
+    assert_eq!(rows(&search_match(&[f.account, bobs], &fts)), 3);
+    // An account token typed as a word does not match the account column.
+    let typed = fts_query(&format!("a{}", f.account.0), 200, 10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows(&search_match(&[f.account], &typed)), 0);
+    assert_eq!(
+        search_match(&[AccountId(1), AccountId(22)], "\"x\"*"),
+        "account : (\"a1\" OR \"a22\") AND {subject people body} : (\"x\"*)"
+    );
+}
+
+/// Migration 5: the index of a version 4 database is rebuilt with each row's
+/// account, every stored message is found again, and later writes keep the
+/// account.
+#[test]
+fn migration_5_rebuilds_the_index_with_the_account() {
+    let dir = std::env::temp_dir().join(format!("wemailit-search5-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v4.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut conn = Connection::open(&path).unwrap();
+        migrations::migrate_to(&mut conn, 4).unwrap();
+        let config = to_json(&AccountConfig::mailcow(
+            "Ada",
+            "ada@example.org",
+            "mail.example.org",
+        ))
+        .unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts (id, owner, config_json, created_at) \
+               VALUES (1, 'local', '{config}', 0), (2, 'user:bob', '{config}', 0);
+             INSERT INTO folders (id, account_id, path, name, role, selectable) \
+               VALUES (5, 1, 'INBOX', 'INBOX', 'inbox', 1), \
+                      (6, 2, 'INBOX', 'INBOX', 'inbox', 1);
+             INSERT INTO conversations (id, account_id, subject_key) \
+               VALUES (7, 1, 'old harbour'), (8, 2, 'harbour two');
+             INSERT INTO messages (id, account_id, folder_id, conversation_id, uid, seen, \
+               answered, flagged, deleted, draft, keywords_json, date, subject, from_json, \
+               to_json, cc_json, in_reply_to_json, references_json, size, has_attachments, \
+               snippet) VALUES \
+               (10, 1, 5, 7, 1, 0, 0, 0, 0, 0, '[]', 100, 'Old Harbour', \
+                '[{{\"name\":\"Ma Ria\",\"address\":\"maria@example.org\"}}]', '[]', '[]', \
+                '[]', '[]', 10, 0, 'tide tables'), \
+               (11, 2, 6, 8, 1, 0, 0, 0, 0, 0, '[]', 200, 'Harbour Two', '[]', '[]', \
+                '[]', '[]', '[]', 10, 0, NULL);
+             INSERT INTO message_bodies (message_id, account_id, raw, size, fetched_at, \
+               used_at, search_text) VALUES (10, 1, X'00', 1, 0, 0, 'lighthouse keeper');"
+        ))
+        .unwrap();
+        let columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('message_search')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(columns, 3, "version 4 has no account column");
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 5);
+    let find = |store: &Store, owner: &OwnerId, account: i64, text: &str| {
+        search_in(
+            store,
+            owner,
+            &[AccountId(account)],
+            None,
+            text,
+            Paging::first(10),
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|r| r.conversation.id.0)
+        .collect::<Vec<_>>()
+    };
+    let bob = OwnerId::new("user:bob").unwrap();
+    assert_eq!(find(&store, &l(), 1, "harbour"), [7]);
+    assert_eq!(find(&store, &l(), 1, "maria"), [7]);
+    assert_eq!(find(&store, &l(), 1, "tide"), [7]);
+    assert_eq!(find(&store, &l(), 1, "lighthouse"), [7]);
+    assert_eq!(find(&store, &bob, 2, "harbour"), [8]);
+    let rows = |store: &Store, q: &str| -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM message_search WHERE message_search MATCH ?1",
+                [q],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(rows(&store, "account : \"a1\""), 1);
+    assert_eq!(rows(&store, "account : \"a2\""), 1);
+    // Later writes keep the account.
+    store
+        .insert_messages(FolderId(6), &[mail(2, "Harbour Three", 300)])
+        .unwrap();
+    assert_eq!(rows(&store, "account : \"a2\""), 2);
+    assert_eq!(find(&store, &l(), 1, "three"), Vec::<i64>::new());
+    store.remove_uids(FolderId(5), &[1]).unwrap();
+    assert_eq!(rows(&store, "account : \"a1\""), 0);
+    drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -479,6 +479,39 @@ describe("Reply, Reply All and Forward", () => {
       expect(request?.text).not.toContain("> ");
     });
 
+  it("settles a popped-out reply whose conversation was left before it loaded", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await fake.mail.syncAccount("a1");
+    let release: () => void = () => undefined;
+    fake.conversationHold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await renderApp({ source: "server", clients: fake });
+    const list = await screen.findByRole("listbox", { name: "Conversations" });
+    fireEvent.click(screen.getAllByRole("button", { name: "Reply" })[0] as HTMLElement);
+    const composer = await screen.findByRole("region", { name: /^Reply/ });
+    expect(sendButton(composer)).toHaveAttribute("aria-disabled", "true");
+    // Popped out, then another conversation chosen while the first is still loading.
+    fireEvent.keyDown(composer, { key: "O", ctrlKey: true, shiftKey: true });
+    const win = await screen.findByRole("dialog", { name: /— WeMailIt$/ });
+    const options = within(list).getAllByRole("option");
+    const other = options.find((o) => o.getAttribute("aria-selected") !== "true");
+    expect(other).toBeDefined();
+    fireEvent.click(other as HTMLElement);
+    release();
+    // The popped-out reply still gets its recipients and quote: Send is not held for good.
+    const popped = within(win).getByRole("region", { name: /^Reply/ });
+    expect(await within(popped).findByText("Test Sender")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(sendButton(popped)).not.toHaveAttribute("aria-disabled");
+    });
+    type(popped, { body: "Thanks!" });
+    fireEvent.click(sendButton(popped));
+    expect(await screen.findByText("Reply Sent")).toBeInTheDocument();
+    expect(sendRequests(fake)[0]?.link).toEqual({ kind: "reply", messageId: "m2" });
+  });
+
   it("shows the original's attachments for Forward as not available yet", async () => {
     await openServerMail();
     fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));

@@ -307,6 +307,9 @@ async fn mail_server_api_key_semantics_and_removal_guard() {
         r.json()["mailServer"],
         json!({ "kind": "mailcow", "host": "mail.example.com", "apiKeySet": true, "privateNetwork": false })
     );
+    // Mailbox Login checks passwords against this server: moving it to another
+    // host needs "Confirm It Is You".
+    a.confirm_password(ADMIN_PASSWORD).await;
     // Host names that resolvers read as numeric addresses are refused.
     for host in ["1234", "127.1", "0x7f000001"] {
         let r = a
@@ -383,6 +386,118 @@ async fn mail_server_api_key_semantics_and_removal_guard() {
     let acts = actions(&log);
     assert!(acts.contains(&"settings.mail_server.removed".to_owned()));
     assert!(acts.contains(&"settings.mail_server.updated".to_owned()));
+}
+
+/// The sign-in settings as they are now, with `mailbox` as Mailbox Login.
+fn with_mailbox(current: &Value, mailbox: &Value) -> Value {
+    let providers: Vec<Value> = current["singleSignOn"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            json!({ "id": p["id"], "type": p["type"], "buttonName": p["buttonName"],
+                    "issuer": p["issuer"], "clientId": p["clientId"] })
+        })
+        .collect();
+    let local = &current["localAccounts"];
+    json!({
+        "localAccounts": { "enabled": local["enabled"], "twoStepPolicy": local["twoStepPolicy"],
+                           "selfRegistration": local["selfRegistration"],
+                           "selfRegistrationDomains": local["selfRegistrationDomains"] },
+        "mailboxLogin": mailbox,
+        "singleSignOn": { "enabled": current["singleSignOn"]["enabled"], "providers": providers }
+    })
+}
+
+/// Mailbox Login decides whose mail a sign-in opens: turning it on, or changing
+/// the server that checks its passwords (its own setting, or the mail server it
+/// uses), needs a fresh "Confirm It Is You". Other changes do not.
+#[tokio::test]
+async fn mailbox_login_changes_that_decide_whose_mail_opens_need_proof() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let domains = json!(["example.com", "example.org"]);
+    let off = json!({ "enabled": false, "allowedDomains": domains });
+    let on = json!({ "enabled": true, "allowedDomains": domains });
+    let custom = |host: &str| {
+        json!({ "enabled": true, "server": "custom", "allowedDomains": domains,
+                "customImap": { "host": host, "port": 993, "security": "tls" } })
+    };
+    let refused = |r: &common::Res| {
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "confirm_required"),
+            "{}",
+            r.body
+        );
+    };
+    let put = "/api/v1/admin/settings/sign-in";
+    // Turning it off, and changing only the allowed domains, need nothing.
+    let r = a.put(put, &with_mailbox(&current, &off)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Turning it on does.
+    refused(&a.put(put, &with_mailbox(&current, &on)).await);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a.put(put, &with_mailbox(&current, &on)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.clock.advance(6 * 60); // the proof has lapsed
+    let narrower = json!({ "enabled": true, "allowedDomains": ["example.com"] });
+    let r = a.put(put, &with_mailbox(&current, &narrower)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Another verifying server (a custom IMAP server), or another custom host.
+    refused(
+        &a.put(put, &with_mailbox(&current, &custom("imap.example.net")))
+            .await,
+    );
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a
+        .put(put, &with_mailbox(&current, &custom("imap.example.net")))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.clock.advance(6 * 60);
+    refused(
+        &a.put(put, &with_mailbox(&current, &custom("imap2.example.net")))
+            .await,
+    );
+    // Back to the mail server: a change of verifier too.
+    refused(&a.put(put, &with_mailbox(&current, &on)).await);
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a.put(put, &with_mailbox(&current, &on)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.clock.advance(6 * 60);
+
+    // The mail server route: while Mailbox Login checks passwords against the
+    // mail server, a new host needs proof; the same host (normalised) does not.
+    let ms = "/api/v1/admin/settings/mail-server";
+    let r = a
+        .put(
+            ms,
+            &json!({ "kind": "mailcow", "host": " MAIL.Example.com. " }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let elsewhere = json!({ "kind": "mailcow", "host": "mx.example.net", "apiKey": null });
+    refused(&a.put(ms, &elsewhere).await);
+    assert_eq!(
+        a.get(ms).await.json()["mailServer"]["host"],
+        "mail.example.com",
+        "nothing saved"
+    );
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a.put(ms, &elsewhere).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    s.clock.advance(6 * 60);
+    // With Mailbox Login off, the mail server is not a verifier: no proof.
+    let r = a.put(put, &with_mailbox(&current, &off)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = a
+        .put(
+            ms,
+            &json!({ "kind": "mailcow", "host": "mail.example.com", "apiKey": null }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }
 
 #[tokio::test]

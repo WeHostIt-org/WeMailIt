@@ -65,22 +65,25 @@ your mailbox was added but has never been synced: press Sync.
   it: your browser saves it as a file (it is never opened or shown inside WeMailIt), the
   message is not marked as read, and the chip says "Downloading…" meanwhile. One
   attachment can be at most **40 MB** (the administrator can change this with
-  `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, or one tried while several downloads
-  are still running, shows the reason under the attachments instead. **Save All** and
-  previewing attachments are not available yet.
+  `WEMAILIT_MAIL_MAX_ATTACHMENT_MB`); a larger one, one tried while several downloads
+  are still running, or more than 60 downloads in a minute, shows the reason under the
+  attachments instead. **Save All** and previewing attachments are not available yet.
 - **Attachment names** are shown, read out by screen readers, offered for saving and
   listed under Forward only after cleaning, the same way on the server and in the web
   client (both are tested with the same cases, `api/file-name-vectors.json`): control
   and invisible characters (zero-width, bidirectional controls that could disguise
-  `fdp.exe` as `exe.pdf`, tag and filler characters, line separators) and
+  `fdp.exe` as `exe.pdf`, tag and filler characters, variation selectors, the combining
+  grapheme joiner, the deprecated shaping controls, line separators) and
   `/ \ : * ? " < > |` become `_`; each run of spaces becomes one space; leading and
-  trailing dots and spaces go; a Windows device name (`CON`, `nul.txt`, `COM1`, `LPT9`…)
-  gets a leading `_`; a name longer than 120 characters is shortened, keeping an
+  trailing dots and spaces go; a Windows device name (`CON`, `nul.txt`, `COM1`, `LPT9`,
+  `COM¹`, `LPT³`, `CONIN$`, `CONOUT$`…) gets a leading `_`; a name longer than 120 characters is shortened, keeping an
   extension of up to 16 characters, and trimmed again. A name with nothing usable left
   is `attachment`.
 - **Slow downloads end.** The server gives each download 60 seconds plus one second per
   64 KiB of the file (about 11 minutes for 40 MB) to be taken; a browser that reads more
-  slowly is cut off and the download fails (try again on a better connection). Downloads
+  slowly is cut off and the download fails (try again on a better connection). The
+  server closes the connection after each download, so a slow download cannot be kept
+  alive by sending further requests on the same connection. Downloads
   are whole files only: the server does not support ranges (`Accept-Ranges: none`), so
   an interrupted download starts again from the beginning. `HEAD` is not supported
   (`405`), so asking for the size never downloads the attachment from the mail server.
@@ -184,8 +187,12 @@ found by whole runs of text, not by single words inside them.
 **Limits.** At most 100 results are shown (the newest; the heading then says "Newest
 100 Of …": add words to narrow the search). A search that would take too long is
 stopped, with "This search takes too long. Add more words, or longer ones." Each person
-can run 2 searches at once and 120 a minute. Searches are never written to the
-server's log or audit log.
+can run 2 searches at once and 120 a minute, and the server runs at most 2 searches
+at a time for everyone together (when it is busy you see "The server is running many
+searches right now"). What you search for is sent in the body of the request, not in
+the web address, so it does not appear in the address bar, browser history or the
+addresses a proxy logs. WeMailIt never writes it to its own log or audit log; a proxy
+set up to record request bodies would see it, like any other mail you open.
 
 **Not available yet**: searching on the mail server itself (IMAP SEARCH, for mail
 that is not synced), searching contacts and events, and advanced search (**More

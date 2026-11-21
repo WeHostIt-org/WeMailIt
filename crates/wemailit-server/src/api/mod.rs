@@ -526,7 +526,7 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mail::conversation,
         )
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
-        .mail(Method::GET, "/mail/search", mail::search)
+        .mail(Method::POST, "/mail/search", mail::search)
         .mail(
             Method::GET,
             "/mail/messages/{messageId}/attachments/{index}",

@@ -791,6 +791,13 @@ pub struct SsoProviderInput {
     /// or ports named by the discovery document must always be public.
     #[serde(default)]
     pub private_network: bool,
+    /// Optional, for an existing provider on `PUT /admin/settings/sign-in`: the
+    /// provider's `version` from `GET /admin/single-sign-on` when the settings
+    /// were read. If the provider (or "Allow Administrators") changed since,
+    /// the save is refused with `409 conflict` and nothing is saved, instead of
+    /// silently undoing that change. Ignored for a new provider and in setup.
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 /// Single Sign-On settings as sent by the client.

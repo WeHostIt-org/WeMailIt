@@ -602,6 +602,46 @@ impl StoredSentCopy {
     }
 }
 
+/// Tests only: pauses the store work of one owner's searches, so a test can act
+/// while a search holds a store connection.
+#[cfg(test)]
+pub(crate) mod search_gate {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::{Arc, Mutex};
+
+    use crate::owner::OwnerId;
+
+    type Gate = (String, Sender<()>, Arc<Mutex<Receiver<()>>>);
+
+    static GATES: Mutex<Vec<Gate>> = Mutex::new(Vec::new());
+
+    /// Pauses `owner`'s searches when their store work starts: the first
+    /// receiver gets a message then, and the work goes on when the sender sends.
+    pub(crate) fn install(owner: &OwnerId) -> (Receiver<()>, Sender<()>) {
+        let (started_tx, started_rx) = channel();
+        let (resume_tx, resume_rx) = channel();
+        GATES.lock().unwrap().push((
+            owner.as_str().to_owned(),
+            started_tx,
+            Arc::new(Mutex::new(resume_rx)),
+        ));
+        (started_rx, resume_tx)
+    }
+
+    pub(super) fn pass(owner: &OwnerId) {
+        let gate = GATES
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|g| g.0 == owner.as_str())
+            .map(|g| (g.1.clone(), g.2.clone()));
+        if let Some((started, resume)) = gate {
+            let _ = started.send(());
+            let _ = resume.lock().unwrap().recv();
+        }
+    }
+}
+
 /// Runs CPU-heavy or blocking work on Tokio's blocking pool.
 pub(crate) async fn blocking<T, F>(f: F) -> Result<T>
 where
@@ -2001,8 +2041,17 @@ impl Scope {
         };
         let owner = self.owner.clone();
         let timeout = limits.search_timeout;
+        let cancel = query.control.flag();
+        // Whatever the caller holds for this search lives as long as its store
+        // work: it moves into the blocking task, which runs to the end even if
+        // the caller stops waiting (and is dropped with the closure if the work
+        // never starts).
+        let held = query.control.take_held();
         self.db()
             .read(move |s| {
+                let _held = held;
+                #[cfg(test)]
+                search_gate::pass(&owner);
                 let (folder, scope) = match query.folder {
                     Some(id) => {
                         let folder = s
@@ -2029,6 +2078,7 @@ impl Scope {
                         scope,
                         paging,
                         timeout,
+                        cancel: Some(cancel),
                     },
                 )
             })
@@ -2994,6 +3044,45 @@ mod tests {
         assert_eq!(other, []);
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the caller holds for a search lives until the search's store work
+    /// has ended, not until the caller stops waiting; a cancelled search stops
+    /// there and answers no results.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_search_keeps_what_it_holds_until_its_store_work_ends() {
+        let owner = OwnerId::new("user:search-gate").unwrap();
+        let handle = Engine::new().for_owner(owner.clone());
+        let (started, resume) = search_gate::install(&owner);
+        let token = Arc::new(());
+        let query = SearchQuery::new("harbour");
+        query.control.hold(token.clone());
+        let control = query.control.clone();
+        let task = tokio::spawn({
+            let handle = handle.clone();
+            async move { handle.search(query).await }
+        });
+        // The store work has started (and is paused): the caller gives up.
+        tokio::task::spawn_blocking(move || started.recv().unwrap())
+            .await
+            .unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        control.cancel();
+        assert_eq!(
+            Arc::strong_count(&token),
+            2,
+            "the store work still runs, so it still holds the token"
+        );
+        resume.send(()).unwrap();
+        let ended = async {
+            while Arc::strong_count(&token) > 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ended)
+            .await
+            .expect("the token is dropped when the store work ends");
     }
 
     #[tokio::test]

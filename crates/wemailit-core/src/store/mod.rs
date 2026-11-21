@@ -19,7 +19,7 @@ mod migrations;
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -136,7 +136,26 @@ pub(crate) struct StoreSearch<'a> {
     pub paging: Paging,
     /// Longest time the search may run; then it fails with [`Error::Timeout`].
     pub timeout: Duration,
+    /// Set by the caller to stop the search early (it gave up); then it fails
+    /// with [`SEARCH_CANCELLED`].
+    pub cancel: Option<Arc<AtomicBool>>,
 }
+
+/// The FTS5 query run for `fts` (from [`crate::search::fts_query`]) over
+/// `accounts` (not empty): the words only in the text columns, and the row's
+/// `account` token one of `accounts` (store migration 5), so the index itself
+/// narrows to the searcher's accounts.
+pub(crate) fn search_match(accounts: &[AccountId], fts: &str) -> String {
+    let tokens = accounts
+        .iter()
+        .map(|a| format!("\"a{}\"", a.0))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!("account : ({tokens}) AND {{subject people body}} : ({fts})")
+}
+
+/// The error of a search stopped by its caller ([`StoreSearch::cancel`]).
+pub(crate) const SEARCH_CANCELLED: Error = Error::Timeout("searching the stored mail (cancelled)");
 
 /// Virtual-machine steps between two checks of a connection's deadline.
 const PROGRESS_STEPS: i32 = 1000;
@@ -166,6 +185,25 @@ pub(crate) struct Store {
     /// When the statement running now must stop ([`monotonic_nanos`]); 0: no
     /// limit. A progress handler interrupts any statement past it.
     deadline: Arc<AtomicU64>,
+    /// A flag that, once set, interrupts the statement running now (the
+    /// progress handler checks it); `None`: none. Set and cleared on the thread
+    /// that uses the connection.
+    interrupt: Interrupt,
+}
+
+/// See [`Store::interrupt`].
+type Interrupt = Arc<std::sync::Mutex<Option<Arc<AtomicBool>>>>;
+
+/// Clears a connection's interrupt flag when dropped.
+struct InterruptGuard<'a>(&'a Interrupt);
+
+impl Drop for InterruptGuard<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
 }
 const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_id, m.uid, \
      m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
@@ -180,18 +218,26 @@ fn now() -> i64 {
 }
 
 /// Installs the progress handler that interrupts a statement running past the
-/// connection's deadline; returns the deadline to set.
-fn watch_deadline(conn: &mut Connection) -> Result<Arc<AtomicU64>> {
+/// connection's deadline or once its interrupt flag is set; returns the
+/// deadline and the flag's place.
+fn watch_deadline(conn: &mut Connection) -> Result<(Arc<AtomicU64>, Interrupt)> {
     let deadline = Arc::new(AtomicU64::new(0));
+    let interrupt: Interrupt = Arc::default();
     let watched = deadline.clone();
+    let flag = interrupt.clone();
     conn.progress_handler(
         PROGRESS_STEPS,
         Some(move || {
             let at = watched.load(Ordering::Relaxed);
-            at != 0 && monotonic_nanos() >= at
+            (at != 0 && monotonic_nanos() >= at)
+                || flag
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|f| f.load(Ordering::Relaxed))
         }),
     )?;
-    Ok(deadline)
+    Ok((deadline, interrupt))
 }
 
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
@@ -308,8 +354,12 @@ impl Store {
                 "reader opened on an unmigrated database".into(),
             ));
         }
-        let deadline = watch_deadline(&mut conn)?;
-        Ok(Self { conn, deadline })
+        let (deadline, interrupt) = watch_deadline(&mut conn)?;
+        Ok(Self {
+            conn,
+            deadline,
+            interrupt,
+        })
     }
 
     /// Runs `f` in one read transaction, so multi-query reads see one snapshot.
@@ -330,8 +380,12 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrations::migrate(&mut conn)?;
-        let deadline = watch_deadline(&mut conn)?;
-        Ok(Self { conn, deadline })
+        let (deadline, interrupt) = watch_deadline(&mut conn)?;
+        Ok(Self {
+            conn,
+            deadline,
+            interrupt,
+        })
     }
 
     /// Sets a deadline for the statements run until the guard is dropped.
@@ -1173,11 +1227,27 @@ impl Store {
     /// whole search runs under `search.timeout`; past it, it fails with
     /// [`Error::Timeout`].
     pub fn search(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
+        let cancelled = || {
+            search
+                .cancel
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::Relaxed))
+        };
+        if cancelled() {
+            return Err(SEARCH_CANCELLED);
+        }
+        self.interrupt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone_from(&search.cancel);
+        let interrupt = InterruptGuard(&self.interrupt);
         let (guard, at) = self.deadline_in(search.timeout);
         let result = self.search_now(owner, search);
         let expired = monotonic_nanos() >= at;
         drop(guard);
+        drop(interrupt);
         match result {
+            Err(_) if cancelled() => Err(SEARCH_CANCELLED),
             Err(_) if expired => Err(Error::Timeout("searching the stored mail")),
             other => other,
         }
@@ -1185,7 +1255,8 @@ impl Store {
 
     fn search_now(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
         // The owner is checked in the query too, beside the engine's own check of
-        // the account list.
+        // the account list; the FTS query itself is narrowed to those accounts
+        // (`search_match`), so other accounts' rows never reach the join.
         const HITS: &str = "FROM message_search \
              JOIN messages m ON m.id = message_search.rowid \
              JOIN folders f ON f.id = m.folder_id \
@@ -1193,6 +1264,14 @@ impl Store {
              WHERE message_search MATCH ?1 AND a.owner = ?2 \
                AND m.account_id IN (SELECT value FROM json_each(?3)) \
                AND (?4 IS NULL OR m.folder_id = ?4)";
+        if search.accounts.is_empty() {
+            return Ok(SearchPage {
+                items: Vec::new(),
+                total: 0,
+                paging: search.paging,
+            });
+        }
+        let fts = search_match(search.accounts, search.fts);
         let accounts = to_json(&search.accounts.iter().map(|a| a.0).collect::<Vec<_>>())?;
         let folder = search.folder.map(|f| f.0);
         let scope = search.scope.sql_value();
@@ -1201,10 +1280,9 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT COUNT(DISTINCT m.conversation_id) {HITS} AND {FOLDER_SCOPE_SQL} = ?5"
             ))?
-            .query_row(
-                params![search.fts, owner.as_str(), accounts, folder, scope],
-                |r| r.get(0),
-            )?;
+            .query_row(params![fts, owner.as_str(), accounts, folder, scope], |r| {
+                r.get(0)
+            })?;
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.conversation_id, m.account_id, m.folder_id, \
                MAX(COALESCE(m.date, m.internal_date)) AS latest \
@@ -1215,7 +1293,7 @@ impl Store {
         ))?;
         let rows = stmt.query_map(
             params![
-                search.fts,
+                fts,
                 owner.as_str(),
                 accounts,
                 folder,

@@ -22,7 +22,13 @@
 //!   deadline for writing its response (the attachment download does: 60
 //!   seconds plus one second per 64 KiB). Past it, the connection is closed even
 //!   if the client keeps reading slowly, so progress that resets the write
-//!   timeout cannot hold the response's resources for hours.
+//!   timeout cannot hold the response's resources for hours. Once set, it is
+//!   never cleared: such a response also sends `Connection: close`, so the
+//!   connection serves no further request (a request pipelined behind it is
+//!   never read). What the route hands to [`ResponseDeadline::hold`] (the
+//!   download's slot) is kept until the connection has ended, that is until
+//!   everything was flushed to the client or the connection was closed, not
+//!   merely until the body was handed to the HTTP layer.
 //! - **Connection cap** ([`ServeLimits::max_connections`], 1024): beyond this many
 //!   open connections, new ones wait in the operating system's accept queue until
 //!   one closes.
@@ -78,38 +84,92 @@ impl Default for ServeLimits {
     }
 }
 
-/// An absolute deadline for writing the current response of one connection. The
-/// server puts one into every request's extensions (cleared when the request
-/// arrives); a route that hands out a large body sets it (the attachment
-/// download does). Once it has passed, every write on the connection fails with
-/// [`std::io::ErrorKind::TimedOut`], so the connection ends and the response
-/// (with what it holds) is dropped, however slowly the client keeps reading.
+/// One connection's response deadline and what its response holds. The server
+/// puts one (shared by every request of the connection) into each request's
+/// extensions; a route that hands out a large body sets the deadline (the
+/// attachment download does). Once it has passed, every write on the
+/// connection fails with [`std::io::ErrorKind::TimedOut`] and the server drops
+/// the connection, so the response (with what it holds) goes, however slowly
+/// the client keeps reading.
+///
+/// The deadline is never cleared once set: a later request on the same
+/// connection cannot lift it (the route also answers `Connection: close`, so
+/// there is no later request). Values given to [`hold`](Self::hold) are dropped
+/// only when the connection has ended.
 #[derive(Debug, Clone, Default)]
-pub struct ResponseDeadline(Arc<std::sync::Mutex<Option<tokio::time::Instant>>>);
+pub struct ResponseDeadline(Arc<DeadlineInner>);
+
+#[derive(Default)]
+struct DeadlineInner {
+    at: std::sync::Mutex<Option<tokio::time::Instant>>,
+    /// Woken when the deadline is set.
+    changed: tokio::sync::Notify,
+    held: std::sync::Mutex<Vec<Box<dyn Send>>>,
+}
+
+impl std::fmt::Debug for DeadlineInner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeadlineInner")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
 
 impl ResponseDeadline {
-    /// Sets the deadline.
+    /// Sets the deadline (an earlier one already set stays).
     pub fn set(&self, at: tokio::time::Instant) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(at);
-    }
-
-    /// Removes the deadline.
-    pub fn clear(&self) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        {
+            let mut current = self
+                .0
+                .at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *current = Some(current.map_or(at, |c| c.min(at)));
+        }
+        self.0.changed.notify_waiters();
     }
 
     /// The deadline, if one is set.
     pub fn get(&self) -> Option<tokio::time::Instant> {
         *self
             .0
+            .at
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keeps `value` until the connection has ended (flushed and closed, or
+    /// dropped at the deadline).
+    pub fn hold(&self, value: impl Send + 'static) {
+        self.0
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Box::new(value));
+    }
+
+    /// Drops what [`hold`](Self::hold) kept (the connection has ended).
+    pub fn release(&self) {
+        let held = std::mem::take(
+            &mut *self
+                .0
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(held);
+    }
+
+    /// Completes when the deadline has passed (never while none is set).
+    pub async fn passed(&self) {
+        loop {
+            let notified = self.0.changed.notified();
+            if let Some(at) = self.get() {
+                tokio::time::sleep_until(at).await;
+                return;
+            }
+            notified.await;
+        }
     }
 }
 
@@ -122,6 +182,8 @@ pub struct WriteTimeout<S> {
     timeout: Duration,
     timer: Option<Pin<Box<tokio::time::Sleep>>>,
     deadline: ResponseDeadline,
+    /// Called with the stream when it is dropped past the deadline.
+    on_expiry: Option<fn(&S)>,
 }
 
 impl<S> WriteTimeout<S> {
@@ -137,6 +199,29 @@ impl<S> WriteTimeout<S> {
             timeout,
             timer: None,
             deadline,
+            on_expiry: None,
+        }
+    }
+
+    /// Calls `f` with the stream when it is dropped after the deadline passed
+    /// (the server resets the connection then, see [`serve`]).
+    #[must_use]
+    pub fn on_expiry(mut self, f: fn(&S)) -> Self {
+        self.on_expiry = Some(f);
+        self
+    }
+}
+
+impl<S> Drop for WriteTimeout<S> {
+    fn drop(&mut self) {
+        if let Some(f) = self.on_expiry {
+            if self
+                .deadline
+                .get()
+                .is_some_and(|at| tokio::time::Instant::now() >= at)
+            {
+                f(&self.inner);
+            }
         }
     }
 }
@@ -277,8 +362,8 @@ pub async fn serve(
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let mut req = req.map(Body::new);
                 req.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
-                // Each response sets its own deadline, if any.
-                for_requests.clear();
+                // The connection's deadline: set by a response that needs one,
+                // never cleared by a later request.
                 req.extensions_mut().insert(for_requests.clone());
                 app.clone().oneshot(req)
             });
@@ -287,20 +372,35 @@ pub async fn serve(
                 .timer(TokioTimer::new())
                 .header_read_timeout(header_timeout)
                 .keep_alive(true);
-            let stream = WriteTimeout::with_deadline(stream, write_timeout, deadline);
-            let conn = builder.serve_connection(TokioIo::new(stream), service);
-            let mut conn = std::pin::pin!(conn);
+            // Past the deadline the connection is reset rather than closed, so
+            // what is still queued for the client (in the kernel too) is dropped
+            // at once instead of trickling out to a slow reader.
+            let stream = WriteTimeout::with_deadline(stream, write_timeout, deadline.clone())
+                .on_expiry(|s: &tokio::net::TcpStream| {
+                    let _ = s.set_zero_linger();
+                });
+            let mut conn = Box::pin(builder.serve_connection(TokioIo::new(stream), service));
             tokio::select! {
                 r = conn.as_mut() => {
                     if let Err(err) = r {
                         tracing::debug!(%err, "connection ended with an error");
                     }
                 }
+                () = deadline.passed() => {
+                    tracing::debug!("the response deadline passed; the connection is closed");
+                }
                 _ = close_rx.changed() => {
                     conn.as_mut().graceful_shutdown();
-                    let _ = conn.as_mut().await;
+                    tokio::select! {
+                        _ = conn.as_mut() => {}
+                        () = deadline.passed() => {}
+                    }
                 }
             }
+            // The connection is gone (flushed and closed, or dropped): what its
+            // responses held goes now.
+            drop(conn);
+            deadline.release();
         });
     }
     drop(listener);
@@ -367,11 +467,32 @@ mod tests {
         );
         drop(server);
         reader.await.unwrap();
-        // Cleared (the next request on the connection): writes go through again.
-        let (server, _client) = tokio::io::duplex(16);
-        let mut server = WriteTimeout::with_deadline(server, Duration::from_secs(30), deadline);
-        server.deadline.clear();
-        server.write_all(&[1; 8]).await.unwrap();
+        // Never lifted: a later deadline does not move it back.
+        deadline.set(started + Duration::from_secs(600));
+        assert_eq!(deadline.get(), Some(started + Duration::from_secs(60)));
+    }
+
+    /// What a response holds is kept until the connection releases it, and the
+    /// deadline wakes whoever waits for it.
+    #[tokio::test(start_paused = true)]
+    async fn held_values_live_until_released_and_the_deadline_wakes_waiters() {
+        let deadline = ResponseDeadline::default();
+        let token = Arc::new(());
+        deadline.hold(token.clone());
+        assert_eq!(Arc::strong_count(&token), 2);
+        let started = tokio::time::Instant::now();
+        let waiter = tokio::spawn({
+            let d = deadline.clone();
+            async move { d.passed().await }
+        });
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!waiter.is_finished(), "no deadline yet");
+        deadline.set(started + Duration::from_secs(10));
+        waiter.await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(Arc::strong_count(&token), 2, "kept until released");
+        deadline.release();
+        assert_eq!(Arc::strong_count(&token), 1);
     }
 
     /// The send route's shape: a body read for minutes and a wait of minutes with

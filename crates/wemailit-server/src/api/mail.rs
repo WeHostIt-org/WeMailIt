@@ -28,10 +28,16 @@
 //!
 //! Reading: accounts, folders, conversations, messages, and message text. HTML
 //! bodies are **not** returned (they are not sanitised); `hasHtml` says one exists.
-//! Searching (`GET /mail/search`) looks through the mail the server has stored for
-//! the person (never the mail server), in the accounts the session sees; it is
-//! limited per person (at most [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON)
-//! at once, and a rate limit), and its words are never logged or audited.
+//! Searching (`POST /mail/search`) looks through the mail the server has stored
+//! for the person (never the mail server), in the accounts the session sees; it
+//! is limited per person (at most
+//! [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON) at once, and a rate
+//! limit) and server-wide (at most
+//! [`SEARCHES_SERVER_WIDE`](crate::mail::SEARCHES_SERVER_WIDE) at once, fewer
+//! than the store's read connections). A search counts until its store work has
+//! ended, and a dropped request stops its store query. Its words travel in the
+//! JSON body, never in the URL, so neither WeMailIt nor a reverse proxy's access
+//! log records them (WeMailIt never logs or audits them).
 //! Attachments are listed with the text and downloaded one at a time as inert
 //! files (see [`super::download`]).
 //! Sync is rate limited per person, one at a time per person (`409
@@ -60,7 +66,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use wemailit_core::{
     AccountId, ConversationId, ErrorCode as MailCode, FolderId, MailError, MessageId, Paging,
@@ -244,10 +250,14 @@ mod access {
         }
     }
 
-    /// One search of a person in progress; uncounted when dropped.
+    /// One search of a person in progress, holding one of the server-wide search
+    /// permits; both are released when it is dropped. The search hands it to
+    /// the engine ([`wemailit_core::SearchControl::hold`]), so it counts until
+    /// the store work has really ended, even if the request was dropped first.
     pub struct SearchSlot {
         state: AppState,
         user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
     }
 
     impl Drop for SearchSlot {
@@ -361,6 +371,11 @@ mod access {
             self.ctx.state.mail_options().download_send_time
         }
 
+        /// The slowest rate an attachment download is given time for.
+        pub fn download_min_rate(&self) -> u64 {
+            self.ctx.state.mail_options().download_min_rate
+        }
+
         /// How long a send request waits for the Sent copy.
         pub fn sent_copy_wait(&self) -> std::time::Duration {
             self.ctx.state.mail_options().sent_copy_wait
@@ -406,17 +421,28 @@ mod access {
             }
         }
 
-        /// Counts an attachment download of this person and takes a server-wide
-        /// download permit.
+        /// Takes a download from the person's rate limit, counts it as running
+        /// and takes a server-wide download permit.
         ///
         /// # Errors
         ///
-        /// `429 mail_busy` while the person has
+        /// `429 rate_limited` (too many downloads in the last minute), or `429
+        /// mail_busy` while the person has
         /// [`DOWNLOADS_PER_PERSON`](crate::mail::DOWNLOADS_PER_PERSON) downloads
         /// running or all permits are taken.
         pub fn begin_download(&self) -> Result<DownloadSlot, AppError> {
             let state = &self.ctx.state;
             let user_id = self.ctx.user_id;
+            let limit = state.throttle().policies.mail_download;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailDownload,
+                    &user_id.to_string(),
+                    limit,
+                    state.clock().now(),
+                )
+                .map_err(|r| AppError::rate_limited(r.0))?;
             {
                 let mut map = state
                     .downloading()
@@ -455,13 +481,16 @@ mod access {
             ))
         }
 
-        /// Takes a search from the person's rate limit and counts it as running.
+        /// Takes a search from the person's rate limit, counts it as running and
+        /// takes a server-wide search permit.
         ///
         /// # Errors
         ///
         /// `429 rate_limited`, or `429 mail_busy` while the person has
         /// [`SEARCHES_PER_PERSON`](crate::mail::SEARCHES_PER_PERSON) searches
-        /// running.
+        /// running or all
+        /// [`SEARCHES_SERVER_WIDE`](crate::mail::SEARCHES_SERVER_WIDE) permits
+        /// are taken.
         pub fn begin_search(&self) -> Result<SearchSlot, AppError> {
             let state = &self.ctx.state;
             let now = state.clock().now();
@@ -475,15 +504,25 @@ mod access {
                 .searching()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !super::count_in(&mut map, user_id, crate::mail::SEARCHES_PER_PERSON) {
-                return Err(super::super::send::mail_busy(
-                    "Other searches of yours are still running. Wait a moment and try again.",
-                ));
-            }
-            Ok(SearchSlot {
-                state: state.clone(),
+            match super::claim_slot(
+                &mut map,
+                state.search_permits(),
                 user_id,
-            })
+                crate::mail::SEARCHES_PER_PERSON,
+            ) {
+                Ok(permit) => Ok(SearchSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                }),
+                Err(super::Busy::Person) => Err(super::super::send::mail_busy(
+                    "Other searches of yours are still running. Wait a moment and try again.",
+                )),
+                Err(super::Busy::Server) => Err(super::super::send::mail_busy(
+                    "The server is running many searches right now. Wait a moment and try \
+                     again.",
+                )),
+            }
         }
 
         /// Checks that one more message to `recipients` recipients fits in the
@@ -1408,7 +1447,45 @@ fn count_out(map: &mut std::collections::HashMap<i64, usize>, user: i64) {
     }
 }
 
-/// Default page size of `GET /mail/search`.
+/// Which limit refused a slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Busy {
+    /// The person has `max` running.
+    Person,
+    /// Every server-wide permit is taken.
+    Server,
+}
+
+/// Counts one more running request of `user` in `map` (at most `max` per
+/// person) and takes one of the server-wide `permits`; on refusal nothing is
+/// counted. The caller undoes the count with [`count_out`] and drops the permit
+/// when the request has ended.
+fn claim_slot(
+    map: &mut std::collections::HashMap<i64, usize>,
+    permits: &std::sync::Arc<tokio::sync::Semaphore>,
+    user: i64,
+    max: usize,
+) -> Result<tokio::sync::OwnedSemaphorePermit, Busy> {
+    if !count_in(map, user, max) {
+        return Err(Busy::Person);
+    }
+    permits.clone().try_acquire_owned().map_err(|_| {
+        count_out(map, user);
+        Busy::Server
+    })
+}
+
+/// Stops a search's store work when dropped (the request ended, or was dropped
+/// because the client went away).
+struct CancelOnDrop(wemailit_core::SearchControl);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Default page size of `POST /mail/search`.
 pub const DEFAULT_SEARCH_PAGE: u32 = 50;
 
 /// One conversation a search found, with the account and the folder of its
@@ -1455,26 +1532,30 @@ pub struct SearchPageView {
     pub limit: u32,
 }
 
-/// The query of `GET /mail/search`.
-#[derive(Debug, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[allow(dead_code)] // documentation only; the query is parsed by `search_request`
-pub struct SearchParams {
+/// The body of `POST /mail/search`. The words travel in the body, not the URL,
+/// so a reverse proxy's access log (which records URLs) never sees them.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchRequest {
     /// The words to look for: at most 200 characters and 10 words. Taken as
     /// plain words (no operators). Every word must match; the last one also
     /// matches the start of a longer word. Case and accents are ignored.
-    q: String,
+    /// Required.
+    #[serde(default)]
+    pub q: Option<String>,
     /// Only this account of yours. Default: all of them.
-    #[param(rename = "accountId")]
-    account_id: Option<String>,
+    #[serde(default)]
+    pub account_id: Option<String>,
     /// Only this folder of yours (it may be Junk or Trash). Default: every
     /// folder except Junk and Trash.
-    #[param(rename = "folderId")]
-    folder_id: Option<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
     /// Conversations to skip. Default 0.
-    offset: Option<u32>,
+    #[serde(default)]
+    pub offset: Option<u32>,
     /// Page size, 1–100. Default 50.
-    limit: Option<u32>,
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 fn search_problem(code: &str, message: &str) -> AppError {
@@ -1483,37 +1564,34 @@ fn search_problem(code: &str, message: &str) -> AppError {
     AppError::validation(e.into_vec())
 }
 
-/// Parses the query of `GET /mail/search`. A malformed account or folder id is
+/// Checks the body of `POST /mail/search`. A malformed account or folder id is
 /// "not found", like an unknown or foreign one.
-fn search_request(query: Option<&str>, max_page: u32) -> ApiResult<SearchQuery> {
-    let mut text: Option<String> = None;
+fn search_request(body: SearchRequest, max_page: u32) -> ApiResult<SearchQuery> {
     let mut search = SearchQuery::new("");
     search.paging = Paging {
-        offset: 0,
+        offset: body.offset.unwrap_or(0),
         limit: DEFAULT_SEARCH_PAGE.min(max_page),
     };
-    for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
-        match k.as_ref() {
-            "q" => text = Some(v.into_owned()),
-            "accountId" => search.account = Some(AccountId(parse_id(&v)?)),
-            "folderId" => search.folder = Some(FolderId(parse_id(&v)?)),
-            "offset" | "limit" => match (k.as_ref(), v.parse::<u32>().ok()) {
-                ("offset", Some(n)) => search.paging.offset = n,
-                ("limit", Some(n)) if (1..=max_page).contains(&n) => search.paging.limit = n,
-                _ => {
-                    let mut e = crate::settings::Errors::default();
-                    e.add(
-                        k.into_owned(),
-                        "invalid",
-                        format!("Use a whole number (limit: 1 to {max_page})."),
-                    );
-                    return Err(AppError::validation(e.into_vec()));
-                }
-            },
-            _ => {}
+    if let Some(account) = &body.account_id {
+        search.account = Some(AccountId(parse_id(account)?));
+    }
+    if let Some(folder) = &body.folder_id {
+        search.folder = Some(FolderId(parse_id(folder)?));
+    }
+    match body.limit {
+        None => {}
+        Some(n) if (1..=max_page).contains(&n) => search.paging.limit = n,
+        Some(_) => {
+            let mut e = crate::settings::Errors::default();
+            e.add(
+                "limit",
+                "invalid",
+                format!("Use a whole number (limit: 1 to {max_page})."),
+            );
+            return Err(AppError::validation(e.into_vec()));
         }
     }
-    match text {
+    match body.q {
         Some(t) if !t.trim().is_empty() => search.text = t,
         _ => return Err(search_problem("required", "Enter something to search for.")),
     }
@@ -1527,29 +1605,41 @@ fn search_request(query: Option<&str>, max_page: u32) -> ApiResult<SearchQuery> 
 /// (while the server keeps them). Results are conversations, the one with the
 /// newest matching message first.
 ///
-/// The words are never logged or audited.
+/// The words travel in the body, so they are not part of the URL that a
+/// reverse proxy logs; WeMailIt itself never logs or audits them. A `POST`
+/// that changes nothing (it needs the CSRF token like every `POST`).
 #[utoipa::path(
-    get,
+    post,
     path = "/mail/search",
     tag = "mail",
-    security(("session" = [])),
-    params(SearchParams),
+    security(("session" = [], "csrf" = [])),
+    request_body = SearchRequest,
     responses(
         (status = 200, description = "The conversations found", body = SearchPageView),
+        (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery or single sign-on session", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such account or folder of yours", body = ApiError),
-        (status = 422, description = "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `offset` or `limit`", body = ApiError),
-        (status = 429, description = "`rate_limited` (too many searches) or `mail_busy` (other searches of yours are still running)", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
+        (status = 422, description = "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `limit`", body = ApiError),
+        (status = 429, description = "`rate_limited` (too many searches) or `mail_busy` (other searches of yours, or too many on the server, are still running)", body = ApiError),
     )
 )]
 pub async fn search(
     mail: MailAccess,
-    RawQuery(query): RawQuery,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> ApiResult<Json<SearchPageView>> {
+    super::extract::require_json(&headers)?;
+    let body: SearchRequest = super::extract::parse_json(&body)?;
     let limits = mail.limits();
-    let request = search_request(query.as_deref(), limits.max_search_results)?;
-    let _slot = mail.begin_search()?;
+    let request = search_request(body, limits.max_search_results)?;
+    // The slot moves into the engine's store work and counts until that work
+    // has ended; if this request is dropped (the client went away), the guard
+    // stops the store query at its next progress check.
+    let slot = mail.begin_search()?;
+    request.control.hold(slot);
+    let _cancel = CancelOnDrop(request.control.clone());
     let page = match mail.mail().search(request).await {
         Ok(page) => page,
         Err(e) if e.code == MailCode::InvalidInput => {
@@ -1622,10 +1712,52 @@ mod tests {
         assert_eq!(map.get(&2), Some(&1));
     }
 
+    /// The server-wide limit refuses a person who is under their own limit, and
+    /// a refusal counts nothing.
     #[test]
-    fn search_queries_are_parsed() {
+    fn running_searches_are_limited_server_wide() {
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(
+            crate::mail::SEARCHES_SERVER_WIDE,
+        ));
+        let mut map = std::collections::HashMap::new();
+        let max = crate::mail::SEARCHES_PER_PERSON;
+        let a = claim_slot(&mut map, &permits, 1, max).unwrap();
+        let b = claim_slot(&mut map, &permits, 2, max).unwrap();
+        assert_eq!(
+            claim_slot(&mut map, &permits, 3, max).unwrap_err(),
+            Busy::Server
+        );
+        assert!(!map.contains_key(&3), "a refused search is not counted");
+        drop(a);
+        count_out(&mut map, 1);
+        let c = claim_slot(&mut map, &permits, 3, max).unwrap();
+        assert_eq!(map.get(&3), Some(&1));
+        drop((b, c));
+        // Below the store's four reader connections.
+        const { assert!(crate::mail::SEARCHES_SERVER_WIDE < 4) };
+        // The per-person limit still applies first.
+        let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(10));
+        let mut map = std::collections::HashMap::new();
+        let _held: Vec<_> = (0..max)
+            .map(|_| claim_slot(&mut map, &permits, 1, max).unwrap())
+            .collect();
+        assert_eq!(
+            claim_slot(&mut map, &permits, 1, max).unwrap_err(),
+            Busy::Person
+        );
+        assert_eq!(permits.available_permits(), 10 - max);
+    }
+
+    fn body(json: serde_json::Value) -> SearchRequest {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn search_requests_are_checked() {
         let q = search_request(
-            Some("q=hello+w%C3%B6rld&accountId=3&folderId=4&offset=5&limit=6"),
+            body(serde_json::json!({
+                "q": "hello wörld", "accountId": "3", "folderId": "4", "offset": 5, "limit": 6
+            })),
             100,
         )
         .unwrap();
@@ -1633,29 +1765,33 @@ mod tests {
         assert_eq!(q.account, Some(AccountId(3)));
         assert_eq!(q.folder, Some(FolderId(4)));
         assert_eq!((q.paging.offset, q.paging.limit), (5, 6));
-        let q = search_request(Some("q=x"), 100).unwrap();
+        let q = search_request(body(serde_json::json!({ "q": "x" })), 100).unwrap();
         assert_eq!((q.paging.offset, q.paging.limit), (0, DEFAULT_SEARCH_PAGE));
-        for bad in ["q=x&accountId=abc", "q=x&folderId=0", "q=x&folderId=-1"] {
-            let err = search_request(Some(bad), 100).unwrap_err();
+        for bad in [
+            serde_json::json!({ "q": "x", "accountId": "abc" }),
+            serde_json::json!({ "q": "x", "folderId": "0" }),
+            serde_json::json!({ "q": "x", "folderId": "-1" }),
+        ] {
+            let err = search_request(body(bad.clone()), 100).unwrap_err();
             assert!(
                 matches!(err, AppError::Api { status, .. } if status == StatusCode::NOT_FOUND),
                 "{bad}"
             );
         }
         for bad in [
-            None,
-            Some(""),
-            Some("q="),
-            Some("q=+"),
-            Some("q=x&limit=0"),
-            Some("q=x&limit=101"),
-            Some("q=x&offset=y"),
+            serde_json::json!({}),
+            serde_json::json!({ "q": "" }),
+            serde_json::json!({ "q": " " }),
+            serde_json::json!({ "q": "x", "limit": 0 }),
+            serde_json::json!({ "q": "x", "limit": 101 }),
         ] {
-            let err = search_request(bad, 100).unwrap_err();
+            let err = search_request(body(bad.clone()), 100).unwrap_err();
             assert!(
                 matches!(err, AppError::Api { status, .. } if status == StatusCode::UNPROCESSABLE_ENTITY),
-                "{bad:?}"
+                "{bad}"
             );
         }
+        // Unknown fields are refused (the client and server stay in step).
+        assert!(serde_json::from_value::<SearchRequest>(serde_json::json!({ "x": 1 })).is_err());
     }
 }

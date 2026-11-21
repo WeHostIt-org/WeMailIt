@@ -645,8 +645,8 @@ pub async fn callback(
                 }
             } else if store::sso_identity_removed(&tx, &id)? {
                 // An administrator removed this identity's link: it does not come
-                // back as a new person. Allowing the person to re-link, or a new
-                // link of the identity, clears this.
+                // back as a new person. Only a new link of the identity (a used
+                // re-link permission, an added person) clears this.
                 return refused("link_removed");
             } else {
                 let Some(email) = &who.email else {
@@ -684,8 +684,10 @@ pub async fn callback(
             // A provisional person signing in again with the same identity (a
             // second browser) continues their joining like the first sign-in,
             // while their claim lasts; once it is gone (cancelled, withdrawn by a
-            // provider change) the person goes and the sign-in is refused.
-            if user.provisional && !store::has_invitation_claim(&tx, user.id)? {
+            // provider change, or past the invitation's expiry plus
+            // `store::CLAIM_GRACE_SECONDS`, however often they sign in again) the
+            // person goes and the sign-in is refused.
+            if user.provisional && !store::has_invitation_claim(&tx, user.id, now)? {
                 store::delete_provisional_person(&tx, user.id)?;
                 tx.commit()?;
                 return refused("not_added");

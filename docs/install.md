@@ -48,6 +48,18 @@ clients. The server's own protections are a backstop, not a replacement:
 - A write to a client that stops reading must make progress within 30 seconds;
   otherwise the connection is closed. This measures only stalls: a long upload or a
   long wait for the mail server does not trigger it.
+- An attachment download (`GET /api/v1/mail/messages/{id}/attachments/{index}`) must be
+  taken within 60 seconds plus one second per 64 KiB; at that deadline the connection is
+  reset, whatever else was sent on it. Its answer carries `Connection: close`, and the
+  server's download slot is held until the connection has ended, so at most 4 downloads
+  (2 per person, 60 a minute per person) hold memory at once: about 4 × (64 + 40) MiB
+  with the default limits (the message and the decoded attachment), plus what the
+  operating system buffers for each socket. A reverse proxy that buffers whole
+  responses moves that memory to the proxy and frees the slot early; let it stream
+  downloads, and give it a read timeout of at least the download deadline (about 11
+  minutes for 40 MiB).
+- Searches (`POST /api/v1/mail/search`, the words in the JSON body, not the URL) run at
+  most 2 at a time for the whole server and 2 per person; more are refused with `429`.
 - At most 1024 connections are open at once; further connections wait until one
   closes.
 - Request bodies are limited to 64 KiB.
@@ -145,7 +157,7 @@ start with a message naming the variable.
 | `WEMAILIT_MAIL_MAX_CONNECTIONS` | `64` | Mail server connections open at once, whole server (1–10000) |
 | `WEMAILIT_MAIL_MAX_CONNECTIONS_PER_USER` | `4` | Mail server connections open at once per person (at most the server-wide value) |
 | `WEMAILIT_MAIL_MAX_MESSAGE_MB` | `64` | Largest message downloaded, in MiB (1–256) |
-| `WEMAILIT_MAIL_MAX_ATTACHMENT_MB` | `40` | Largest attachment a person can download, in MiB after decoding (1–256). The attachment comes out of its message, so the message must also fit `WEMAILIT_MAIL_MAX_MESSAGE_MB` (base64 makes a 40 MiB file about 54 MiB). A person can run 2 downloads at once, the whole server 4. |
+| `WEMAILIT_MAIL_MAX_ATTACHMENT_MB` | `40` | Largest attachment a person can download, in MiB after decoding (1–256). The attachment comes out of its message, so the message must also fit `WEMAILIT_MAIL_MAX_MESSAGE_MB` (base64 makes a 40 MiB file about 54 MiB). A person can run 2 downloads at once and 60 a minute, the whole server 4. |
 | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, whole server (1–64) |
 | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates automatically (1–1000000). When reached, a Mailbox Login for a new address gets the usual `401` and an `auth.mailbox_people_limit` audit entry; people already created keep signing in. |
 | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people Single Sign-On creates (1–1000000). When reached, a sign-in with a new identity is refused (`auth.sso_refused`, reason `people_limit`); people already linked keep signing in. See [Sign-In](sign-in.md#single-sign-on). |

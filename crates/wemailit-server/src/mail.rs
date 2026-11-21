@@ -47,6 +47,11 @@ pub const DOWNLOAD_MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
 /// Mail searches one person may have running at once.
 pub const SEARCHES_PER_PERSON: usize = 2;
 
+/// Mail searches that may run at once on the whole server. Below the engine's
+/// four read-only store connections, so searches never take all of them and
+/// everyone's mail reads keep a connection.
+pub const SEARCHES_SERVER_WIDE: usize = 2;
+
 /// Prefix of a mail secret's associated data.
 const SECRET_NAME_PREFIX: &str = "mail_account_secret/";
 
@@ -73,9 +78,14 @@ pub struct MailOptions {
     /// `max_attachment_download_size`) in memory until it is sent.
     pub download_concurrency: usize,
     /// The fixed part of the time a client gets to take an attachment download's
-    /// body: this plus one second per [`DOWNLOAD_MIN_BYTES_PER_SECOND`]. Past it,
+    /// body: this plus one second per [`download_min_rate`](Self::download_min_rate)
+    /// bytes. Past it,
     /// the body, its download slot and the connection are dropped.
     pub download_send_time: Duration,
+    /// The slowest rate (bytes per second) a download body is given time for:
+    /// [`DOWNLOAD_MIN_BYTES_PER_SECOND`] (64 KiB). Not configurable by the
+    /// operator; tests raise it to keep large downloads short.
+    pub download_min_rate: u64,
     /// How long a send request waits for the Sent copy before answering
     /// `pending` (the save continues; ask again with `GET
     /// /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`).
@@ -103,6 +113,7 @@ impl Default for MailOptions {
             send_concurrency: 4,
             download_concurrency: 4,
             download_send_time: Duration::from_secs(60),
+            download_min_rate: DOWNLOAD_MIN_BYTES_PER_SECOND,
             sent_copy_wait: Duration::from_secs(5),
             verify_per_client: 2,
             max_mailbox_people: 1000,

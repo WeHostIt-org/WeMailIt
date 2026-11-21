@@ -349,9 +349,14 @@ route).
   to change a provider's **issuer** (a trailing `/` alone does not count), **client
   id**, **email claim**, **require verified email** or **who gets in**, to turn its
   **private network** setting on, to turn **Allow Administrators** on, to change the
-  two-step policy, and to **add** or **remove** a provider, as these decide who can get
-  in as whom and where the server connects. The server makes this decision in one
-  place for every route that saves sign-in settings (`PUT
+  two-step policy, to **add** or **remove** a provider, to turn **Mailbox Login** on, and
+  to change the server that checks Mailbox Login passwords (another custom IMAP server,
+  or switching between that and the Mail Server; while Mailbox Login uses the Mail
+  Server, `PUT /api/v1/admin/settings/mail-server` asks for it too when the change gives
+  Mailbox Login another IMAP server), as these decide who can get in as whom, whose
+  mail a sign-in opens and where the server connects. Turning Mailbox Login off, or
+  changing only its allowed domains, does not ask. The server makes this decision in
+  one place for every route that saves sign-in settings (`PUT
   /api/v1/admin/settings/sign-in` and the Single Sign-On page's routes), checked after
   the `409` for links. First Time Setup saves providers without it: there is no
   session to confirm yet.
@@ -415,7 +420,10 @@ provider). Nothing changes until **Save**.
   by another administrator or in another tab, nothing is saved (`409 conflict`): the
   form says "This provider was changed by someone else after you opened the form, so
   nothing was saved. Close the form and open Change Provider again to see the current
-  settings."
+  settings." `PUT /api/v1/admin/settings/sign-in` takes the same check: each existing
+  provider in `singleSignOn.providers` may carry its `version` from `GET
+  /api/v1/admin/single-sign-on`, and a stale one refuses the whole save (`409`) before
+  anything else is checked. Without `version` a provider is saved as sent.
 - A `409` that is about links carries `fields: [{ "field": "removeIdentityLinks",
   "code": "links_at_risk" }]`, so it is never mistaken for the others.
 
@@ -427,8 +435,12 @@ acknowledgement while people are linked, then "Confirm It Is You"
 (`POST .../providers/{providerId}/remove`). The page always asks first with
 `removeIdentityLinks: false`; when the server answers that links would go, it loads who
 is linked now, and only when that is exactly the people the box was ticked for does it
-send `true`. If someone linked in the meantime, the dialog shows the new count and
-people and asks for the tick again; nothing was removed. It ends that provider's
+send `true`, with their ids as `expectedLinkedPeople`. The server compares those ids
+with who is linked inside the removal itself and answers `409` (field
+`expectedLinkedPeople`, code `links_at_risk`) when they differ, so a link made between
+the check and the removal is never removed unagreed. If someone linked in the meantime,
+the dialog shows the new count and people and asks for the tick again; nothing was
+removed. It ends that provider's
 sessions (the administrator's own too, when it came from this provider), deletes its
 links, re-link permissions and added people, and deletes no person. When it is the only provider single sign-on is turned off, and
 when single sign-on is the only sign-in method that is on, removal is refused (`409`:
@@ -450,9 +462,10 @@ sign-ins in progress through that provider end now. Nobody is deleted. Recorded 
   "Create An Account Automatically", the same account at the provider is not made a new
   person, whatever address it now sends: the sign-in is refused (`link_removed`).
   Otherwise, an identity whose address changed at the provider would come straight back
-  as a new person and undo the removal. Allowing the person to re-link, or adding the
-  address as a person (an added person's sign-in links the identity), clears it;
-  removing the provider forgets it. A person deleted takes it with them.
+  as a new person and undo the removal. A new link of the identity clears it: the
+  person re-linking with a permission, or an added person's sign-in. Allowing a re-link
+  alone does not, so a permission that is cancelled or expires unused leaves the
+  identity refused. Removing the provider forgets it. A person deleted takes it with them.
 
 ### Adding People
 
@@ -490,6 +503,12 @@ For a provider set to "Only People An Administrator Has Added", **Add Person** a
   session, mail, contacts or settings, and nobody could ever sign in to it. **Cancel**
   on the added person's row, or a provider change that cancels added people, also
   deletes a provisional person and ends its pending sign-in.
+- A claim does not outlive the invitation for long: it ends 30 minutes (twice the
+  15-minute set-up time, enough to set up the second step and save the recovery codes)
+  after the invitation's own expiry, however often the person signs in again. After
+  that the sign-in is refused (`not_added`), the provisional person is deleted and the
+  invitation goes. Until then a claimed invitation stays on the page, even past its
+  expiry date, and **Cancel** works on it.
 - Recorded as `sso.person_added`, `sso.person_add_cancelled` and `sso.person_joined`
   (written when they sign in; the actor is the new person, with who added them).
 

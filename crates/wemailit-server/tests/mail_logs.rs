@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
+use serde_json::json;
 
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -69,20 +70,29 @@ async fn mailbox_passwords_never_reach_the_log() {
 
     // Searches: one that finds mail, one that finds nothing, one refused as too
     // long, one with a foreign folder.
-    for (query, status) in [
-        (format!("q=Quarterly+{SEARCH_WORD}"), StatusCode::OK),
-        (format!("q={SEARCH_WORD}"), StatusCode::OK),
+    for (body, status) in [
         (
-            format!("q={}", SEARCH_WORD.repeat(20)),
+            json!({ "q": format!("Quarterly {SEARCH_WORD}") }),
+            StatusCode::OK,
+        ),
+        (json!({ "q": SEARCH_WORD }), StatusCode::OK),
+        (
+            json!({ "q": SEARCH_WORD.repeat(20) }),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
-            format!("q={SEARCH_WORD}&folderId=987654321"),
+            json!({ "q": SEARCH_WORD, "folderId": "987654321" }),
             StatusCode::NOT_FOUND,
         ),
+        // A body that is not a search request is refused without echoing it.
+        (
+            json!({ "q": SEARCH_WORD, "unknown": SEARCH_WORD }),
+            StatusCode::BAD_REQUEST,
+        ),
     ] {
-        let r = c.get(&format!("/api/v1/mail/search?{query}")).await;
+        let r = c.post("/api/v1/mail/search", &body).await;
         assert_eq!(r.status, status, "{}", r.body);
+        assert!(!r.body.contains(SEARCH_WORD), "{}", r.body);
     }
 
     // Bea signs in; then her mailbox password changes, so the stored one is

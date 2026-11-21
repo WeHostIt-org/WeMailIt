@@ -17,7 +17,7 @@
 //! | `sso_identities` | Links of a provider's (issuer, client id, subject) to a person; never matched by email |
 //! | `sso_relink_allowances` | An administrator's one-time, 7-day permission for one person whose link to the provider was removed to be linked again (by the verified `email` claim), under the provider's issuer and client id at the time |
 //! | `sso_invitations` | People an administrator added for a provider who have not signed in yet (7 days, once), claimed by a provisional person while its first sign-in waits for the second step |
-//! | `sso_removed_identities` | The (provider, issuer, client id, subject) of links an administrator removed, so "Create An Account Automatically" does not make them new people; cleared by a new link of the identity, allowing the person to re-link, or removing the provider |
+//! | `sso_removed_identities` | The (provider, issuer, client id, subject) of links an administrator removed, so "Create An Account Automatically" does not make them new people; cleared by a new link of the identity (including a used re-link permission) or removing the provider |
 //! | `sso_link_history` | Per person and provider: last sign-in, when the link was removed, when a re-link was cancelled and by whom |
 //! | `encrypted_secrets` | AES-256-GCM ciphertexts by slot name, with key id and nonce |
 //! | `mail_secrets` | Mail account passwords: AES-256-GCM ciphertexts by (owner, account, kind), tied to a user |
@@ -498,8 +498,8 @@ END;
     // `sso_removed_identities`: the (provider, issuer, client id, subject) of
     // links an administrator removed, so that "Create Automatically" does not
     // make that identity a new person; a new link of the identity (re-link, an
-    // added person) or removing the provider clears it, and so does allowing the
-    // person to re-link (by the application).
+    // added person) or removing the provider clears it. Allowing a re-link does
+    // not: only using it does.
     r"
 ALTER TABLE users ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0
     CHECK (provisional IN (0, 1));
@@ -2076,8 +2076,8 @@ pub fn sso_identity_user(conn: &Connection, id: &SsoIdentity<'_>) -> Result<Opti
 }
 
 /// Whether an administrator removed the link of `id` (Remove Link) and nothing
-/// has cleared that since (a new link of the identity, allowing the person to
-/// re-link, removing the provider). Such an identity is not made a new person
+/// has cleared that since (a new link of the identity, such as a used re-link
+/// permission, or removing the provider). Such an identity is not made a new person
 /// automatically.
 ///
 /// # Errors
@@ -2542,12 +2542,9 @@ pub fn allow_relink(
             expires_at
         ],
     )?;
-    // The administrator decided who this person is: their removed identity no
-    // longer blocks anything.
-    conn.execute(
-        "DELETE FROM sso_removed_identities WHERE user_id = ?1 AND provider_id = ?2",
-        params![user.id, provider.public_id],
-    )?;
+    // The removed identity stays blocked: only a real new link of it clears the
+    // block (the `sso_removed_identities_linked` trigger), so a permission that is
+    // cancelled or expires unused leaves "Create Automatically" refusing it.
     Ok(expires_at)
 }
 
@@ -2860,6 +2857,14 @@ pub fn sso_relink_names(conn: &Connection, provider_id: &str, now: i64) -> Resul
 /// How long an invitation to sign in once through single sign-on lasts.
 pub const SSO_INVITATION_SECONDS: i64 = 7 * 24 * 3600;
 
+/// How long a claimed invitation (see [`finish_provisional`]) lasts after its own
+/// expiry: an added person who claimed it just before then still has the time a
+/// second step can take (setting it up, then saving recovery codes, each up to
+/// [`crate::two_step::PENDING_SET_UP_SECONDS`]). After that the claim has ended
+/// whatever pending sign-ins remain, so signing in again and again cannot keep
+/// it alive.
+pub const CLAIM_GRACE_SECONDS: i64 = 2 * crate::two_step::PENDING_SET_UP_SECONDS;
+
 /// An unexpired invitation: a person an administrator added for a provider set
 /// to "Only People An Administrator Has Added", who has not signed in yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2910,15 +2915,19 @@ pub enum InvitationRefused {
 ///
 /// SQLite errors.
 pub fn delete_expired_sso_invitations(conn: &Connection, now: i64) -> Result<usize> {
-    // A claimed one stays while its provisional person can still finish.
+    // A claimed one stays while its provisional person can still finish, up to
+    // its expiry plus `CLAIM_GRACE_SECONDS`.
     Ok(conn.execute(
-        "DELETE FROM sso_invitations WHERE expires_at <= ?1 AND claimed_by IS NULL",
-        params![now],
+        "DELETE FROM sso_invitations WHERE expires_at <= ?1
+            AND (claimed_by IS NULL OR expires_at <= ?1 - ?2)",
+        params![now, CLAIM_GRACE_SECONDS],
     )?)
 }
 
 /// Deletes provisional people (see [`finish_provisional`]) with no live pending
-/// sign-in: their sign-in was abandoned, cancelled, refused or ended. Their link,
+/// sign-in (their sign-in was abandoned, cancelled, refused or ended) or no live
+/// claim (the invitation is gone, or past its expiry plus
+/// [`CLAIM_GRACE_SECONDS`]). Their link,
 /// two-step set-up state and pending sign-ins go with them (cascade), and the
 /// invitation they claimed is released, usable again until its own expiry.
 /// Nobody who ever signed in is deleted here. Returns how many.
@@ -2928,15 +2937,17 @@ pub fn delete_expired_sso_invitations(conn: &Connection, now: i64) -> Result<usi
 /// SQLite errors.
 pub fn delete_orphan_provisional_people(conn: &Connection, now: i64) -> Result<usize> {
     let orphans = "SELECT id FROM users u WHERE u.provisional = 1
-           AND NOT EXISTS (SELECT 1 FROM pending_sign_ins p
-                            WHERE p.user_id = u.id AND p.expires_at > ?1)";
+           AND (NOT EXISTS (SELECT 1 FROM pending_sign_ins p
+                             WHERE p.user_id = u.id AND p.expires_at > ?1)
+                OR NOT EXISTS (SELECT 1 FROM sso_invitations i
+                                WHERE i.claimed_by = u.id AND i.expires_at > ?1 - ?2))";
     conn.execute(
         &format!("UPDATE sso_invitations SET claimed_by = NULL WHERE claimed_by IN ({orphans})"),
-        params![now],
+        params![now, CLAIM_GRACE_SECONDS],
     )?;
     Ok(conn.execute(
         &format!("DELETE FROM users WHERE id IN ({orphans})"),
-        params![now],
+        params![now, CLAIM_GRACE_SECONDS],
     )?)
 }
 
@@ -2945,8 +2956,9 @@ pub fn delete_orphan_provisional_people(conn: &Connection, now: i64) -> Result<u
 /// by trigger, every other invitation for the address). Returns `Ok(None)` for a
 /// person who is not provisional (nothing changed), `Ok(Some(invitation))` when
 /// they joined, and `Err(())` when their claim is gone (the invitation was
-/// cancelled, or withdrawn by a provider change): then nothing changed and the
-/// sign-in must not finish.
+/// cancelled, withdrawn by a provider change, or is past its expiry plus
+/// [`CLAIM_GRACE_SECONDS`]): then nothing changed and the sign-in must not
+/// finish.
 ///
 /// # Errors
 ///
@@ -2954,6 +2966,7 @@ pub fn delete_orphan_provisional_people(conn: &Connection, now: i64) -> Result<u
 pub fn finish_provisional(
     conn: &Connection,
     user_id: i64,
+    now: i64,
 ) -> Result<std::result::Result<Option<SsoInvitation>, ()>> {
     let provisional: bool = conn
         .query_row(
@@ -2968,8 +2981,11 @@ pub fn finish_provisional(
     }
     let claimed = conn
         .query_row(
-            &format!("SELECT {INVITATION_COLS} FROM sso_invitations WHERE claimed_by = ?1"),
-            params![user_id],
+            &format!(
+                "SELECT {INVITATION_COLS} FROM sso_invitations
+                  WHERE claimed_by = ?1 AND expires_at > ?2 - ?3"
+            ),
+            params![user_id, now, CLAIM_GRACE_SECONDS],
             invitation_from_row,
         )
         .optional()?;
@@ -2987,16 +3003,18 @@ pub fn finish_provisional(
     Ok(Ok(Some(invitation)))
 }
 
-/// Whether `user_id` holds the claim of an invitation (a provisional person
-/// whose invitation was not cancelled or withdrawn).
+/// Whether `user_id` holds a live claim of an invitation (a provisional person
+/// whose invitation was not cancelled or withdrawn and is not past its expiry
+/// plus [`CLAIM_GRACE_SECONDS`]).
 ///
 /// # Errors
 ///
 /// SQLite errors.
-pub fn has_invitation_claim(conn: &Connection, user_id: i64) -> Result<bool> {
+pub fn has_invitation_claim(conn: &Connection, user_id: i64, now: i64) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sso_invitations WHERE claimed_by = ?1)",
-        params![user_id],
+        "SELECT EXISTS (SELECT 1 FROM sso_invitations
+                         WHERE claimed_by = ?1 AND expires_at > ?2 - ?3)",
+        params![user_id, now, CLAIM_GRACE_SECONDS],
         |r| r.get(0),
     )?)
 }
@@ -3019,7 +3037,9 @@ pub fn delete_provisional_person(conn: &Connection, user_id: i64) -> Result<bool
     )? == 1)
 }
 
-/// A provider's unexpired invitations, by name.
+/// A provider's unexpired invitations, and its claimed ones whatever their
+/// expiry (an added person is signing in with it; cancelling it stops them), by
+/// name.
 ///
 /// # Errors
 ///
@@ -3031,7 +3051,8 @@ pub fn sso_invitations(
 ) -> Result<Vec<SsoInvitation>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {INVITATION_COLS} FROM sso_invitations
-          WHERE provider_id = ?1 AND expires_at > ?2 ORDER BY name COLLATE NOCASE, id"
+          WHERE provider_id = ?1 AND (expires_at > ?2 OR claimed_by IS NOT NULL)
+          ORDER BY name COLLATE NOCASE, id"
     ))?;
     let rows = stmt
         .query_map(params![provider_id, now], invitation_from_row)?
@@ -3104,8 +3125,10 @@ pub fn add_sso_invitation(
     }))
 }
 
-/// Cancels a provider's unexpired invitation. Returns it, or `None` when there
-/// is no such invitation on this provider (used, expired or cancelled).
+/// Cancels a provider's unexpired invitation, or a claimed one whatever its
+/// expiry (its provisional person and their pending sign-ins go too). Returns it,
+/// or `None` when there is no such invitation on this provider (used, expired
+/// and unclaimed, or cancelled).
 ///
 /// # Errors
 ///
@@ -3119,7 +3142,8 @@ pub fn cancel_sso_invitation(
     let claimed_by: Option<i64> = conn
         .query_row(
             "SELECT claimed_by FROM sso_invitations
-              WHERE provider_id = ?1 AND public_id = ?2 AND expires_at > ?3",
+              WHERE provider_id = ?1 AND public_id = ?2
+                AND (expires_at > ?3 OR claimed_by IS NOT NULL)",
             params![provider_id, public_id, now],
             |r| r.get(0),
         )
@@ -3129,7 +3153,8 @@ pub fn cancel_sso_invitation(
         .query_row(
             &format!(
                 "DELETE FROM sso_invitations
-                  WHERE provider_id = ?1 AND public_id = ?2 AND expires_at > ?3
+                  WHERE provider_id = ?1 AND public_id = ?2
+                    AND (expires_at > ?3 OR claimed_by IS NOT NULL)
                  RETURNING {INVITATION_COLS}"
             ),
             params![provider_id, public_id, now],

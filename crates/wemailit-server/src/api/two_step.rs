@@ -1236,7 +1236,7 @@ fn provisional_gone(
     now: i64,
 ) -> anyhow::Result<bool> {
     let provisional = store::user_by_id(conn, p.user.id)?.is_some_and(|u| u.provisional);
-    if !provisional || store::has_invitation_claim(conn, p.user.id)? {
+    if !provisional || store::has_invitation_claim(conn, p.user.id, now)? {
         return Ok(false);
     }
     store::delete_pending_sign_in(conn, hash)?;
@@ -1265,7 +1265,7 @@ fn join_if_provisional(
     ip_text: &str,
     now: i64,
 ) -> anyhow::Result<Result<bool, ()>> {
-    let invitation = match store::finish_provisional(conn, user.id)? {
+    let invitation = match store::finish_provisional(conn, user.id, now)? {
         Ok(None) => return Ok(Ok(false)),
         Ok(Some(invitation)) => invitation,
         Err(()) => return Ok(Err(())),
@@ -1732,9 +1732,12 @@ pub async fn confirm_setup(
                 Some(fresh) if fresh.stage == PendingStage::SetUp => {}
                 _ => return Ok(Err(SetUpRefused::WrongStep)),
             }
-            // A single sign-on re-link that can no longer be made: the sign-in
-            // ends before it changes anything about the person.
-            if relink_gone(&tx, &pending, &hash, now)? {
+            // A single sign-on re-link that can no longer be made, or an added
+            // person whose invitation claim has ended: the sign-in ends before
+            // it changes anything about the person.
+            if relink_gone(&tx, &pending, &hash, now)?
+                || provisional_gone(&tx, &pending, &hash, now)?
+            {
                 tx.commit()?;
                 return Ok(Err(SetUpRefused::Ended));
             }
@@ -1942,6 +1945,13 @@ pub async fn finish(
                 && store::recovery_codes_left(&tx, pending.user.id)? == 0
             {
                 return Ok(Err((AppError::wrong_step(), false)));
+            }
+            // An added person whose invitation claim has ended (cancelled,
+            // withdrawn, or past its expiry plus `store::CLAIM_GRACE_SECONDS`):
+            // the sign-in ends and the provisional person goes.
+            if provisional_gone(&tx, &pending, &hash, now)? {
+                tx.commit()?;
+                return Ok(Err((AppError::unauthenticated(), true)));
             }
             let done = complete_in(
                 &tx,

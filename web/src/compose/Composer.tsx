@@ -25,6 +25,7 @@ import {
   NEW_DRAFT,
   type Notice,
   recipientCount,
+  withConversation,
   withMode,
 } from "./composeState.ts";
 import { ConfirmDialog, LinkDialog } from "./Dialogs.tsx";
@@ -130,6 +131,33 @@ export function Composer({
    */
   const quotePending =
     draft?.kind === "reply" && ((!draft.context && draft.contextError === null) || bodyMissing);
+  // The reading pane settles a reply once its conversation has loaded, but only while
+  // that conversation is open there. A popped-out reply may outlive it (another
+  // conversation chosen before this one loaded): it loads the conversation itself, so
+  // Send is never held for good. Settling twice is harmless (`withConversation` keeps
+  // the first).
+  const unsettledConversation =
+    layout === "popout" && draft?.kind === "reply" && !draft.context && draft.contextError === null
+      ? (draft.conversation?.id ?? null)
+      : null;
+  useEffect(() => {
+    if (unsettledConversation === null) return;
+    let cancelled = false;
+    source.getMessages(unsettledConversation).then(
+      (messages) => {
+        if (!cancelled) update(draftKey, (d) => withConversation(d, { messages }, mine));
+      },
+      (err: unknown) => {
+        if (!cancelled)
+          update(draftKey, (d) =>
+            withConversation(d, { error: err instanceof Error ? err.message : String(err) }, mine),
+          );
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [unsettledConversation, source, update, draftKey, mine]);
   useEffect(() => {
     if (!target || !bodyMissing) return;
     let cancelled = false;

@@ -604,7 +604,9 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 /// `singleSignOn.allowAdministrators`, changing an existing provider's issuer
 /// (a trailing `/` alone does not count), `clientId`, `emailClaim`,
 /// `requireVerifiedEmail` or `newPeople`, turning on a provider's
-/// `privateNetwork`, adding a provider or removing one needs a fresh "Confirm It
+/// `privateNetwork`, adding a provider or removing one, turning Mailbox Login on, or
+/// changing the server that checks its passwords (another custom IMAP server, or
+/// switching between that and the mail server) needs a fresh "Confirm It
 /// Is You" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing
 /// is saved. These are the same rules as on the Single Sign-On page's routes,
 /// checked after the `409` below as there. A stricter policy applies from each
@@ -619,6 +621,12 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
 /// (its people cannot be re-linked to another provider). Such a change is refused
 /// with `409 conflict`, saying how many links it would remove, unless
 /// `singleSignOn.removeIdentityLinks` is `true`.
+///
+/// An existing provider may carry the `version` it had on `GET
+/// /admin/single-sign-on` when the settings were read: if that provider (or
+/// "Allow Administrators") changed since, the save is refused with `409
+/// conflict` before anything else is checked, and nothing is saved. Without a
+/// `version` the provider is saved as sent, as before.
 #[utoipa::path(
     put,
     path = "/admin/settings/sign-in",
@@ -629,8 +637,8 @@ pub async fn get_sign_in(State(state): State<AppState>) -> ApiResult<Json<SignIn
         (status = 200, description = "Saved", body = SignInMethodsView),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, or its private network setting is turned on)", body = ApiError),
-        (status = 409, description = "`conflict`: the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)", body = ApiError),
+        (status = 409, description = "`conflict`: a provider sent with a `version` was changed since (nothing was saved), or the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -648,11 +656,34 @@ pub async fn put_sign_in(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            let before = sign_in_view(&tx)?;
+            // A provider sent with the `version` it had when the settings were
+            // read: if someone changed it since, saving would silently undo that.
+            let stored = store::providers(&tx)?;
+            let outdated = body.single_sign_on.providers.iter().any(|p| {
+                let (Some(id), Some(version)) = (&p.id, &p.version) else {
+                    return false;
+                };
+                stored.iter().any(|old| {
+                    &old.public_id == id
+                        && *version
+                            != super::sso_admin::provider_version(
+                                old,
+                                before.single_sign_on.allow_administrators,
+                            )
+                })
+            });
+            if outdated {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    super::sso_admin::STALE_PROVIDER,
+                )));
+            }
             let cfg = match validate_save(&tx, &body)? {
                 Ok(cfg) => cfg,
                 Err(fields) => return Ok(Err(AppError::validation(fields))),
             };
-            let before = sign_in_view(&tx)?;
             let checks = save_checks(&tx, &before, &cfg)?;
             // Changing a provider's issuer or client id, or removing it, deletes
             // its identity links, and those people cannot sign in with single
@@ -664,17 +695,9 @@ pub async fn put_sign_in(
                     "singleSignOn.removeIdentityLinks",
                 )));
             }
-            // Who must use two-step verification, letting administrators in through
-            // single sign-on, which providers exist, and how a provider recognises
-            // people, whom it lets in and where it may connect are security
-            // decisions: they need a fresh "Confirm It Is You" in this session
-            // (the same decision, checked in the same order after the `409`, as the
-            // Single Sign-On page's routes).
-            if checks.needs_proof() && current.session.confirmed_until <= now {
-                return Ok(Err(AppError::confirm_required()));
-            }
             // Mailbox Login decides whose mail a sign-in opens: from a recovery
-            // session it can only be turned off, nothing else.
+            // session it can only be turned off, nothing else (proof or not, so
+            // this answers first).
             let mut turned_off = before.mailbox_login.clone();
             turned_off.enabled = false;
             if cfg.mailbox != before.mailbox_login && cfg.mailbox != turned_off {
@@ -683,6 +706,15 @@ pub async fn put_sign_in(
                 {
                     return Ok(Err(refused));
                 }
+            }
+            // Who must use two-step verification, letting administrators in through
+            // single sign-on, which providers exist, how a provider recognises
+            // people, whom it lets in and where it may connect, and whose mail a
+            // Mailbox Login opens are security decisions: they need a fresh
+            // "Confirm It Is You" in this session (the same decision, checked in
+            // the same order after the `409`, as the Single Sign-On page's routes).
+            if checks.needs_proof() && current.session.confirmed_until <= now {
+                return Ok(Err(AppError::confirm_required()));
             }
             let (after, changes) = save_sign_in(
                 &tx,
@@ -769,6 +801,9 @@ pub(super) struct SaveChecks {
     pub provider_removed: bool,
     /// A provider is added.
     pub provider_added: bool,
+    /// Mailbox Login is turned on, or (while on) the server that checks its
+    /// passwords changes ([`crate::mail::verifier_fingerprint`]).
+    pub mailbox_verifier_changed: bool,
     /// Identity links the save deletes.
     pub links_at_risk: i64,
 }
@@ -779,8 +814,10 @@ impl SaveChecks {
     /// Change Provider, Remove Provider): who must use two-step verification,
     /// letting administrators in, who a provider lets in and how it recognises
     /// them (its issuer, client id, email claim, verified-email rule, who gets
-    /// in), where WeMailIt may connect (private network), and which providers
-    /// exist at all (added or removed). First Time Setup does not come here.
+    /// in), where WeMailIt may connect (private network), which providers
+    /// exist at all (added or removed), and whose mail a Mailbox Login opens
+    /// (turning it on, or another server checking its passwords). First Time
+    /// Setup does not come here.
     pub fn needs_proof(&self) -> bool {
         self.policy_changed
             || self.admins_allowed_now
@@ -789,7 +826,24 @@ impl SaveChecks {
             || self.private_network_on
             || self.provider_removed
             || self.provider_added
+            || self.mailbox_verifier_changed
     }
+}
+
+/// Whether Mailbox Login is turned on, or stays on with another server checking
+/// its passwords: such a change decides whose mail a sign-in opens, so it needs
+/// a fresh "Confirm It Is You". Turning it off, or changing only its domains or
+/// whether it adds the mailbox, does not.
+pub(super) fn mailbox_verifier_changed(
+    server_before: Option<&MailServer>,
+    before: &MailboxLoginSettings,
+    server_after: Option<&MailServer>,
+    after: &MailboxLoginSettings,
+) -> bool {
+    after.enabled
+        && (!before.enabled
+            || crate::mail::verifier_fingerprint(server_before, Some(before))
+                != crate::mail::verifier_fingerprint(server_after, Some(after)))
 }
 
 pub(super) fn save_checks(
@@ -812,6 +866,13 @@ pub(super) fn save_checks(
         .any(|old| kept(old).is_some_and(|p| p.private_network && !old.private_network));
     let provider_removed = stored.iter().any(|old| kept(old).is_none());
     let provider_added = cfg.providers.iter().any(|p| p.existing_id.is_none());
+    let server = store::mail_server(conn)?;
+    let mailbox_verifier_changed = mailbox_verifier_changed(
+        server.as_ref(),
+        &before.mailbox_login,
+        server.as_ref(),
+        &cfg.mailbox,
+    );
     Ok(SaveChecks {
         policy_changed: before.local_accounts.two_step_policy != cfg.local.two_step_policy,
         admins_allowed_now: cfg.sso_allow_administrators
@@ -821,6 +882,7 @@ pub(super) fn save_checks(
         private_network_on,
         provider_removed,
         provider_added,
+        mailbox_verifier_changed,
         links_at_risk: identity_links_at_risk(conn, cfg)?,
     })
 }
@@ -993,6 +1055,11 @@ pub async fn get_mail_server(State(state): State<AppState>) -> ApiResult<Json<Ma
 /// removes it, a string replaces it. Switching to `other` removes the key. Changing
 /// the Mailcow host while a key is stored requires `apiKey` (a new key or `null`):
 /// otherwise `422` with field `apiKey`, code `resend_required`.
+///
+/// While Mailbox Login is on and checks passwords against the mail server, a
+/// change that gives it another IMAP server needs a fresh "Confirm It Is You"
+/// (`POST /account/confirm`); otherwise `403 confirm_required` and nothing is
+/// saved.
 #[utoipa::path(
     put,
     path = "/admin/settings/mail-server",
@@ -1003,7 +1070,7 @@ pub async fn get_mail_server(State(state): State<AppState>) -> ApiResult<Json<Ma
         (status = 200, description = "Saved", body = MailServerResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` or `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (Mailbox Login is on and checks passwords against this server, and the change gives it another IMAP server)", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -1036,7 +1103,22 @@ pub async fn put_mail_server(
         .call(move |c| {
             let tx = store::write_tx(c)?;
             let had_key = store::secret_exists(&tx, store::MAILCOW_API_KEY)?;
-            let old_host = store::mail_server(&tx)?.map(|m| mail_host(&m).to_owned());
+            let old_server = store::mail_server(&tx)?;
+            // While Mailbox Login checks passwords against the mail server, a
+            // change of that server decides whose mail a sign-in opens: a fresh
+            // "Confirm It Is You", as on the sign-in settings.
+            if let Some(mailbox) = store::sign_in(&tx)?.map(|s| s.mailbox) {
+                if mailbox_verifier_changed(
+                    old_server.as_ref(),
+                    &mailbox,
+                    Some(&mail.0),
+                    &mailbox,
+                ) && current.session.confirmed_until <= now
+                {
+                    return Ok(Err(AppError::confirm_required()));
+                }
+            }
+            let old_host = old_server.map(|m| mail_host(&m).to_owned());
             let host_changed = old_host.as_deref().is_some_and(|h| h != mail_host(&mail.0));
             // A stored API key is never sent to a new host unless it is entered again.
             if host_changed && had_key && matches!(mail.1, SecretChange::Keep) {

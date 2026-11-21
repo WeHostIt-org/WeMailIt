@@ -126,19 +126,24 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
 
     // Search (a route without ids in its path) finds none of that mail, and the
     // ids as search scope are "not found" like ids that do not exist.
-    let found = c.get("/api/v1/mail/search?q=Private").await;
+    let found = c
+        .post("/api/v1/mail/search", &json!({ "q": "Private" }))
+        .await;
     assert_eq!(found.status, StatusCode::OK, "{}", found.body);
     assert_eq!(found.json()["total"], 0, "{}", found.body);
     assert_eq!(found.json()["items"], json!([]));
-    for (param, key) in [("accountId", "accountId"), ("folderId", "folderId")] {
+    for key in ["accountId", "folderId"] {
         let foreign = c
-            .get(&format!(
-                "/api/v1/mail/search?q=Private&{param}={}",
-                ids[key]
-            ))
+            .post(
+                "/api/v1/mail/search",
+                &json!({ "q": "Private", key: ids[key] }),
+            )
             .await;
         let absent = c
-            .get(&format!("/api/v1/mail/search?q=Private&{param}=987654321"))
+            .post(
+                "/api/v1/mail/search",
+                &json!({ "q": "Private", key: "987654321" }),
+            )
             .await;
         assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
         assert_eq!(foreign.body, absent.body);
@@ -280,12 +285,16 @@ async fn a_custom_verifier_does_not_open_existing_mail() {
     let bea_ids = ids_of(&mut bea).await;
     assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_secrets").await, 1);
     // Bea herself finds the message by searching.
-    let found = bea.get("/api/v1/mail/search?q=Private").await.json();
+    let found = bea
+        .post("/api/v1/mail/search", &json!({ "q": "Private" }))
+        .await
+        .json();
     assert_eq!(found["total"], 1, "{found}");
     assert_eq!(found["items"][0]["accountId"], bea_ids["accountId"]);
 
     let mut admin = s.client();
     admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
     let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
     let body = sign_in_body(
         &si,
@@ -648,6 +657,9 @@ async fn the_private_network_statement_is_stored_and_off_by_default() {
     let mut a = s.set_up().await;
     let view = a.get("/api/v1/admin/settings/mail-server").await.json();
     assert_eq!(view["mailServer"]["privateNetwork"], false, "{view}");
+    // Mailbox Login checks passwords against this server: another host needs
+    // "Confirm It Is You".
+    a.confirm_password(ADMIN_PASSWORD).await;
     let r = a
         .put(
             "/api/v1/admin/settings/mail-server",
@@ -814,6 +826,7 @@ async fn a_custom_verifier_cannot_send_as_the_victim() {
 
     let mut admin = s.client();
     admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
     let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
     let body = sign_in_body(
         &si,
@@ -952,9 +965,10 @@ async fn sending_from_an_account_whose_trust_was_withdrawn_is_refused() {
         .get(&format!("/api/v1/mail/folders/{folder}/conversations"))
         .await;
     let found = local
-        .get(&format!(
-            "/api/v1/mail/search?q=Private&accountId={account}&folderId={folder}"
-        ))
+        .post(
+            "/api/v1/mail/search",
+            &json!({ "q": "Private", "accountId": account, "folderId": folder }),
+        )
         .await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.body);
     assert_eq!(found.status, StatusCode::OK, "{}", found.body);

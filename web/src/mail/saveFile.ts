@@ -12,24 +12,28 @@ const FALLBACK_NAME = "attachment";
 
 /**
  * Format characters a name never contains: they change how it is displayed
- * (bidirectional controls can disguise an extension), hide in it (zero-width, tag and
- * filler characters) or break it into lines. The server's `safe_filename` uses the same set.
+ * (bidirectional controls can disguise an extension), hide in it (zero-width, tag,
+ * filler, variation selector and combining grapheme joiner characters) or break it into
+ * lines. The server's `safe_filename` uses the same set.
  */
 function isInvisible(code: number): boolean {
   return (
     code === 0x00ad ||
+    code === 0x034f ||
     code === 0x061c ||
     code === 0x115f ||
     code === 0x1160 ||
     code === 0x180e ||
     (code >= 0x200b && code <= 0x200f) ||
     (code >= 0x2028 && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x2069) ||
+    (code >= 0x2060 && code <= 0x206f) ||
     code === 0x3164 ||
+    (code >= 0xfe00 && code <= 0xfe0f) ||
     code === 0xfeff ||
     code === 0xffa0 ||
     (code >= 0xfff9 && code <= 0xfffb) ||
-    (code >= 0xe0000 && code <= 0xe007f)
+    (code >= 0xe0000 && code <= 0xe007f) ||
+    (code >= 0xe0100 && code <= 0xe01ef)
   );
 }
 
@@ -55,14 +59,23 @@ function isSpace(ch: string): boolean {
   );
 }
 
-/** Windows device names, which name a device whatever the extension. */
+/**
+ * Windows device names, which name a device whatever the extension (the
+ * superscript-digit ports and the console names included).
+ */
 const RESERVED_NAMES = new Set([
   "CON",
   "PRN",
   "AUX",
   "NUL",
-  ...Array.from({ length: 9 }, (_, i) => `COM${String(i + 1)}`),
-  ...Array.from({ length: 9 }, (_, i) => `LPT${String(i + 1)}`),
+  "CONIN$",
+  "CONOUT$",
+  ...["COM", "LPT"].flatMap((port) => [
+    ...Array.from({ length: 9 }, (_, i) => `${port}${String(i + 1)}`),
+    `${port}¹`,
+    `${port}²`,
+    `${port}³`,
+  ]),
 ]);
 
 function trimName(chars: string[]): string[] {

@@ -888,6 +888,7 @@
           "admin"
         ],
         "summary": "Set the mail server. For Mailcow, `apiKey` omitted keeps the stored key, `null`\nremoves it, a string replaces it. Switching to `other` removes the key. Changing\nthe Mailcow host while a key is stored requires `apiKey` (a new key or `null`):\notherwise `422` with field `apiKey`, code `resend_required`.",
+        "description": "While Mailbox Login is on and checks passwords against the mail server, a\nchange that gives it another IMAP server needs a fresh \"Confirm It Is You\"\n(`POST /account/confirm`); otherwise `403 confirm_required` and nothing is\nsaved.",
         "operationId": "put_mail_server",
         "requestBody": {
           "content": {
@@ -931,7 +932,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` or `csrf_rejected`",
+            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (Mailbox Login is on and checks passwords against this server, and the change gives it another IMAP server)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1064,7 +1065,7 @@
           "admin"
         ],
         "summary": "Replace the sign-in method configuration.",
-        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider,\nwhich also ends the caller's own session if it came from that provider.\n\nChanging `localAccounts.twoStepPolicy`, turning on\n`singleSignOn.allowAdministrators`, changing an existing provider's issuer\n(a trailing `/` alone does not count), `clientId`, `emailClaim`,\n`requireVerifiedEmail` or `newPeople`, turning on a provider's\n`privateNetwork`, adding a provider or removing one needs a fresh \"Confirm It\nIs You\" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing\nis saved. These are the same rules as on the Single Sign-On page's routes,\nchecked after the `409` below as there. A stricter policy applies from each\nperson's next sign-in: sessions already open are not ended. Changing a\nprovider's `emailClaim` withdraws its permissions to re-link.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session, and withdraws its permissions to re-link. The people stay but\ncannot sign in with single sign-on until an administrator allows them to\nre-link (`/admin/single-sign-on`). Removing a provider deletes its links too\n(its people cannot be re-linked to another provider). Such a change is refused\nwith `409 conflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.",
+        "description": "Providers are matched by `id`: listed ids are updated (omit `clientSecret` to\nkeep the stored one, unless the issuer changes: then the secret must be sent\nagain, otherwise `422` with code `resend_required` on `clientSecret`), entries\nwithout `id` are added (secret required), and stored providers not listed are\ndeleted. A provider's slug, and so its redirect URL, never changes after it is\ncreated.\n\nTurning a method off ends the sessions signed in with it (except recovery\nsessions and the caller's own session); so does removing an SSO provider,\nwhich also ends the caller's own session if it came from that provider.\n\nChanging `localAccounts.twoStepPolicy`, turning on\n`singleSignOn.allowAdministrators`, changing an existing provider's issuer\n(a trailing `/` alone does not count), `clientId`, `emailClaim`,\n`requireVerifiedEmail` or `newPeople`, turning on a provider's\n`privateNetwork`, adding a provider or removing one, turning Mailbox Login on, or\nchanging the server that checks its passwords (another custom IMAP server, or\nswitching between that and the mail server) needs a fresh \"Confirm It\nIs You\" (`POST /account/confirm`); otherwise `403 confirm_required` and nothing\nis saved. These are the same rules as on the Single Sign-On page's routes,\nchecked after the `409` below as there. A stricter policy applies from each\nperson's next sign-in: sessions already open are not ended. Changing a\nprovider's `emailClaim` withdraws its permissions to re-link.\n\nChanging an existing provider's issuer (a trailing `/` alone does not count)\nor client id deletes its single sign-on identity links and ends every single\nsign-on session, and withdraws its permissions to re-link. The people stay but\ncannot sign in with single sign-on until an administrator allows them to\nre-link (`/admin/single-sign-on`). Removing a provider deletes its links too\n(its people cannot be re-linked to another provider). Such a change is refused\nwith `409 conflict`, saying how many links it would remove, unless\n`singleSignOn.removeIdentityLinks` is `true`.\n\nAn existing provider may carry the `version` it had on `GET\n/admin/single-sign-on` when the settings were read: if that provider (or\n\"Allow Administrators\") changed since, the save is refused with `409\nconflict` before anything else is checked, and nothing is saved. Without a\n`version` the provider is saved as sent, as before.",
         "operationId": "put_sign_in",
         "requestBody": {
           "content": {
@@ -1108,7 +1109,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, or its private network setting is turned on)",
+            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (the two-step policy changes, administrators are let in through single sign-on, a provider is added or removed, a provider's issuer, client id, email claim, verified-email rule or who gets in changes, its private network setting is turned on, Mailbox Login is turned on, or the server that checks Mailbox Login passwords changes)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1118,7 +1119,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved",
+            "description": "`conflict`: a provider sent with a `version` was changed since (nothing was saved), or the change (an issuer or client id change, or a provider removed) would remove single sign-on identity links (the message says how many) and `singleSignOn.removeIdentityLinks` is not `true`; nothing was saved",
             "content": {
               "application/json": {
                 "schema": {
@@ -2005,7 +2006,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: the provider has links and `removeIdentityLinks` is not `true`, or it is the only way left to sign in; nothing was removed",
+            "description": "`conflict`: the provider has links and `removeIdentityLinks` is not `true`, or `expectedLinkedPeople` is given and is not exactly the people linked now (both with the field code `links_at_risk`), or it is the only way left to sign in; nothing was removed",
             "content": {
               "application/json": {
                 "schema": {
@@ -4094,6 +4095,12 @@
                 },
                 "description": "`no-store`"
               },
+              "Connection": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`close`: the connection serves no further request (a request pipelined behind the download is not answered)"
+              },
               "Content-Disposition": {
                 "schema": {
                   "type": "string"
@@ -4169,7 +4176,7 @@
             }
           },
           "429": {
-            "description": "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: the mail connections are busy",
+            "description": "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy",
             "content": {
               "application/json": {
                 "schema": {
@@ -4324,64 +4331,23 @@
       }
     },
     "/mail/search": {
-      "get": {
+      "post": {
         "tags": [
           "mail"
         ],
         "summary": "Searches the mail the server has stored for you. It does not ask the mail\nserver, so mail that was not synced yet is not found. Looks at the subject,\nthe names and addresses of sender and recipients, the start of each\nmessage's text, and the whole text of messages that were opened before\n(while the server keeps them). Results are conversations, the one with the\nnewest matching message first.",
-        "description": "The words are never logged or audited.",
+        "description": "The words travel in the body, so they are not part of the URL that a\nreverse proxy logs; WeMailIt itself never logs or audits them. A `POST`\nthat changes nothing (it needs the CSRF token like every `POST`).",
         "operationId": "search",
-        "parameters": [
-          {
-            "name": "q",
-            "in": "query",
-            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.",
-            "required": true,
-            "schema": {
-              "type": "string"
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
             }
           },
-          {
-            "name": "accountId",
-            "in": "query",
-            "description": "Only this account of yours. Default: all of them.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "folderId",
-            "in": "query",
-            "description": "Only this folder of yours (it may be Junk or Trash). Default: every\nfolder except Junk and Trash.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "description": "Conversations to skip. Default 0.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "Page size, 1–100. Default 50.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "The conversations found",
@@ -4389,6 +4355,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SearchPageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -4404,7 +4380,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery or single sign-on session",
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4423,8 +4399,18 @@
               }
             }
           },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "422": {
-            "description": "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `offset` or `limit`",
+            "description": "`validation_failed`: `q` is missing (`required`), too long or has too many words (`too_long`), or the search takes too long (`too_broad`); or a bad `limit`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4434,7 +4420,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (too many searches) or `mail_busy` (other searches of yours are still running)",
+            "description": "`rate_limited` (too many searches) or `mail_busy` (other searches of yours, or too many on the server, are still running)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4446,6 +4432,7 @@
         },
         "security": [
           {
+            "csrf": [],
             "session": []
           }
         ]
@@ -6785,6 +6772,16 @@
         "type": "object",
         "description": "What removing a provider is told.",
         "properties": {
+          "expectedLinkedPeople": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the people the administrator was shown would lose their link\n(the provider's people with status `linked` on `GET\n/admin/single-sign-on`). When given, the removal goes ahead only if\nexactly these people are linked when it is made (compared inside its\ntransaction, in any order); otherwise `409 conflict` with the field code\n`links_at_risk` and nothing is removed. Optional; the web client always\nsends it."
+          },
           "removeIdentityLinks": {
             "type": "boolean",
             "description": "Accept that removing the provider deletes its identity links. Without\n`true` the removal of a provider with links is refused with\n`409 conflict`. Default `false`."
@@ -6859,6 +6856,52 @@
             "minimum": 0
           }
         }
+      },
+      "SearchRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/search`. The words travel in the body, not the URL,\nso a reverse proxy's access log (which records URLs) never sees them.",
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this account of yours. Default: all of them."
+          },
+          "folderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this folder of yours (it may be Junk or Trash). Default: every\nfolder except Junk and Trash."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Page size, 1–100. Default 50.",
+            "minimum": 0
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Conversations to skip. Default 0.",
+            "minimum": 0
+          },
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The words to look for: at most 200 characters and 10 words. Taken as\nplain words (no operators). Every word must match; the last one also\nmatches the start of a longer word. Case and accents are ignored.\nRequired."
+          }
+        },
+        "additionalProperties": false
       },
       "SearchResultView": {
         "type": "object",
@@ -7849,6 +7892,13 @@
           "type": {
             "$ref": "#/components/schemas/SsoProviderType",
             "description": "Provider preset."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional, for an existing provider on `PUT /admin/settings/sign-in`: the\nprovider's `version` from `GET /admin/single-sign-on` when the settings\nwere read. If the provider (or \"Allow Administrators\") changed since,\nthe save is refused with `409 conflict` and nothing is saved, instead of\nsilently undoing that change. Ignored for a new provider and in setup."
           }
         },
         "additionalProperties": false

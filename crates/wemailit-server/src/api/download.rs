@@ -51,22 +51,36 @@
 //! At most [`DOWNLOADS_PER_PERSON`](crate::mail::DOWNLOADS_PER_PERSON) (2)
 //! downloads per person and
 //! [`MailOptions::download_concurrency`](crate::mail::MailOptions::download_concurrency)
-//! (4) server-wide run at once, counted until the response body has been sent;
-//! others get `429 mail_busy`. Each holds the message and the attachment in
-//! memory, so with the defaults at most 4 × (64 + 40) MiB are held at once. The
-//! request has the usual 30-second limit to produce the answer; a client that
-//! stops reading the body is disconnected by the write timeout.
+//! (4) server-wide run at once; others get `429 mail_busy`. A person may start
+//! at most 60 downloads a minute (`429 rate_limited` with `Retry-After`
+//! beyond). The request has the usual 30-second limit to produce the answer; a
+//! client that stops reading the body is disconnected by the write timeout.
+//!
+//! A download counts (both counts) until its **connection** has ended: every
+//! byte handed to the operating system and the connection closed, or the
+//! connection dropped at the deadline. Not until the body was handed to the
+//! HTTP layer: frames queued there share the attachment's single allocation,
+//! so the whole attachment stays in memory until the last of them is written.
+//! The response answers `Connection: close`, so the connection reads no
+//! further request: a request pipelined behind the download is never answered
+//! and cannot lift its deadline ([`ResponseDeadline`] is never cleared once
+//! set). Each running download holds the message while it is decoded (at most
+//! the engine's `max_body_size`, 64 MiB) and the attachment until its
+//! connection has ended (at most 40 MiB), so with the defaults the attachment
+//! downloads hold at most 4 × (64 + 40) MiB of the server's memory at once,
+//! however many people or connections there are. What the operating system
+//! has already taken for a connection (its socket send buffer) is outside that
+//! bound and is limited by the operating system per connection.
 //!
 //! Sending the body has an absolute deadline: 60 seconds
 //! ([`MailOptions::download_send_time`](crate::mail::MailOptions::download_send_time))
-//! plus one second per 64 KiB. At the deadline the download stops counting
-//! (both counts), the body ends and the connection is closed
-//! ([`ResponseDeadline`]), however slowly the client keeps reading. So a slow
-//! reader holds a slot for at most about 11 minutes (a 40 MiB attachment), not
-//! for hours. The server-wide count is kept until the body is sent (not released
-//! once the bytes are in memory): releasing it would let the memory held grow
-//! with the number of people (two bodies of up to 40 MiB each per person)
-//! instead of staying within the 4 × (64 + 40) MiB above.
+//! plus one second per 64 KiB
+//! ([`DOWNLOAD_MIN_BYTES_PER_SECOND`](crate::mail::DOWNLOAD_MIN_BYTES_PER_SECOND)).
+//! At the deadline the connection is reset (not closed gracefully, so what is
+//! still queued, in the kernel too, is dropped), the body ends and the download
+//! stops counting, however slowly the client keeps reading. So a slow reader
+//! holds a slot for at most about 11 minutes (a 40 MiB attachment), not for
+//! hours.
 //!
 //! `GET` never changes anything: no flag is set, nothing is counted except the
 //! running downloads above. `HEAD` is answered `405` with `Allow: GET` (it would
@@ -94,40 +108,49 @@ use wemailit_core::{ErrorCode as MailCode, MessageId};
 
 use super::error::{ApiResult, AppError, ErrorCode};
 use super::mail::{mail_error, not_found, parse_id, DownloadSlot, MailAccess};
-use crate::mail::DOWNLOAD_MIN_BYTES_PER_SECOND;
 use crate::serve::ResponseDeadline;
 
 /// Largest frame of a download body.
 const FRAME_BYTES: usize = 64 * 1024;
 
 /// How long a client gets to take a body of `length` bytes: `base` plus one
-/// second per [`DOWNLOAD_MIN_BYTES_PER_SECOND`] (rounded up).
-pub fn send_time(base: Duration, length: usize) -> Duration {
+/// second per `rate` bytes (rounded up;
+/// [`DOWNLOAD_MIN_BYTES_PER_SECOND`](crate::mail::DOWNLOAD_MIN_BYTES_PER_SECOND)
+/// in production).
+pub fn send_time(base: Duration, rate: u64, length: usize) -> Duration {
     let length = u64::try_from(length).unwrap_or(u64::MAX);
-    base + Duration::from_secs(length.div_ceil(DOWNLOAD_MIN_BYTES_PER_SECOND))
+    base + Duration::from_secs(length.div_ceil(rate.max(1)))
 }
 
-/// A download's body: the attachment in frames of at most [`FRAME_BYTES`],
-/// holding the download slot until the last frame is taken or the deadline
-/// passes, whichever is first. At the deadline the slot is released even if
-/// nobody polls the body (a timer task), and the next poll ends the body with an
-/// error, which closes the connection.
+/// A download's body: the attachment in frames of at most [`FRAME_BYTES`]; the
+/// first poll past the deadline ends it with an error, which closes the
+/// connection.
+///
+/// Served by [`crate::serve`], the download slot is held by the connection
+/// ([`ResponseDeadline::hold`]) until it has ended, and the body holds none.
+/// Without a connection (a request handed to the router directly), the body
+/// holds the slot until the last frame is taken or the deadline passes,
+/// whichever is first; at the deadline it is released even if nobody polls the
+/// body (a timer task).
 struct DeadlineBody {
     data: Bytes,
     slot: Arc<Mutex<Option<DownloadSlot>>>,
     deadline: Pin<Box<tokio::time::Sleep>>,
-    expiry: tokio::task::AbortHandle,
+    expiry: Option<tokio::task::AbortHandle>,
 }
 
 impl DeadlineBody {
-    fn new(data: Bytes, slot: DownloadSlot, at: tokio::time::Instant) -> Self {
-        let slot = Arc::new(Mutex::new(Some(slot)));
+    fn new(data: Bytes, slot: Option<DownloadSlot>, at: tokio::time::Instant) -> Self {
+        let expiry = slot.is_some();
+        let slot = Arc::new(Mutex::new(slot));
         let held = slot.clone();
-        let expiry = tokio::spawn(async move {
-            tokio::time::sleep_until(at).await;
-            release(&held);
-        })
-        .abort_handle();
+        let expiry = expiry.then(|| {
+            tokio::spawn(async move {
+                tokio::time::sleep_until(at).await;
+                release(&held);
+            })
+            .abort_handle()
+        });
         Self {
             data,
             slot,
@@ -147,7 +170,9 @@ fn release(slot: &Mutex<Option<DownloadSlot>>) {
 
 impl Drop for DeadlineBody {
     fn drop(&mut self) {
-        self.expiry.abort();
+        if let Some(expiry) = &self.expiry {
+            expiry.abort();
+        }
         release(&self.slot);
     }
 }
@@ -201,24 +226,28 @@ pub const DOWNLOAD_CSP: &str = "sandbox; default-src 'none'";
 
 /// Characters a file name never contains: Unicode format characters that change
 /// how a name is displayed (bidirectional controls can disguise an extension),
-/// hide in it (zero-width, tag and filler characters) or break it into lines.
-/// The web client's `safeFileName` uses the same set.
+/// hide in it (zero-width, tag, filler, variation selector and combining
+/// grapheme joiner characters) or break it into lines. The web client's
+/// `safeFileName` uses the same set.
 fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
+            | '\u{034F}'
             | '\u{061C}'
             | '\u{115F}'
             | '\u{1160}'
             | '\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -228,10 +257,39 @@ fn is_space(c: char) -> bool {
     c.is_whitespace()
 }
 
-/// Windows device names, which name a device whatever the extension.
-const RESERVED_NAMES: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+/// Windows device names, which name a device whatever the extension (the
+/// superscript-digit ports and the console names included).
+const RESERVED_NAMES: [&str; 30] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "COM\u{00B9}",
+    "COM\u{00B2}",
+    "COM\u{00B3}",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "LPT\u{00B9}",
+    "LPT\u{00B2}",
+    "LPT\u{00B3}",
+    "CONIN$",
+    "CONOUT$",
 ];
 
 fn trim_name(name: &str) -> &str {
@@ -364,6 +422,7 @@ fn parse_index(raw: &str) -> ApiResult<u32> {
                 ("X-Content-Type-Options" = String, description = "`nosniff`"),
                 ("Cache-Control" = String, description = "`no-store`"),
                 ("Accept-Ranges" = String, description = "`none`: ranges are not supported; every request sends the whole file"),
+                ("Connection" = String, description = "`close`: the connection serves no further request (a request pipelined behind the download is not answered)"),
             )),
         (status = 405, description = "`HEAD` is not supported (it would fetch the whole attachment); empty body, `Allow: GET`"),
         (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = super::error::ApiError),
@@ -371,7 +430,7 @@ fn parse_index(raw: &str) -> ApiResult<u32> {
         (status = 404, description = "`not_found`: no such message of yours, or no such attachment", body = super::error::ApiError),
         (status = 413, description = "`message_too_large`: the attachment (or its message) is larger than this server downloads", body = super::error::ApiError),
         (status = 422, description = "`mail_authentication_failed`: the mail server rejected the stored password, or none is stored", body = super::error::ApiError),
-        (status = 429, description = "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: the mail connections are busy", body = super::error::ApiError),
+        (status = 429, description = "`mail_busy`: too many downloads at once (yours or the server's), or `rate_limited`: more than 60 downloads of yours in a minute, or the mail connections are busy", body = super::error::ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = super::error::ApiError),
         (status = 504, description = "`mail_server_timeout`", body = super::error::ApiError),
     )
@@ -411,28 +470,35 @@ pub async fn attachment(
         }
         Err(e) => return Err(mail_error(&e)),
     };
-    let disposition = content_disposition(&safe_filename(content.filename.as_deref()));
+    let disposition = HeaderValue::from_str(&content_disposition(&safe_filename(
+        content.filename.as_deref(),
+    )))
+    .map_err(|e| AppError::Internal(anyhow::anyhow!("content disposition: {e}")))?;
     let length = content.data.len();
-    // The slot is held by the body, so it counts until the body has been sent,
-    // but never past the sending deadline: then the slot is released, the body
-    // ends with an error and the connection is closed (the server's write side
-    // enforces the same deadline while the client reads slowly).
-    let at = tokio::time::Instant::now() + send_time(mail.download_send_time(), length);
-    if let Some(Extension(d)) = deadline {
-        d.set(at);
-    }
+    // The slot counts until the connection has ended (everything flushed to the
+    // client, or the connection closed), never past the sending deadline: then
+    // the server drops the connection, with the slot and every queued byte of
+    // the attachment. The response closes the connection, so no request
+    // pipelined behind it is read and nothing can lift the deadline.
+    let at = tokio::time::Instant::now()
+        + send_time(mail.download_send_time(), mail.download_min_rate(), length);
+    let slot = match deadline {
+        Some(Extension(d)) => {
+            d.set(at);
+            d.hold(slot);
+            None
+        }
+        None => Some(slot),
+    };
     let body = DeadlineBody::new(Bytes::from(content.data), slot, at);
     let mut res = Response::new(Body::new(body));
     let h = res.headers_mut();
+    h.insert(header::CONNECTION, HeaderValue::from_static("close"));
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
     );
-    h.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&disposition)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("content disposition: {e}")))?,
-    );
+    h.insert(header::CONTENT_DISPOSITION, disposition);
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

@@ -461,6 +461,259 @@ async fn a_reader_that_does_not_take_the_body_loses_its_slot_at_the_deadline() {
     assert!(frame.is_err(), "the late body ends with an error");
 }
 
+/// A message with one plain-text attachment of about `size` bytes.
+fn large_attachment_message(size: usize) -> Vec<u8> {
+    let line = format!("{}\r\n", "a".repeat(76));
+    let content = line.repeat(size / line.len() + 1);
+    format!(
+        "From: Bea <bea@example.org>\r\n\
+To: ada@example.com\r\n\
+Subject: Large file\r\n\
+Date: Tue, 04 Jun 2024 12:00:00 +0000\r\n\
+Message-ID: <large@example.org>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+The file.\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+Content-Disposition: attachment; filename=\"large.txt\"\r\n\
+Content-Transfer-Encoding: 7bit\r\n\
+\r\n\
+{content}\r\n\
+--b--\r\n"
+    )
+    .into_bytes()
+}
+
+/// What a slow reader saw of a download with a cheap request pipelined behind
+/// it, over a real connection.
+struct SlowDownload {
+    /// The response's sending deadline, from when the requests were sent.
+    deadline: std::time::Duration,
+    /// When the connection ended for the client (end of stream or reset).
+    ended: std::time::Duration,
+    received: Vec<u8>,
+    /// Downloads running one second before the deadline.
+    slot_before_deadline: usize,
+    /// Downloads running two seconds after the deadline (the server-side
+    /// connection has ended by then).
+    slot_after_deadline: Option<usize>,
+}
+
+impl SlowDownload {
+    fn responses(&self) -> usize {
+        String::from_utf8_lossy(&self.received)
+            .matches("HTTP/1.1 ")
+            .count()
+    }
+}
+
+/// The download path and size of `large.txt` in the inbox.
+async fn large_attachment(ada: &mut Client<'_>) -> (String, u64) {
+    for id in inbox_messages(ada).await {
+        let body = ada
+            .get(&format!("/api/v1/mail/messages/{id}/body"))
+            .await
+            .json();
+        if body["attachments"][0]["filename"] == "large.txt" {
+            let size = body["attachments"][0]["size"].as_u64().unwrap();
+            return (attachment_path(&id, 0), size);
+        }
+    }
+    panic!("the large message is listed");
+}
+
+/// Serves a test server on a real socket, sends a download of an attachment of
+/// `size` bytes (sending time: 1 second plus one per `rate` bytes) with `GET
+/// /api/v1/health` pipelined behind it, and reads about 40 KiB a second
+/// (always within the write timeout) until the connection ends.
+async fn slow_pipelined_download(size: usize, rate: u64) -> SlowDownload {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use wemailit_server::serve::{serve, ServeLimits};
+    let (fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.download_send_time = std::time::Duration::from_secs(1);
+        o.download_min_rate = rate;
+        o
+    })
+    .await;
+    fakes
+        .imap
+        .add_raw_message("INBOX", &large_attachment_message(size));
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let (path, length) = large_attachment(&mut ada).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let limits = ServeLimits {
+        write_timeout: std::time::Duration::from_secs(30),
+        ..ServeLimits::default()
+    };
+    tokio::spawn(serve(
+        listener,
+        s.app.clone(),
+        limits,
+        std::future::pending(),
+    ));
+    let cookies: Vec<String> = ada
+        .cookies
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let requests = format!(
+        "GET {path} HTTP/1.1\r\nHost: webmail.example.com\r\nCookie: {}\r\n\r\n\
+         GET /api/v1/health HTTP/1.1\r\nHost: webmail.example.com\r\n\r\n",
+        cookies.join("; ")
+    );
+    let deadline = std::time::Duration::from_secs(1 + length.div_ceil(rate));
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let started = tokio::time::Instant::now();
+    stream.write_all(requests.as_bytes()).await.unwrap();
+    let mut received = Vec::new();
+    let mut slot_before_deadline = None;
+    let mut slot_after_deadline = None;
+    let mut buf = [0u8; 2048];
+    let ended = loop {
+        match stream.read(&mut buf).await {
+            Ok(0) | Err(_) => break started.elapsed(),
+            Ok(n) => received.extend_from_slice(&buf[..n]),
+        }
+        let elapsed = started.elapsed();
+        if slot_before_deadline.is_none() && elapsed + std::time::Duration::from_secs(1) >= deadline
+        {
+            slot_before_deadline = Some(s.state.downloads_running());
+        }
+        if slot_after_deadline.is_none() && elapsed >= deadline + std::time::Duration::from_secs(2)
+        {
+            slot_after_deadline = Some(s.state.downloads_running());
+        }
+        assert!(
+            elapsed < std::time::Duration::from_secs(40),
+            "the connection outlived its deadline ({deadline:?}): {elapsed:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let outcome = SlowDownload {
+        deadline,
+        ended,
+        slot_before_deadline: slot_before_deadline.unwrap_or(usize::MAX),
+        slot_after_deadline,
+        received,
+    };
+    eprintln!(
+        "{size} bytes, deadline {deadline:?}: the connection ended after {ended:?}, {} bytes \
+         received, {} responses, slots one second before the deadline {}, two seconds after \
+         {:?}",
+        outcome.received.len(),
+        outcome.responses(),
+        outcome.slot_before_deadline,
+        outcome.slot_after_deadline,
+    );
+    // Whatever happened, the slot is free once the connection has ended.
+    let free = async {
+        while s.state.downloads_running() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), free)
+        .await
+        .expect("the slot is released with the connection");
+    outcome
+}
+
+/// The finding this test settles: a download, with a cheap request pipelined
+/// behind it, to a client that reads more slowly than the download's deadline
+/// allows (always within the write timeout). The pipelined request must not be
+/// read, so it cannot lift the deadline: the download answers `Connection:
+/// close`, the pipelined request is never answered, and the server-side
+/// connection (with the download's slot and every byte it still queues) is gone
+/// by the deadline. The attachment is small enough to be handed to the HTTP
+/// layer and the operating system long before the client has read it; what the
+/// operating system already took still reaches the client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pipelined_request_does_not_lift_the_download_deadline() {
+    let seen = slow_pipelined_download(512 * 1024, 64 * 1024).await;
+    let text = String::from_utf8_lossy(&seen.received);
+    assert!(
+        text.starts_with("HTTP/1.1 200"),
+        "{}",
+        &text[..text.len().min(200)]
+    );
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("\r\nconnection: close\r\n"),
+        "the download closes the connection"
+    );
+    assert_eq!(
+        seen.responses(),
+        1,
+        "the pipelined request is never answered"
+    );
+    assert_eq!(
+        seen.slot_after_deadline.unwrap_or(0),
+        0,
+        "the server-side connection and its slot are gone by the deadline"
+    );
+}
+
+/// An attachment too large to be queued at once: the connection is reset at
+/// the deadline while the server still sends, and the slot is held until then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_reader_is_cut_off_at_the_download_deadline() {
+    const SIZE: usize = 4 * 1024 * 1024;
+    let seen = slow_pipelined_download(SIZE, 512 * 1024).await;
+    assert_eq!(seen.responses(), 1);
+    assert!(
+        seen.ended + std::time::Duration::from_millis(500) >= seen.deadline
+            && seen.ended <= seen.deadline + std::time::Duration::from_secs(2),
+        "the connection ends at the deadline ({:?}): {:?}",
+        seen.deadline,
+        seen.ended
+    );
+    assert!(
+        seen.received.len() < SIZE,
+        "the slow reader did not get it all"
+    );
+    assert_eq!(
+        seen.slot_before_deadline, 1,
+        "the slot is held while the connection still sends"
+    );
+}
+
+/// More than the per-person download rate (60 a minute by default; 2 here) is
+/// refused with `429 rate_limited`.
+#[tokio::test]
+async fn downloads_are_rate_limited_per_person() {
+    let (_fakes, s) = mailfake::start_with(
+        FakeSmtpOptions::default(),
+        |o| o,
+        |b| {
+            let mut policies = wemailit_server::throttle::Policies::default();
+            policies.mail_download.max = 2;
+            b.throttle(&policies)
+        },
+    )
+    .await;
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let path = attachment_path(&inbox_messages(&mut ada).await[0], 0);
+    assert_safe_download(&ada.get(&path).await);
+    assert_safe_download(&ada.get(&path).await);
+    let r = ada.get(&path).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+    assert!(r.headers.get(header::RETRY_AFTER).is_some());
+    // Someone else has their own budget.
+    let bea_path = attachment_path(&inbox_messages(&mut bea).await[0], 0);
+    assert_safe_download(&bea.get(&bea_path).await);
+}
+
 /// `HEAD` does not fetch and decode the attachment to answer headers only.
 #[tokio::test]
 async fn head_is_not_allowed_on_the_download_route() {

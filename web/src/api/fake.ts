@@ -483,6 +483,8 @@ export class FakeServer implements ApiClients {
   readonly nextDownloads: FakeDownloadTrouble[] = [];
   /** Tests: message body requests wait for this before they are answered (null: at once). */
   bodyHold: Promise<void> | null = null;
+  /** Tests: conversation (message list) requests wait for this before they are answered. */
+  conversationHold: Promise<void> | null = null;
   /** Tests: every search answers `429 mail_busy` (the error state of the search results). */
   failingSearch = false;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
@@ -701,6 +703,8 @@ export class FakeServer implements ApiClients {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^.*?\/api\/v1/, "");
     if (this.bodyHold && /^\/mail\/messages\/[^/]+\/body$/.test(path)) await this.bodyHold;
+    if (this.conversationHold && /^\/mail\/conversations\/[^/]+$/.test(path))
+      await this.conversationHold;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     let request: unknown = undefined;
@@ -2250,6 +2254,22 @@ export class FakeServer implements ApiClients {
         `This removal removes ${String(linked.length)} single sign-on identity links.`,
         { fields: [linksAtRiskField("removeIdentityLinks", linked.length)] },
       );
+    // Exactly the people the administrator agreed to, as they are now.
+    const expected = isObject(body) ? body.expectedLinkedPeople : undefined;
+    if (expected !== undefined && expected !== null) {
+      const ids = Array.isArray(expected) ? expected : [];
+      const same =
+        Array.isArray(expected) &&
+        new Set(ids).size === linked.length &&
+        linked.every((a) => ids.includes(a.id));
+      if (!same)
+        return err(
+          409,
+          "conflict",
+          "The people linked to this provider changed after you looked. Check who loses their link now, then try again.",
+          { fields: [linksAtRiskField("expectedLinkedPeople", linked.length)] },
+        );
+    }
     if (!this.proofOk(session)) return this.confirmRequired();
     this.ssoLinks.clear();
     this.ssoInvitations.splice(0);
@@ -2554,29 +2574,51 @@ export class FakeServer implements ApiClients {
   }
 
   /**
-   * GET /mail/search like the server's: the same validation, ids that are not the
-   * person's are `404`, Junk and Trash only when asked for by folder, newest match first.
-   * Searches subject, people, snippets and bodies of synced mail.
+   * POST /mail/search like the server's: a JSON body with no unknown fields, the
+   * same validation, ids that are not the person's are `404`, Junk and Trash only when
+   * asked for by folder, newest match first. Searches subject, people, snippets and
+   * bodies of synced mail.
    */
-  private searchMail(box: FakeMailbox | undefined, query: string): Answer {
+  private searchMail(box: FakeMailbox | undefined, body: unknown): Answer {
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    if (!isObject(body)) return invalid;
+    const known = ["q", "accountId", "folderId", "offset", "limit"];
+    if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
+    const text = (v: unknown) =>
+      v === undefined || v === null ? null : typeof v === "string" ? v : undefined;
+    const whole = (v: unknown, fallback: number) =>
+      v === undefined || v === null
+        ? fallback
+        : typeof v === "number" && Number.isInteger(v) && v >= 0
+          ? v
+          : undefined;
+    const q = text(body.q) ?? "";
+    const accountId = text(body.accountId);
+    const folderId = text(body.folderId);
+    const offset = whole(body.offset, 0);
+    const limit = whole(body.limit, 50);
+    if (
+      text(body.q) === undefined ||
+      accountId === undefined ||
+      folderId === undefined ||
+      offset === undefined ||
+      limit === undefined
+    )
+      return invalid;
     if (this.failingSearch)
       return err(429, "mail_busy", "Other searches of yours are still running.");
-    const params = new URLSearchParams(query);
-    const q = params.get("q") ?? "";
     const problem = (field: string, code: string, message: string) =>
       err(422, "validation_failed", "Some values need attention.", {
         fields: [{ field, code, message }],
       });
-    const offset = Number(params.get("offset") ?? "0");
-    const limit = Number(params.get("limit") ?? "50");
-    if (!Number.isInteger(offset) || offset < 0)
-      return problem("offset", "invalid", "Use a whole number (limit: 1 to 100).");
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+    if (limit < 1 || limit > 100)
       return problem("limit", "invalid", "Use a whole number (limit: 1 to 100).");
     if (q.trim() === "") return problem("q", "required", "Enter something to search for.");
     const notFound = err(404, "not_found", "Not found.");
-    const accountId = params.get("accountId");
-    const folderId = params.get("folderId");
     if (accountId !== null && accountId !== box?.account.id) return notFound;
     const folder = folderId === null ? undefined : box?.folders.find((f) => f.id === folderId);
     if (folderId !== null && !folder) return notFound;
@@ -2639,7 +2681,7 @@ export class FakeServer implements ApiClients {
     const id = parts[1] ?? "";
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (route === "GET limits/") return ok(this.limits);
-    if (route === "GET search/") return this.searchMail(box, query);
+    if (route === "POST search/") return this.searchMail(box, body);
     if (!box) return notFound;
     if (
       method === "GET" &&

@@ -12,6 +12,9 @@ use serde_json::json;
 use wemailit_core::testing::FakeSmtpOptions;
 use wemailit_server::api::{routes, Access};
 
+/// The search route (`POST`, the words in the JSON body).
+const SEARCH: &str = "/api/v1/mail/search";
+
 /// Signs in with Mailbox Login and syncs every account; returns the client.
 async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> Client<'a> {
     let mut c = s.client();
@@ -219,7 +222,7 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
         without_ids, 3,
-        "GET /mail/accounts, GET /mail/limits and GET /mail/search"
+        "GET /mail/accounts, GET /mail/limits and POST /mail/search"
     );
     assert_eq!(
         checked,
@@ -233,7 +236,7 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     assert_eq!(list[0]["email"], ADA);
 }
 
-/// Search takes ids in its query (so the sweep above cannot fill them in): B's
+/// Search takes ids in its body (so the sweep above cannot fill them in): B's
 /// account or folder is "not found" for A, with the body of an id that does not
 /// exist or is malformed; B reaches their own; each finds only their own mail.
 #[tokio::test]
@@ -248,22 +251,21 @@ async fn other_peoples_ids_are_not_found_by_search() {
     let malformed: HashMap<&'static str, String> =
         a_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
     for param in ["accountId", "folderId"] {
-        let at = |ids: &HashMap<&'static str, String>| {
-            format!("/api/v1/mail/search?q=Quarterly&{param}={}", ids[param])
-        };
-        let foreign = a.get(&at(&b_ids)).await;
-        let absent = a.get(&at(&missing)).await;
-        let bad = a.get(&at(&malformed)).await;
+        let at =
+            |ids: &HashMap<&'static str, String>| json!({ "q": "Quarterly", param: ids[param] });
+        let foreign = a.post(SEARCH, &at(&b_ids)).await;
+        let absent = a.post(SEARCH, &at(&missing)).await;
+        let bad = a.post(SEARCH, &at(&malformed)).await;
         assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
         assert_eq!(foreign.body, absent.body, "{param}");
         assert_eq!(foreign.body, bad.body, "{param}");
-        let own = b.get(&at(&b_ids)).await;
+        let own = b.post(SEARCH, &at(&b_ids)).await;
         assert_eq!(own.status, StatusCode::OK, "{}", own.body);
         assert_eq!(own.json()["total"], 1, "{}", own.body);
     }
     // Both mailboxes hold the same message: each finds only their own copy.
     for (c, ids) in [(&mut a, &a_ids), (&mut b, &b_ids)] {
-        let found = c.get("/api/v1/mail/search?q=quarterly+numb").await;
+        let found = c.post(SEARCH, &json!({ "q": "quarterly numb" })).await;
         assert_eq!(found.status, StatusCode::OK, "{}", found.body);
         let found = found.json();
         assert_eq!(found["total"], 1, "{found}");
@@ -283,7 +285,7 @@ async fn search_is_validated_private_and_limited() {
     let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let ids = ids_of(&mut c).await;
 
-    let r = c.get("/api/v1/mail/search?q=Hello").await;
+    let r = c.post(SEARCH, &json!({ "q": "Hello" })).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let cache = r.headers.get("cache-control").unwrap().to_str().unwrap();
     assert!(cache.contains("no-store"), "{cache}");
@@ -298,17 +300,17 @@ async fn search_is_validated_private_and_limited() {
     assert!(page["items"][0]["participants"].is_array());
 
     // Query syntax is plain text; punctuation alone finds nothing.
-    for q in ["Hello%20OR%20x", "%22Hello%22%20NOT", "NEAR(Hello", "---"] {
-        let r = c.get(&format!("/api/v1/mail/search?q={q}")).await;
+    for q in ["Hello OR x", "\"Hello\" NOT", "NEAR(Hello", "---", "Ⓐ"] {
+        let r = c.post(SEARCH, &json!({ "q": q })).await;
         assert_eq!(r.status, StatusCode::OK, "{q}: {}", r.body);
         assert_eq!(r.json()["total"], 0, "{q}");
     }
     // Searching inside a folder; paging.
     let r = c
-        .get(&format!(
-            "/api/v1/mail/search?q=hello&folderId={}&limit=1&offset=1",
-            ids["folderId"]
-        ))
+        .post(
+            SEARCH,
+            &json!({ "q": "hello", "folderId": ids["folderId"], "limit": 1, "offset": 1 }),
+        )
         .await
         .json();
     assert_eq!(
@@ -318,14 +320,13 @@ async fn search_is_validated_private_and_limited() {
 
     // Validation.
     for (query, field, code) in [
-        ("", "q", "required"),
-        ("q=", "q", "required"),
-        ("q=%20%20", "q", "required"),
-        ("q=a&limit=0", "limit", "invalid"),
-        ("q=a&limit=101", "limit", "invalid"),
-        ("q=a&offset=-1", "offset", "invalid"),
+        (json!({}), "q", "required"),
+        (json!({ "q": "" }), "q", "required"),
+        (json!({ "q": "  " }), "q", "required"),
+        (json!({ "q": "a", "limit": 0 }), "limit", "invalid"),
+        (json!({ "q": "a", "limit": 101 }), "limit", "invalid"),
     ] {
-        let r = c.get(&format!("/api/v1/mail/search?{query}")).await;
+        let r = c.post(SEARCH, &query).await;
         assert_eq!(
             r.status,
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -337,9 +338,9 @@ async fn search_is_validated_private_and_limited() {
         assert_eq!(body["fields"][0]["code"], code, "{query}: {body}");
     }
     let long = "a".repeat(201);
-    let many = ["word"; 11].join("+");
+    let many = ["word"; 11].join(" ");
     for q in [long.as_str(), many.as_str()] {
-        let r = c.get(&format!("/api/v1/mail/search?q={q}")).await;
+        let r = c.post(SEARCH, &json!({ "q": q })).await;
         assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
         assert_eq!(r.json()["fields"][0]["code"], "too_long");
     }
@@ -348,10 +349,41 @@ async fn search_is_validated_private_and_limited() {
     // `api::mail`, since a search cannot be held open from here.)
     for _ in 0..=wemailit_server::mail::SEARCHES_PER_PERSON {
         assert_eq!(
-            c.get("/api/v1/mail/search?q=Hello").await.status,
+            c.post(SEARCH, &json!({ "q": "Hello" })).await.status,
             StatusCode::OK
         );
     }
+    assert_eq!(s.state.searches_running(), 0, "the server-wide count too");
+
+    // The words never travel in the URL: the old `GET` is gone, and the body
+    // is JSON with known fields only.
+    let r = c.get("/api/v1/mail/search?q=Hello").await;
+    assert_eq!(r.status, StatusCode::METHOD_NOT_ALLOWED, "{}", r.body);
+    let r = c
+        .send(
+            Method::POST,
+            SEARCH,
+            None,
+            &[("content-type", "text/plain")],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{}", r.body);
+    let r = c.post(SEARCH, &json!({ "q": "Hello", "query": "x" })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_REQUEST, "invalid_body")
+    );
+    assert!(!r.body.contains("Hello"), "the words are never echoed");
+    // Like every POST: the CSRF token is required.
+    let token = c.csrf.take();
+    let r = c.post(SEARCH, &json!({ "q": "Hello" })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "csrf_rejected"),
+        "{}",
+        r.body
+    );
+    c.csrf = token;
 }
 
 /// Searches are rate limited per person.
@@ -365,11 +397,11 @@ async fn searches_are_rate_limited_per_person() {
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     for _ in 0..3 {
         assert_eq!(
-            a.get("/api/v1/mail/search?q=x").await.status,
+            a.post(SEARCH, &json!({ "q": "x" })).await.status,
             StatusCode::OK
         );
     }
-    let r = a.get("/api/v1/mail/search?q=x").await;
+    let r = a.post(SEARCH, &json!({ "q": "x" })).await;
     assert_eq!(
         (r.status, r.code().as_str()),
         (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
@@ -378,7 +410,7 @@ async fn searches_are_rate_limited_per_person() {
     );
     // Another person has their own budget.
     assert_eq!(
-        b.get("/api/v1/mail/search?q=x").await.status,
+        b.post(SEARCH, &json!({ "q": "x" })).await.status,
         StatusCode::OK
     );
 }
