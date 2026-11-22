@@ -803,8 +803,58 @@ export interface MailLimits {
   maxRecipients: number;
   /** The whole send request body (JSON, attachments as base64). */
   maxRequestBytes: number;
+  /** Most messages one flag change or move may name (conversations counted as their messages). */
+  maxActionMessages: number;
 }
 
+/** Wire: `FlagsRequest`, the body of `POST /mail/folders/{folderId}/flags`. */
+export interface FlagsRequestWire {
+  /** Messages in the folder. */
+  messageIds?: string[];
+  /** Conversations with messages in the folder (only those messages change). */
+  conversationIds?: string[];
+  /** true marks read, false unread; absent leaves it. */
+  seen?: boolean;
+  /** true flags, false unflags; absent leaves it. */
+  flagged?: boolean;
+}
+
+/** Wire: `MoveRole`: a folder by its purpose. */
+export type MoveRoleWire = "inbox" | "archive" | "trash" | "junk";
+
+/**
+ * Wire: `MoveRequest`, the body of `POST /mail/folders/{folderId}/move`. Exactly one of
+ * `target` and `targetFolderId`. "Delete" is a move to Trash: nothing is ever deleted
+ * permanently.
+ */
+export interface MoveRequestWire {
+  messageIds?: string[];
+  conversationIds?: string[];
+  target?: MoveRoleWire;
+  targetFolderId?: string;
+}
+
+/** Wire: `ActionOutcomeView`. */
+export type ActionOutcomeWire = "done" | "gone" | "failed" | "copied_not_removed";
+
+/** Wire: `ActionResultView`. */
+export interface ActionResultWire {
+  messageId: string;
+  outcome: ActionOutcomeWire;
+  /** After a move: the message's id in the target folder, when the server said it. */
+  movedToMessageId?: string | null;
+}
+
+/** Wire: `ActionReportView`. */
+export interface ActionReportWire {
+  folderId: string;
+  targetFolderId?: string | null;
+  /** Messages changed. */
+  done: number;
+  /** Messages not changed (`failed`, `copied_not_removed`); `gone` ones count in neither. */
+  failed: number;
+  results: ActionResultWire[];
+}
 /** Wire: `AddressInput`. */
 export interface AddressInputWire {
   name?: string | null;
@@ -930,6 +980,17 @@ export interface MailClient {
    */
   attachment(messageId: string, index: number): Promise<Blob>;
   syncAccount(accountId: string): Promise<SyncResult>;
+  /**
+   * Marks messages read or unread, flagged or not, in one folder. Throws an `ApiError`
+   * whose message can be shown as it is (refused, busy, gone, the mail server…).
+   */
+  setFlags(folderId: string, request: FlagsRequestWire): Promise<ActionReportWire>;
+  /**
+   * Moves messages from one folder to Archive, Trash, Junk, the Inbox or another folder
+   * of the same account. Throws like `setFlags`; a refusal before anything changed (no
+   * Archive folder, a read-only folder, a server that cannot move safely) too.
+   */
+  moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire>;
 }
 
 export interface ApiClients {

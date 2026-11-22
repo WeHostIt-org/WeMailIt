@@ -91,6 +91,11 @@ pub enum ErrorCode {
     /// busy (429). Nothing was sent by this request; retrying it with the same
     /// idempotency key after `retryAfterSeconds` is safe.
     MailBusy,
+    /// Changing mail: the mail server refuses the change for good — the folder
+    /// is read-only, your mailbox lacks the permission, or the server cannot move
+    /// messages safely (it supports neither `MOVE` nor `UIDPLUS`). Nothing was
+    /// changed; retrying does not help (422).
+    MailActionRefused,
     /// Sending: the connection to the mail server broke after the whole message
     /// was handed over, so it **may have been sent** (502). Do not send it again:
     /// repeating the request with the same idempotency key returns this answer

@@ -12,8 +12,8 @@ use crate::error::{Error, ErrorCode, MailError};
 use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
-    Account, AccountId, ConversationId, EmailAddress, FolderId, FolderRole, MessageId, Paging,
-    SearchQuery, SentCopy,
+    Account, AccountId, ActionSelection, ConversationId, EmailAddress, FlagChange, FolderId,
+    FolderRole, MessageId, MoveTarget, Paging, SearchQuery, SentCopy,
 };
 use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
 use crate::owner::OwnerId;
@@ -117,6 +117,7 @@ struct Ids {
 ///
 /// The match is exhaustive on purpose: adding an operation to `OwnerHandle`
 /// fails to compile here until it is covered.
+#[allow(clippy::too_many_lines)] // one arm per operation, kept together
 async fn attempt(
     handle: &OwnerHandle,
     own: AccountId,
@@ -214,7 +215,111 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::SetFlags => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                out.push(handle.set_flags(selection, read()).await.map(drop));
+            }
+            out
+        }
+        Operation::MarkReadOnOpen => vec![
+            handle
+                .mark_read_on_open(ids.folder, ids.conversation)
+                .await
+                .map(drop),
+            handle
+                .mark_read_on_open(own_inbox(handle, own).await, ids.conversation)
+                .await
+                .map(drop),
+        ],
+        Operation::MoveMessages => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                for target in [MoveTarget::Folder(ids.folder), MoveTarget::Trash] {
+                    out.push(
+                        handle
+                            .move_messages(selection.clone(), target)
+                            .await
+                            .map(drop),
+                    );
+                }
+            }
+            out
+        }
+        Operation::Archive => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                out.push(handle.archive(selection).await.map(drop));
+            }
+            out
+        }
+        Operation::MoveToTrash => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                out.push(handle.move_to_trash(selection).await.map(drop));
+            }
+            out
+        }
+        Operation::MarkJunk => {
+            let mut out = Vec::new();
+            for selection in selections(handle, own, ids).await {
+                out.push(handle.mark_junk(selection).await.map(drop));
+            }
+            out
+        }
+        // The caller's own Inbox is refused as "not the Junk folder" before any
+        // message is looked up: only the folder id itself is tried here.
+        Operation::MarkNotJunk => vec![handle
+            .mark_not_junk(ActionSelection {
+                folder: ids.folder,
+                messages: vec![ids.message],
+                conversations: Vec::new(),
+            })
+            .await
+            .map(drop)],
     }
+}
+
+fn read() -> FlagChange {
+    FlagChange {
+        seen: Some(true),
+        flagged: None,
+    }
+}
+
+/// The caller's own Inbox.
+async fn own_inbox(handle: &OwnerHandle, own: AccountId) -> FolderId {
+    handle
+        .list_folders(own)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|f| f.role == Some(FolderRole::Inbox))
+        .unwrap()
+        .id
+}
+
+/// Selections naming `ids`: in their own folder, and messages or conversations
+/// of `ids` in the caller's own Inbox.
+async fn selections(handle: &OwnerHandle, own: AccountId, ids: Ids) -> Vec<ActionSelection> {
+    let inbox = own_inbox(handle, own).await;
+    vec![
+        ActionSelection {
+            folder: ids.folder,
+            messages: vec![ids.message],
+            conversations: Vec::new(),
+        },
+        ActionSelection {
+            folder: inbox,
+            messages: vec![ids.cached],
+            conversations: Vec::new(),
+        },
+        ActionSelection {
+            folder: inbox,
+            messages: Vec::new(),
+            conversations: vec![ids.conversation],
+        },
+    ]
 }
 
 /// Every public operation, for every id type, refuses another owner's ids exactly

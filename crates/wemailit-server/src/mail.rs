@@ -52,6 +52,14 @@ pub const SEARCHES_PER_PERSON: usize = 2;
 /// everyone's mail reads keep a connection.
 pub const SEARCHES_SERVER_WIDE: usize = 2;
 
+/// Mail actions (flags, moves) one person may have running at once. Each holds
+/// one IMAP connection while it runs; the engine's per-owner connection limit
+/// leaves room for a sync and a download beside them.
+pub const ACTIONS_PER_PERSON: usize = 2;
+
+/// Mail actions that may run at once on the whole server.
+pub const ACTIONS_SERVER_WIDE: usize = 8;
+
 /// Prefix of a mail secret's associated data.
 const SECRET_NAME_PREFIX: &str = "mail_account_secret/";
 

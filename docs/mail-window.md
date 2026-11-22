@@ -3,8 +3,8 @@
 > **Web client: your own mail.** After you sign in, the web client shows the mail the
 > WeMailIt server has synced for you. You can read it, download its attachments, and
 > write, reply to and forward messages (see [Writing and Sending](#writing-and-sending)),
-> and search it (see [Searching](#searching)); changing mail (moving, deleting, flags)
-> is not available yet.
+> search it (see [Searching](#searching)), and archive, delete (move to Trash) and flag
+> it (see [Changing Mail](#changing-mail)).
 >
 > **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
 > It shows a built-in, fictional sample mailbox so you can see how the window works.
@@ -190,6 +190,47 @@ be edited meanwhile. Then:
 | Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy, or no password is saved for the mailbox because the mail server refused it or the administrator changed the mail server). Your message stays in the composer; fix it and press Send again. |
 | May Have Been Sent | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again. |
 
+## Changing Mail
+
+The reading pane's toolbar changes the open conversation:
+
+| Control | What it does |
+|---|---|
+| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. |
+| **Delete** (Delete key) | Moves the conversation to its account's Trash folder. Nothing is ever deleted permanently: in Trash, Delete says "These messages are already in Trash. WeMailIt does not delete mail permanently." |
+| **Flag** | Flags the conversation, or removes the flag. The button shows whether it is flagged. |
+
+- **Only this folder.** A conversation stands for its messages in the folder you are
+  looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
+  is. In **All Inboxes**, **Flagged** and search results, it is the folder the
+  conversation is listed from.
+- **At once, and taken back if refused.** The change shows immediately: an archived or
+  deleted conversation leaves the list, the next one opens and the keyboard focus moves
+  to it in the list. If the mail server refuses the change (for example a read-only
+  folder) or cannot be reached, the conversation comes back as it was and the reason is
+  shown under the toolbar, for example "Cannot move this conversation to Trash: The mail
+  server cannot be reached right now." Close the message with its **Dismiss** button.
+- **Partly done is said so.** If only some of a conversation's messages could be
+  changed, the message says how many, for example "1 of 2 messages could not be moved to
+  Archive.", and the list is loaded again to show the messages as they are now.
+- **Marking read.** Opening a conversation does not mark it read at once. When you keep
+  a conversation you opened for about a second, its messages in that folder are marked
+  read on the mail server. Passing over it quickly (with the arrow keys and Enter, or by
+  clicking on to the next one) leaves it unread. The conversation the list opens for you
+  when it loads is not marked read until you choose it.
+- **Folder counts** are loaded again after each change.
+- E and Delete do nothing while you type in a text field (the search box, the
+  composer).
+- **Not available yet:** **Move To** (choosing any folder), Mark Unread, Junk and Not
+  Junk, Tag, **More Actions**, **Open in New Window**, choosing several conversations at
+  once, and undoing a change (move the conversation back by hand instead). The server can
+  already mark unread, move to any folder, and mark as junk or not junk; see
+  [Mail Sync](mail-sync.md#changing-mail) for how changes are made on the mail server.
+
+In the desktop app's sample data, Archive, Delete, Flag and marking read change the
+sample mailbox in memory only, until the app is closed; the personal sample account has
+no Archive folder.
+
 ## Searching
 
 Type in the search box at the top (or press **Ctrl+K** to go there). The search runs
@@ -243,12 +284,12 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client), collapse the contact sidebar, and change
-the theme and density. With the desktop app's sample data you can also browse tags;
+client), download attachments (web client), archive, delete (move to Trash) and flag
+conversations, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Archive, Delete, Tag, Flag, Save All and previewing attachments, contact actions, and
+Tag, More Actions, Open in New Window, Save All and previewing attachments, contact actions, and
 reviewing quarantined messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
@@ -276,6 +317,8 @@ storage (for example in a private window), the choice applies until you close th
 | Up Arrow or K | Move to the previous conversation |
 | Home, End | Move to the first or last conversation |
 | Enter or Space | Open the focused conversation in the reading pane |
+| E | Archive the open conversation (not while typing) |
+| Delete | Move the open conversation to Trash (not while typing) |
 | Ctrl+1 to Ctrl+5 | Switch to Mail, Calendar, Contacts, Tasks or Notes |
 | Ctrl+K | Go to the search box; in the composer's message text, Insert Link |
 | Enter in the search box | Search now, without waiting |

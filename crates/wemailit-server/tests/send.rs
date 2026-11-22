@@ -419,6 +419,7 @@ async fn the_limits_come_from_the_engine() {
             "maxAttachments": l.max_attachments,
             "maxRecipients": l.max_recipients,
             "maxRequestBytes": 2 * l.max_draft_size + 1024 * 1024,
+            "maxActionMessages": l.max_action_messages,
         })
     );
 }

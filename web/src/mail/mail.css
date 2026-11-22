@@ -1062,3 +1062,22 @@
     display: none;
   }
 }
+
+/* A mail action that failed or partly failed, under the reading pane's toolbar. */
+.reader-error.action-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  margin: var(--space-0);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.action-error p {
+  flex: 1;
+  margin: var(--space-0);
+  padding-top: var(--space-1);
+}

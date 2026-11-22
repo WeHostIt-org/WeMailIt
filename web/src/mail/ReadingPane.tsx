@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT, replyKey, withConversation } from "../compose/composeState.ts";
@@ -16,10 +16,66 @@ import { frameTitle, HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "
 import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
 
+/** Mail actions of the open conversation; a missing one stays "Not Available Yet". */
+export interface ReaderActions {
+  onArchive?: (() => void) | undefined;
+  onDelete?: (() => void) | undefined;
+  onToggleFlag?: (() => void) | undefined;
+  /** The last action that failed (or partly failed), in words that can be shown. */
+  error: string | null;
+  onDismissError: () => void;
+}
+
 interface ReadingPaneProps {
   conversation: Conversation | null;
   owner: Person;
   tags: Tag[];
+  actions?: ReaderActions | undefined;
+}
+
+/** A toolbar button that runs `run`, or the "Not Available Yet" one without it. */
+function ActionButton({
+  label,
+  shortcut,
+  className,
+  run,
+  enabled,
+  pressed,
+  children,
+}: {
+  label: string;
+  shortcut?: string;
+  className: string;
+  run: (() => void) | undefined;
+  enabled: boolean;
+  pressed?: boolean;
+  children: ReactNode;
+}) {
+  if (!run)
+    return (
+      <InertButton
+        label={label}
+        className={className}
+        {...(shortcut === undefined ? {} : { shortcut })}
+        {...(pressed === undefined ? {} : { pressed })}
+      >
+        {children}
+      </InertButton>
+    );
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      {...(shortcut ? { "aria-keyshortcuts": shortcut === "Del" ? "Delete" : shortcut } : {})}
+      {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
+      disabled={!enabled}
+      onClick={run}
+    >
+      {children}
+    </button>
+  );
 }
 
 const names = (people: Person[], owner: Person) =>
@@ -32,7 +88,7 @@ const REPLY_BUTTONS: { mode: ReplyMode; label: string; icon: "reply" | "replyAll
     { mode: "forward", label: "Forward", icon: "forward" },
   ];
 
-export function ReadingPane({ conversation, owner, tags }: ReadingPaneProps) {
+export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
   const toast = notice?.kind === "sent" ? <SentToast notice={notice} /> : null;
@@ -88,22 +144,40 @@ export function ReadingPane({ conversation, owner, tags }: ReadingPaneProps) {
           ),
         )}
         <span className="sep" aria-hidden="true" />
-        <InertButton label="Archive" shortcut="E" className="btn btn-ghost">
+        <ActionButton
+          label="Archive"
+          shortcut="E"
+          className="btn btn-ghost"
+          run={actions?.onArchive}
+          enabled={conversation !== null}
+        >
           <Icon name="archive" />
           <span className="lbl-opt">Archive</span>
-        </InertButton>
-        <InertButton label="Delete" shortcut="Del" className="btn btn-ghost btn-danger">
+        </ActionButton>
+        <ActionButton
+          label="Delete"
+          shortcut="Del"
+          className="btn btn-ghost btn-danger"
+          run={actions?.onDelete}
+          enabled={conversation !== null}
+        >
           <Icon name="trash" />
           <span className="lbl-opt">Delete</span>
-        </InertButton>
+        </ActionButton>
         <InertButton label="Tag" className="btn btn-ghost opt-narrow">
           <Icon name="tag" />
           <span className="lbl-opt">Tag</span>
         </InertButton>
         <span className="spacer" />
-        <InertButton label="Flag" className="icon-btn" pressed={conversation?.flagged ?? false}>
+        <ActionButton
+          label="Flag"
+          className="icon-btn"
+          run={actions?.onToggleFlag}
+          enabled={conversation !== null}
+          pressed={conversation?.flagged ?? false}
+        >
           <Icon name="flag" />
-        </InertButton>
+        </ActionButton>
         <InertButton label="Open in New Window" className="icon-btn opt-narrow">
           <Icon name="expand" />
         </InertButton>
@@ -112,6 +186,20 @@ export function ReadingPane({ conversation, owner, tags }: ReadingPaneProps) {
           <span className="lbl-core">More</span>
         </InertButton>
       </div>
+      {actions?.error && (
+        <div className="reader-error action-error" role="alert">
+          <p>{actions.error}</p>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Dismiss"
+            title="Dismiss"
+            onClick={actions.onDismissError}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+      )}
 
       {conversation ? (
         <Thread key={conversation.id} conversation={conversation} owner={owner} tags={tags} />

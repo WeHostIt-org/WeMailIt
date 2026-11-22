@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# The package also has a test-only helper binary; `cargo run -p wemailit-server`
+# and scripts/gen-openapi.sh mean the server.
+default-run = "wemailit-server"
 
 [dependencies]
 wemailit-core.workspace = true

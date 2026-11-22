@@ -87,6 +87,7 @@ export const FAKE_LIMITS: MailLimits = {
   maxAttachments: 50,
   maxRecipients: 100,
   maxRequestBytes: 51 * MIB,
+  maxActionMessages: 1000,
 };
 
 /** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
@@ -94,6 +95,9 @@ export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
 /** See `FakeServer.nextDownloads`. */
 export type FakeDownloadTrouble = "busy" | "unavailable";
+
+/** See `FakeServer.nextActions`. */
+export type FakeActionTrouble = "refused" | "busy" | "unavailable" | "partial";
 
 /**
  * Recipient addresses with special effects in the fake "mail server", for tests and for
@@ -487,6 +491,12 @@ export class FakeServer implements ApiClients {
    * `429 mail_busy` (too many downloads at once), `unavailable` `502`.
    */
   readonly nextDownloads: FakeDownloadTrouble[] = [];
+  /**
+   * What the next flag changes and moves meet, one entry per request: `refused` is
+   * `422 mail_action_refused` (a read-only folder), `busy` `429 mail_busy`, `unavailable`
+   * `502`, `partial` changes every message but the first (its outcome is `failed`).
+   */
+  readonly nextActions: FakeActionTrouble[] = [];
   /** Tests: message body requests wait for this before they are answered (null: at once). */
   bodyHold: Promise<void> | null = null;
   /** Tests: conversation (message list) requests wait for this before they are answered. */
@@ -2675,6 +2685,171 @@ export class FakeServer implements ApiClients {
     });
   }
 
+  /**
+   * POST /mail/folders/{id}/flags and /move like the server's: a JSON body with no
+   * unknown fields; messages and conversations must be in the folder (else `404`, the
+   * same as a missing folder); a conversation stands for its messages in that folder only.
+   * Nothing is ever deleted: Delete is a move to Trash, and Trash to Trash is refused.
+   */
+  private mailAction(
+    box: FakeMailbox,
+    folder: FakeMailbox["folders"][number] | undefined,
+    kind: "flags" | "move",
+    body: unknown,
+  ): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    if (!folder) return notFound;
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    if (!isObject(body)) return invalid;
+    const known =
+      kind === "flags"
+        ? ["messageIds", "conversationIds", "seen", "flagged"]
+        : ["messageIds", "conversationIds", "target", "targetFolderId"];
+    if (Object.keys(body).some((k) => !known.includes(k))) return invalid;
+    const ids = (v: unknown): string[] | undefined =>
+      v === undefined || v === null
+        ? []
+        : Array.isArray(v) && v.every((s) => typeof s === "string")
+          ? v
+          : undefined;
+    const flag = (v: unknown): boolean | null | undefined =>
+      v === undefined || v === null ? null : typeof v === "boolean" ? v : undefined;
+    const messageIds = ids(body.messageIds);
+    const conversationIds = ids(body.conversationIds);
+    if (!messageIds || !conversationIds) return invalid;
+    const problem = (field: string, code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code, message }],
+      });
+    const max = this.limits.maxActionMessages;
+    if (messageIds.length + conversationIds.length > max)
+      return problem("messageIds", "too_many", `Choose at most ${String(max)} messages at once.`);
+    if (messageIds.length + conversationIds.length === 0)
+      return problem("messageIds", "required", "Choose at least one message or conversation.");
+
+    const inFolder = box.synced ? box.conversations.filter((c) => c.folderId === folder.id) : [];
+    const chosen = new Set<string>();
+    for (const id of messageIds) {
+      if (!inFolder.some((c) => c.messages.some((m) => m.meta.id === id))) return notFound;
+      chosen.add(id);
+    }
+    for (const id of conversationIds) {
+      const conv = inFolder.find((c) => c.summary.id === id);
+      if (!conv) return notFound;
+      for (const m of conv.messages) chosen.add(m.meta.id);
+    }
+
+    let target: FakeMailbox["folders"][number] | undefined;
+    let seen: boolean | null = null;
+    let flagged: boolean | null = null;
+    if (kind === "flags") {
+      const s = flag(body.seen);
+      const f = flag(body.flagged);
+      if (s === undefined || f === undefined) return invalid;
+      if (s === null && f === null)
+        return problem("seen", "required", "Say what to change: seen or flagged.");
+      seen = s;
+      flagged = f;
+    } else {
+      const role = body.target;
+      const targetId = body.targetFolderId;
+      const roles = ["inbox", "archive", "trash", "junk"];
+      if (
+        role !== undefined &&
+        role !== null &&
+        (typeof role !== "string" || !roles.includes(role))
+      )
+        return invalid;
+      if (targetId !== undefined && targetId !== null && typeof targetId !== "string")
+        return invalid;
+      const hasRole = typeof role === "string";
+      const hasId = typeof targetId === "string";
+      if (hasRole === hasId)
+        return problem("target", "required", "Give either target or targetFolderId.");
+      if (hasId) {
+        target = box.folders.find((f) => f.id === targetId);
+        if (!target) return notFound;
+      } else {
+        target = box.folders.find((f) => f.role === role);
+        const name = typeof role === "string" ? role.replace(/^./, (c) => c.toUpperCase()) : "";
+        if (!target) return problem("target", "invalid", `This account has no ${name} folder.`);
+      }
+      if (target.id === folder.id)
+        return problem(
+          "target",
+          "invalid",
+          target.role === "trash"
+            ? "These messages are already in Trash. WeMailIt does not delete mail permanently."
+            : "These messages are already in this folder.",
+        );
+    }
+
+    const trouble = this.nextActions.shift();
+    if (trouble === "refused")
+      return err(
+        422,
+        "mail_action_refused",
+        "The mail server does not allow changes in this folder (it is read-only).",
+      );
+    if (trouble === "busy")
+      return err(429, "mail_busy", "Other changes of yours are still running.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    // `partial`: the first chosen message fails, the rest are done.
+    const failing = trouble === "partial" ? [...chosen][0] : undefined;
+
+    const results: { messageId: string; outcome: string; movedToMessageId?: string }[] = [];
+    for (const conv of inFolder) {
+      const moving: typeof conv.messages = [];
+      for (const m of conv.messages) {
+        if (!chosen.has(m.meta.id)) continue;
+        if (m.meta.id === failing) {
+          results.push({ messageId: m.meta.id, outcome: "failed" });
+          continue;
+        }
+        if (kind === "flags") {
+          const f = m.meta.flags as { seen: boolean; flagged: boolean };
+          if (seen !== null) f.seen = seen;
+          if (flagged !== null) f.flagged = flagged;
+          results.push({ messageId: m.meta.id, outcome: "done" });
+        } else moving.push(m);
+      }
+      if (moving.length === 0 || !target) continue;
+      const to = target;
+      conv.messages = conv.messages.filter((m) => !moving.includes(m));
+      const moved = moving.map((m) => {
+        const newId = `${m.meta.id}-${to.id}`;
+        results.push({ messageId: m.meta.id, outcome: "done", movedToMessageId: newId });
+        return {
+          meta: { ...m.meta, id: newId, folderId: to.id },
+          body: { ...(m.body as object), messageId: newId },
+        };
+      });
+      box.conversations.push({
+        folderId: to.id,
+        summary: { ...conv.summary, id: `${conv.summary.id}-${to.id}` },
+        messages: moved,
+      });
+    }
+    box.conversations = box.conversations.filter((c) => c.messages.length > 0);
+    for (const c of box.conversations) refreshSummary(c);
+    recount(box);
+    const done = results.filter((r) => r.outcome === "done").length;
+    return ok({
+      folderId: folder.id,
+      ...(target ? { targetFolderId: target.id } : {}),
+      done,
+      failed: results.length - done,
+      results,
+    });
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -2765,6 +2940,10 @@ export class FakeServer implements ApiClients {
           messages: this.emptyConversations.has(id) ? [] : conv.messages.map((m) => m.meta),
         });
       }
+      case "POST folders/{id}/flags":
+        return this.mailAction(box, folder, "flags", body);
+      case "POST folders/{id}/move":
+        return this.mailAction(box, folder, "move", body);
       case "GET messages/{id}/body": {
         if (this.failingBodies.has(id))
           return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
@@ -2815,6 +2994,38 @@ interface FakeMailbox {
   >;
 }
 
+/** A conversation's summary after its messages changed (counts, flag, newest message). */
+function refreshSummary(conv: FakeMailbox["conversations"][number]): void {
+  const metas = conv.messages.map(
+    (m) =>
+      m.meta as unknown as {
+        date?: number | null;
+        snippet?: string | null;
+        hasAttachments: boolean;
+        flags: { seen: boolean; flagged: boolean };
+      },
+  );
+  let newest: (typeof metas)[number] | undefined;
+  for (const m of metas) if (!newest || (m.date ?? 0) >= (newest.date ?? 0)) newest = m;
+  conv.summary.messageCount = metas.length;
+  conv.summary.unreadCount = metas.filter((m) => !m.flags.seen).length;
+  conv.summary.flagged = metas.some((m) => m.flags.flagged);
+  conv.summary.hasAttachments = metas.some((m) => m.hasAttachments);
+  conv.summary.latestDate = newest?.date ?? null;
+  conv.summary.snippet = newest?.snippet ?? null;
+}
+
+/** Folder counts from the stored messages, as the server computes them. */
+function recount(box: FakeMailbox): void {
+  for (const f of box.folders) {
+    const messages = box.conversations
+      .filter((c) => c.folderId === f.id)
+      .flatMap((c) => c.messages);
+    f.totalCount = messages.length;
+    f.unreadCount = messages.filter((m) => !(m.meta.flags as { seen: boolean }).seen).length;
+  }
+}
+
 function sendOutcomeUnknown(): Answer {
   return err(
     502,
@@ -2848,7 +3059,13 @@ function fakeMailbox(email: string): FakeMailbox {
   const csv = new TextEncoder().encode("Quarter,Revenue\nQ1,120\nQ2,135\nQ3,150\nQ4,170\n");
   return {
     account: { id: "a1", email, displayName: FAKE_MAILBOX.name },
-    folders: [folder("f1", "INBOX", "inbox"), folder("f2", "Sent", "sent")],
+    folders: [
+      folder("f1", "INBOX", "inbox"),
+      folder("f2", "Sent", "sent"),
+      folder("f3", "Archive", "archive"),
+      folder("f4", "Trash", "trash"),
+      folder("f5", "Junk", "junk"),
+    ],
     synced: false,
     sends: new Map(),
     files: new Map([["m3/0", csv]]),

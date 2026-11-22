@@ -1,11 +1,14 @@
 import type {
+  ActionOutcome,
   AgendaItem,
   Contact,
   Conversation,
   ConversationQuery,
+  ConversationSelection,
   MailboxOverview,
   Message,
   MessageBody,
+  MoveDestination,
   SearchQuery,
   SearchResults,
 } from "./model.ts";
@@ -52,6 +55,27 @@ export interface MailSource {
    * attachments without a download.
    */
   downloadAttachment?(messageId: string, attachmentId: string): Promise<Blob>;
+
+  /**
+   * Marks the selected conversations' messages in their folder read or unread, flagged or
+   * not (only the named ones change). Throws an error whose message can be shown as it is.
+   * Sources without it leave Flag "Not Available Yet" and never mark mail read.
+   */
+  setFlags?(
+    selection: ConversationSelection,
+    change: { seen?: boolean; flagged?: boolean },
+  ): Promise<ActionOutcome>;
+
+  /**
+   * Moves the selected conversations' messages in their folder to the account's Archive or
+   * Trash folder. Nothing is ever deleted permanently: moving out of Trash to Trash is
+   * refused. Throws an error whose message can be shown as it is (no Archive folder, a
+   * read-only folder…). Sources without it leave Archive and Delete "Not Available Yet".
+   */
+  moveConversations?(
+    selection: ConversationSelection,
+    destination: MoveDestination,
+  ): Promise<ActionOutcome>;
 
   /** Address book entry for an address, or null when there is none. */
   getContact(address: string): Promise<Contact | null>;

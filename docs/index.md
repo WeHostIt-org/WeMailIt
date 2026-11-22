@@ -7,14 +7,15 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 > with single sign-on (which does not open mail yet),
 > with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server when they press Sync,
-> they can **search it**, **download attachments** and **write, reply to and forward messages**. Changing mail (moving,
-> deleting, flags) is not available yet. The desktop app still shows built-in sample
-> mail and cannot send.
+> they can **search it**, **download attachments**, **write, reply to and forward messages**,
+> and **archive, delete (move to Trash) and flag** conversations. The desktop app still
+> shows built-in sample mail and cannot send.
 
 ## Pages
 
 - [The Mail Window](mail-window.md): layout, reading and searching your mail, Sync,
-  writing and sending messages, theme and density, keyboard shortcuts.
+  archiving, deleting and flagging, writing and sending messages, theme and density,
+  keyboard shortcuts.
 - [Install](install.md): run the web client with Docker, or build the desktop app.
 - [First Time Setup](first-time-setup.md): the setup code, the web setup wizard for a new
   server, and the desktop app's first run.
@@ -52,6 +53,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Reading real mail in the desktop app | Planned |
 | Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |
 | Writing, replying and forwarding in the web client (see [The Mail Window](mail-window.md#writing-and-sending)) | Available |
+| Archive, Delete (move to Trash; nothing is deleted permanently), Flag and marking read in the web client (see [The Mail Window](mail-window.md#changing-mail)) | Available; Move To, Mark Unread, Junk and choosing several conversations planned (the server API can already move to any folder, mark unread and mark as junk) |
 | Drafts saved on the server, forwarding the original's attachments | Planned |
 | Writing and sending in the desktop app | Planned |
 | Filters and vacation replies (ManageSieve) | Planned |

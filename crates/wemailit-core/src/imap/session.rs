@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use super::conn::{
     capability_strings, duplicate_uid, exceeds_nesting, parse_response, top_level_uid, Command,
-    Connection, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
+    Connection, CopyUid, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
 };
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -226,6 +226,44 @@ pub(crate) struct Selected {
     pub highestmodseq: Option<u64>,
     /// The mailbox does not support mod-sequences (`[NOMODSEQ]`).
     pub nomodseq: bool,
+    /// The server opened the mailbox read-only (`[READ-ONLY]`, always for `EXAMINE`).
+    pub read_only: bool,
+    /// `PERMANENTFLAGS` allows storing the `$Junk` and `$NotJunk` keywords (it lists
+    /// both, or `\*`).
+    pub junk_keywords: bool,
+}
+
+/// A flag the engine stores. Flags never come from callers as text: commands are
+/// built only from these atoms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreFlag {
+    Seen,
+    Flagged,
+    Deleted,
+    Junk,
+    NotJunk,
+}
+
+impl StoreFlag {
+    pub(crate) const fn atom(self) -> &'static str {
+        match self {
+            Self::Seen => "\\Seen",
+            Self::Flagged => "\\Flagged",
+            Self::Deleted => "\\Deleted",
+            Self::Junk => "$Junk",
+            Self::NotJunk => "$NotJunk",
+        }
+    }
+}
+
+/// The result of a command that changes messages: the tagged completion (not yet
+/// checked), the `FETCH` responses for the UIDs it named, and a `COPYUID` code
+/// from an untagged `OK` or the completion.
+#[derive(Debug, Clone)]
+pub(crate) struct Changed {
+    pub done: Tagged,
+    pub fetched: Vec<Fetched>,
+    pub copy_uid: Option<CopyUid>,
 }
 
 /// A decoded `ENVELOPE`.
@@ -649,9 +687,15 @@ impl Session {
                     too_many = true;
                     return;
                 }
+                // `imap-proto` hands quoted strings over with their escapes
+                // (`\"`, `\\`) still in place; the path must be the real name,
+                // or commands naming the folder (which escape it again) would
+                // name another one.
+                let name = unescape_quoted(&list.name);
+                let delimiter = list.delimiter.as_deref().map(unescape_quoted);
                 folders.push(remote_folder(
-                    &list.name,
-                    list.delimiter.as_deref(),
+                    &name,
+                    delimiter.as_deref(),
                     &list.name_attributes,
                 ));
             }
@@ -738,31 +782,37 @@ impl Session {
         self.selected = false;
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
-        self.run(&cmd, |u| match u {
-            Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
-                selected.exists = n;
-            }
-            Untagged::Parsed(Response::Data {
-                status: Status::Ok,
-                outcome,
-            }) => match outcome.code {
-                Some(ResponseCode::UidValidity(v)) => selected.uidvalidity = Some(v),
-                Some(ResponseCode::UidNext(v)) => selected.uidnext = Some(v),
-                Some(ResponseCode::HighestModSeq(v)) => selected.highestmodseq = Some(v),
-                _ => {
-                    if outcome
-                        .information
-                        .as_deref()
-                        .is_some_and(|i| i.to_ascii_uppercase().starts_with("[NOMODSEQ]"))
-                    {
-                        selected.nomodseq = true;
-                    }
+        let done = self
+            .run(&cmd, |u| match u {
+                Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
+                    selected.exists = n;
                 }
-            },
-            _ => {}
-        })
-        .await?
-        .ok_or_fail(verb)?;
+                Untagged::Parsed(Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                }) => match outcome.code {
+                    Some(ResponseCode::UidValidity(v)) => selected.uidvalidity = Some(v),
+                    Some(ResponseCode::UidNext(v)) => selected.uidnext = Some(v),
+                    Some(ResponseCode::HighestModSeq(v)) => selected.highestmodseq = Some(v),
+                    Some(ResponseCode::PermanentFlags(flags)) => {
+                        let has = |name: &str| flags.iter().any(|f| f.eq_ignore_ascii_case(name));
+                        selected.junk_keywords = has("\\*") || (has("$Junk") && has("$NotJunk"));
+                    }
+                    _ => {
+                        if outcome
+                            .information
+                            .as_deref()
+                            .is_some_and(|i| i.to_ascii_uppercase().starts_with("[NOMODSEQ]"))
+                        {
+                            selected.nomodseq = true;
+                        }
+                    }
+                },
+                _ => {}
+            })
+            .await?;
+        selected.read_only = verb == "EXAMINE" || done.code.as_deref() == Some("READ-ONLY");
+        done.ok_or_fail(verb)?;
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;
@@ -907,6 +957,101 @@ impl Session {
             .literal(message);
         self.run(&cmd, |_| {}).await?.ok_or_fail("APPEND")?;
         Ok(())
+    }
+
+    /// `UID STORE <uids> +FLAGS/-FLAGS[.SILENT] (<flags>)` on the selected mailbox.
+    /// The set is built from the numbers in `uids` (sorted, without 0) and the flags
+    /// from [`StoreFlag`] atoms only. `+FLAGS`/`-FLAGS` change only the named flags,
+    /// so a concurrent change of another flag by another client is never undone.
+    pub async fn uid_store(
+        &mut self,
+        uids: &[u32],
+        add: bool,
+        flags: &[StoreFlag],
+        silent: bool,
+    ) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let atoms: Vec<&str> = flags.iter().map(|f| f.atom()).collect();
+        let cmd = Command::new("UID STORE ")
+            .text(&set)
+            .text(if add { " +FLAGS" } else { " -FLAGS" })
+            .text(if silent { ".SILENT (" } else { " (" })
+            .text(&atoms.join(" "))
+            .text(")");
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// `UID MOVE <uids> <mailbox>` (RFC 6851).
+    pub async fn uid_move(&mut self, uids: &[u32], target: &str) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let cmd = Command::new("UID MOVE ")
+            .text(&set)
+            .text(" ")
+            .astring(target);
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// `UID COPY <uids> <mailbox>`.
+    pub async fn uid_copy(&mut self, uids: &[u32], target: &str) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let cmd = Command::new("UID COPY ")
+            .text(&set)
+            .text(" ")
+            .astring(target);
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// `UID EXPUNGE <uids>` (UIDPLUS): removes only these messages, never other
+    /// messages another client marked `\Deleted`. There is deliberately no plain
+    /// `EXPUNGE`.
+    pub async fn uid_expunge(&mut self, uids: &[u32]) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let cmd = Command::new("UID EXPUNGE ").text(&set);
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// Runs a changing command: `FETCH` responses for UIDs in `set` are returned,
+    /// a `COPYUID` code is kept, everything else is recorded as unsolicited.
+    async fn run_changing(&mut self, cmd: &Command, set: &str) -> Result<Changed> {
+        let requested = parse_uid_set(set);
+        let mut fetched = Vec::new();
+        let mut copy_uid = None;
+        let mut ambiguous = false;
+        let literal_plus = self.literal_plus();
+        let selected = self.selected;
+        let unsolicited = &mut self.unsolicited;
+        self.conn.set_limits(Limits::DEFAULT);
+        let done = self
+            .conn
+            .run(cmd, literal_plus, &[], |u| match &u {
+                Untagged::Parsed(r @ Response::Fetch(_, attrs)) => match single_uid(attrs) {
+                    Ok(Some(uid)) if in_ranges(&requested, uid) => {
+                        fetched.push(fetched_from_attrs(attrs, uid));
+                    }
+                    Ok(_) => Self::record_unsolicited(selected, unsolicited, r),
+                    Err(_) => ambiguous = true,
+                },
+                Untagged::Parsed(Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                }) => {
+                    if let Some(code) = outcome.code.as_ref().and_then(CopyUid::from_code) {
+                        copy_uid = Some(code);
+                    }
+                }
+                Untagged::Parsed(r) => Self::record_unsolicited(selected, unsolicited, r),
+                Untagged::Raw(_) => {}
+            })
+            .await?;
+        if ambiguous {
+            return Err(duplicate_uid());
+        }
+        let copy_uid = copy_uid.or_else(|| done.copy_uid.clone());
+        Ok(Changed {
+            done,
+            fetched,
+            copy_uid,
+        })
     }
 
     /// Ends the session politely. Errors are ignored: the connection is closed anyway.
@@ -1205,6 +1350,40 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
         }
     }
     f
+}
+
+/// Removes the escapes of an IMAP quoted string (`\"` and `\\`). Mailbox names
+/// are 7-bit (modified UTF-7), so servers send them quoted; a literal holding a
+/// backslash pair would be read the same way, which no real server sends.
+fn unescape_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(next @ ('\\' | '"')) => out.push(next),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The set for a changing command: `uids` must be non-empty, ascending and free of
+/// 0 and duplicates, so the set names exactly those messages and never `*`.
+fn checked_set(uids: &[u32]) -> Result<String> {
+    if uids.is_empty() || uids[0] == 0 || uids.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(Error::Internal(
+            "invalid UID list for a changing command".into(),
+        ));
+    }
+    Ok(uid_set(uids))
 }
 
 /// Formats sorted UIDs as a compact sequence set, e.g. `1:3,7,9:10`.

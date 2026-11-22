@@ -93,9 +93,27 @@ fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     out
 }
 
+/// The body a mail action route needs (its ids travel in the body): a change of
+/// `ids["messageId"]` (and its conversation) in the folder of the path.
+fn action_body(path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
+    let targets = json!({
+        "messageIds": [ids["messageId"]],
+        "conversationIds": [ids["conversationId"]],
+    });
+    let mut body = targets;
+    if path.ends_with("/flags") {
+        body["seen"] = json!(true);
+    } else if path.ends_with("/move") {
+        body["target"] = json!("trash");
+    } else {
+        return None;
+    }
+    Some(body)
+}
+
 /// Every mail route that takes an id (reading, syncing, sending, Sent-copy
-/// outcomes) answers 404 for `ids`, with exactly the body of an id that does not
-/// exist.
+/// outcomes, changing flags, moving) answers 404 for `ids`, with exactly the
+/// body of an id that does not exist.
 async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'static str, String>) {
     let (_, table) = routes(&s.state);
     let missing: HashMap<&'static str, String> =
@@ -106,7 +124,12 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
         .filter(|r| r.access == Access::Mail && r.path.contains('{'))
     {
         let res = c
-            .send(r.method.clone(), &fill(r.path, ids), None, &[])
+            .send(
+                r.method.clone(),
+                &fill(r.path, ids),
+                action_body(r.path, ids).as_ref(),
+                &[],
+            )
             .await;
         assert_eq!(
             res.status,
@@ -117,7 +140,12 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
             res.body
         );
         let absent = c
-            .send(r.method.clone(), &fill(r.path, &missing), None, &[])
+            .send(
+                r.method.clone(),
+                &fill(r.path, &missing),
+                action_body(r.path, ids).as_ref(),
+                &[],
+            )
             .await;
         assert_eq!(res.body, absent.body, "{} {}", r.method, r.path);
         checked += 1;
@@ -186,6 +214,8 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/accounts/{accountId}/send",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
         "/mail/messages/{messageId}/attachments/{index}",
+        "/mail/folders/{folderId}/flags",
+        "/mail/folders/{folderId}/move",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }
@@ -330,7 +360,7 @@ async fn a_custom_verifier_does_not_open_existing_mail() {
 /// there, never the mail cached from the old Mail Server.
 #[tokio::test]
 async fn re_pointing_the_mail_server_does_not_open_existing_mail() {
-    let (_real, attacker, s) = real_and_attacker_servers(None).await;
+    let (real, attacker, s) = real_and_attacker_servers(None).await;
     let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let bea_ids = ids_of(&mut bea).await;
 
@@ -357,6 +387,16 @@ async fn re_pointing_the_mail_server_does_not_open_existing_mail() {
         );
     }
     none_reachable(&mut atk, &s, &bea_ids).await;
+    // Neither the flags nor the move route reached a mail server with her ids:
+    // the old Mail Server got no change, and her message is still in its INBOX.
+    for verb in ["STORE", "MOVE", "COPY", "EXPUNGE"] {
+        assert!(!real.received(verb), "{verb} reached the old Mail Server");
+        assert!(
+            !attacker.received(verb),
+            "{verb} reached the new Mail Server"
+        );
+    }
+    assert_eq!(real.uids("INBOX").len(), 1);
 }
 
 /// Finding 1, recovery: a recovery session cannot change Mailbox Login (except

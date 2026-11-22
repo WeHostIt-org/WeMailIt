@@ -3876,6 +3876,283 @@
         ]
       }
     },
+    "/mail/folders/{folderId}/flags": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Marks messages read or unread, flagged or not, on the mail server, then in\nthe stored copy. Only the named flags change: a flag another program changes\nat the same time is kept; for the same flag the later change wins.",
+        "description": "The web app marks a conversation read after it was open for about a\nsecond, with this route; opening a message alone never marks it read.",
+        "operationId": "set_flags",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "description": "The folder the messages are in",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlagsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Outcome per message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours, or a message or conversation that is not in it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (no messages, too many, nothing to change, a folder that cannot hold messages), `mail_action_refused` (read-only folder, no permission) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mail_busy` (other changes of yours, or too many on the server, are still running; or a sync of the account keeps running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/folders/{folderId}/move": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Moves messages to another folder of the same account: Archive, Trash\n(\"Delete\" — nothing is deleted permanently), Junk, back to the Inbox (\"Not\nJunk\", or out of Trash), or any folder by id. The mail server's `MOVE` is\nused when it has it; otherwise copy, mark deleted and expunge exactly these\nmessages (`UIDPLUS`); a server with neither is refused before anything\nchanges (`mail_action_refused`).",
+        "operationId": "move_messages",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "description": "The folder the messages are in",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Outcome per message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionReportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such folder of yours (also the target), or a message or conversation that is not in it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (no messages, too many, no or two targets, no Archive folder, a target in another account, the same folder — including Trash to Trash), `mail_action_refused` (read-only folder, no permission, a server that cannot move safely) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/folders/{folderId}/sync": {
       "post": {
         "tags": [
@@ -5092,6 +5369,83 @@
           }
         }
       },
+      "ActionOutcomeView": {
+        "type": "string",
+        "description": "What happened to one message.",
+        "enum": [
+          "done",
+          "gone",
+          "failed",
+          "copied_not_removed"
+        ]
+      },
+      "ActionReportView": {
+        "type": "object",
+        "description": "The outcome of a mail action.",
+        "required": [
+          "folderId",
+          "done",
+          "failed",
+          "results"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many messages the action changed (`done`).",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many it did not change (`failed`, `copied_not_removed`). `gone` ones\ncount in neither.",
+            "minimum": 0
+          },
+          "folderId": {
+            "type": "string",
+            "description": "The folder the action worked in."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionResultView"
+            },
+            "description": "One entry per message."
+          },
+          "targetFolderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For a move: the folder the messages went to."
+          }
+        }
+      },
+      "ActionResultView": {
+        "type": "object",
+        "description": "The outcome for one message.",
+        "required": [
+          "messageId",
+          "outcome"
+        ],
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "description": "The message (named, or found through its conversation)."
+          },
+          "movedToMessageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "After a move: its id in the target folder, when the mail server reported\nit; otherwise it appears there with the next sync."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ActionOutcomeView",
+            "description": "What happened."
+          }
+        }
+      },
       "AddPersonInput": {
         "type": "object",
         "description": "A person to add.",
@@ -5695,6 +6049,7 @@
           "message_too_large",
           "recipients_refused",
           "mail_busy",
+          "mail_action_refused",
           "send_outcome_unknown",
           "send_sign_in_rejected",
           "invalid_code",
@@ -5740,6 +6095,41 @@
           "savedCodes": {
             "type": "boolean",
             "description": "Must be `true`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FlagsRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/folders/{folderId}/flags`.",
+        "properties": {
+          "conversationIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Conversations with messages in the folder: their messages **in this\nfolder** change, copies in other folders do not."
+          },
+          "flagged": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` flags (`\\Flagged`), `false` unflags; absent leaves it."
+          },
+          "messageIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Messages in the folder."
+          },
+          "seen": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` marks read (`\\Seen`), `false` unread; absent leaves it."
           }
         },
         "additionalProperties": false
@@ -6126,9 +6516,16 @@
           "maxAttachmentBytes",
           "maxAttachments",
           "maxRecipients",
-          "maxRequestBytes"
+          "maxRequestBytes",
+          "maxActionMessages"
         ],
         "properties": {
+          "maxActionMessages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most messages one change (flags or move) may name, counted after\nconversations are expanded to their messages in the folder.",
+            "minimum": 0
+          },
           "maxAttachmentBytes": {
             "type": "integer",
             "format": "int64",
@@ -6584,6 +6981,55 @@
             "description": "`ready`: the frame document shows the sanitised HTML. Otherwise it\nshows the plain text with a notice, because the HTML is `too_large`,\n`too_complex`, `timed_out` (took too long to sanitise) or `unsafe`\n(could not be made safe), or the server was `busy` preparing other\nmessages (the frame document tries again, and shows the text if the\nserver is still busy)."
           }
         }
+      },
+      "MoveRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/folders/{folderId}/move`. Give exactly one of\n`target` and `targetFolderId`.",
+        "properties": {
+          "conversationIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Conversations with messages in the folder (only those messages move)."
+          },
+          "messageIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Messages in the folder."
+          },
+          "target": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MoveRole",
+                "description": "Where to: a folder by its purpose."
+              }
+            ]
+          },
+          "targetFolderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where to: a folder of the same account, by id."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MoveRole": {
+        "type": "string",
+        "description": "A folder chosen by its purpose.",
+        "enum": [
+          "inbox",
+          "archive",
+          "trash",
+          "junk"
+        ]
       },
       "NewPeoplePolicy": {
         "type": "string",
@@ -8800,7 +9246,7 @@
     },
     {
       "name": "mail",
-      "description": "The signed-in person's own mail (reading, searching, sync and sending). Not available to recovery sessions; administrators see only their own."
+      "description": "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; nothing is deleted permanently). Not available to recovery sessions; administrators see only their own."
     }
   ]
 }

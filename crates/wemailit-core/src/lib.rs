@@ -97,11 +97,12 @@ pub use error::{Error, ErrorCode, MailError, Result};
 pub use html::{HtmlProblem, SafeHtml};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
-    Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
-    ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
-    FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags,
-    MessageHtml, MessageId, MessageSummary, Paging, RejectedRecipient, SearchControl, SearchPage,
-    SearchQuery, SearchResult, SendReport, SentCopy, SyncStrategy,
+    Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
+    ActionSelection, Attachment, AttachmentContent, Conversation, ConversationId, ConversationPage,
+    ConversationSummary, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
+    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
+    MessageSummary, MoveTarget, Paging, RejectedRecipient, SearchControl, SearchPage, SearchQuery,
+    SearchResult, SendReport, SentCopy, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
@@ -109,6 +110,8 @@ pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 
 pub(crate) use engine::Db;
 
+#[cfg(test)]
+mod action_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]

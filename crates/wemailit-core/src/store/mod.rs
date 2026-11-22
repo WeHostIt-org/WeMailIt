@@ -15,7 +15,10 @@
 //! `update_flags`, `set_sync_state` …) take ids the engine obtained from such a
 //! lookup under the account's lock; they are never reached with a caller's id.
 
+mod actions;
 mod migrations;
+
+pub(crate) use actions::{ActionTarget, Moved};
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;

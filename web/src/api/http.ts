@@ -61,8 +61,10 @@ import {
   type TwoStepSetup,
   type CompleteSetupResult,
   type FieldProblem,
+  type FlagsRequestWire,
   type LoginKind,
   type LoginResult,
+  type ActionReportWire,
   type ConversationPageWire,
   type ConversationWire,
   type MailAccountWire,
@@ -74,6 +76,7 @@ import {
   type SearchPageWire,
   type SearchParamsWire,
   type MethodAvailability,
+  type MoveRequestWire,
   type SendRequestWire,
   type SendResult,
   type SentCopyStatus,
@@ -1468,6 +1471,79 @@ class HttpMailClient implements MailClient {
     throw mailFailure(reply, "Downloading the attachment");
   }
 
+  /**
+   * POST /mail/folders/{id}/flags `FlagsRequest` → 200 `ActionReportView`.
+   * Throws an `ApiError` whose message can be shown as it is.
+   */
+  async setFlags(folderId: string, request: FlagsRequestWire): Promise<ActionReportWire> {
+    return this.action(
+      `/mail/folders/${encodeURIComponent(folderId)}/flags`,
+      request,
+      "Changing the messages",
+    );
+  }
+
+  /**
+   * POST /mail/folders/{id}/move `MoveRequest` → 200 `ActionReportView`. Nothing is
+   * ever deleted permanently: "Delete" is a move to Trash.
+   */
+  async moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire> {
+    return this.action(
+      `/mail/folders/${encodeURIComponent(folderId)}/move`,
+      request,
+      "Moving the messages",
+    );
+  }
+
+  /**
+   * A flag change or move. 404: the folder or a message is gone (or not yours); 422
+   * `validation_failed` / `mail_action_refused` carry fixed texts from the server (no
+   * archive folder, a read-only folder, a server that cannot move safely), shown as
+   * they are; 429 busy or too many.
+   */
+  private async action(
+    path: string,
+    request: FlagsRequestWire | MoveRequestWire,
+    what: string,
+  ): Promise<ActionReportWire> {
+    const reply = await this.http.request("POST", path, "session", request);
+    const code = errorCode(reply.body);
+    if (reply.status === 200) {
+      const body = reply.body;
+      if (
+        !isObject(body) ||
+        objects(body.results) === null ||
+        typeof body.done !== "number" ||
+        typeof body.failed !== "number"
+      )
+        throw new ApiError("Unexpected answer from the server", 200);
+      return body as unknown as ActionReportWire;
+    }
+    if (reply.status === 404)
+      throw new ApiError(
+        "These messages are no longer here. Sync to bring the list up to date.",
+        404,
+        code,
+      );
+    if (reply.status === 422 && code === "mail_action_refused")
+      throw new ApiError(errorMessage(reply.body) || `${what} was refused.`, 422, code);
+    if (reply.status === 422 && code === "validation_failed")
+      throw new ApiError(
+        errorFields(reply.body)[0]?.message ?? `${what} failed: the server refused the request.`,
+        422,
+        code,
+      );
+    if (reply.status === 429)
+      throw new ApiError(
+        code === "mail_busy"
+          ? "Other changes are still running. Wait a moment and try again."
+          : "Too many changes in a short time. Wait a moment and try again.",
+        429,
+        code,
+      );
+    throw mailFailure(reply, what);
+  }
+
   /** GET /mail/limits → 200 `MailLimitsView`. */
   async limits(): Promise<MailLimits> {
     const body = await this.get("/mail/limits", "Loading the message limits");
@@ -1477,6 +1553,7 @@ class HttpMailClient implements MailClient {
       "maxAttachments",
       "maxRecipients",
       "maxRequestBytes",
+      "maxActionMessages",
     ] as const;
     if (!isObject(body) || !keys.every((k) => typeof body[k] === "number"))
       throw new ApiError("Unexpected limits from the server", 200);

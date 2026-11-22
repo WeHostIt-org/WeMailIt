@@ -120,6 +120,9 @@ pub struct Policies {
     /// `GET /mail/messages/{messageId}/attachments/{index}`: downloads per
     /// signed-in user.
     pub mail_download: WindowLimit,
+    /// `POST /mail/folders/{folderId}/flags` and `.../move`: mail actions per
+    /// signed-in user (marking a message read when it is opened counts too).
+    pub mail_action: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -206,6 +209,10 @@ impl Default for Policies {
                 max: 60,
                 window: 60,
             },
+            mail_action: WindowLimit {
+                max: 120,
+                window: 60,
+            },
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -260,6 +267,8 @@ pub enum Scope {
     MailSearch,
     /// Attachment downloads per signed-in user.
     MailDownload,
+    /// Mail actions (flags, moves) per signed-in user.
+    MailAction,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

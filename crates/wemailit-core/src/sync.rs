@@ -389,6 +389,7 @@ impl NewProgress {
 
 /// Step 3: fetches and stores messages with UIDs from `first_new`, while the
 /// account has room for them (`max_messages`).
+#[allow(clippy::too_many_lines)] // one pass: known copies refreshed, then new messages
 async fn fetch_new(
     session: &mut Session,
     db: &Db,
@@ -403,15 +404,28 @@ async fn fetch_new(
         .into_iter()
         .collect();
     // `n:*` always matches the highest UID, even below n: filter.
-    let new_uids: Vec<u32> = session
+    let (refresh, new_uids): (Vec<u32>, Vec<u32>) = session
         .uid_search(&format!("UID {first_new}:*"))
         .await?
         .into_iter()
-        .filter(|u| *u >= first_new && !known.contains(u))
-        .collect();
+        .filter(|u| *u >= first_new)
+        .partition(|u| known.contains(u));
+    // Already stored above the last sync's UIDNEXT: messages a mail action moved
+    // here (stored under the UIDs the server reported). Their flags may have
+    // changed since; nothing else about them can.
+    let flag_items = if session.condstore() {
+        "UID FLAGS MODSEQ"
+    } else {
+        "UID FLAGS"
+    };
+    for chunk in refresh.chunks(FETCH_BATCH) {
+        let fetched = session.uid_fetch(&uid_set(chunk), flag_items, None).await?;
+        let updates = flag_updates(&fetched);
+        report.flag_updates += db.call(move |s| s.update_flags(folder, &updates)).await?;
+    }
     let items = new_message_items(session.condstore(), true);
     let mut progress = NewProgress {
-        max_stored: 0,
+        max_stored: refresh.last().copied().unwrap_or(0),
         first_missing: None,
     };
     for (batch, chunk) in new_uids.chunks(FETCH_BATCH).enumerate() {

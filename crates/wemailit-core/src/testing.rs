@@ -142,6 +142,36 @@ impl FakeImap {
         })
     }
 
+    /// The UIDs in `mailbox`, ascending.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn uids(&self, mailbox: &str) -> Vec<u32> {
+        self.server.uids(mailbox)
+    }
+
+    /// The flags of message `uid` in `mailbox`, or `None` if it is not there.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn flags(&self, mailbox: &str, uid: u32) -> Option<Vec<String>> {
+        self.server.flags(mailbox, uid)
+    }
+
+    /// Adds an empty mailbox, with a SPECIAL-USE attribute such as `\Archive`.
+    pub fn add_mailbox(&self, name: &str, special_use: Option<&'static str>) {
+        self.server.add_mailbox(name, special_use);
+    }
+
+    /// Answers the next command with this verb (for example `UID MOVE`) with
+    /// `status` (for example `NO [NOPERM] Denied`) without carrying it out.
+    pub fn fail_next(&self, verb: &str, status: &str) {
+        self.server
+            .with(|s| s.fail.push((verb.to_owned(), status.to_owned())));
+    }
+
     /// Stalls the next command with this verb (for example `LIST`) before
     /// answering it. Returns two notifiers: the first is notified when the command
     /// has arrived, notify the second to let it be answered.

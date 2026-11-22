@@ -245,3 +245,20 @@ export function sameView(a: MailboxView, b: MailboxView): boolean {
       return b.kind === "quarantine" && b.accountId === a.accountId;
   }
 }
+
+/** The conversations a mail action works on: their messages in one folder only. */
+export interface ConversationSelection {
+  folderId: string;
+  conversationIds: string[];
+}
+
+/** What a mail action did, counted in messages. */
+export interface ActionOutcome {
+  /** Messages changed. */
+  done: number;
+  /** Messages not changed; they are still as they were. */
+  failed: number;
+}
+
+/** Where Archive and Delete move conversations. Delete moves to Trash: nothing is deleted permanently. */
+export type MoveDestination = "archive" | "trash";

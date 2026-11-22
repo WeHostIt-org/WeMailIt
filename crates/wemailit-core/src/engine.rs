@@ -53,11 +53,14 @@ use crate::imap::session::{too_many_folders, Connector, Session};
 use crate::mime::{
     extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
 };
+mod actions;
+
 use crate::model::{
-    Account, AccountId, AccountSyncReport, AttachmentContent, Conversation, ConversationId,
-    ConversationPage, EmailAddress, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    HtmlOutcome, HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, Paging,
-    SearchPage, SearchQuery, SendReport, SentCopy,
+    Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
+    Conversation, ConversationId, ConversationPage, EmailAddress, FlagChange, Folder,
+    FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody,
+    MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, SearchPage, SearchQuery,
+    SendReport, SentCopy,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -286,6 +289,17 @@ pub struct EngineLimits {
     /// the estimated bound is about 120 MB. Up to `max_html_renders` workers
     /// run at once. Default: 256 MiB.
     pub html_worker_memory: u64,
+    /// Most messages one mail action (flags, move, archive, delete, junk) may
+    /// change, counted after conversations are expanded to their messages in the
+    /// folder. A larger request is refused before anything is changed.
+    /// Default: 1000.
+    pub max_action_messages: usize,
+    /// How long a mail action waits for a running sync (or another action) of
+    /// the account to finish before it fails as busy. Default: 10 s.
+    pub action_lock_wait: Duration,
+    /// Time limit for one mail action, connection and login included (every IMAP
+    /// command also has its own time limit). Default: 2 min.
+    pub action_timeout: Duration,
 }
 
 impl Default for EngineLimits {
@@ -332,6 +346,9 @@ impl Default for EngineLimits {
             html_render_burst: 60,
             html_render_interval: Duration::from_secs(1),
             html_worker_memory: 256 * 1024 * 1024,
+            max_action_messages: 1000,
+            action_lock_wait: Duration::from_secs(10),
+            action_timeout: Duration::from_mins(2),
         }
     }
 }
@@ -340,7 +357,32 @@ impl EngineLimits {
     /// Most concurrent body downloads or connections that can be configured.
     const MAX_CONCURRENCY: usize = 10_000;
 
+    /// Most messages one mail action can be configured to change.
+    const MAX_ACTION_MESSAGES: usize = 10_000;
+
+    fn validate_actions(&self) -> Result<()> {
+        if self.max_action_messages == 0 || self.max_action_messages > Self::MAX_ACTION_MESSAGES {
+            return Err(Error::invalid_config(
+                "limits.max_action_messages",
+                format!("must be between 1 and {}", Self::MAX_ACTION_MESSAGES),
+            ));
+        }
+        for (field, value) in [
+            ("limits.action_lock_wait", self.action_lock_wait),
+            ("limits.action_timeout", self.action_timeout),
+        ] {
+            if value.is_zero() || value > Duration::from_hours(1) {
+                return Err(Error::invalid_config(
+                    field,
+                    "must be more than 0 and at most one hour",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn validate(&self) -> Result<()> {
+        self.validate_actions()?;
         if self.max_body_size == 0 || self.max_body_size > MAX_RESPONSE {
             return Err(Error::invalid_config(
                 "limits.max_body_size",
@@ -1317,6 +1359,9 @@ enum Access {
     Sync,
     /// Like `Sync`, but waits for the running one (the Sent-folder save).
     SyncWait,
+    /// Like `SyncWait`, but waits at most this long, then fails as busy (mail
+    /// actions: a change must not interleave with a sync of the same account).
+    SyncWaitFor(Duration),
     /// Shared, and never cut short: SMTP submission, where stopping half-way would
     /// leave the outcome unknown. Removal waits for it.
     Uninterruptible,
@@ -1997,13 +2042,22 @@ impl Scope {
                     Error::Busy("a sync of this account is already running".into())
                 })?),
                 Access::SyncWait => Some(sync.lock_owned().await),
+                Access::SyncWaitFor(wait) => Some(
+                    tokio::time::timeout(wait, sync.lock_owned())
+                        .await
+                        .map_err(|_| {
+                            Error::Busy(
+                                "the account is being synchronised; try again in a moment".into(),
+                            )
+                        })?,
+                ),
                 Access::Shared | Access::Uninterruptible => None,
             };
             Ok((life, sync))
         };
         let (life, sync) = match kind {
             Access::Uninterruptible => acquire.await?,
-            Access::Shared | Access::Sync | Access::SyncWait => {
+            Access::Shared | Access::Sync | Access::SyncWait | Access::SyncWaitFor(_) => {
                 cancel_on_removal(removing.clone(), id, acquire).await?
             }
         };
@@ -3263,7 +3317,10 @@ impl OwnerHandle {
             let mail = self.scope.client_error(&err);
             let owner = self.scope.owner();
             match mail.code {
-                ErrorCode::NotFound | ErrorCode::InvalidInput | ErrorCode::Busy => {
+                ErrorCode::NotFound
+                | ErrorCode::InvalidInput
+                | ErrorCode::Busy
+                | ErrorCode::Refused => {
                     tracing::debug!(
                         owner = %owner,
                         operation = op.name(),
@@ -3569,6 +3626,92 @@ owner_operations! {
     /// was transmitted (or an earlier send with the key was interrupted); it may
     /// have been sent. Do not resend automatically.
     SendMessage => fn send_message(account: AccountId, draft: Draft, key: Option<IdempotencyKey>) -> SendOutcome;
+
+    /// Sets or clears `\Seen` (read) and `\Flagged` on the server for the
+    /// selected messages, then stores exactly the flags the server reports. Uses
+    /// `+FLAGS`/`-FLAGS`, so other flags (also ones another client changes at the
+    /// same time) are left alone; for the same flag the last change wins.
+    ///
+    /// The selection is checked as described at [`ActionSelection`]: everything
+    /// in its folder, at most [`EngineLimits::max_action_messages`] messages. The
+    /// action waits up to [`EngineLimits::action_lock_wait`] for a running sync
+    /// of the account and takes at most [`EngineLimits::action_timeout`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown folder, or a message or
+    /// conversation that is not in it (or belongs to someone else);
+    /// [`ErrorCode::InvalidInput`] for an empty selection or change, too many
+    /// messages or a folder that cannot hold messages; [`ErrorCode::Refused`]
+    /// for a read-only folder or a server that refuses the change (`NOPERM`,
+    /// `CANNOT`); [`ErrorCode::Busy`] while a sync keeps running or at the
+    /// connection limits; connection, authentication, server and timeout errors.
+    SetFlags => fn set_flags(selection: ActionSelection, change: FlagChange) -> ActionReport;
+
+    /// Marks the unread messages of `conversation` **in `folder`** as read (the
+    /// reading pane calls this once a conversation has been open for a moment;
+    /// opening a message never marks it read by itself). Does not connect when
+    /// nothing there is unread.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::set_flags`].
+    MarkReadOnOpen => fn mark_read_on_open(folder: FolderId, conversation: ConversationId) -> ActionReport;
+
+    /// Moves the selected messages to `target` on the server: with `MOVE` when
+    /// the server has it, otherwise `UID COPY`, `UID STORE +FLAGS.SILENT
+    /// (\Deleted)` and `UID EXPUNGE` (UIDPLUS) on exactly these messages. A
+    /// server with neither is refused before anything changes (a plain `EXPUNGE`
+    /// could remove messages other clients marked deleted). Moving into or out of
+    /// Junk also sets `$Junk` / `$NotJunk` where the folder allows keywords.
+    ///
+    /// Locally, the messages leave the folder once the server confirms; when the
+    /// server reports their new UIDs (`COPYUID`) they appear in the target at
+    /// once, otherwise with the target's next sync. Nothing is ever deleted
+    /// permanently; moving to the folder the messages are in (Trash to Trash) is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::set_flags`]; [`ErrorCode::InvalidInput`] also for a
+    /// target that is missing ("no Archive folder"), cannot hold messages, is
+    /// the source folder or belongs to another account; [`ErrorCode::NotFound`]
+    /// for an unknown target folder; [`ErrorCode::Refused`] also for a server
+    /// without `MOVE` and `UIDPLUS`.
+    MoveMessages => fn move_messages(selection: ActionSelection, target: MoveTarget) -> ActionReport;
+
+    /// [`OwnerHandle::move_messages`] to the account's Archive folder.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::move_messages`] (`InvalidInput` when the account has no
+    /// Archive folder).
+    Archive => fn archive(selection: ActionSelection) -> ActionReport;
+
+    /// [`OwnerHandle::move_messages`] to the account's Trash folder: "Delete".
+    /// Nothing is deleted permanently, and from Trash this is refused.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::move_messages`].
+    MoveToTrash => fn move_to_trash(selection: ActionSelection) -> ActionReport;
+
+    /// [`OwnerHandle::move_messages`] to the account's Junk folder, setting
+    /// `$Junk` (and clearing `$NotJunk`) where allowed.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::move_messages`].
+    MarkJunk => fn mark_junk(selection: ActionSelection) -> ActionReport;
+
+    /// Moves messages from the Junk folder back to the Inbox, setting `$NotJunk`
+    /// (and clearing `$Junk`) where allowed.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::move_messages`]; [`ErrorCode::InvalidInput`] when the
+    /// folder is not the Junk folder.
+    MarkNotJunk => fn mark_not_junk(selection: ActionSelection) -> ActionReport;
 }
 
 #[cfg(test)]

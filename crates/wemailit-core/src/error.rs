@@ -204,6 +204,24 @@ pub enum Error {
     /// **do not resend automatically.**
     #[error("message may or may not have been sent: {0}")]
     SendOutcomeUnknown(String),
+
+    /// A mail action cannot be carried out as asked, for example a move into the
+    /// folder the messages are already in, or to an Archive folder the account
+    /// does not have. Nothing was changed. Engine text only.
+    #[error("invalid action: {field}: {reason}")]
+    InvalidAction {
+        /// The offending part of the request, e.g. `target`.
+        field: &'static str,
+        /// End-user explanation (engine text, a complete sentence).
+        reason: String,
+    },
+
+    /// The mail server refuses the change: the folder is read-only
+    /// (`[READ-ONLY]`), the user lacks the right (`[NOPERM]`), the server cannot
+    /// do it (`[CANNOT]`), or it lacks what a safe move needs (neither `MOVE` nor
+    /// `UIDPLUS`). Engine text only.
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 impl Error {
@@ -318,6 +336,9 @@ pub enum ErrorCode {
     OutcomeUnknown,
     /// Something went wrong inside WeMailIt.
     Internal,
+    /// The mail server refuses this change for good (read-only folder, missing
+    /// permission, or a server that cannot do it safely). Retrying does not help.
+    Refused,
 }
 
 impl ErrorCode {
@@ -334,6 +355,7 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Internal => "internal",
+            Self::Refused => "refused",
         }
     }
 }
@@ -491,6 +513,11 @@ impl MailError {
                 "The message may or may not have been sent. Check the Sent folder before \
                  sending it again.",
             ),
+            Error::InvalidAction { field, reason } => Self {
+                field: Some(field),
+                ..Self::new(C::InvalidInput, reason.clone())
+            },
+            Error::Refused(reason) => Self::new(C::Refused, reason.clone()),
             Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {
                 Self::new(C::Internal, "Something went wrong in WeMailIt.")
             }

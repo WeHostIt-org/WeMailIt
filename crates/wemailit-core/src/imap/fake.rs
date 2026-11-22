@@ -71,6 +71,10 @@ pub(crate) struct FakeConfig {
     pub tls: FakeTls,
     pub user: String,
     pub password: String,
+    /// Announces and implements `MOVE` (RFC 6851).
+    pub move_ext: bool,
+    /// Announces `UIDPLUS` (`UID EXPUNGE`, `COPYUID`, `APPENDUID`).
+    pub uidplus: bool,
 }
 
 impl Default for FakeConfig {
@@ -83,6 +87,8 @@ impl Default for FakeConfig {
             tls: FakeTls::None,
             user: "ada@example.org".into(),
             password: "correct \"horse\" battery\\staple".into(),
+            move_ext: true,
+            uidplus: true,
         }
     }
 }
@@ -286,6 +292,13 @@ pub(crate) struct FakeState {
     /// When set, `LOGIN` and `AUTHENTICATE` are answered with this status (for
     /// example `NO [UNAVAILABLE] Try again later`) whatever the credentials.
     pub login_reply: Option<String>,
+    /// Mailboxes that `SELECT` opens read-only (`[READ-ONLY]`).
+    pub read_only: Vec<String>,
+    /// `(verb, status)`: the next command with that verb is answered with `status`
+    /// (for example `NO [NOPERM] Permission denied`) without being carried out, once.
+    pub fail: Vec<(String, String)>,
+    /// `PERMANENTFLAGS` leaves out `\*` (keywords such as `$Junk` cannot be stored).
+    pub no_keywords: bool,
 }
 
 impl FakeState {
@@ -460,6 +473,33 @@ impl FakeServer {
     pub fn remove_mailbox(&self, name: &str) {
         self.with(|s| s.mailboxes.retain(|m| m.name != name));
     }
+
+    /// Adds an empty mailbox (raw, modified UTF-7 name).
+    pub fn add_mailbox(&self, name: &str, special_use: Option<&'static str>) {
+        self.with(|s| s.mailboxes.push(FakeMailbox::new(name, special_use)));
+    }
+
+    /// The flags of a message, or `None` if the mailbox has no such UID.
+    pub fn flags(&self, mailbox: &str, uid: u32) -> Option<Vec<String>> {
+        self.with(|s| {
+            s.mailbox_mut(mailbox)
+                .messages
+                .iter()
+                .find(|m| m.uid == uid)
+                .map(|m| m.flags.clone())
+        })
+    }
+
+    /// The UIDs in a mailbox, ascending.
+    pub fn uids(&self, mailbox: &str) -> Vec<u32> {
+        self.with(|s| {
+            s.mailbox_mut(mailbox)
+                .messages
+                .iter()
+                .map(|m| m.uid)
+                .collect()
+        })
+    }
 }
 
 /// Splits leading IMAP strings (atoms, quoted strings, literals) off a command.
@@ -517,9 +557,11 @@ fn in_set(ranges: &[(u32, u32)], uid: u32) -> bool {
     ranges.iter().any(|(a, b)| (*a..=*b).contains(&uid))
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct Conn {
     authenticated: bool,
     selected: Option<String>,
+    read_only: bool,
     qresync: bool,
     tls_active: bool,
 }
@@ -537,6 +579,7 @@ async fn serve(
     let mut conn = Conn {
         authenticated: false,
         selected: None,
+        read_only: false,
         qresync: false,
         tls_active: false,
     };
@@ -575,7 +618,13 @@ async fn greet<S: Io>(io: &mut BufReader<S>) -> std::io::Result<()> {
 }
 
 fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
-    let mut caps = vec!["IMAP4rev1", "LITERAL+", "ENABLE", "UIDPLUS"];
+    let mut caps = vec!["IMAP4rev1", "LITERAL+", "ENABLE"];
+    if config.uidplus {
+        caps.push("UIDPLUS");
+    }
+    if config.move_ext {
+        caps.push("MOVE");
+    }
     if matches!(config.tls, FakeTls::StartTls(_)) && !conn.tls_active {
         caps.push("STARTTLS");
     }
@@ -691,6 +740,13 @@ async fn session<S: Io>(
             hold.reached.notify_one();
             hold.release.notified().await;
         }
+        let failing = {
+            let mut st = state.lock().unwrap();
+            st.fail
+                .iter()
+                .position(|(v, _)| *v == verb)
+                .map(|i| st.fail.remove(i).1)
+        };
 
         let mut out = String::new();
         let mut binary: Vec<u8> = Vec::new();
@@ -800,15 +856,19 @@ async fn session<S: Io>(
                     .map_or_default(|(n, _)| String::from_utf8_lossy(&n).to_string());
                 let st = state.lock().unwrap();
                 if let Some(mb) = st.mailboxes.iter().find(|m| m.name == name) {
+                    let read_only = verb == "EXAMINE" || st.read_only.contains(&name);
                     conn.selected = Some(name);
+                    conn.read_only = read_only;
                     let _ = write!(
                         out,
                         "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n\
                          * {} EXISTS\r\n* 0 RECENT\r\n\
-                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
+                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n\
+                         * OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
                         mb.messages.len(),
                         mb.uidvalidity,
-                        mb.uidnext
+                        mb.uidnext,
+                        if st.no_keywords { "" } else { " \\*" }
                     );
                     if config.condstore {
                         let _ =
@@ -816,15 +876,25 @@ async fn session<S: Io>(
                     }
                     status = format!(
                         "OK [{}] {verb} completed",
-                        if verb == "SELECT" {
-                            "READ-WRITE"
-                        } else {
-                            "READ-ONLY"
-                        }
+                        if read_only { "READ-ONLY" } else { "READ-WRITE" }
                     );
                 } else {
+                    conn.selected = None;
                     status = "NO [NONEXISTENT] Mailbox doesn't exist".into();
                 }
+            }
+            _ if failing.is_some() => status = failing.unwrap_or_default(),
+            "UID STORE" => {
+                let mut st = state.lock().unwrap();
+                (out, status) = uid_store(&mut st, config, conn, args);
+            }
+            "UID COPY" | "UID MOVE" => {
+                let mut st = state.lock().unwrap();
+                (out, status) = uid_copy(&mut st, config, conn, args, verb == "UID MOVE");
+            }
+            "UID EXPUNGE" | "EXPUNGE" => {
+                let mut st = state.lock().unwrap();
+                (out, status) = expunge(&mut st, config, conn, args, verb == "UID EXPUNGE");
             }
             "UID SEARCH" => {
                 let st = state.lock().unwrap();
@@ -1134,4 +1204,212 @@ fn uid_fetch(
         out.extend_from_slice(b")\r\n");
     }
     (out, String::new(), "OK FETCH done".into())
+}
+
+/// The selected mailbox, mutably, or the `BAD`/`NO` status that refuses a change.
+fn writable<'a>(st: &'a mut FakeState, conn: &Conn) -> Result<&'a mut FakeMailbox, String> {
+    let Some(name) = conn.selected.clone() else {
+        return Err("BAD no mailbox selected".into());
+    };
+    if conn.read_only {
+        return Err("NO [READ-ONLY] Mailbox is read-only".into());
+    }
+    st.mailboxes
+        .iter_mut()
+        .find(|m| m.name == name)
+        .ok_or_else(|| "NO [NONEXISTENT] Mailbox is gone".into())
+}
+
+/// Removes the messages `remove` picks, answering `EXPUNGE` (or `VANISHED` with
+/// QRESYNC) for each, and records them for later `VANISHED (EARLIER)`.
+fn remove_messages(
+    mb: &mut FakeMailbox,
+    conn: &Conn,
+    out: &mut String,
+    remove: impl Fn(&FakeMessage) -> bool,
+) -> Vec<u32> {
+    let mut gone = Vec::new();
+    while let Some(index) = mb.messages.iter().position(&remove) {
+        let m = mb.messages.remove(index);
+        mb.highestmodseq += 1;
+        mb.expunged.push((m.uid, mb.highestmodseq));
+        if !conn.qresync {
+            let _ = write!(out, "* {} EXPUNGE\r\n", index + 1);
+        }
+        gone.push(m.uid);
+    }
+    if conn.qresync && !gone.is_empty() {
+        let _ = write!(out, "* VANISHED {}\r\n", super::session::uid_set(&gone));
+    }
+    gone
+}
+
+/// `UID STORE <set> (+|-)FLAGS[.SILENT] (<flags>)`.
+fn uid_store(
+    st: &mut FakeState,
+    config: &FakeConfig,
+    conn: &Conn,
+    args: &[u8],
+) -> (String, String) {
+    let mb = match writable(st, conn) {
+        Ok(mb) => mb,
+        Err(status) => return (String::new(), status),
+    };
+    let (set, rest) = take_string(args).unwrap_or_default();
+    let set = String::from_utf8_lossy(&set).to_string();
+    let rest = String::from_utf8_lossy(rest).trim().to_owned();
+    let Some((item, flags)) = rest.split_once(' ') else {
+        return (String::new(), "BAD missing flags".into());
+    };
+    let item = item.to_ascii_uppercase();
+    let (add, silent) = match item.as_str() {
+        "+FLAGS" => (true, false),
+        "+FLAGS.SILENT" => (true, true),
+        "-FLAGS" => (false, false),
+        "-FLAGS.SILENT" => (false, true),
+        _ => return (String::new(), "BAD unsupported STORE item".into()),
+    };
+    let Some(flags) = flags
+        .trim()
+        .strip_prefix('(')
+        .and_then(|f| f.strip_suffix(')'))
+    else {
+        return (String::new(), "BAD flags must be a list".into());
+    };
+    let flags: Vec<String> = flags.split_whitespace().map(str::to_owned).collect();
+    let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
+    let ranges = parse_set(&set, max);
+    let mut out = String::new();
+    let mut modseq = mb.highestmodseq;
+    for (seq, m) in mb.messages.iter_mut().enumerate() {
+        if !in_set(&ranges, m.uid) {
+            continue;
+        }
+        let before = m.flags.clone();
+        for flag in &flags {
+            let has = m.flags.iter().any(|f| f.eq_ignore_ascii_case(flag));
+            if add && !has {
+                m.flags.push(flag.clone());
+            } else if !add && has {
+                m.flags.retain(|f| !f.eq_ignore_ascii_case(flag));
+            }
+        }
+        if m.flags != before {
+            modseq += 1;
+            m.modseq = modseq;
+        }
+        if !silent {
+            let mut attrs = format!("UID {} FLAGS ({})", m.uid, m.flags.join(" "));
+            if config.condstore {
+                let _ = write!(attrs, " MODSEQ ({})", m.modseq);
+            }
+            let _ = write!(out, "* {} FETCH ({attrs})\r\n", seq + 1);
+        }
+    }
+    mb.highestmodseq = modseq;
+    (out, "OK STORE completed".into())
+}
+
+/// `UID COPY <set> <mailbox>` and `UID MOVE <set> <mailbox>`.
+fn uid_copy(
+    st: &mut FakeState,
+    config: &FakeConfig,
+    conn: &Conn,
+    args: &[u8],
+    moving: bool,
+) -> (String, String) {
+    if moving && !config.move_ext {
+        return (String::new(), "BAD unknown command".into());
+    }
+    let (set, rest) = take_string(args).unwrap_or_default();
+    let set = String::from_utf8_lossy(&set).to_string();
+    let Some((target, _)) = take_string(rest) else {
+        return (String::new(), "BAD missing mailbox".into());
+    };
+    let target = String::from_utf8_lossy(&target).to_string();
+    let Some(source_name) = conn.selected.clone() else {
+        return (String::new(), "BAD no mailbox selected".into());
+    };
+    if moving && conn.read_only {
+        return (String::new(), "NO [READ-ONLY] Mailbox is read-only".into());
+    }
+    if !st.mailboxes.iter().any(|m| m.name == target) {
+        return (String::new(), "NO [TRYCREATE] Mailbox doesn't exist".into());
+    }
+    let copies: Vec<FakeMessage> = {
+        let source = st.mailbox_mut(&source_name);
+        let max = source.messages.iter().map(|m| m.uid).max().unwrap_or(0);
+        let ranges = parse_set(&set, max);
+        source
+            .messages
+            .iter()
+            .filter(|m| in_set(&ranges, m.uid))
+            .cloned()
+            .collect()
+    };
+    if copies.is_empty() {
+        return (String::new(), "OK No messages copied".into());
+    }
+    let target_mb = st.mailbox_mut(&target);
+    let mut pairs = Vec::new();
+    for mut m in copies {
+        let old = m.uid;
+        m.uid = target_mb.uidnext;
+        target_mb.uidnext += 1;
+        target_mb.highestmodseq += 1;
+        m.modseq = target_mb.highestmodseq;
+        pairs.push((old, m.uid));
+        target_mb.messages.push(m);
+    }
+    let code = if config.uidplus {
+        let (old, new): (Vec<u32>, Vec<u32>) = pairs.iter().copied().unzip();
+        format!(
+            "[COPYUID {} {} {}] ",
+            target_mb.uidvalidity,
+            super::session::uid_set(&old),
+            super::session::uid_set(&new)
+        )
+    } else {
+        String::new()
+    };
+    if !moving {
+        return (String::new(), format!("OK {code}COPY completed"));
+    }
+    let mut out = String::new();
+    if !code.is_empty() {
+        let _ = write!(out, "* OK {code}Moved UIDs.\r\n");
+    }
+    let moved: Vec<u32> = pairs.iter().map(|(old, _)| *old).collect();
+    let source = st.mailbox_mut(&source_name);
+    remove_messages(source, conn, &mut out, |m| moved.contains(&m.uid));
+    (out, "OK Move completed".into())
+}
+
+/// `UID EXPUNGE <set>` (UIDPLUS) and plain `EXPUNGE`.
+fn expunge(
+    st: &mut FakeState,
+    config: &FakeConfig,
+    conn: &Conn,
+    args: &[u8],
+    by_uid: bool,
+) -> (String, String) {
+    if by_uid && !config.uidplus {
+        return (String::new(), "BAD unknown command".into());
+    }
+    let mb = match writable(st, conn) {
+        Ok(mb) => mb,
+        Err(status) => return (String::new(), status),
+    };
+    let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
+    let ranges = if by_uid {
+        let (set, _) = take_string(args).unwrap_or_default();
+        parse_set(&String::from_utf8_lossy(&set), max)
+    } else {
+        vec![(1, u32::MAX)]
+    };
+    let mut out = String::new();
+    remove_messages(mb, conn, &mut out, |m| {
+        in_set(&ranges, m.uid) && m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Deleted"))
+    });
+    (out, "OK Expunge completed".into())
 }

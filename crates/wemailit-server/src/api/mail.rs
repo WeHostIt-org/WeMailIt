@@ -43,8 +43,10 @@
 //! Sync is rate limited per person, one at a time per person (`409
 //! sync_in_progress` while one runs). Sending, the draft limits and Sent-copy
 //! outcomes are in [`super::send`], under the same access class. Accounts are
-//! only added by Mailbox Login; there is no route to add, change or remove one,
-//! and none that changes or deletes stored mail.
+//! only added by Mailbox Login; there is no route to add, change or remove one.
+//! Changing mail (flags, moves to Archive, Trash or Junk) is in
+//! [`super::mail_actions`], under the same access class; nothing deletes mail
+//! permanently.
 //!
 //! # Errors
 //!
@@ -73,7 +75,7 @@ use wemailit_core::{
     SearchQuery,
 };
 
-pub use self::access::{DownloadSlot, MailAccess, SearchSlot, SendSlot};
+pub use self::access::{ActionSlot, DownloadSlot, MailAccess, SearchSlot, SendSlot};
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use crate::store::{self, SessionKind};
 use crate::AppState;
@@ -294,6 +296,25 @@ mod access {
             let mut map = self
                 .state
                 .searching()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            super::count_out(&mut map, self.user_id);
+        }
+    }
+
+    /// One mail action (flags, move) of a person in progress, holding one of the
+    /// server-wide action permits; both are released when it is dropped.
+    pub struct ActionSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for ActionSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .acting()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             super::count_out(&mut map, self.user_id);
@@ -549,6 +570,50 @@ mod access {
                 )),
                 Err(super::Busy::Server) => Err(super::super::send::mail_busy(
                     "The server is running many searches right now. Wait a moment and try \
+                     again.",
+                )),
+            }
+        }
+
+        /// Takes a mail action from the person's rate limit, counts it as running
+        /// and takes a server-wide action permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`, or `429 mail_busy` while the person has
+        /// [`ACTIONS_PER_PERSON`](crate::mail::ACTIONS_PER_PERSON) actions running
+        /// or all [`ACTIONS_SERVER_WIDE`](crate::mail::ACTIONS_SERVER_WIDE)
+        /// permits are taken.
+        pub fn begin_action(&self) -> Result<ActionSlot, AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let user_id = self.ctx.user_id;
+            let limit = state.throttle().policies.mail_action;
+            state
+                .throttle()
+                .hit(Scope::MailAction, &user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))?;
+            let mut map = state
+                .acting()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match super::claim_slot(
+                &mut map,
+                state.action_permits(),
+                user_id,
+                crate::mail::ACTIONS_PER_PERSON,
+            ) {
+                Ok(permit) => Ok(ActionSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                }),
+                Err(super::Busy::Person) => Err(super::super::send::mail_busy(
+                    "Other changes to your mail are still being made. Wait a moment and try \
+                     again.",
+                )),
+                Err(super::Busy::Server) => Err(super::super::send::mail_busy(
+                    "The server is making many mail changes right now. Wait a moment and try \
                      again.",
                 )),
             }

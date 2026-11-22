@@ -9,18 +9,21 @@ import type {
 } from "../api/types.ts";
 import type {
   Account,
+  ActionOutcome,
   AgendaItem,
   Attachment,
   AvatarColor,
   Contact,
   Conversation,
   ConversationQuery,
+  ConversationSelection,
   Folder,
   MailboxOverview,
   Message,
   ListFilter,
   ListSort,
   MessageBody,
+  MoveDestination,
   Person,
   SearchQuery,
   SearchResults,
@@ -110,7 +113,9 @@ function attachment(a: MailAttachmentWire): Attachment {
  * by the composer (`compose/`) through the same client.
  *
  * The server stores mail per person and syncs it with the mail server on request; this
- * source only reads what is stored. Each folder shows its newest `PAGE_SIZE`
+ * source reads what is stored, and changes mail (Flag, Archive, Delete, marking read)
+ * through the server, which changes the mail server first and the stored copy only once
+ * the mail server agreed. Each folder shows its newest `PAGE_SIZE`
  * conversations. There are no tags, contacts or agenda yet, so those are empty. Bodies are
  * loaded one message at a time, as plain text.
  *
@@ -298,6 +303,32 @@ export class ServerMailSource implements MailSource {
     if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index))
       return Promise.reject(new Error("This attachment cannot be downloaded."));
     return this.client.attachment(messageId, index);
+  }
+
+  /** `POST /mail/folders/{id}/flags`; folder counts are loaded again afterwards. */
+  async setFlags(
+    selection: ConversationSelection,
+    change: { seen?: boolean; flagged?: boolean },
+  ): Promise<ActionOutcome> {
+    const report = await this.client.setFlags(selection.folderId, {
+      conversationIds: selection.conversationIds,
+      ...change,
+    });
+    this.folderCache = null;
+    return { done: report.done, failed: report.failed };
+  }
+
+  /** `POST /mail/folders/{id}/move` to the account's Archive or Trash folder. */
+  async moveConversations(
+    selection: ConversationSelection,
+    destination: MoveDestination,
+  ): Promise<ActionOutcome> {
+    const report = await this.client.moveMessages(selection.folderId, {
+      conversationIds: selection.conversationIds,
+      target: destination,
+    });
+    this.folderCache = null;
+    return { done: report.done, failed: report.failed };
   }
 
   getContact(): Promise<Contact | null> {

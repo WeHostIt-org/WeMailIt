@@ -1,13 +1,16 @@
 import type {
+  ActionOutcome,
   AgendaItem,
   Contact,
   Conversation,
   ConversationQuery,
+  ConversationSelection,
   Folder,
   MailboxOverview,
   MailboxView,
   Message,
   MessageBody,
+  MoveDestination,
   SearchQuery,
   SearchResults,
 } from "./model.ts";
@@ -20,7 +23,8 @@ const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase(
 /**
  * Built-in sample data behind the `MailSource` interface.
  *
- * Read-only and in memory. Folder and tag counts are derived from the sample
+ * In memory. Flag, Archive, Delete and marking read change the sample data here only,
+ * until the app is reloaded. Folder and tag counts are derived from the sample
  * conversations so the numbers in the folder pane match what the list shows.
  */
 export class SampleMailSource implements MailSource {
@@ -173,6 +177,63 @@ export class SampleMailSource implements MailSource {
       html: null,
       attachments: message.attachments,
     });
+  }
+
+  /** Changes the sample data in memory only (nothing leaves the app). */
+  setFlags(
+    selection: ConversationSelection,
+    change: { seen?: boolean; flagged?: boolean },
+  ): Promise<ActionOutcome> {
+    let done = 0;
+    for (const c of this.selected(selection)) {
+      const messages = this.messages.get(c.id) ?? [];
+      if (change.seen !== undefined) {
+        for (const m of messages) m.unread = !change.seen;
+        c.unread = !change.seen;
+      }
+      if (change.flagged !== undefined) c.flagged = change.flagged;
+      done += messages.length;
+    }
+    return Promise.resolve({ done, failed: 0 });
+  }
+
+  /**
+   * Moves sample conversations to their account's Archive or Trash folder, in memory. The
+   * personal sample account has no Archive folder, as some mail servers do not.
+   */
+  moveConversations(
+    selection: ConversationSelection,
+    destination: MoveDestination,
+  ): Promise<ActionOutcome> {
+    const selected = this.selected(selection);
+    const accountId = selected[0]?.accountId;
+    const target = data.folderDefs.find((f) => f.accountId === accountId && f.role === destination);
+    if (!target)
+      return Promise.reject(
+        new Error(
+          destination === "archive"
+            ? "This account has no Archive folder."
+            : "This account has no Trash folder.",
+        ),
+      );
+    if (target.id === selection.folderId)
+      return Promise.reject(
+        new Error(
+          "These messages are already in Trash. WeMailIt does not delete mail permanently.",
+        ),
+      );
+    let done = 0;
+    for (const c of selected) {
+      c.folderId = target.id;
+      done += (this.messages.get(c.id) ?? []).length;
+    }
+    return Promise.resolve({ done, failed: 0 });
+  }
+
+  private selected(selection: ConversationSelection): Conversation[] {
+    return this.conversations.filter(
+      (c) => c.folderId === selection.folderId && selection.conversationIds.includes(c.id),
+    );
   }
 
   getContact(address: string): Promise<Contact | null> {
