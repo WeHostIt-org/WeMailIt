@@ -252,12 +252,27 @@ export interface ConversationSelection {
   conversationIds: string[];
 }
 
-/** What a mail action did, counted in messages. */
+/**
+ * What a mail action did, counted in messages, one count per kind of outcome the engine
+ * reports. Messages that were already gone from the mail server (moved or deleted
+ * elsewhere meanwhile) are counted in none of these.
+ */
 export interface ActionOutcome {
   /** Messages changed. */
   done: number;
   /** Messages not changed; they are still as they were. */
   failed: number;
+  /**
+   * A move on a mail server without MOVE: copied to the target but still in the source
+   * folder too, so they are in both folders now.
+   */
+  copiedNotRemoved: number;
+  /**
+   * Like `copiedNotRemoved`, but the message in the source folder may still be marked
+   * deleted on the mail server: another mail program could remove it there. The copy in
+   * the target stays.
+   */
+  copiedMarkedDeleted: number;
   /**
    * Messages whose move was cut off part-way (a lost connection): they may be in either
    * folder until the next sync shows where they are.
@@ -265,5 +280,20 @@ export interface ActionOutcome {
   unknown: number;
 }
 
-/** Where Archive and Delete move conversations. Delete moves to Trash: nothing is deleted permanently. */
-export type MoveDestination = "archive" | "trash";
+/** An outcome where every message changed (or was gone already). */
+export const NO_OUTCOME: ActionOutcome = {
+  done: 0,
+  failed: 0,
+  copiedNotRemoved: 0,
+  copiedMarkedDeleted: 0,
+  unknown: 0,
+};
+
+/**
+ * A folder of the conversations' account chosen by its purpose: Archive, Trash (Delete:
+ * nothing is deleted permanently), Junk, or the Inbox (Not Junk).
+ */
+export type MoveRole = "archive" | "trash" | "junk" | "inbox";
+
+/** Where a move goes: a folder by its purpose, or a folder of the same account (Move To). */
+export type MoveDestination = MoveRole | { folderId: string };

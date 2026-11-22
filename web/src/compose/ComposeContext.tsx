@@ -55,14 +55,16 @@ export function ComposeProvider({
   const [limits, setLimits] = useState<LimitsState>({ status: "loading" });
   const [limitsAttempt, setLimitsAttempt] = useState(0);
   const client = services?.client ?? null;
+  const loadLimits = services?.limits;
   const mine = useMemo(() => isMine(accounts), [accounts]);
 
-  // The limits come from the server, loaded once per session (again after a failure).
+  // The limits come from the server, loaded once per session (again after a failure),
+  // in the same request as the mail source's action limit.
   const wanted = drafts.size > 0;
   useEffect(() => {
-    if (!client || !wanted || limits.status === "ready") return;
+    if (!loadLimits || !wanted || limits.status === "ready") return;
     let cancelled = false;
-    client.limits().then(
+    loadLimits().then(
       (value) => {
         if (!cancelled) setLimits({ status: "ready", limits: value });
       },
@@ -76,7 +78,7 @@ export function ComposeProvider({
     };
     // `limits.status` is read only to skip a load once they are known.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, wanted, limitsAttempt]);
+  }, [loadLimits, wanted, limitsAttempt]);
 
   const reloadLimits = useCallback(() => {
     setLimits({ status: "loading" });

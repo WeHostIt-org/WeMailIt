@@ -68,7 +68,8 @@ export interface MailSource {
   /**
    * Marks the selected conversations' messages in their folder read or unread, flagged or
    * not (only the named ones change). Throws an error whose message can be shown as it is.
-   * Sources without it leave Flag "Not Available Yet" and never mark mail read.
+   * Sources without it leave Flag and Mark Read "Not Available Yet" and never mark mail
+   * read.
    */
   setFlags?(
     selection: ConversationSelection,
@@ -76,15 +77,24 @@ export interface MailSource {
   ): Promise<ActionOutcome>;
 
   /**
-   * Moves the selected conversations' messages in their folder to the account's Archive or
-   * Trash folder. Nothing is ever deleted permanently: moving out of Trash to Trash is
-   * refused. Throws an error whose message can be shown as it is (no Archive folder, a
-   * read-only folder…). Sources without it leave Archive and Delete "Not Available Yet".
+   * Moves the selected conversations' messages in their folder to the account's Archive,
+   * Trash, Junk or Inbox folder, or to another folder of the same account. Junk and the
+   * Inbox from Junk also tell the mail server's spam filter, where it allows that.
+   * Nothing is ever deleted permanently: moving out of Trash to Trash is refused. Throws
+   * an error whose message can be shown as it is (no Archive folder, a read-only
+   * folder…). Sources without it leave Archive, Delete, Junk and Move To "Not Available
+   * Yet". The outcome counts each kind of per-message result the engine reported.
    */
   moveConversations?(
     selection: ConversationSelection,
     destination: MoveDestination,
   ): Promise<ActionOutcome>;
+
+  /**
+   * The most messages one flag change or move may cover (the engine's limit). Sources
+   * without it have the engine's default, 1,000.
+   */
+  actionLimit?(): Promise<number>;
 
   /** Address book entry for an address, or null when there is none. */
   getContact(address: string): Promise<Contact | null>;

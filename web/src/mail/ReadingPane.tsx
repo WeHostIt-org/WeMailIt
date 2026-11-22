@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import { useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT, replyKey, withConversation } from "../compose/composeState.ts";
@@ -13,17 +21,45 @@ import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import { frameTitle, HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
+import type { ActionNotice } from "./actionNotice.ts";
+import { keyName } from "./floating.ts";
 import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
 
-/** Mail actions of the open conversation; a missing one stays "Not Available Yet". */
+/**
+ * Mail actions of the chosen conversations (the open one, or every chosen one while
+ * several are chosen); a missing one stays "Not Available Yet".
+ */
 export interface ReaderActions {
   onArchive?: (() => void) | undefined;
   onDelete?: (() => void) | undefined;
+  /** Junk, or Not Junk inside the Junk folder (`notJunk`). */
+  onJunk?: (() => void) | undefined;
+  notJunk: boolean;
+  /** Mark Read when any chosen conversation is unread (`markRead`), else Mark Unread. */
+  onToggleRead?: (() => void) | undefined;
+  markRead: boolean;
   onToggleFlag?: (() => void) | undefined;
+  /** Every chosen conversation is flagged: Flag is pressed, and removes the flags. */
+  flagged: boolean;
+  /** Opens or closes the Move To picker. */
+  onMoveTo?: (() => void) | undefined;
+  moveToOpen: boolean;
+  /** Why Move To cannot be used now (conversations from two accounts), or null. */
+  moveToBlocked: string | null;
+  /** The Move To button, where the picker opens. */
+  moveToRef: RefObject<HTMLButtonElement | null>;
   /** The last action that failed (or partly failed), in words that can be shown. */
-  error: string | null;
-  onDismissError: () => void;
+  notice: ActionNotice | null;
+  onDismissNotice: () => void;
+}
+
+/** Several conversations chosen: the reading pane says how many and which. */
+export interface SeveralChosen {
+  conversations: Conversation[];
+  /** "Inbox · dana@example.com", or "Several Folders · 2 Accounts". */
+  where: string;
+  onClear: () => void;
 }
 
 interface ReadingPaneProps {
@@ -31,26 +67,40 @@ interface ReadingPaneProps {
   owner: Person;
   tags: Tag[];
   actions?: ReaderActions | undefined;
+  /** While two or more conversations are chosen: shown instead of a conversation. */
+  several?: SeveralChosen | null | undefined;
 }
 
 /** A toolbar button that runs `run`, or the "Not Available Yet" one without it. */
 function ActionButton({
   label,
   shortcut,
+  title,
   className,
   run,
   enabled,
   pressed,
+  blocked,
   children,
+  ...rest
 }: {
   label: string;
   shortcut?: string;
+  /** The tooltip when it is not "Label (Shortcut)". */
+  title?: string;
   className: string;
   run: (() => void) | undefined;
   enabled: boolean;
   pressed?: boolean;
+  /** Why it cannot be used now: greyed but focusable, and it says why. */
+  blocked?: string | null;
   children: ReactNode;
+  "aria-haspopup"?: "dialog";
+  "aria-expanded"?: boolean;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
 }) {
+  const { buttonRef, ...aria } = rest;
+  const blockedId = useId();
   if (!run)
     return (
       <InertButton
@@ -62,19 +112,119 @@ function ActionButton({
         {children}
       </InertButton>
     );
+  if (blocked && enabled)
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        className={`${className} is-blocked`}
+        aria-label={label}
+        title={blocked}
+        aria-disabled="true"
+        aria-describedby={blockedId}
+        onClick={(e) => {
+          e.preventDefault();
+        }}
+      >
+        {children}
+        <span id={blockedId} hidden>
+          {blocked}
+        </span>
+      </button>
+    );
   return (
     <button
+      ref={buttonRef}
       type="button"
       className={className}
       aria-label={label}
-      title={shortcut ? `${label} (${shortcut})` : label}
-      {...(shortcut ? { "aria-keyshortcuts": shortcut === "Del" ? "Delete" : shortcut } : {})}
+      title={title ?? (shortcut ? `${label} (${shortcut})` : label)}
+      {...(shortcut ? { "aria-keyshortcuts": keyName(shortcut) } : {})}
       {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
+      {...aria}
       disabled={!enabled}
       onClick={run}
     >
       {children}
     </button>
+  );
+}
+
+/** The strip under the toolbar after an action that failed or partly failed. */
+function NoticeStrip({ notice, onDismiss }: { notice: ActionNotice; onDismiss: () => void }) {
+  return (
+    <div className="reader-error action-error" role="alert">
+      <div className="msgs">
+        <p>{notice.text}</p>
+        {notice.items && notice.items.length > 0 && (
+          <ul>
+            {notice.items.map((item, i) => (
+              <li key={i}>{item}</li>
+            ))}
+          </ul>
+        )}
+        {notice.tail && <p>{notice.tail}</p>}
+      </div>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Dismiss"
+        title="Dismiss"
+        onClick={onDismiss}
+      >
+        <Icon name="x" size="sm" />
+      </button>
+    </div>
+  );
+}
+
+/** At most this many chosen conversations are named in the reading pane. */
+const SUMMARY_ROWS = 5;
+
+/** The reading pane while several conversations are chosen (mockup view 2). */
+function SeveralSummary({ several }: { several: SeveralChosen }) {
+  const list = several.conversations;
+  const messages = list.reduce((sum, c) => sum + c.messageCount, 0);
+  return (
+    <div className="reader-scroll">
+      <div className="summary">
+        <div className="summary-icon" aria-hidden="true">
+          <Icon name="stack" size="lg" />
+        </div>
+        <h1 id="summary-title">
+          {list.length} {list.length === 1 ? "Conversation" : "Conversations"} Selected
+        </h1>
+        <p className="summary-meta">
+          {messages} {messages === 1 ? "Message" : "Messages"} · {several.where}
+        </p>
+        <ul className="summary-list card">
+          {list.slice(0, SUMMARY_ROWS).map((c) => {
+            const first = c.participants[0];
+            return (
+              <li key={c.id}>
+                {first ? (
+                  <Avatar name={first.name} color={first.avatarColor} size="sm" />
+                ) : (
+                  <span />
+                )}
+                <span className="s">{c.subject}</span>
+                <span className="f">{c.participants.map((p) => p.name).join(", ")}</span>
+              </li>
+            );
+          })}
+          {list.length > SUMMARY_ROWS && (
+            <li className="more">And {list.length - SUMMARY_ROWS} More</li>
+          )}
+        </ul>
+        <p className="summary-hint">
+          The toolbar above and the right-click menu change all {list.length}. Ctrl+click or
+          Shift+click rows to change the choice.
+        </p>
+        <button type="button" className="btn btn-secondary" onClick={several.onClear}>
+          Clear Selection
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -88,7 +238,7 @@ const REPLY_BUTTONS: { mode: ReplyMode; label: string; icon: "reply" | "replyAll
     { mode: "forward", label: "Forward", icon: "forward" },
   ];
 
-export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneProps) {
+export function ReadingPane({ conversation, owner, tags, actions, several }: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
   const toast = notice?.kind === "sent" ? <SentToast notice={notice} /> : null;
@@ -116,13 +266,32 @@ export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneP
       </article>
     );
 
-  const draft = conversation ? compose.drafts.get(replyKey(conversation.id)) : undefined;
+  const multi = (several?.conversations.length ?? 0) > 1;
+  const shown = multi ? null : conversation;
+  const draft = shown ? compose.drafts.get(replyKey(shown.id)) : undefined;
+  const enabled = multi || shown !== null;
 
   return (
-    <article className="reader" aria-labelledby={conversation ? "conv-title" : "reader-empty"}>
+    <article
+      className="reader"
+      data-mail-reader="true"
+      aria-labelledby={multi ? "summary-title" : shown ? "conv-title" : "reader-empty"}
+    >
       <div className="reader-toolbar" role="toolbar" aria-label="Message Actions">
         {REPLY_BUTTONS.map((b) =>
-          compose.available && conversation ? (
+          multi && compose.available ? (
+            <button
+              key={b.mode}
+              type="button"
+              className="btn btn-ghost"
+              aria-label={b.label}
+              title={`${b.label} Works On One Conversation`}
+              disabled
+            >
+              <Icon name={b.icon} />
+              <span className="lbl-core">{b.label}</span>
+            </button>
+          ) : compose.available && shown ? (
             <button
               key={b.mode}
               type="button"
@@ -130,7 +299,7 @@ export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneP
               aria-label={b.label}
               aria-pressed={draft?.mode === b.mode}
               onClick={() => {
-                compose.openReply(conversation, b.mode);
+                compose.openReply(shown, b.mode);
               }}
             >
               <Icon name={b.icon} />
@@ -149,7 +318,7 @@ export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneP
           shortcut="E"
           className="btn btn-ghost"
           run={actions?.onArchive}
-          enabled={conversation !== null}
+          enabled={enabled}
         >
           <Icon name="archive" />
           <span className="lbl-opt">Archive</span>
@@ -159,22 +328,83 @@ export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneP
           shortcut="Del"
           className="btn btn-ghost btn-danger"
           run={actions?.onDelete}
-          enabled={conversation !== null}
+          enabled={enabled}
         >
           <Icon name="trash" />
           <span className="lbl-opt">Delete</span>
+        </ActionButton>
+        {actions?.notJunk ? (
+          <ActionButton
+            label="Not Junk"
+            shortcut="Ctrl+Alt+J"
+            title="Not Junk: Move To Inbox (Ctrl+Alt+J)"
+            className="btn btn-ghost"
+            run={actions.onJunk}
+            enabled={enabled}
+          >
+            <Icon name="notJunk" />
+            <span className="lbl-opt">Not Junk</span>
+          </ActionButton>
+        ) : (
+          <ActionButton
+            label="Junk"
+            shortcut="Ctrl+Alt+J"
+            className="btn btn-ghost"
+            run={actions?.onJunk}
+            enabled={enabled}
+          >
+            <Icon name="spam" />
+            <span className="lbl-opt">Junk</span>
+          </ActionButton>
+        )}
+        <ActionButton
+          label="Move To"
+          shortcut="V"
+          className="btn btn-ghost"
+          run={actions?.onMoveTo}
+          enabled={enabled}
+          blocked={actions?.moveToBlocked ?? null}
+          aria-haspopup="dialog"
+          aria-expanded={actions?.moveToOpen ?? false}
+          {...(actions ? { buttonRef: actions.moveToRef } : {})}
+        >
+          <Icon name="folderMove" />
+          <span className="lbl-opt">Move To</span>
+          <Icon name="chevronDown" size="sm" />
         </ActionButton>
         <InertButton label="Tag" className="btn btn-ghost opt-narrow">
           <Icon name="tag" />
           <span className="lbl-opt">Tag</span>
         </InertButton>
         <span className="spacer" />
+        {actions?.markRead === false ? (
+          <ActionButton
+            label="Mark Unread"
+            shortcut="Shift+U"
+            className="icon-btn"
+            run={actions.onToggleRead}
+            enabled={enabled}
+          >
+            <Icon name="mailDot" />
+          </ActionButton>
+        ) : (
+          <ActionButton
+            label="Mark Read"
+            shortcut="Shift+I"
+            className="icon-btn"
+            run={actions?.onToggleRead}
+            enabled={enabled}
+          >
+            <Icon name="mailOpen" />
+          </ActionButton>
+        )}
         <ActionButton
           label="Flag"
+          title={actions?.flagged ? "Remove Flag" : "Flag"}
           className="icon-btn"
           run={actions?.onToggleFlag}
-          enabled={conversation !== null}
-          pressed={conversation?.flagged ?? false}
+          enabled={enabled}
+          pressed={actions?.flagged ?? false}
         >
           <Icon name="flag" />
         </ActionButton>
@@ -186,23 +416,14 @@ export function ReadingPane({ conversation, owner, tags, actions }: ReadingPaneP
           <span className="lbl-core">More</span>
         </InertButton>
       </div>
-      {actions?.error && (
-        <div className="reader-error action-error" role="alert">
-          <p>{actions.error}</p>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Dismiss"
-            title="Dismiss"
-            onClick={actions.onDismissError}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </div>
+      {actions?.notice && (
+        <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
       )}
 
-      {conversation ? (
-        <Thread key={conversation.id} conversation={conversation} owner={owner} tags={tags} />
+      {multi && several ? (
+        <SeveralSummary several={several} />
+      ) : shown ? (
+        <Thread key={shown.id} conversation={shown} owner={owner} tags={tags} />
       ) : (
         <div className="reader-scroll">
           <div className="pane-empty">

@@ -3,8 +3,9 @@
 > **Web client: your own mail.** After you sign in, the web client shows the mail the
 > WeMailIt server has synced for you. You can read it, download its attachments, and
 > write, reply to and forward messages (see [Writing and Sending](#writing-and-sending)),
-> search it (see [Searching](#searching)), and archive, delete (move to Trash) and flag
-> it (see [Changing Mail](#changing-mail)).
+> search it (see [Searching](#searching)), and archive, delete (move to Trash), mark as
+> junk, move to any folder, mark read or unread and flag it, one conversation or several
+> at once (see [Changing Mail](#changing-mail)).
 >
 > **Desktop app: your own mail once you add an account.** Add your mail account in
 > First Time Setup or in **Settings → Accounts** (see
@@ -245,54 +246,139 @@ be edited meanwhile. Then:
 
 ## Changing Mail
 
-The reading pane's toolbar changes the open conversation:
+The reading pane's toolbar changes the open conversation, or every chosen conversation
+when you have chosen several (see
+[Choosing Several Conversations](#choosing-several-conversations)):
 
 | Control | What it does |
 |---|---|
-| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. |
+| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. Inside Archive it says "These messages are already in Archive." and nothing is sent. |
 | **Delete** (Delete key) | Moves the conversation to its account's Trash folder. Nothing is ever deleted permanently: in Trash, Delete says "These messages are already in Trash. WeMailIt does not delete mail permanently." |
-| **Flag** | Flags the conversation, or removes the flag. The button shows whether it is flagged. |
+| **Junk** (Ctrl+Alt+J) | Moves the conversation to its account's Junk folder. Where the mail server allows it, the messages are also marked as junk so its spam filter learns. |
+| **Not Junk** (Ctrl+Alt+J) | Shown instead of Junk inside a Junk folder: moves the conversation back to its account's Inbox. |
+| **Move To** (V) | Opens a list of the account's folders under the button (see [Move To](#move-to)). |
+| **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open. |
+| **Flag** | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged. |
 
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
   is. In **All Inboxes**, **Flagged** and search results, it is the folder the
   conversation is listed from.
-- **At once, and taken back if refused.** The change shows immediately: an archived or
-  deleted conversation leaves the list, the next one opens and the keyboard focus moves
-  to it in the list. If the mail server refuses the change (for example a read-only
-  folder) or cannot be reached, the conversation comes back as it was and the reason is
-  shown under the toolbar, for example "Cannot move this conversation to Trash: The mail
-  server cannot be reached right now." Close the message with its **Dismiss** button.
-- **Partly done is said so.** If only some of a conversation's messages could be
-  changed, the message says how many, for example "1 of 2 messages could not be moved to
-  Archive.", and the list is loaded again to show the messages as they are now. If the
-  connection to the mail server was lost in the middle of a move, it says that those
-  messages may still be here and that the next sync shows where they are.
+- **At once, and taken back if refused.** The change shows immediately: an archived,
+  deleted, junked or moved conversation leaves the list, the next one opens and the
+  keyboard focus moves to it in the list. If the mail server refuses the change (for
+  example a read-only folder) or cannot be reached, the conversation comes back as it
+  was and the reason is shown under the toolbar, for example "Cannot move this
+  conversation to Trash: The mail server cannot be reached right now." or "Cannot move
+  these 3 conversations to Projects: …". Close the message with its **Dismiss** button.
+  If you opened another conversation or folder (or searched, filtered or sorted) while
+  the change was under way, only the rows come back; what you opened stays open.
+- **Already there.** A move to the folder the conversations are already in (Archive
+  inside Archive, Move To the current folder) is not sent: conversations already there
+  are left out, and if that is all of them it says so, for example "These messages are
+  already in Archive."
 - **Marking read.** Opening a conversation does not mark it read at once. When you keep
   a conversation you opened for about a second, its messages in that folder are marked
   read on the mail server. Passing over it quickly (with the arrow keys and Enter, or by
   clicking on to the next one) leaves it unread. The conversation the list opens for you
-  when it loads, and the one that opens after Archive or Delete, are not marked read
-  until you choose them (click them, or press Enter on them). If marking read fails, the
-  conversation simply shows as unread again, without a message.
+  when it loads, the one that opens after a move, and one you marked unread are not
+  marked read until you choose them (click them, or press Enter on them). If marking
+  read fails, the conversation simply shows as unread again, without a message.
 - **Folder counts** are loaded again after each change.
-- **Which conversation E and Delete change.** In the list, the conversation whose row
-  has the keyboard focus (which may not be the open one: the open one then stays open).
-  In the reading pane, the open conversation, once you have chosen it (or it opened after
-  Archive or Delete); the conversation shown only because the list opened it for you is
-  not changed by a key press (use the toolbar button). Anywhere else (the folder list,
-  the list's filter buttons, the page outside both panes) the keys do nothing.
-- E and Delete do nothing while you type in a text field (the search box), while the
-  composer is open, or while a dialog is open.
-- **Not available yet:** **Move To** (choosing any folder), Mark Unread, Junk and Not
-  Junk, Tag, **More Actions**, **Open in New Window**, choosing several conversations at
-  once, and undoing a change (move the conversation back by hand instead). The server can
-  already mark unread, move to any folder, and mark as junk or not junk; see
-  [Mail Sync](mail-sync.md#changing-mail) for how changes are made on the mail server.
+- **Which conversations the keys change.** E, Delete, Ctrl+Alt+J, Shift+U, Shift+I and V
+  act on the chosen conversations; with none chosen, on the open one, wherever the
+  keyboard focus is in the list or the reading pane. Moving the focus to another row
+  does not change which conversation they act on: open it with Enter first. The
+  conversation shown only because the list opened it for you when it loaded is not
+  changed by a key press (use the toolbar button); the one that opens after a move is.
+  Anywhere else (the folder list, the list's filter buttons, the page outside both
+  panes) the keys do nothing.
+- The keys do nothing while you type in a text field (the search box, the Move To
+  filter), while the composer is open, while the right-click menu or the Move To list is
+  open, or while a dialog is open.
+- **At most 1,000 messages in one change.** If the chosen conversations hold more, it
+  says, for example, "Choose fewer conversations: one change can cover at most 1,000
+  messages, and these have 1,240." and nothing is sent. The number is the server's
+  limit (`maxActionMessages`).
+- **Not available yet:** Tag, **More Actions**, **Open in New Window**, Reply, Reply All
+  and Forward on several conversations at once, and undoing a change (move the
+  conversation back by hand instead). See [Mail Sync](mail-sync.md#changing-mail) for how
+  changes are made on the mail server.
 
-In the desktop app's sample data, Archive, Delete, Flag and marking read change the
-sample mailbox in memory only, until the app is closed; the personal sample account has
-no Archive folder.
+### Choosing Several Conversations
+
+- **Choosing.** Point at a row: its avatar turns into a checkbox. Click the checkbox, or
+  Ctrl+click the row, to add or remove it; Shift+click chooses every row from the one
+  clicked last. With the keyboard: **X** on the focused row, **Shift+Up** or
+  **Shift+Down** to choose every row from the one clicked last to the next or previous
+  row (moving back towards it makes the choice smaller again), **Ctrl+A** for every
+  listed row. Once two or more
+  are chosen, every row shows its checkbox (in Compact density too).
+- **The list header** then shows how many are chosen ("3 Selected"), **Select All 14**
+  and **Clear**; the box at its left chooses or unchooses every listed row. **Clear**,
+  **Escape** in the list or a plain click on a row ends the choice; Clear and Escape go
+  back to the conversation clicked last. Choosing another folder, searching, or changing
+  the filter or the sort also ends it, so rows the list no longer shows are never
+  changed by the next action.
+- **The reading pane** shows "3 Conversations Selected" with how many messages they
+  hold, their folder and account, the first five (and "And 2 More"), and a **Clear
+  Selection** button. The toolbar above it and the right-click menu change all of them.
+  Reply, Reply All and Forward are greyed: they work on one conversation.
+- **After a move** of the chosen conversations, the choice ends and the conversation
+  below the last one moved opens.
+
+### Move To
+
+**Move To** (or **V**) opens a list of the folders of the conversation's account under
+the button, with a filter box. Type part of a folder's name (or of the folder it is in)
+to narrow the list; **Up** and **Down** choose, **Enter** moves, **Escape** closes it
+and the keyboard focus goes to the toolbar's **Move To** button (also when you opened
+it with **V**); opened from the right-click menu, the focus goes back to the row. A
+click elsewhere closes it too. It also closes when its conversations leave the list
+(for example moved by another action). The folder the conversations are in shows
+**Current Folder** and cannot be chosen; Junk shows **Same As Junk**, Trash **Same As
+Delete**, and inside Junk the Inbox shows **Same As Not Junk**. If nothing matches it
+says "No folder matches "…". Check the spelling, or clear the filter."
+
+Messages can only be moved to a folder of their own account, so Move To is greyed when
+the chosen conversations come from two accounts; pointing at it (or focusing it) says
+"Choose conversations from one account to move them to a folder."
+
+### The Right-Click Menu
+
+Right-click a row (or press the **Menu** key or **Shift+F10** on the focused row) for
+the same actions: Reply, Reply All, Forward; Mark Read or Mark Unread, Flag or Remove
+Flag; Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
+chosen changes only that row and does not open it; an outline shows which row it is.
+Right-clicking a chosen row changes every chosen conversation ("3 Conversations" at the
+top; screen readers hear it in the menu's name, "Conversation Actions, 3
+Conversations"). **Up** and **Down** move, **Enter** chooses, **Escape** or **Tab**
+closes it and the focus goes back to the row, also when none of its actions can be
+used. A click elsewhere closes it too. It also closes when its row leaves the list.
+Actions that cannot be used there are greyed.
+
+### When Not Everything Changed
+
+Nothing is said when every message changed. Otherwise there is one sentence per kind of
+outcome, counted in messages (messages that were already gone from the mail server are
+not counted):
+
+| What happened | What it says (example) |
+|---|---|
+| Some could not be moved | "1 of 2 messages could not be moved to Archive. The list shows them as they are now." |
+| Copied but not removed | "2 of 7 messages were copied to Projects but could not be removed from Inbox, so they are in both folders now. The list shows them as they are now." |
+| Copied, still marked deleted | "1 of 7 messages is now in both Inbox and Projects, and the one in Inbox is still marked deleted on the mail server, so another mail program could remove it from Inbox. The copy in Projects stays. The list shows them as they are now." |
+| Connection lost during the move | "The connection to the mail server was lost while 1 of 2 messages were being moved to Trash: they may still be here. The next sync shows where they are." |
+| Several of these | "Not all of the 7 messages were moved to Projects:" with one line per kind ("3 were moved.", "2 are in both folders: …", "1 is in both folders and still marked deleted in Inbox. …", "1 may still be here: …"), then "The list shows them as they are now." |
+| Copies left in several folders (several conversations from a search, All Inboxes or Flagged) | Each sentence names the folders that kind came from, for example "3 of 4 messages were copied to Archive but could not be removed from INBOX, Projects and Work, so each of them is in two folders now. The list shows them as they are now." |
+| Some could not be marked | "1 of 3 messages could not be marked unread. The list shows them as they are now." |
+
+After any of these the list is loaded again to show the messages as they are now. The
+same sentences appear in the web client and in the desktop app.
+
+In the desktop app's sample data, every action changes the sample mailbox in memory
+only, until the app is closed; the personal sample account has no Archive folder, and
+the Junk folders start empty.
 
 ## Searching
 
@@ -347,8 +433,9 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash) and flag
-conversations, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
+client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
+junk, move, mark read or unread and flag conversations (one or several at once, from the
+toolbar, the right-click menu or the keyboard), collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
@@ -380,8 +467,18 @@ storage (for example in a private window), the choice applies until you close th
 | Up Arrow or K | Move to the previous conversation |
 | Home, End | Move to the first or last conversation |
 | Enter or Space | Open the focused conversation in the reading pane |
-| E | Archive the open conversation (not while typing) |
-| Delete | Move the open conversation to Trash (not while typing) |
+| E | Archive the chosen conversations; with none chosen, the open one (not while typing) |
+| Delete | Move the chosen conversations to Trash; with none chosen, the open one (not while typing) |
+| Ctrl+Alt+J | Junk; Not Junk inside a Junk folder |
+| V | Move To (opens the folder list) |
+| Shift+U, Shift+I | Mark unread, mark read |
+| X | Choose or unchoose the focused conversation (Space still opens it) |
+| Shift+Up, Shift+Down | Choose from the conversation clicked last to the previous or next one (back towards it makes the choice smaller) |
+| Ctrl+A | Choose every listed conversation |
+| Escape in the list | End the choice (back to the conversation clicked last) |
+| Ctrl+Click, Shift+Click | Add or remove one row; choose a range of rows |
+| Menu, Shift+F10 | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes |
+| Up, Down, Enter, Escape in Move To | Choose a folder, move there, close the list |
 | Ctrl+1 to Ctrl+5 | Switch to Mail, Calendar, Contacts, Tasks or Notes |
 | Ctrl+K | Go to the search box; in the composer's message text, Insert Link |
 | Enter in the search box | Search now, without waiting |
@@ -394,6 +491,11 @@ storage (for example in a private window), the choice applies until you close th
 
 In a web browser some Ctrl shortcuts (such as Ctrl+1) may switch browser tabs instead;
 they work in the desktop app.
+
+The mail letter keys (J, K, E, V, X, Shift+U, Shift+I, Ctrl+A, Ctrl+Alt+J) go by the
+key's place on the keyboard, the place of that letter on an English (US) keyboard, so
+they also work with a Cyrillic, Greek or other layout. A character typed with AltGr is
+never taken for Ctrl+Alt+J.
 
 The message list is a single Tab stop: Tab moves into it at the open (or last focused)
 conversation, and the arrow keys move within it. Moving the focus does not open a

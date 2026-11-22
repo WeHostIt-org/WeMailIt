@@ -4,8 +4,8 @@ This page describes what WeMailIt's mail engine can do with your mailbox today. 
 web server runs the engine: people who sign in to the web client see their own mail,
 sync it with the **Sync** button and send from it (see
 [The Mail Window](mail-window.md#your-mail-in-the-web-client) and
-[Sending Mail](sending.md)), and archive, delete (move to Trash) and flag it (see
-[Changing Mail](#changing-mail)). The desktop app runs the same engine on your computer: add an account in First Time Setup or Settings → Accounts, then press Sync.
+[Sending Mail](sending.md)), and archive, delete (move to Trash), junk, move, mark read
+or unread and flag it (see [Changing Mail](#changing-mail)). The desktop app runs the same engine on your computer: add an account in First Time Setup or Settings → Accounts, then press Sync.
 
 ## What It Does
 
@@ -61,9 +61,10 @@ sync it with the **Sync** button and send from it (see
 
 The engine can change mail on the mail server: mark messages read or unread, flag and
 unflag them, move them to another folder of the same account, archive them, move them
-to Trash ("Delete"), and mark them as junk or not junk. In the web client, **Archive**,
-**Delete** and **Flag** work, and a conversation you keep open for about a second is
-marked read; the other changes are available through the server's API only so far (see
+to Trash ("Delete"), and mark them as junk or not junk. The mail window offers all of them
+(**Archive**, **Delete**, **Junk** / **Not Junk**, **Move To**, **Mark Read** / **Mark
+Unread** and **Flag**, for one conversation or several at once), and a conversation you
+keep open for about a second is marked read (see
 [The Mail Window](mail-window.md#changing-mail)).
 
 - **The mail server first, then the local copy.** A change is made on the mail server,

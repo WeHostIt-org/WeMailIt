@@ -538,21 +538,46 @@ the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
 `MailSource.setFlags` and `moveConversations` (`ServerMailSource` through
 `MailClient.setFlags` / `moveMessages`, the flags and move routes with `conversationIds`
 and the conversation's own `folderId`; `SampleMailSource` changes its data in memory).
-Without them Archive, Delete and Flag stay inert. `MailView` applies a change at once to
-the listed conversations (`Pending`: removed ids and patched `unread` / `flagged`, kept
-only for the listing they were made on) and takes it back when the source throws,
-showing the reason under the reading pane's toolbar (`.action-error`, the reading pane's
-error style, with Dismiss). If the outcome says some messages failed, it says how many
-and loads the list again. After Archive or Delete the next conversation (else the
-previous) opens and a layout effect focuses its row. Archive without an Archive folder
-and Delete in Trash are refused before a request. A conversation the person chose (not
+Without them the toolbar's actions stay inert. `MailView` applies a change at once to
+the listed conversations (`PendingChange`, one per action: removed ids and patched
+`unread` / `flagged`, by conversation id, applied in order over whatever listing is
+current) and takes it back when the source throws, showing the reason under the
+reading pane's toolbar (`.action-error`, the reading pane's error style, with Dismiss).
+When its request settles, the conversations it did not change are taken out of it, and
+it stays only for listings asked for before that (`settledAt`, against the `loads`
+count each listing records); the list is loaded again once, when the last action under
+way that wants it has settled. A move refused as a whole brings the choice back only if
+the window still shows what the move left (same view, filter, sort and search, the
+conversation it opened, nothing chosen); otherwise only the rows come back. The outcome (`ActionOutcome`: `done`, `failed`,
+`copiedNotRemoved`, `copiedMarkedDeleted`, `unknown`) is counted from the engine's
+per-message `results` by `outcomeOf` in `serverSource.ts` (`gone` is left out); the
+sentences live in `actionNotice.ts` (design/mockups/mail-actions.html, view 6), and an
+incomplete outcome loads the list again. After a move the conversation below the last
+one moved (else above) opens and a layout effect focuses its row. Archive or Junk
+without that folder, Delete in Trash, a move to the current folder (by purpose too:
+Archive inside Archive; conversations already there are left out, and if that is all of
+them it says "These messages are already in Archive."), Move To across two
+accounts and more messages than `limits().maxActionMessages` (`actionLimit()`) are
+refused before a request. Several chosen conversations (`chosenIds`, two or more) are
+sent as one request per folder (`Promise.allSettled`); a refused folder is taken back
+alone, and the results name the folders copies stayed in per kind of outcome
+(`MoveSources`). A new filter, sort, search or search folder ends the choice and closes
+the menu and the picker; the menu and the picker also close when their conversations
+are no longer listed. The right-click menu (`ConversationMenu.tsx`) and the Move To picker
+(`MoveToPicker.tsx`) are positioned with `floating.ts` through the CSSOM (the CSP
+allows no inline style). A conversation the person chose (not
 the one opened for them when the list loads) is marked read with `setFlags({ seen:
-true })` after `READ_DWELL_MS` (1000 ms) open. E and Delete are window shortcuts that
-ignore text fields. Folder counts are loaded again with `getOverview()` after each
-change (`ServerMailSource` drops its folder cache). Move To, Tag, More Actions and Open
-in New Window stay inert; there is no undo toast. The fake implements both routes like
+true })` after `READ_DWELL_MS` (1000 ms) open. E, Delete, Ctrl+Alt+J, Shift+U, Shift+I and V
+are window shortcuts (`onShortcut`) that ignore text fields, the composer, dialogs and
+the open menu or picker, and act on the chosen conversations, else the open one.
+Letter keys (here and X, J, K, Ctrl+A in `MessageList`) are matched by `KeyboardEvent.code`,
+so they work on every layout; Ctrl+Alt+J is ignored while `getModifierState("AltGraph")`
+(AltGr typing a character). Folder counts are loaded again with `getOverview()` after each
+change (`ServerMailSource` drops its folder cache). Tag, More Actions and Open in New Window
+stay inert; there is no undo toast. The fake implements both routes like
 the server (Archive `f3`, Trash `f4` and Junk `f5` folders, new message ids after a
-move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`).
+move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`, `cut`,
+`copied`, `marked`, `mixed`).
 
 **Attachments.** `getBody` lists a message's attachments with the server's `index` as
 their id (inline parts are left out). A source that can download implements the
@@ -584,8 +609,11 @@ Composing is offered only with the server's mail: `App` passes `ComposeServices`
 answers `available: false` and New Message, Reply, Reply All, Forward and the quick
 reply stay inert.
 
-- **Routes.** `GET /mail/limits` once a draft exists (the limits are never hard-coded
-  in the UI); `POST /mail/accounts/{id}/send`; `GET
+- **Routes.** `GET /mail/limits` once per session (the limits are never hard-coded
+  in the UI): `App` makes one `sharedLimits` loader (`api/sharedLimits.ts`) for the
+  mail source's `actionLimit()` (asked when the mail window opens) and the composer
+  (asked once a draft exists), so the route is fetched once; a failed request is not
+  kept and is asked again on the next call; `POST /mail/accounts/{id}/send`; `GET
   /mail/accounts/{id}/sent-copies/{key}` to follow a `pending` Sent copy (every 3 s,
   up to 10 times, then the lists reload). After a send `onSent` bumps the source
   revision, so every view reloads through the normal data paths.

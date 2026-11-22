@@ -97,7 +97,8 @@ export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 export type FakeDownloadTrouble = "busy" | "unavailable";
 
 /** See `FakeServer.nextActions`. */
-export type FakeActionTrouble = "refused" | "busy" | "unavailable" | "partial" | "cut";
+export type FakeActionTrouble =
+  "refused" | "busy" | "unavailable" | "partial" | "cut" | "copied" | "marked" | "mixed";
 
 /**
  * Recipient addresses with special effects in the fake "mail server", for tests and for
@@ -506,7 +507,12 @@ export class FakeServer implements ApiClients {
    * What the next flag changes and moves meet, one entry per request: `refused` is
    * `422 mail_action_refused` (a read-only folder), `busy` `429 mail_busy`, `unavailable`
    * `502`, `partial` changes every message but the first (its outcome is `failed`), `cut`
-   * likewise but the first one's outcome is `unknown` (a move cut off part-way).
+   * likewise but the first one's outcome is `unknown` (a move cut off part-way). For
+   * moves only: `copied` copies the first message to the target but leaves it in the
+   * folder too (`copied_not_removed`, a server without MOVE), `marked` likewise with the
+   * one left behind still marked deleted (`copied_marked_deleted`), and `mixed` gives the
+   * first four messages one each of `copied_not_removed`, `copied_marked_deleted`,
+   * `unknown` and `failed`.
    */
   readonly nextActions: FakeActionTrouble[] = [];
   /** Tests: message body requests wait for this before they are answered (null: at once). */
@@ -2814,16 +2820,38 @@ export class FakeServer implements ApiClients {
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
     // `partial` / `cut`: the first chosen message fails (or its outcome is not known),
-    // the rest are done.
-    const failing = trouble === "partial" || trouble === "cut" ? [...chosen][0] : undefined;
+    // the rest are done. `copied` / `marked` / `mixed` (moves): see `nextActions`.
+    const order = [...chosen];
+    const troubled = new Map<string, string>();
+    if (trouble === "partial" || trouble === "cut") {
+      const first = order[0];
+      if (first !== undefined) troubled.set(first, trouble === "cut" ? "unknown" : "failed");
+    } else if (kind === "move" && (trouble === "copied" || trouble === "marked")) {
+      const first = order[0];
+      if (first !== undefined)
+        troubled.set(first, trouble === "copied" ? "copied_not_removed" : "copied_marked_deleted");
+    } else if (kind === "move" && trouble === "mixed") {
+      ["copied_not_removed", "copied_marked_deleted", "unknown", "failed"].forEach((outcome, i) => {
+        const id = order[i];
+        if (id !== undefined) troubled.set(id, outcome);
+      });
+    }
 
     const results: { messageId: string; outcome: string; movedToMessageId?: string }[] = [];
     for (const conv of inFolder) {
       const moving: typeof conv.messages = [];
+      const copying: typeof conv.messages = [];
       for (const m of conv.messages) {
         if (!chosen.has(m.meta.id)) continue;
-        if (m.meta.id === failing) {
-          results.push({ messageId: m.meta.id, outcome: trouble === "cut" ? "unknown" : "failed" });
+        const outcome = troubled.get(m.meta.id);
+        if (outcome === "copied_not_removed" || outcome === "copied_marked_deleted") {
+          // Copied to the target; the message stays in this folder as well.
+          copying.push(m);
+          results.push({ messageId: m.meta.id, outcome });
+          continue;
+        }
+        if (outcome) {
+          results.push({ messageId: m.meta.id, outcome });
           continue;
         }
         if (kind === "flags") {
@@ -2833,21 +2861,28 @@ export class FakeServer implements ApiClients {
           results.push({ messageId: m.meta.id, outcome: "done" });
         } else moving.push(m);
       }
-      if (moving.length === 0 || !target) continue;
+      if ((moving.length === 0 && copying.length === 0) || !target) continue;
       const to = target;
       conv.messages = conv.messages.filter((m) => !moving.includes(m));
-      const moved = moving.map((m) => {
+      const copy = (m: (typeof conv.messages)[number]) => {
         const newId = `${m.meta.id}-${to.id}`;
-        results.push({ messageId: m.meta.id, outcome: "done", movedToMessageId: newId });
         return {
           meta: { ...m.meta, id: newId, folderId: to.id },
           body: { ...(m.body as object), messageId: newId },
         };
+      };
+      const moved = moving.map((m) => {
+        results.push({
+          messageId: m.meta.id,
+          outcome: "done",
+          movedToMessageId: `${m.meta.id}-${to.id}`,
+        });
+        return copy(m);
       });
       box.conversations.push({
         folderId: to.id,
         summary: { ...conv.summary, id: `${conv.summary.id}-${to.id}` },
-        messages: moved,
+        messages: [...moved, ...copying.map(copy)],
       });
     }
     box.conversations = box.conversations.filter((c) => c.messages.length > 0);

@@ -41,6 +41,7 @@ describe("mail actions with sample data", () => {
     await renderApp();
     const first = options()[0];
     if (!first) throw new Error("no rows");
+    fireEvent.click(first);
     first.focus();
     fireEvent.keyDown(first, { key: "Delete" });
     await waitFor(() => {
@@ -66,9 +67,9 @@ describe("mail actions with sample data", () => {
       expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
     });
     const search = screen.getByRole("searchbox", { name: "Search All Mail" });
-    fireEvent.keyDown(search, { key: "e" });
+    fireEvent.keyDown(search, { key: "e", code: "KeyE" });
     expect(within(reader()).queryByRole("alert")).toBeNull();
-    fireEvent.keyDown(reader(), { key: "e" });
+    fireEvent.keyDown(reader(), { key: "e", code: "KeyE" });
     expect(await within(reader()).findByRole("alert")).toHaveTextContent(
       "This account has no Archive folder.",
     );
@@ -77,21 +78,24 @@ describe("mail actions with sample data", () => {
     expect(within(reader()).queryByRole("alert")).toBeNull();
   });
 
-  it("E and Delete act on the focused row, and leave the open conversation open", async () => {
+  it("E and Delete act on the open conversation, wherever the focus is in the list", async () => {
     await renderApp();
-    fireEvent.click(screen.getByRole("option", { name: /Lunch Thursday/ }));
+    fireEvent.click(screen.getByRole("option", { name: /Invoice #4471/ }));
     await waitFor(() => {
-      expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
+      expect(readerTitle()).toHaveTextContent("Invoice #4471");
     });
-    const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
-    invoice.focus();
-    fireEvent.keyDown(invoice, { key: "Delete" });
+    // The focus moves on to another row; Delete still changes the open conversation.
+    const build = screen.getByRole("option", { name: /Nightly Build/ });
+    build.focus();
+    fireEvent.keyDown(build, { key: "Delete" });
     await waitFor(() => {
       expect(options()).toHaveLength(13);
     });
     expect(screen.queryByRole("option", { name: /Invoice #4471/ })).toBeNull();
+    expect(screen.getByRole("option", { name: /Nightly Build/ })).toBeInTheDocument();
+    // The conversation below it opened, with the focus on it.
     expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
-    expect(screen.getByRole("option", { name: /Lunch Thursday/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Lunch Thursday/ })).toHaveFocus();
   });
 
   it("shortcuts do nothing outside the list and reading pane, or before a choice", async () => {
@@ -100,7 +104,7 @@ describe("mail actions with sample data", () => {
     expect(readerTitle()).toHaveTextContent("Mailcow Cutover Weekend");
     fireEvent.keyDown(document.body, { key: "Delete" });
     fireEvent.keyDown(reader(), { key: "Delete" });
-    fireEvent.keyDown(folders(), { key: "e" });
+    fireEvent.keyDown(folders(), { key: "e", code: "KeyE" });
     // In the list, but not on a row (the filter buttons).
     const allFilter = screen.getByRole("button", { name: "All" });
     fireEvent.keyDown(allFilter, { key: "Delete" });
@@ -288,7 +292,7 @@ describe("mail actions with server mail", () => {
     expect(within(reader()).queryByRole("alert")).toBeNull();
   });
 
-  it("Move To and the other actions without a route stay not available", async () => {
+  it("the actions without a route stay not available", async () => {
     await serverMail();
     for (const name of ["Tag", "Open in New Window", "More Actions"]) {
       expect(action(name), name).toHaveAttribute("aria-disabled", "true");
