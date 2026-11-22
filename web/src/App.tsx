@@ -5,6 +5,7 @@ import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
 import { SingleSignOnPage } from "./admin/SingleSignOnPage.tsx";
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
+import { sharedLimits } from "./api/sharedLimits.ts";
 import { createDesktopHost, type DesktopHost } from "./api/tauri.ts";
 import type { ApiClients, PendingSignIn, SessionUser } from "./api/types.ts";
 import type { ComposeServices } from "./compose/composeApi.ts";
@@ -172,29 +173,45 @@ export function App({
     () => (signedInUser || localMail ? new PeopleBook() : null),
     [signedInUser, localMail],
   );
+  // The server's limits, asked once per session and shared by the mail source (the
+  // action limit) and the composer (the draft limits).
+  const mailClient = runtime === "web" && signedInUser ? clients.mail : localMail;
+  const limits = useMemo(
+    // `signedInUser`: asked again for the next person who signs in.
+    () => (mailClient && (signedInUser ?? localMail) ? sharedLimits(mailClient) : null),
+    [mailClient, signedInUser, localMail],
+  );
   const serverSource = useMemo(
     () =>
-      runtime === "web" && signedInUser
-        ? new ServerMailSource(clients.mail, signedInUser, syncRevision, people ?? undefined)
-        : localMail
-          ? new ServerMailSource(localMail, null, syncRevision, people ?? undefined, true)
+      runtime === "web" && signedInUser && limits
+        ? new ServerMailSource(
+            clients.mail,
+            signedInUser,
+            syncRevision,
+            people ?? undefined,
+            false,
+            limits,
+          )
+        : localMail && limits
+          ? new ServerMailSource(localMail, null, syncRevision, people ?? undefined, true, limits)
           : null,
-    [runtime, signedInUser, localMail, clients, syncRevision, people],
+    [runtime, signedInUser, localMail, clients, syncRevision, people, limits],
   );
   const source = sourceProp ?? serverSource ?? sampleSource;
   // Sending works with real mail only; the sample data keeps it "Not Available Yet".
   const composeServices = useMemo<ComposeServices | undefined>(
     () =>
-      source === serverSource && people
+      source === serverSource && people && limits
         ? {
             client: localMail ?? clients.mail,
             people,
+            limits,
             onSent: () => {
               setSyncRevision((n) => n + 1);
             },
           }
         : undefined,
-    [source, serverSource, people, clients, localMail],
+    [source, serverSource, people, clients, localMail, limits],
   );
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");

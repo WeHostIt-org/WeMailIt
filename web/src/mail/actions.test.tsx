@@ -67,9 +67,9 @@ describe("mail actions with sample data", () => {
       expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
     });
     const search = screen.getByRole("searchbox", { name: "Search All Mail" });
-    fireEvent.keyDown(search, { key: "e" });
+    fireEvent.keyDown(search, { key: "e", code: "KeyE" });
     expect(within(reader()).queryByRole("alert")).toBeNull();
-    fireEvent.keyDown(reader(), { key: "e" });
+    fireEvent.keyDown(reader(), { key: "e", code: "KeyE" });
     expect(await within(reader()).findByRole("alert")).toHaveTextContent(
       "This account has no Archive folder.",
     );
@@ -104,7 +104,7 @@ describe("mail actions with sample data", () => {
     expect(readerTitle()).toHaveTextContent("Mailcow Cutover Weekend");
     fireEvent.keyDown(document.body, { key: "Delete" });
     fireEvent.keyDown(reader(), { key: "Delete" });
-    fireEvent.keyDown(folders(), { key: "e" });
+    fireEvent.keyDown(folders(), { key: "e", code: "KeyE" });
     // In the list, but not on a row (the filter buttons).
     const allFilter = screen.getByRole("button", { name: "All" });
     fireEvent.keyDown(allFilter, { key: "Delete" });

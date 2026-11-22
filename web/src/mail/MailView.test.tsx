@@ -73,9 +73,9 @@ describe("mail view with sample data", () => {
     first.focus();
     fireEvent.keyDown(list, { key: "ArrowDown" });
     expect(options()[1]).toHaveFocus();
-    fireEvent.keyDown(list, { key: "j" });
+    fireEvent.keyDown(list, { key: "j", code: "KeyJ" });
     expect(options()[2]).toHaveFocus();
-    fireEvent.keyDown(list, { key: "k" });
+    fireEvent.keyDown(list, { key: "k", code: "KeyK" });
     expect(options()[1]).toHaveFocus();
     // Moving focus does not open the conversation…
     expect(options()[0]).toHaveAttribute("aria-selected", "true");

@@ -5,6 +5,7 @@ import type {
   MailAttachmentWire,
   MailClient,
   MailFolderWire,
+  MailLimits,
   SaveOutcome,
   SessionUser,
   SyncResult,
@@ -31,6 +32,7 @@ import type {
   SearchResults,
 } from "./model.ts";
 import { NO_OUTCOME } from "./model.ts";
+import { sharedLimits } from "../api/sharedLimits.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
 import type { MailSource } from "./source.ts";
 import { searchProblem } from "./searchText.ts";
@@ -186,6 +188,11 @@ export class ServerMailSource implements MailSource {
     private readonly people?: PeopleBook,
     /** The embedded engine of the desktop app rather than a WeMailIt server. */
     private readonly desktop = false,
+    /**
+     * The server's limits, asked once (`api/sharedLimits.ts`); `App` passes the loader
+     * the composer uses too, so the route is fetched once per session.
+     */
+    private readonly limits: () => Promise<MailLimits> = sharedLimits(client),
   ) {
     if (!desktop) this.downloadAttachment = (m, a) => this.download(m, a);
     else if (client.saveAttachment) this.saveAttachment = (m, a) => this.saveToFile(m, a);
@@ -403,15 +410,9 @@ export class ServerMailSource implements MailSource {
     return outcomeOf(report);
   }
 
-  private limit: Promise<number> | null = null;
-
-  /** The server's `maxActionMessages`, asked once. */
+  /** The server's `maxActionMessages`, from the limits shared with the composer. */
   actionLimit(): Promise<number> {
-    this.limit ??= this.client.limits().then((l) => l.maxActionMessages);
-    this.limit.catch(() => {
-      this.limit = null;
-    });
-    return this.limit;
+    return this.limits().then((l) => l.maxActionMessages);
   }
 
   getContact(): Promise<Contact | null> {

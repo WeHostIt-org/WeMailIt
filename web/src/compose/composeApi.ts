@@ -11,6 +11,11 @@ import type { ReplyMode } from "./replyDefaults.ts";
 export interface ComposeServices {
   client: MailClient;
   people: PeopleBook;
+  /**
+   * The server's limits, asked once and shared with the mail source
+   * (`api/sharedLimits.ts`); a failed request is asked again on the next call.
+   */
+  limits: () => Promise<MailLimits>;
   /** Reloads the lists after a send, through the normal data paths. */
   onSent: () => void;
 }

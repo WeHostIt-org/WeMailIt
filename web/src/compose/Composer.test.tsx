@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
-import type { SendRequestWire } from "../api/types.ts";
+import type { MailLimits, SendRequestWire } from "../api/types.ts";
 import { renderApp } from "../test/renderApp.tsx";
 
 const SEND_PATH = "/mail/accounts/a1/send";
@@ -13,8 +13,12 @@ beforeAll(() => {
 });
 
 /** Signs in with Mailbox Login on a fake server and shows that person's mail. */
-async function openServerMail(options: { latencyMs?: number } = {}) {
-  const fake = new FakeServer({ start: "signedOut", ...options });
+async function openServerMail(options: { latencyMs?: number; limits?: Partial<MailLimits> } = {}) {
+  const { limits, ...rest } = options;
+  const fake = new FakeServer({ start: "signedOut", ...rest });
+  // The limits are asked once per session (the mail window asks first), so they are set
+  // before the window opens.
+  if (limits) fake.limits = { ...fake.limits, ...limits };
   await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
   await fake.mail.syncAccount("a1");
   await renderApp({ source: "server", clients: fake });
@@ -237,9 +241,18 @@ describe("the composer", () => {
     expect(within(list).getByText("Refused")).toBeInTheDocument();
   });
 
+  it("asks the server's limits once for the mail window and the composer", async () => {
+    const fake = await openServerMail({ latencyMs: 20 });
+    await openNewMessage(fake);
+    fireEvent.click(screen.getByRole("button", { name: "New Message" }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(fake.exchanges.filter((e) => e.path === "/mail/limits")).toHaveLength(1);
+  });
+
   it("checks attachments against the limits the server reports", async () => {
-    const fake = await openServerMail();
-    fake.limits = { ...fake.limits, maxAttachmentBytes: 1000 };
+    const fake = await openServerMail({ limits: { maxAttachmentBytes: 1000 } });
     const composer = await openNewMessage(fake);
     const input = composer.querySelector<HTMLInputElement>('input[type="file"]');
     if (!input) throw new Error("no file input");

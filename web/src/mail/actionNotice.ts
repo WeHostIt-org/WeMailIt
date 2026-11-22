@@ -55,18 +55,43 @@ export function flagNotice(outcome: ActionOutcome, what: string): ActionNotice |
 }
 
 /**
+ * The folders a move left copies in, by kind of outcome: the copied-but-not-removed ones
+ * and the still-marked-deleted ones can come from different folders (a search, All
+ * Inboxes).
+ */
+export interface MoveSources {
+  copied: readonly string[];
+  marked: readonly string[];
+}
+
+/** "Inbox", "Inbox and Projects", "Inbox, Projects and Work". */
+function nameList(names: readonly string[]): string {
+  const unique = [...new Set(names)];
+  if (unique.length === 0) return "this folder";
+  if (unique.length === 1) return unique[0] ?? "";
+  return `${unique.slice(0, -1).join(", ")} and ${unique[unique.length - 1] ?? ""}`;
+}
+
+/**
  * After a move (Archive, Delete, Junk, Not Junk, Move To) that did not move every
- * message. `to` and `from` are folder names ("Projects", "Inbox").
+ * message. `to` is a folder name ("Projects"); `from` the folder the messages came from
+ * ("Inbox"), or the folders per kind of outcome when they came from several.
  */
 export function moveNotice(
   outcome: ActionOutcome,
-  { to, from }: { to: string; from: string },
+  { to, from }: { to: string; from: string | MoveSources },
 ): ActionNotice | null {
   if (!incomplete(outcome)) return null;
   const total = counted(outcome);
   const of = plural(total, "message", "messages");
   const { failed, copiedNotRemoved: copied, copiedMarkedDeleted: marked, unknown } = outcome;
   const kinds = [copied, marked, unknown, failed].filter((n) => n > 0).length;
+  const sources: MoveSources = typeof from === "string" ? { copied: [from], marked: [from] } : from;
+  const copiedFrom = nameList(sources.copied);
+  const markedFrom = nameList(sources.marked);
+  // Copies left in two folders or more (one message is always in one folder).
+  const severalCopied = new Set(sources.copied).size > 1;
+  const severalMarked = new Set(sources.marked).size > 1;
 
   if (kinds === 1) {
     if (failed > 0)
@@ -77,16 +102,18 @@ export function moveNotice(
       };
     if (copied > 0)
       return {
-        text:
-          copied === 1
-            ? `1 of ${of} was copied to ${to} but could not be removed from ${from}, so it is in both folders now. ${SHOWN_AS_NOW}`
-            : `${String(copied)} of ${of} were copied to ${to} but could not be removed from ${from}, so they are in both folders now. ${SHOWN_AS_NOW}`,
+        text: severalCopied
+          ? `${String(copied)} of ${of} were copied to ${to} but could not be removed from ${copiedFrom}, so each of them is in two folders now. ${SHOWN_AS_NOW}`
+          : copied === 1
+            ? `1 of ${of} was copied to ${to} but could not be removed from ${copiedFrom}, so it is in both folders now. ${SHOWN_AS_NOW}`
+            : `${String(copied)} of ${of} were copied to ${to} but could not be removed from ${copiedFrom}, so they are in both folders now. ${SHOWN_AS_NOW}`,
       };
     return {
-      text:
-        marked === 1
-          ? `1 of ${of} is now in both ${from} and ${to}, and the one in ${from} is still marked deleted on the mail server, so another mail program could remove it from ${from}. The copy in ${to} stays. ${SHOWN_AS_NOW}`
-          : `${String(marked)} of ${of} are now in both ${from} and ${to}, and the ones in ${from} are still marked deleted on the mail server, so another mail program could remove them from ${from}. The copies in ${to} stay. ${SHOWN_AS_NOW}`,
+      text: severalMarked
+        ? `${String(marked)} of ${of} are now in ${to} and still in ${markedFrom}, where they are still marked deleted on the mail server, so another mail program could remove them from there. The copies in ${to} stay. ${SHOWN_AS_NOW}`
+        : marked === 1
+          ? `1 of ${of} is now in both ${markedFrom} and ${to}, and the one in ${markedFrom} is still marked deleted on the mail server, so another mail program could remove it from ${markedFrom}. The copy in ${to} stays. ${SHOWN_AS_NOW}`
+          : `${String(marked)} of ${of} are now in both ${markedFrom} and ${to}, and the ones in ${markedFrom} are still marked deleted on the mail server, so another mail program could remove them from ${markedFrom}. The copies in ${to} stay. ${SHOWN_AS_NOW}`,
     };
   }
 
@@ -97,15 +124,19 @@ export function moveNotice(
     items.push(`${String(outcome.done)} ${one(outcome.done) ? "was" : "were"} moved.`);
   if (copied > 0)
     items.push(
-      one(copied)
-        ? `1 is in both folders: it was copied to ${to} but could not be removed from ${from}.`
-        : `${String(copied)} are in both folders: they were copied to ${to} but could not be removed from ${from}.`,
+      severalCopied
+        ? `${String(copied)} are each in two folders: they were copied to ${to} but could not be removed from ${copiedFrom}.`
+        : one(copied)
+          ? `1 is in both folders: it was copied to ${to} but could not be removed from ${copiedFrom}.`
+          : `${String(copied)} are in both folders: they were copied to ${to} but could not be removed from ${copiedFrom}.`,
     );
   if (marked > 0)
     items.push(
-      one(marked)
-        ? `1 is in both folders and still marked deleted in ${from}. Another mail program could remove it from ${from}; the copy in ${to} stays.`
-        : `${String(marked)} are in both folders and still marked deleted in ${from}. Another mail program could remove them from ${from}; the copies in ${to} stay.`,
+      severalMarked
+        ? `${String(marked)} are each in two folders and still marked deleted in ${markedFrom}. Another mail program could remove them from there; the copies in ${to} stay.`
+        : one(marked)
+          ? `1 is in both folders and still marked deleted in ${markedFrom}. Another mail program could remove it from ${markedFrom}; the copy in ${to} stays.`
+          : `${String(marked)} are in both folders and still marked deleted in ${markedFrom}. Another mail program could remove them from ${markedFrom}; the copies in ${to} stay.`,
     );
   if (unknown > 0)
     items.push(

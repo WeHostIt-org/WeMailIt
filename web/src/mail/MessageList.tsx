@@ -15,7 +15,7 @@ export interface ListChoice {
   onToggle: (id: string) => void;
   /** Shift+click: every row from the one clicked last. */
   onRange: (id: string) => void;
-  /** Shift+Up, Shift+Down: adds the next row (and the focused one). */
+  /** Shift+Up, Shift+Down from the focused row: the range from the anchor to the next row. */
   onExtend: (from: string, to: string) => void;
   /** Ctrl+A: every listed row. */
   onChooseAll: () => void;
@@ -103,8 +103,9 @@ export function MessageList({
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.altKey || e.metaKey) return;
     const index = tabStop ? ids.indexOf(tabStop) : -1;
+    // Letters are matched by the key's place (`code`), so they work on every layout.
     if (e.ctrlKey) {
-      if (choice && (e.key === "a" || e.key === "A") && !e.shiftKey) {
+      if (choice && e.code === "KeyA" && !e.shiftKey) {
         e.preventDefault();
         choice.onChooseAll();
       }
@@ -125,14 +126,21 @@ export function MessageList({
       choice.onMenu(tabStop, insideRow(rowRefs.current.get(tabStop) ?? null));
       return;
     }
-    switch (e.key) {
+    // J and K move like Down and Up, X chooses: by place, like the window's shortcuts.
+    const key =
+      e.code === "KeyX"
+        ? "Choose"
+        : !e.shiftKey && e.code === "KeyJ"
+          ? "ArrowDown"
+          : !e.shiftKey && e.code === "KeyK"
+            ? "ArrowUp"
+            : e.key;
+    switch (key) {
       case "ArrowDown":
-      case "j":
         e.preventDefault();
         focusRow(ids[Math.min(ids.length - 1, index + 1)]);
         break;
       case "ArrowUp":
-      case "k":
         e.preventDefault();
         focusRow(ids[Math.max(0, index - 1)]);
         break;
@@ -151,8 +159,7 @@ export function MessageList({
           onOpen(tabStop);
         }
         break;
-      case "x":
-      case "X":
+      case "Choose":
         if (choice && tabStop) {
           e.preventDefault();
           choice.onToggle(tabStop);

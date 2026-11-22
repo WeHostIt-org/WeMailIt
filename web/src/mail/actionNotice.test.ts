@@ -68,6 +68,56 @@ describe("action notices", () => {
     });
   });
 
+  it("names the folders each kind of outcome left copies in", () => {
+    // From one folder (per kind) the sentences are the mockup's, also when the lists of
+    // the two kinds differ.
+    expect(
+      moveNotice(outcome({ done: 5, copiedNotRemoved: 2 }), {
+        to: "Projects",
+        from: { copied: ["Inbox"], marked: [] },
+      })?.text,
+    ).toBe(
+      "2 of 7 messages were copied to Projects but could not be removed from Inbox, so they are in both folders now. The list shows them as they are now.",
+    );
+    expect(
+      moveNotice(outcome({ done: 3, copiedNotRemoved: 2, copiedMarkedDeleted: 1 }), {
+        to: "Archive",
+        from: { copied: ["INBOX"], marked: ["Projects"] },
+      })?.items,
+    ).toEqual([
+      "3 were moved.",
+      "2 are in both folders: they were copied to Archive but could not be removed from INBOX.",
+      "1 is in both folders and still marked deleted in Projects. Another mail program could remove it from Projects; the copy in Archive stays.",
+    ]);
+    // From several folders.
+    expect(
+      moveNotice(outcome({ done: 1, copiedNotRemoved: 3 }), {
+        to: "Archive",
+        from: { copied: ["INBOX", "Projects", "Work"], marked: [] },
+      })?.text,
+    ).toBe(
+      "3 of 4 messages were copied to Archive but could not be removed from INBOX, Projects and Work, so each of them is in two folders now. The list shows them as they are now.",
+    );
+    expect(
+      moveNotice(outcome({ copiedMarkedDeleted: 2 }), {
+        to: "Archive",
+        from: { copied: [], marked: ["INBOX", "Projects"] },
+      })?.text,
+    ).toBe(
+      "2 of 2 messages are now in Archive and still in INBOX and Projects, where they are still marked deleted on the mail server, so another mail program could remove them from there. The copies in Archive stay. The list shows them as they are now.",
+    );
+    expect(
+      moveNotice(outcome({ failed: 1, copiedNotRemoved: 2, copiedMarkedDeleted: 2 }), {
+        to: "Archive",
+        from: { copied: ["INBOX", "Projects"], marked: ["INBOX", "Work"] },
+      })?.items,
+    ).toEqual([
+      "2 are each in two folders: they were copied to Archive but could not be removed from INBOX and Projects.",
+      "2 are each in two folders and still marked deleted in INBOX and Work. Another mail program could remove them from there; the copies in Archive stay.",
+      "1 could not be moved.",
+    ]);
+  });
+
   it("adds outcomes, joins a refusal with the rest, and words the limit", () => {
     expect(addOutcomes(outcome({ done: 1, unknown: 2 }), outcome({ done: 2, failed: 1 }))).toEqual(
       outcome({ done: 3, unknown: 2, failed: 1 }),

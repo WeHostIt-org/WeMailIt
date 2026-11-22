@@ -74,6 +74,8 @@ interface Listing {
   found?: { total: number; returned: number };
   /** The reload it came from (see `reloads`). */
   reload: number;
+  /** Which load it came from: counted up each time the list is asked for (`loads`). */
+  loadedAt: number;
 }
 
 const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
@@ -87,17 +89,27 @@ const DEFAULT_ACTION_LIMIT = 1000;
 /** Why Move To cannot be used for conversations of two accounts. */
 export const MOVE_TWO_ACCOUNTS = "Choose conversations from one account to move them to a folder.";
 
+type Patch = Partial<Pick<Conversation, "unread" | "flagged">>;
+
 /**
- * Changes shown before the source confirms them (removed conversations, read and flag
- * states), for one listing: a new listing comes from the source and replaces them.
+ * One action's change, shown before the source confirms it: conversations removed from
+ * the list, and read and flag states, by conversation id. Every pending change is
+ * applied, in order, over whatever listing is current. When its request settles, the
+ * conversations it could not change are taken out of it (the listing shows them as they
+ * are), and it stays only for listings asked for before that (`settledAt`): a listing
+ * asked for later comes from the source after the change and shows it itself.
  */
-interface Pending {
-  listing: Listing | undefined;
+interface PendingChange {
+  id: number;
   removed: ReadonlySet<string>;
-  patches: ReadonlyMap<string, Partial<Pick<Conversation, "unread" | "flagged">>>;
+  patches: ReadonlyMap<string, Patch>;
+  /** `loads` when its request settled; null while it is under way. */
+  settledAt: number | null;
 }
 
-const NOTHING_PENDING: Omit<Pending, "listing"> = { removed: new Set(), patches: new Map() };
+/** Whether a pending change still applies to a listing. */
+const appliesTo = (change: PendingChange, listing: Listing | undefined) =>
+  change.settledAt === null || listing === undefined || listing.loadedAt <= change.settledAt;
 
 /** Whether a key press belongs to a text field (shortcuts leave those alone). */
 function isTyping(target: EventTarget | null): boolean {
@@ -285,9 +297,26 @@ export function MailView({
 
   const searching = search !== "" && source.search !== undefined;
   const searchFolderId = searchFolderOf(view, overview.folders);
+
+  // A new filter, sort or search ends the choice (and closes the menu and the picker):
+  // a choice the new list hides must not come back when it shows those rows again, nor
+  // be changed by the next action. Adjusted during render, once per change.
+  const listKey = [filter, sort, searching ? search : "", searchFolderId ?? ""].join("\u0000");
+  const [choiceKey, setChoiceKey] = useState(listKey);
+  if (choiceKey !== listKey) {
+    setChoiceKey(listKey);
+    setChosenIds([]);
+    setAnchorId(null);
+    setMenu(null);
+    setPicker(null);
+  }
   // Bumped to load the list again after an action that only partly worked.
   const [reloads, setReloads] = useState(0);
+  // Counted up each time the list is asked for (see `PendingChange.settledAt`).
+  const loads = useRef(0);
   const load = useCallback(async (): Promise<Listing> => {
+    const loadedAt = ++loads.current;
+    const reload = reloads;
     if (searching && source.search) {
       const found = await source.search({
         text: search,
@@ -298,30 +327,39 @@ export function MailView({
       return {
         conversations: found.conversations,
         found: { total: found.total, returned: found.returned },
-        reload: reloads,
+        reload,
+        loadedAt,
       };
     }
     return {
       conversations: await source.listConversations({ view, filter, sort }),
-      reload: reloads,
+      reload,
+      loadedAt,
     };
   }, [source, view, filter, sort, searching, search, searchFolderId, reloads]);
   const listState = useAsync(load);
   const listing = asyncValue(listState);
 
   // Actions show at once and are taken back if the source refuses them.
-  const [pendingState, setPending] = useState<Pending>({ listing: undefined, ...NOTHING_PENDING });
-  const pending = pendingState.listing === listing ? pendingState : NOTHING_PENDING;
-  const conversations = useMemo(
-    () =>
-      (listing?.conversations ?? [])
-        .filter((c) => !pending.removed.has(c.id))
-        .map((c) => {
-          const patch = pending.patches.get(c.id);
-          return patch ? { ...c, ...patch } : c;
-        }),
-    [listing, pending],
-  );
+  const [changes, setChanges] = useState<readonly PendingChange[]>([]);
+  const conversations = useMemo(() => {
+    const shownChanges = changes.filter((c) => appliesTo(c, listing));
+    return (listing?.conversations ?? [])
+      .filter((c) => !shownChanges.some((p) => p.removed.has(c.id)))
+      .map((c) => {
+        let shown = c;
+        for (const p of shownChanges) {
+          const patch = p.patches.get(c.id);
+          if (patch) shown = { ...shown, ...patch };
+        }
+        return shown;
+      });
+  }, [listing, changes]);
+  // The current listing, for dropping changes no listing needs any more.
+  const listingRef = useRef(listing);
+  useLayoutEffect(() => {
+    listingRef.current = listing;
+  });
   const terms = useMemo(() => (searching ? parseSearch(search) : undefined), [searching, search]);
 
   // Folder counts after an action: the source's own, loaded again (until the next
@@ -380,15 +418,6 @@ export function MailView({
     view.kind === "folder" && overview.folders.find((f) => f.id === view.folderId)?.role === "junk";
 
   const [notice, setNotice] = useState<ActionNotice | null>(null);
-  const changePending = useCallback(
-    (change: (p: Omit<Pending, "listing">) => Omit<Pending, "listing">) => {
-      setPending((p) => ({
-        listing,
-        ...change(p.listing === listing ? p : NOTHING_PENDING),
-      }));
-    },
-    [listing],
-  );
   const recount = useCallback(() => {
     source.getOverview().then(
       (value) => {
@@ -397,19 +426,50 @@ export function MailView({
       () => undefined,
     );
   }, [source, overview]);
-  const patch = useCallback(
-    (values: ReadonlyMap<string, Partial<Pick<Conversation, "unread" | "flagged">> | null>) => {
-      changePending((p) => {
-        const patches = new Map(p.patches);
-        for (const [id, v] of values) {
-          if (v) patches.set(id, { ...patches.get(id), ...v });
-          else patches.delete(id);
-        }
-        return { ...p, patches };
-      });
-    },
-    [changePending],
-  );
+
+  // Actions whose requests are under way, and whether one of them wants the list loaded
+  // again: it is, once, when the last of them has settled.
+  const nextChange = useRef(0);
+  const inFlight = useRef(0);
+  const reloadWanted = useRef(false);
+  /** Shows a change at once; returns what to call when its request has settled. */
+  const startChange = useCallback((change: Pick<PendingChange, "removed" | "patches">) => {
+    const id = ++nextChange.current;
+    inFlight.current += 1;
+    setChanges((cs) => [...cs, { id, ...change, settledAt: null }]);
+    /** `undone`: the conversations it did not change; `reload`: load the list again. */
+    return (undone: Iterable<string>, reload: boolean) => {
+      const back = new Set(undone);
+      const settledAt = loads.current;
+      setChanges((cs) =>
+        cs
+          .map((c) =>
+            c.id === id
+              ? {
+                  ...c,
+                  removed: new Set([...c.removed].filter((x) => !back.has(x))),
+                  patches: new Map([...c.patches].filter(([x]) => !back.has(x))),
+                  settledAt,
+                }
+              : c,
+          )
+          // Changes the current listing already shows are dropped.
+          .filter((c) => appliesTo(c, listingRef.current)),
+      );
+      inFlight.current -= 1;
+      reloadWanted.current ||= reload;
+      if (inFlight.current === 0 && reloadWanted.current) {
+        reloadWanted.current = false;
+        setReloads((n) => n + 1);
+      }
+    };
+  }, []);
+
+  // What the window shows now, for an action that settles later.
+  const latest = useRef({ view, filter, sort, search, selectedId, chosenIds });
+  useLayoutEffect(() => {
+    latest.current = { view, filter, sort, search, selectedId, chosenIds };
+  });
 
   /**
    * Flags or read state of conversations (their messages in their folder), one change
@@ -433,18 +493,14 @@ export function MailView({
         }
         setNotice(null);
       }
-      const before = new Map(list.map((c) => [c.id, { unread: c.unread, flagged: c.flagged }]));
-      patch(
-        new Map(
-          list.map((c) => [
-            c.id,
-            {
-              ...(change.seen === undefined ? {} : { unread: !change.seen }),
-              ...(change.flagged === undefined ? {} : { flagged: change.flagged }),
-            },
-          ]),
-        ),
-      );
+      const patch: Patch = {
+        ...(change.seen === undefined ? {} : { unread: !change.seen }),
+        ...(change.flagged === undefined ? {} : { flagged: change.flagged }),
+      };
+      const settle = startChange({
+        removed: new Set(),
+        patches: new Map(list.map((c) => [c.id, patch])),
+      });
       const groups = byFolder(list);
       void Promise.allSettled(
         groups.map((g) => setFlagsOf({ folderId: g.folderId, conversationIds: g.ids }, change)),
@@ -453,7 +509,8 @@ export function MailView({
         let outcome: ActionOutcome = NO_OUTCOME;
         let refused = 0;
         let reason = "";
-        const restore = new Map<string, Partial<Pick<Conversation, "unread" | "flagged">>>();
+        // A refused folder's conversations show as the listing has them again.
+        const restore: string[] = [];
         results.forEach((r, i) => {
           const g = groups[i];
           if (!g) return;
@@ -463,13 +520,9 @@ export function MailView({
           }
           refused += g.ids.length;
           reason ||= reasonOf(r.reason);
-          for (const id of g.ids) {
-            const b = before.get(id);
-            if (b) restore.set(id, b);
-          }
+          restore.push(...g.ids);
         });
-        if (restore.size > 0) patch(restore);
-        if (incomplete(outcome)) setReloads((n) => n + 1);
+        settle(restore, incomplete(outcome));
         if (quiet) return;
         const shownNotice = joinNotices(
           refused > 0 ? refusedNotice("change", refused, reason) : null,
@@ -478,7 +531,7 @@ export function MailView({
         if (shownNotice) setNotice(shownNotice);
       });
     },
-    [source, patch, recount, limit, setNotice],
+    [source, startChange, recount, limit, setNotice],
   );
 
   /**
@@ -516,10 +569,19 @@ export function MailView({
           return;
         }
       }
-      const moving =
-        typeof destination === "string" ? list : list.filter((c) => c.folderId !== destination.id);
+      // Conversations already where they would go stay; if that is all of them, nothing
+      // is sent (Archive inside Archive, a Move To the current folder).
+      const moving = list.filter((c) =>
+        typeof destination === "string"
+          ? folderOf(c.folderId)?.role !== destination
+          : c.folderId !== destination.id,
+      );
       if (moving.length === 0) {
-        setNotice({ text: "These messages are already in this folder." });
+        setNotice({
+          text: role
+            ? `These messages are already in ${to}.`
+            : "These messages are already in this folder.",
+        });
         return;
       }
       const messages = messagesIn(moving);
@@ -540,7 +602,9 @@ export function MailView({
           .pop() ??
         null;
       const before = { selectedId, autoOpenedId, chosenIds, anchorId };
-      changePending((p) => ({ ...p, removed: new Set([...p.removed, ...ids]) }));
+      // What the move leaves on screen: the choice comes back only if it still is.
+      const left = { view, filter, sort, search, selectedId: wasOpen ? (next?.id ?? null) : null };
+      const settle = startChange({ removed: ids, patches: new Map() });
       if (wasOpen) {
         setSelectedId(next?.id ?? null);
         setAutoOpenedId(next?.id ?? null);
@@ -559,41 +623,48 @@ export function MailView({
         let outcome: ActionOutcome = NO_OUTCOME;
         let refused = 0;
         let reason = "";
+        // Rows that did not leave (refused, or not every message moved) come back.
         const restore: string[] = [];
-        const from = new Set<string>();
+        // The folders the copies stayed in, for each kind of outcome that names them.
+        const copiedFrom = new Set<string>();
+        const markedFrom = new Set<string>();
         results.forEach((r, i) => {
           const g = groups[i];
           if (!g) return;
           if (r.status === "fulfilled") {
             outcome = addOutcomes(outcome, r.value);
-            if (incomplete(r.value)) {
-              restore.push(...g.ids);
-              from.add(folderOf(g.folderId)?.name ?? "this folder");
-            }
+            if (incomplete(r.value)) restore.push(...g.ids);
+            const name = folderOf(g.folderId)?.name ?? "this folder";
+            if (r.value.copiedNotRemoved > 0) copiedFrom.add(name);
+            if (r.value.copiedMarkedDeleted > 0) markedFrom.add(name);
             return;
           }
           refused += g.ids.length;
           reason ||= reasonOf(r.reason);
           restore.push(...g.ids);
         });
-        if (restore.length > 0)
-          changePending((p) => {
-            const removed = new Set(p.removed);
-            for (const id of restore) removed.delete(id);
-            return { ...p, removed };
-          });
-        // Refused as a whole: the choice comes back as it was.
-        if (refused === moving.length && wasOpen) {
+        settle(restore, incomplete(outcome));
+        // Refused as a whole: the choice comes back as it was, if the window still shows
+        // what the move left (otherwise only the rows come back).
+        const current = latest.current;
+        if (
+          refused === moving.length &&
+          wasOpen &&
+          current.view === left.view &&
+          current.filter === left.filter &&
+          current.sort === left.sort &&
+          current.search === left.search &&
+          current.selectedId === left.selectedId &&
+          current.chosenIds.length === 0
+        ) {
           setSelectedId(before.selectedId);
           setAutoOpenedId(before.autoOpenedId);
           setChosenIds(before.chosenIds);
           setAnchorId(before.anchorId);
         }
-        if (incomplete(outcome)) setReloads((n) => n + 1);
-        const fromName = from.size === 1 ? ([...from][0] ?? "") : "their folders";
         const shownNotice = joinNotices(
           refused > 0 ? refusedNotice("move", refused, reason, to) : null,
-          moveNotice(outcome, { to, from: fromName }),
+          moveNotice(outcome, { to, from: { copied: [...copiedFrom], marked: [...markedFrom] } }),
         );
         if (shownNotice) setNotice(shownNotice);
       });
@@ -610,7 +681,11 @@ export function MailView({
       anchorId,
       multi,
       limit,
-      changePending,
+      view,
+      filter,
+      sort,
+      search,
+      startChange,
       recount,
       setNotice,
     ],
@@ -699,8 +774,17 @@ export function MailView({
       const b = listedIds.indexOf(id);
       applyChoice(listedIds.slice(Math.min(a, b), Math.max(a, b) + 1), start);
     },
+    // As in any list: the choice is the range from the anchor to the row moved to, so
+    // moving back towards the anchor shrinks it again. From a row outside the choice, a
+    // new range starts there.
     onExtend: (from, to) => {
-      applyChoice([...choiceBase(), from, to], anchorId ?? from);
+      const start =
+        anchorId !== null && listedIds.includes(anchorId) && choiceBase().includes(from)
+          ? anchorId
+          : from;
+      const a = listedIds.indexOf(start);
+      const b = listedIds.indexOf(to);
+      applyChoice(listedIds.slice(Math.min(a, b), Math.max(a, b) + 1), start);
     },
     onChooseAll: chooseAll,
     onEnd: endChoice,
@@ -771,6 +855,11 @@ export function MailView({
       ? chosenList
       : conversations.filter((c) => c.id === menu.rowId)
     : [];
+  // The menu and the picker close when their conversations are no longer listed (moved
+  // by another action, or gone after a reload): nothing would be drawn, but the keys
+  // would stay blocked and Move To would still say it is open.
+  if (menu && menuList.length === 0) setMenu(null);
+  if (picker && pickerList.length === 0) setPicker(null);
   /** The right-click menu: the toolbar's actions, in its order, each with its key. */
   const menuGroups = (list: Conversation[]): MenuAction[][] => {
     const flags = source.setFlags !== undefined;
@@ -979,31 +1068,35 @@ export function MailView({
   // E archives, Delete moves to Trash, Shift+U and Shift+I mark unread and read, V opens
   // Move To, Ctrl+Alt+J is Junk (Not Junk inside Junk): only from the list or the reading
   // pane, not while typing, and not while a menu, a dialog or the composer is open.
+  // Letters are matched by the key's place (`code`), so they work on every keyboard
+  // layout, also where the key types another letter (Cyrillic, Greek).
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.metaKey) return;
     if (isTyping(e.target) || menu !== null || picker !== null) return;
-    const key = e.key;
-    const junkKey = e.ctrlKey && e.altKey && !e.shiftKey && (key === "j" || key === "J");
+    const code = e.code;
+    // AltGr arrives as Ctrl+Alt on Windows: AltGr+J types a character, it is not Junk.
+    const altGraph = e.getModifierState("AltGraph");
+    const junkKey = e.ctrlKey && e.altKey && !e.shiftKey && !altGraph && code === "KeyJ";
     if ((e.ctrlKey || e.altKey) && !junkKey) return;
     if (composing || document.querySelector('[aria-modal="true"]') !== null) return;
     const moves = source.moveConversations !== undefined;
     const flags = source.setFlags !== undefined;
     let run: ((list: Conversation[]) => void) | null = null;
     if (junkKey && moves) run = junk;
-    else if ((key === "e" || key === "E") && moves)
+    else if (code === "KeyE" && moves)
       run = (list) => {
         move(list, "archive");
       };
-    else if (key === "Delete" && moves)
+    else if (e.key === "Delete" && moves)
       run = (list) => {
         move(list, "trash");
       };
-    else if (e.shiftKey && (key === "U" || key === "u") && flags) run = markUnread;
-    else if (e.shiftKey && (key === "I" || key === "i") && flags)
+    else if (e.shiftKey && code === "KeyU" && flags) run = markUnread;
+    else if (e.shiftKey && code === "KeyI" && flags)
       run = (list) => {
         setFlags(list, { seen: true }, "marked read");
       };
-    else if (!e.shiftKey && (key === "v" || key === "V") && moves)
+    else if (!e.shiftKey && code === "KeyV" && moves)
       run = (list) => {
         openPicker(list, below(moveToRef.current), "toolbar");
       };

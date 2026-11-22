@@ -252,7 +252,7 @@ when you have chosen several (see
 
 | Control | What it does |
 |---|---|
-| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. |
+| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. Inside Archive it says "These messages are already in Archive." and nothing is sent. |
 | **Delete** (Delete key) | Moves the conversation to its account's Trash folder. Nothing is ever deleted permanently: in Trash, Delete says "These messages are already in Trash. WeMailIt does not delete mail permanently." |
 | **Junk** (Ctrl+Alt+J) | Moves the conversation to its account's Junk folder. Where the mail server allows it, the messages are also marked as junk so its spam filter learns. |
 | **Not Junk** (Ctrl+Alt+J) | Shown instead of Junk inside a Junk folder: moves the conversation back to its account's Inbox. |
@@ -271,6 +271,12 @@ when you have chosen several (see
   was and the reason is shown under the toolbar, for example "Cannot move this
   conversation to Trash: The mail server cannot be reached right now." or "Cannot move
   these 3 conversations to Projects: …". Close the message with its **Dismiss** button.
+  If you opened another conversation or folder (or searched, filtered or sorted) while
+  the change was under way, only the rows come back; what you opened stays open.
+- **Already there.** A move to the folder the conversations are already in (Archive
+  inside Archive, Move To the current folder) is not sent: conversations already there
+  are left out, and if that is all of them it says so, for example "These messages are
+  already in Archive."
 - **Marking read.** Opening a conversation does not mark it read at once. When you keep
   a conversation you opened for about a second, its messages in that folder are marked
   read on the mail server. Passing over it quickly (with the arrow keys and Enter, or by
@@ -304,12 +310,16 @@ when you have chosen several (see
 - **Choosing.** Point at a row: its avatar turns into a checkbox. Click the checkbox, or
   Ctrl+click the row, to add or remove it; Shift+click chooses every row from the one
   clicked last. With the keyboard: **X** on the focused row, **Shift+Up** or
-  **Shift+Down** to extend the choice, **Ctrl+A** for every listed row. Once two or more
+  **Shift+Down** to choose every row from the one clicked last to the next or previous
+  row (moving back towards it makes the choice smaller again), **Ctrl+A** for every
+  listed row. Once two or more
   are chosen, every row shows its checkbox (in Compact density too).
 - **The list header** then shows how many are chosen ("3 Selected"), **Select All 14**
   and **Clear**; the box at its left chooses or unchooses every listed row. **Clear**,
   **Escape** in the list or a plain click on a row ends the choice; Clear and Escape go
-  back to the conversation clicked last. Choosing another folder also ends it.
+  back to the conversation clicked last. Choosing another folder, searching, or changing
+  the filter or the sort also ends it, so rows the list no longer shows are never
+  changed by the next action.
 - **The reading pane** shows "3 Conversations Selected" with how many messages they
   hold, their folder and account, the first five (and "And 2 More"), and a **Clear
   Selection** button. The toolbar above it and the right-click menu change all of them.
@@ -321,8 +331,11 @@ when you have chosen several (see
 
 **Move To** (or **V**) opens a list of the folders of the conversation's account under
 the button, with a filter box. Type part of a folder's name (or of the folder it is in)
-to narrow the list; **Up** and **Down** choose, **Enter** moves, **Escape** closes and
-the keyboard focus goes back to where it was. The folder the conversations are in shows
+to narrow the list; **Up** and **Down** choose, **Enter** moves, **Escape** closes it
+and the keyboard focus goes to the toolbar's **Move To** button (also when you opened
+it with **V**); opened from the right-click menu, the focus goes back to the row. A
+click elsewhere closes it too. It also closes when its conversations leave the list
+(for example moved by another action). The folder the conversations are in shows
 **Current Folder** and cannot be chosen; Junk shows **Same As Junk**, Trash **Same As
 Delete**, and inside Junk the Inbox shows **Same As Not Junk**. If nothing matches it
 says "No folder matches "…". Check the spelling, or clear the filter."
@@ -338,9 +351,11 @@ the same actions: Reply, Reply All, Forward; Mark Read or Mark Unread, Flag or R
 Flag; Archive, Delete, Junk or Not Junk, and Move To. Right-clicking a row that is not
 chosen changes only that row and does not open it; an outline shows which row it is.
 Right-clicking a chosen row changes every chosen conversation ("3 Conversations" at the
-top). **Up** and **Down** move, **Enter** chooses, **Escape** or a click elsewhere
-closes it and the focus goes back to the row. Actions that cannot be used there are
-greyed.
+top; screen readers hear it in the menu's name, "Conversation Actions, 3
+Conversations"). **Up** and **Down** move, **Enter** chooses, **Escape** or **Tab**
+closes it and the focus goes back to the row, also when none of its actions can be
+used. A click elsewhere closes it too. It also closes when its row leaves the list.
+Actions that cannot be used there are greyed.
 
 ### When Not Everything Changed
 
@@ -355,6 +370,7 @@ not counted):
 | Copied, still marked deleted | "1 of 7 messages is now in both Inbox and Projects, and the one in Inbox is still marked deleted on the mail server, so another mail program could remove it from Inbox. The copy in Projects stays. The list shows them as they are now." |
 | Connection lost during the move | "The connection to the mail server was lost while 1 of 2 messages were being moved to Trash: they may still be here. The next sync shows where they are." |
 | Several of these | "Not all of the 7 messages were moved to Projects:" with one line per kind ("3 were moved.", "2 are in both folders: …", "1 is in both folders and still marked deleted in Inbox. …", "1 may still be here: …"), then "The list shows them as they are now." |
+| Copies left in several folders (several conversations from a search, All Inboxes or Flagged) | Each sentence names the folders that kind came from, for example "3 of 4 messages were copied to Archive but could not be removed from INBOX, Projects and Work, so each of them is in two folders now. The list shows them as they are now." |
 | Some could not be marked | "1 of 3 messages could not be marked unread. The list shows them as they are now." |
 
 After any of these the list is loaded again to show the messages as they are now. The
@@ -457,7 +473,7 @@ storage (for example in a private window), the choice applies until you close th
 | V | Move To (opens the folder list) |
 | Shift+U, Shift+I | Mark unread, mark read |
 | X | Choose or unchoose the focused conversation (Space still opens it) |
-| Shift+Up, Shift+Down | Extend the choice to the previous or next conversation |
+| Shift+Up, Shift+Down | Choose from the conversation clicked last to the previous or next one (back towards it makes the choice smaller) |
 | Ctrl+A | Choose every listed conversation |
 | Escape in the list | End the choice (back to the conversation clicked last) |
 | Ctrl+Click, Shift+Click | Add or remove one row; choose a range of rows |
@@ -475,6 +491,11 @@ storage (for example in a private window), the choice applies until you close th
 
 In a web browser some Ctrl shortcuts (such as Ctrl+1) may switch browser tabs instead;
 they work in the desktop app.
+
+The mail letter keys (J, K, E, V, X, Shift+U, Shift+I, Ctrl+A, Ctrl+Alt+J) go by the
+key's place on the keyboard, the place of that letter on an English (US) keyboard, so
+they also work with a Cyrillic, Greek or other layout. A character typed with AltGr is
+never taken for Ctrl+Alt+J.
 
 The message list is a single Tab stop: Tab moves into it at the open (or last focused)
 conversation, and the arrow keys move within it. Moving the focus does not open a

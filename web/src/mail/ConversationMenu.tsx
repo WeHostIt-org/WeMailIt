@@ -51,7 +51,12 @@ export function ConversationMenu({
   useEffect(() => {
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement ? active : null;
-    ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    // With no item that can be used, the menu itself takes the focus, so Escape and Tab
+    // still reach it and close it.
+    (
+      ref.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ??
+      ref.current
+    )?.focus();
   }, []);
   const returnFocus = () => {
     if (opener.current?.isConnected) opener.current.focus();
@@ -96,7 +101,9 @@ export function ConversationMenu({
       ref={ref}
       className="menu ctx-menu"
       role="menu"
-      aria-label="Conversation Actions"
+      // The heading is not read out (it is not an item): its count is in the name.
+      aria-label={heading ? `Conversation Actions, ${heading}` : "Conversation Actions"}
+      tabIndex={-1}
       onKeyDown={onKeyDown}
     >
       {heading && (

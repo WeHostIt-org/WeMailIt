@@ -116,12 +116,12 @@ describe("choosing several conversations", () => {
     const first = options()[0];
     if (!first) throw new Error("no rows");
     first.focus();
-    fireEvent.keyDown(first, { key: "x" });
+    fireEvent.keyDown(first, { key: "x", code: "KeyX" });
     fireEvent.keyDown(first, { key: "ArrowDown", shiftKey: true });
     const bar = () => screen.getByRole("toolbar", { name: "Chosen Conversations" });
     expect(bar()).toHaveTextContent("2 Selected");
     expect(row(/Invoice/)).toHaveFocus();
-    fireEvent.keyDown(row(/Invoice/), { key: "a", ctrlKey: true });
+    fireEvent.keyDown(row(/Invoice/), { key: "a", code: "KeyA", ctrlKey: true });
     expect(bar()).toHaveTextContent("14 Selected");
     expect(within(bar()).getByRole("button", { name: "Unchoose All" })).toBeInTheDocument();
     expect(reader()).toHaveTextContent("And 9 More");
@@ -160,7 +160,7 @@ describe("choosing several conversations", () => {
     await renderApp();
     fireEvent.click(row(/Invoice #4471/));
     fireEvent.click(row(/Nightly Build/), { ctrlKey: true });
-    fireEvent.keyDown(row(/Nightly Build/), { key: "U", shiftKey: true });
+    fireEvent.keyDown(row(/Nightly Build/), { key: "U", code: "KeyU", shiftKey: true });
     await waitFor(() => {
       expect(row(/Invoice #4471/)).toHaveAccessibleName(/Unread/);
     });
@@ -224,13 +224,13 @@ describe("Move To", () => {
   it("V opens it; Escape closes it and the focus goes back to the button", async () => {
     await renderApp();
     fireEvent.click(row(/Invoice #4471/));
-    fireEvent.keyDown(row(/Invoice #4471/), { key: "v" });
+    fireEvent.keyDown(row(/Invoice #4471/), { key: "v", code: "KeyV" });
     const filter = within(screen.getByRole("dialog", { name: "Move To Folder" })).getByRole(
       "combobox",
     );
     expect(filter).toHaveFocus();
     // Typing in the filter is not a shortcut.
-    fireEvent.keyDown(filter, { key: "e" });
+    fireEvent.keyDown(filter, { key: "e", code: "KeyE" });
     expect(options()).toHaveLength(14);
     fireEvent.keyDown(filter, { key: "ArrowDown" });
     expect(filter).toHaveAttribute("aria-activedescendant");
@@ -315,7 +315,12 @@ describe("inside the Junk folder", () => {
   it("Junk becomes Not Junk, which moves back to the Inbox", async () => {
     await renderApp();
     fireEvent.click(row(/Invoice #4471/));
-    fireEvent.keyDown(row(/Invoice #4471/), { key: "j", ctrlKey: true, altKey: true });
+    fireEvent.keyDown(row(/Invoice #4471/), {
+      key: "j",
+      code: "KeyJ",
+      ctrlKey: true,
+      altKey: true,
+    });
     await waitFor(() => {
       expect(options()).toHaveLength(13);
     });
@@ -341,10 +346,10 @@ describe("shortcuts", () => {
     const search = screen.getByRole("searchbox");
     search.focus();
     for (const key of [
-      { key: "U", shiftKey: true },
-      { key: "v" },
+      { key: "U", code: "KeyU", shiftKey: true },
+      { key: "v", code: "KeyV" },
       { key: "Delete" },
-      { key: "j", ctrlKey: true, altKey: true },
+      { key: "j", code: "KeyJ", ctrlKey: true, altKey: true },
     ])
       fireEvent.keyDown(search, key);
     await wait(50);
