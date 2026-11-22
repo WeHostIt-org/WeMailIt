@@ -14,8 +14,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use wemailit_core::testing::{FakeImap, FakeSmtp, FakeSmtpOptions};
 use wemailit_core::{
-    AccountConfig, AccountId, HtmlWorker, MemorySecretStore, OwnerId, Secret, TestHooks,
-    TransportSecurity,
+    AccountConfig, HtmlWorker, MemorySecretStore, OwnerId, Secret, TestHooks, TransportSecurity,
 };
 use wemailit_desktop_lib::commands::attachments::{self, SaveDialog};
 use wemailit_desktop_lib::commands::error::CommandError;
@@ -931,6 +930,7 @@ async fn the_mail_frame_serves_the_sanitised_document_with_the_servers_headers()
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_data_directories_keep_their_passwords_apart() {
+    use wemailit_core::AccountId;
     use wemailit_desktop_lib::secrets::CredentialManagerStore;
 
     let (imap, smtp, hooks) = fakes(FakeSmtpOptions::default()).await;
