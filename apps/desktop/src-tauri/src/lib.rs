@@ -153,16 +153,26 @@ pub fn run() -> ExitCode {
         // anything (see engine_host for the lock that backs this up). If the
         // window was closed and the app is still finishing work (see the exit
         // hold below), the window is opened again instead.
+        //
+        // The plugin calls this synchronously from its window procedure on the
+        // main thread, and building a webview window there deadlocks on
+        // Windows, so a new window is built on the async runtime after this
+        // returns (Tauri hands the creation to the event loop from there).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
-            } else if open_main_window(app).is_err() {
-                tracing::error!(
-                    code = "window_reopen_failed",
-                    "the window could not be opened again"
-                );
+            } else {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if open_main_window(&handle).is_err() {
+                        tracing::error!(
+                            code = "window_reopen_failed",
+                            "the window could not be opened again"
+                        );
+                    }
+                });
             }
         }))
         // HTML mail for the reading pane's sandboxed frame (see `mail_frame`).

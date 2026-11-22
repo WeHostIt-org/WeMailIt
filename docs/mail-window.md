@@ -156,7 +156,9 @@ web client, with your computer doing the server's part. The differences:
   new WeMailIt window. A web link (`http://` or `https://`) opens in your default
   browser; an email link (`mailto:`) opens a new message in your default mail program.
   Nothing else opens: links to files on your computer or a network share, scripts and
-  every other kind of link do nothing. Web links to your own computer (`localhost`),
+  every other kind of link do nothing. Web links to your own computer (`localhost`,
+  `127.0.0.1`, `[::1]` and the like), email links that carry a subject, copies or
+  other extras (`mailto:…?subject=…`), very long links (over 2048 characters),
   links with a user name or password in them, and links with unusual characters (a
   server name with anything but letters, digits, dots and dashes, or characters such
   as `"`, `|`, `^`, `<`, `>` or spaces in the address) do nothing either. At most a few

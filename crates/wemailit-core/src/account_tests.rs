@@ -455,3 +455,46 @@ async fn server_settings_are_validated_before_anything_is_contacted() {
     assert_eq!(failure.failure.error.code, ErrorCode::AuthenticationFailed);
     assert_eq!(f.imap.with(|s| s.connections), connections);
 }
+
+/// A sync that is still running after both checks is waited for at most the
+/// check's time limit (not the sync timeout), then the change fails as busy
+/// and nothing is saved.
+#[tokio::test]
+async fn server_settings_wait_for_a_running_sync_only_as_long_as_a_check() {
+    let f = setup().await;
+    f.engine.sync_account(f.account.id).await.unwrap();
+    // The next sync stalls at its folder list; the check's own LIST is not held.
+    let hold = crate::imap::fake::Hold::new("LIST");
+    f.imap.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let account = f.account.id;
+    let sync = tokio::spawn(async move { engine.sync_account(account).await });
+    hold.reached.notified().await;
+
+    let limit = Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    let update = f.engine.update_servers(
+        f.account.id,
+        plain("imap.example.org", f.imap.port),
+        plain("smtp.example.org", f.smtp.port),
+        limit,
+    );
+    // Without the bound this would wait for the sync timeout (minutes).
+    let err = tokio::time::timeout(Duration::from_secs(60), update)
+        .await
+        .expect("the change waits at most the check's time limit for the sync")
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::Busy, "{err:?}");
+    assert!(started.elapsed() >= limit, "{:?}", started.elapsed());
+
+    hold.release.notify_one();
+    sync.await.unwrap().unwrap();
+    // Once the sync is done the same change goes through.
+    let update = f
+        .update(
+            plain("imap.example.org", f.imap.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    assert!(matches!(update, ServerUpdate::Saved { .. }), "{update:?}");
+}

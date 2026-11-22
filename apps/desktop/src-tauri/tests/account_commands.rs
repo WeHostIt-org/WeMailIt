@@ -19,7 +19,7 @@ use wemailit_core::{
     AccountConfig, AccountId, HtmlWorker, MemorySecretStore, OwnerId, Secret, SecretKey,
     SecretKind, SecretStore, ServerEndpoint, TestHooks, TransportSecurity,
 };
-use wemailit_desktop_lib::commands::accounts::{self, HostChange, ServerConfirm};
+use wemailit_desktop_lib::commands::accounts::{self, HostChange, HostMove, ServerConfirm};
 use wemailit_desktop_lib::commands::error::CommandError;
 use wemailit_desktop_lib::commands::limits::{Policy, WindowLimit};
 use wemailit_desktop_lib::commands::mail;
@@ -828,13 +828,18 @@ async fn a_new_host_is_confirmed_first_and_declining_changes_nothing() {
         asked,
         [HostChange {
             email: ADA.to_owned(),
-            imap: Some("localhost".to_owned()),
+            imap: Some(HostMove {
+                from: "127.0.0.1".to_owned(),
+                to: "localhost".to_owned(),
+            }),
             smtp: None,
         }]
     );
     let text = asked[0].text();
     assert!(
-        text.contains(ADA) && text.contains("localhost (incoming)"),
+        text.contains(ADA)
+            && text
+                .contains("Incoming server, saved:\n127.0.0.1\nIncoming server, new:\nlocalhost"),
         "{text}"
     );
     assert!(text.contains("password saved for this account"), "{text}");
@@ -849,7 +854,10 @@ async fn a_new_host_is_confirmed_first_and_declining_changes_nothing() {
         .await;
     assert_eq!(code(&e), "conflict");
     assert_eq!(confirm.asked()[1].imap, None);
-    assert_eq!(confirm.asked()[1].smtp.as_deref(), Some("localhost"));
+    assert_eq!(
+        confirm.asked()[1].smtp.as_ref().map(|m| m.to.as_str()),
+        Some("localhost")
+    );
     assert_eq!(contacted(), before, "nothing was contacted");
 
     // Nothing changed: the servers, the mail, the password, the status.
@@ -881,6 +889,35 @@ async fn a_new_host_is_confirmed_first_and_declining_changes_nothing() {
     .unwrap_err();
     assert_eq!(code(&e), "internal");
     assert_eq!(contacted(), before, "nothing was contacted");
+}
+
+/// A new host longer than the confirmation shows whole is a field problem:
+/// no dialog, nothing contacted, nothing changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_host_too_long_for_the_confirmation_is_a_field_problem() {
+    let f = fixture().await;
+    let confirm = TestConfirm::answering(true);
+    f.mail.set_server_confirm(confirm.clone());
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    let before = (f.imap.connections(), f.smtp.connections());
+    // A valid host name (labels of at most 63), 128 characters long.
+    let long = format!("{}.{}.example", "a".repeat(60), "b".repeat(58));
+    assert!(long.len() > accounts::MAX_CONFIRMED_HOST_CHARS);
+    let e = f
+        .fail(
+            "account_update_servers",
+            servers(id, "127.0.0.1", f.imap.port(), &long, f.smtp.port()),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("validation_failed", 422));
+    let fields = e.fields.clone().unwrap();
+    assert_eq!(
+        (fields[0].field.as_str(), fields[0].code.as_str()),
+        ("smtp.host", "too_long")
+    );
+    assert!(confirm.asked().is_empty(), "{:?}", confirm.asked());
+    assert_eq!((f.imap.connections(), f.smtp.connections()), before);
+    assert_eq!(f.list().await[0]["smtp"]["host"], "127.0.0.1");
 }
 
 /// Server Settings with two accounts: a new incoming host removes the mail of

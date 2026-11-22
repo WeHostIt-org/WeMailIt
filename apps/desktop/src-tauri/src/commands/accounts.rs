@@ -1053,11 +1053,25 @@ async fn change_password(
 pub struct HostChange {
     /// The account's email address.
     pub email: String,
-    /// The new incoming host, if it is not the saved one.
-    pub imap: Option<String>,
-    /// The new outgoing host, if it is not the saved one.
-    pub smtp: Option<String>,
+    /// The incoming host, if the new one is not the saved one.
+    pub imap: Option<HostMove>,
+    /// The outgoing host, if the new one is not the saved one.
+    pub smtp: Option<HostMove>,
 }
+
+/// One server's host in a [`HostChange`]: the saved one and the new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostMove {
+    /// The saved host.
+    pub from: String,
+    /// The new host.
+    pub to: String,
+}
+
+/// The longest new host Server Settings asks about, in characters. A longer
+/// one is refused as a field problem before any dialog, so the dialog never
+/// has to show a host it cannot show whole.
+pub const MAX_CONFIRMED_HOST_CHARS: usize = 100;
 
 impl HostChange {
     /// The change from `saved` to the new `imap` and `smtp` endpoints, when a
@@ -1065,8 +1079,12 @@ impl HostChange {
     /// without case or a trailing dot); `None` for a change of only ports or
     /// security.
     pub fn between(saved: &AccountConfig, imap: &Endpoint, smtp: &Endpoint) -> Option<Self> {
-        let changed =
-            |old: &str, new: &str| (!wemailit_core::same_host(old, new)).then(|| new.to_owned());
+        let changed = |old: &str, new: &str| {
+            (!wemailit_core::same_host(old, new)).then(|| HostMove {
+                from: old.to_owned(),
+                to: new.to_owned(),
+            })
+        };
         let change = Self {
             email: saved.email.clone(),
             imap: changed(&saved.imap.host, &imap.host),
@@ -1075,27 +1093,62 @@ impl HostChange {
         (change.imap.is_some() || change.smtp.is_some()).then_some(change)
     }
 
+    /// `422` with a field problem for each new host longer than
+    /// [`MAX_CONFIRMED_HOST_CHARS`] (`imap.host`, `smtp.host`), before any
+    /// dialog is shown.
+    ///
+    /// # Errors
+    ///
+    /// The validation error, when a new host is too long.
+    pub fn check_lengths(&self) -> Result<(), CommandError> {
+        let mut problems = Problems::default();
+        for (field, change) in [("imap.host", &self.imap), ("smtp.host", &self.smtp)] {
+            if change
+                .as_ref()
+                .is_some_and(|c| c.to.chars().count() > MAX_CONFIRMED_HOST_CHARS)
+            {
+                problems.add(
+                    field,
+                    "too_long",
+                    &format!("Use a host name of at most {MAX_CONFIRMED_HOST_CHARS} characters."),
+                );
+            }
+        }
+        problems.finish()
+    }
+
     /// The dialog's title.
     pub fn title(&self) -> &'static str {
         "Sign In To A New Mail Server?"
     }
 
-    /// The dialog's text: the address, the new host(s), and that the saved
-    /// password goes there.
+    /// The dialog's text: the address, then for each server that changes the
+    /// saved host and the new host, each on a line of its own, and that the
+    /// saved password goes there.
     pub fn text(&self) -> String {
-        let hosts = match (&self.imap, &self.smtp) {
-            (Some(imap), Some(smtp)) if imap == smtp => format!("{imap} (incoming and outgoing)"),
-            (Some(imap), Some(smtp)) => format!("{imap} (incoming) and {smtp} (outgoing)"),
-            (Some(imap), None) => format!("{imap} (incoming)"),
-            (None, Some(smtp)) => format!("{smtp} (outgoing)"),
-            (None, None) => String::new(),
-        };
-        format!(
-            "The Server Settings for {} now name a new mail server: {hosts}.\n\nWeMailIt will \
-             sign in there with the password saved for this account. Go on only if you made \
-             this change yourself and trust this server.",
+        let mut text = format!(
+            "The Server Settings for {} name a new mail server. WeMailIt will sign in there \
+             with the password saved for this account.",
             self.email
-        )
+        );
+        for (server, change) in [("Incoming", &self.imap), ("Outgoing", &self.smtp)] {
+            if let Some(change) = change {
+                for line in [
+                    "\n\n",
+                    server,
+                    " server, saved:\n",
+                    &change.from,
+                    "\n",
+                    server,
+                    " server, new:\n",
+                    &change.to,
+                ] {
+                    text.push_str(line);
+                }
+            }
+        }
+        text.push_str("\n\nGo on only if you made this change yourself and trust this server.");
+        text
     }
 }
 
@@ -1194,6 +1247,10 @@ pub fn server_change_declined() -> CommandError {
 /// lock only before that work starts (to read the epoch) and after it has
 /// ended and released the engine's lock (`MailHost::after_sync`), never while
 /// holding it; and nothing the engine does here waits for the desktop's locks.
+/// The lock is global (every account's password commands wait for it), so the
+/// engine waits for a running sync of this account at most the check time
+/// limit (`check_timeout`, as each check), not the sync timeout, and then fails
+/// as busy ("try again in a moment") without changing anything.
 async fn update_servers(
     host: &MailHost,
     args: UpdateServersArgs,
@@ -1210,6 +1267,7 @@ async fn update_servers(
     // Not stoppable: the dialog's Cancel is off while it checks.
     host.keep_check();
     if let Some(change) = HostChange::between(&account.config, &imap, &smtp) {
+        change.check_lengths()?;
         let confirm = host.server_confirm()?;
         let agreed = tokio::task::spawn_blocking(move || confirm.confirm(&change))
             .await
@@ -1340,6 +1398,79 @@ pub(super) fn example_errors() -> Vec<CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The saved Mailcow account of `ada@example.org` with its servers moved to
+    /// `imap` and `smtp` (ports and security kept).
+    fn host_change(imap: &str, smtp: &str) -> Option<HostChange> {
+        let saved = AccountConfig::mailcow("Ada", "ada@example.org", "mail.example.org");
+        let to = |e: &ServerEndpoint, host: &str| Endpoint {
+            host: host.to_owned(),
+            ..Endpoint::from(e)
+        };
+        HostChange::between(&saved, &to(&saved.imap, imap), &to(&saved.smtp, smtp))
+    }
+
+    #[test]
+    fn the_confirmation_shows_each_old_and_new_host_on_a_line_of_its_own() {
+        assert_eq!(host_change("MAIL.example.org.", "mail.example.org"), None);
+
+        let both = host_change("imap.evil.example", "smtp.evil.example").unwrap();
+        assert_eq!(both.title(), "Sign In To A New Mail Server?");
+        assert_eq!(
+            both.text(),
+            "The Server Settings for ada@example.org name a new mail server. WeMailIt will \
+             sign in there with the password saved for this account.\n\n\
+             Incoming server, saved:\nmail.example.org\n\
+             Incoming server, new:\nimap.evil.example\n\n\
+             Outgoing server, saved:\nmail.example.org\n\
+             Outgoing server, new:\nsmtp.evil.example\n\n\
+             Go on only if you made this change yourself and trust this server."
+        );
+
+        let outgoing = host_change("mail.example.org", "smtp.evil.example").unwrap();
+        assert_eq!(outgoing.imap, None);
+        let text = outgoing.text();
+        assert!(!text.contains("Incoming"), "{text}");
+        assert!(
+            text.contains("\n\nOutgoing server, saved:\nmail.example.org\nOutgoing server, new:\nsmtp.evil.example\n\n"),
+            "{text}"
+        );
+        // Every host stands alone on its line, never inside a sentence.
+        for host in ["mail.example.org", "smtp.evil.example"] {
+            assert!(text.lines().any(|l| l == host), "{host}: {text}");
+            assert!(
+                !text.lines().any(|l| l != host && l.contains(host)),
+                "{host}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_host_longer_than_the_dialog_shows_is_a_field_problem() {
+        let fits = format!("{}.example", "a".repeat(MAX_CONFIRMED_HOST_CHARS - 8));
+        assert_eq!(fits.len(), MAX_CONFIRMED_HOST_CHARS);
+        assert!(host_change(&fits, &fits).unwrap().check_lengths().is_ok());
+
+        let long = format!("{}.example", "a".repeat(MAX_CONFIRMED_HOST_CHARS - 7));
+        let err = host_change(&long, "mail.example.org")
+            .unwrap()
+            .check_lengths()
+            .unwrap_err();
+        assert_eq!(err.status, 422);
+        let fields: Vec<(String, String)> = err
+            .fields
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.field, f.code))
+            .collect();
+        assert_eq!(fields, [("imap.host".to_owned(), "too_long".to_owned())]);
+        let err = host_change(&long, &long)
+            .unwrap()
+            .check_lengths()
+            .unwrap_err();
+        let fields: Vec<String> = err.fields.unwrap().into_iter().map(|f| f.field).collect();
+        assert_eq!(fields, ["imap.host", "smtp.host"]);
+    }
 
     #[test]
     fn hosts_and_addresses_are_checked_like_the_server() {

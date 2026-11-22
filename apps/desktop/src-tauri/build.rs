@@ -12,8 +12,21 @@
 //! start (`build_guard`), so it cannot be shipped by mistake.
 
 fn main() {
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&[
+    println!("cargo:rerun-if-changed=windows-app-manifest.xml");
+    // One complete Windows manifest instead of two: tauri-build's default has
+    // only the Common Controls 6 dependency, and with the GNU toolchain MinGW's
+    // `default-manifest.o` (`asInvoker`, `longPathAware`) is linked in too,
+    // under the same resource id. `windows-app-manifest.xml` has all of both,
+    // so the manifest Windows reads (this one: the test executables, which
+    // need its Common Controls 6, start) lacks nothing of MinGW's. The GNU
+    // linker may still print a duplicate-resource message, because MinGW's
+    // object is still linked; that message is expected.
+    let attributes = tauri_build::Attributes::new().windows_attributes(
+        tauri_build::WindowsAttributes::new()
+            .app_manifest(include_str!("windows-app-manifest.xml")),
+    );
+    tauri_build::try_build(
+        attributes.app_manifest(tauri_build::AppManifest::new().commands(&[
             "engine_info",
             "startup_status",
             "mail_accounts",
@@ -36,8 +49,8 @@ fn main() {
             "account_remove",
             "account_update_servers",
             "mail_save_attachment",
-        ]),
-    ))
+        ])),
+    )
     .expect("failed to run the Tauri build script");
     warn_about_development_release();
     link_windows_resource_into_tests();
@@ -58,8 +71,9 @@ fn warn_about_development_release() {
 }
 
 /// `tauri-build` links its Windows resource (which carries the application
-/// manifest selecting Common Controls v6) into the binary only. Test executables
-/// link Tauri too, and without that manifest Windows refuses to start them
+/// manifest, `windows-app-manifest.xml`, selecting Common Controls v6) into the
+/// binary only. Test executables link Tauri too, and without that manifest
+/// Windows refuses to start them
 /// (`STATUS_ENTRYPOINT_NOT_FOUND`: `TaskDialogIndirect` exists only in Common
 /// Controls v6). Link the same compiled resource into the test executables.
 fn link_windows_resource_into_tests() {

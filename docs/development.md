@@ -1227,8 +1227,11 @@ from a server or the `asset:` protocol:
   created. Every mail link has `target="_blank"` (the sanitiser's), so a click asks for
   a new window; only this handler can open something outside. It refuses the window
   and, for `http` and `https` with a plain host (`is_plain_link_host`, as the
-  sanitiser) that is not this computer (`localhost`, `*.localhost`) and without a user
-  name or password, or a `mailto` address of one plain address, and with no `"`, `^`,
+  sanitiser) that is not this computer (`localhost`, `*.localhost`, a loopback or
+  unspecified IP address: `127.0.0.0/8`, `0.0.0.0`, `::1`, `::` and their IPv4-mapped
+  forms) and without a user name or password, or a `mailto` address of one plain
+  address with no `?` query or `#` fragment (the sanitiser drops those), at most 2048
+  bytes long (the sanitiser's `MAX_HREF_BYTES`), and with no `"`, `^`,
   `|`, `<`, `>`, backtick, whitespace, control character or stray `%` in the address,
   opens it in the default browser or mail program with the `open` crate
   (`shellexecute-on-windows`: `ShellExecuteExW` directly, never PowerShell or an
@@ -1358,7 +1361,10 @@ The icons in `apps/desktop/src-tauri/icons` are generated placeholders
 **Windows GNU toolchain note.** On `x86_64-pc-windows-gnu` the desktop crate is built as
 an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.
 The linker also prints a harmless `.rsrc merge failure: multiple non-default manifests`
-warning.
+warning: MinGW links its `default-manifest.o` into every executable, beside the app's
+manifest. The app's manifest, `apps/desktop/src-tauri/windows-app-manifest.xml`
+(passed to `tauri-build` by `build.rs`), therefore holds everything of both:
+Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinGW's).
 
 ### Desktop Crate Layout
 
@@ -1510,7 +1516,10 @@ commands. Such a build (not a debug build, in development mode) refuses to start
 the UI with `cargo build --release -p wemailit-desktop --features custom-protocol` (the
 crate's feature, which turns on Tauri's) or with the Tauri CLI. A build with the
 engine's `test-support` feature (a dev-dependency only) refuses to start too, in every
-profile; the `html-worker` mode is not affected. `cargo tree -p wemailit-desktop -e
+profile; the `html-worker` mode is not affected. Its refusal prints the engine's marker
+(`wemailit_core::TEST_SUPPORT`), as the server's does, so the marker text is in any
+executable built with `test-support` and CI's search of the release binary for it is
+meaningful. `cargo tree -p wemailit-desktop -e
 normal,features | grep test-support` prints nothing: the app never links it. The CSP
 adds `object-src 'none'; base-uri 'none'; form-action 'none'`.
 
@@ -1596,10 +1605,11 @@ HTML mail is not a command: the frame loads it from the app's `wemailit-mail` sc
   in 64 KiB pieces, at most the engine's limit and within the server's sending deadline
   (60 seconds plus one second per 64 KiB), flushed to disk, then renamed over the chosen
   name; on any failure the temporary file is removed and an existing file of that name
-  is left as it was (`500` with a fixed text, or `413`, `504`). The saved file is then
-  marked as coming from the internet: an NTFS `Zone.Identifier` stream with
-  `ZoneId=3` (`mark_from_internet`), so `SmartScreen` and Office's Protected View treat
-  it as a download; a volume without streams (FAT32, exFAT) keeps the file unmarked,
+  is left as it was (`500` with a fixed text, or `413`, `504`). Before the rename the
+  temporary file is marked as coming from the internet: an NTFS `Zone.Identifier`
+  stream with `ZoneId=3` (`mark_from_internet`), which moves with the file, so the
+  chosen name never holds an unmarked file and `SmartScreen` and Office's Protected
+  View treat it as a download; a volume without streams (FAT32, exFAT) keeps the file unmarked,
   logged at debug level. The write holds an in-flight guard, so closing the window
   does not cut a file off. Only the chosen folder is written to. The file is never
   opened or run. The window has no dialog or file
@@ -1729,7 +1739,11 @@ seconds, or null) and `state` (`{status, at}` or null).
   later" answer is `try_later`. Server Settings does the same with the saved passwords
   (`OwnerHandle::update_servers`; the sending password is the separate one if saved,
   else the mailbox password). A connection problem while saving (after the checks
-  worked) is reported on `smtp.host`.
+  worked) is reported on `smtp.host`. The save waits for a running sync of the account
+  at most the check time limit (15 seconds, not the 20-minute sync timeout), because
+  the desktop holds its password lock, which every account's password commands share,
+  meanwhile; a sync still running then is `busy` ("try again in a moment") and nothing
+  changes.
 - **Server Settings.** The same IMAP host name (compared without case or a trailing
   dot) counts as the same server: changing only the port or security, or only the
   outgoing server, keeps the downloaded mail. A new IMAP host replaces the account's
@@ -1741,13 +1755,16 @@ seconds, or null) and `state` (`{status, at}` or null).
   the arguments name, and the window's content is not trusted. So when the IMAP or
   SMTP host name differs from the saved one (`HostChange::between`, the same
   comparison), Rust asks first in a native warning dialog over the main window, before
-  any connection: "Sign In To A New Mail Server?", naming the account and the new
-  host(s), with Cancel and Sign In buttons (`NativeServerConfirm`, `rfd` with
+  any connection: "Sign In To A New Mail Server?", naming the account and, for each
+  server that changes, the saved host and the new host, each on a line of its own,
+  with Cancel and Sign In buttons (`NativeServerConfirm`, `rfd` with
   `common-controls-v6` so the buttons carry these labels). Cancel is the first button,
   so it is the default and Enter declines; any answer but Sign In (closing the dialog
   too) declines. Declined is
   `409 conflict` ("WeMailIt did not sign in to the new server. Nothing was changed.").
-  A port or security change on the same hosts asks nothing. The page cannot answer
+  A port or security change on the same hosts asks nothing. A new host longer than
+  100 characters is refused before any dialog (`422`, `too_long` on `imap.host` or
+  `smtp.host`), so the dialog always shows hosts whole. The page cannot answer
   the dialog: it is a Windows dialog, not part of the web content. Tests replace it
   through the `ServerConfirm` trait.
 - **Passwords.** They travel only in the arguments of `account_add` and

@@ -805,8 +805,9 @@ fn is_hex_colour(hex: &str) -> bool {
 }
 
 /// Longest link kept (the parsed URL, serialised); a longer link loses its
-/// address and shows as text.
-pub(crate) const MAX_HREF_BYTES: usize = 2048;
+/// address and shows as text. Also the longest address the desktop app hands
+/// to the default browser or mail program.
+pub const MAX_HREF_BYTES: usize = 2048;
 
 /// The link destination to keep: the parsed URL, re-serialised, when it is
 /// `http`/`https` with a host and without credentials, or `mailto` (the

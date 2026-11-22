@@ -9,8 +9,12 @@
 //! - **Never a new app window.** Every new-window request is refused.
 //! - `http` and `https` addresses whose host is not this computer (not
 //!   `localhost` or a `*.localhost` name, which on Windows are the app's own
-//!   origins) and is an IP address or a name of ASCII letters, digits, `.` and `-`
-//!   only, and `mailto` addresses of one plausible address, open in the person's
+//!   origins, and not a loopback or unspecified IP address: `127.0.0.0/8`,
+//!   `0.0.0.0`, `::1`, `::` and their IPv4-mapped forms) and is an IP address
+//!   or a name of ASCII letters, digits, `.` and `-` only, and `mailto`
+//!   addresses of one plausible address with no `?` query or `#` fragment (the
+//!   sanitiser drops those from the mail links it keeps), at most
+//!   [`MAX_OUTSIDE_URL_BYTES`] long, open in the person's
 //!   default browser or mail program ([`open_outside`]), from Rust; the window
 //!   has no opener permission. Any address with `"`, `^`, `|`, `<`, `>`, a
 //!   backtick, whitespace, a control character or a `%` not followed by two hex
@@ -33,13 +37,15 @@
 //!
 //! Logs name the decision only, never the address.
 
+use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tauri::Url;
 
-/// Longest address opened outside, in bytes (the sanitiser keeps at most 2048).
-pub const MAX_OUTSIDE_URL_BYTES: usize = 8 * 1024;
+/// Longest address opened outside, in bytes: the sanitiser's limit for the
+/// links it keeps ([`wemailit_core::MAX_HREF_BYTES`]).
+pub const MAX_OUTSIDE_URL_BYTES: usize = wemailit_core::MAX_HREF_BYTES;
 
 /// What happens to an address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +166,32 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Whether `host` is this computer: `localhost` or a `*.localhost` name (on
+/// Windows the app's own origins), or a loopback or unspecified IP address
+/// (`127.0.0.0/8`, `0.0.0.0`, `::1`, `::`, and those as IPv4-mapped IPv6).
+/// `host` is the parsed URL's host as it serialises it: an IPv4 address in
+/// dotted form (whatever form the address had), an IPv6 one in brackets.
+fn is_this_computer(host: &str) -> bool {
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match unbracketed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            name.is_empty() || name == "localhost" || name.ends_with(".localhost")
+        }
+    }
+}
+
 /// Whether `url` may be opened in the default browser or mail program.
 fn outside(url: &Url) -> LinkDecision {
     let address = url.as_str();
@@ -173,14 +205,14 @@ fn outside(url: &Url) -> LinkDecision {
                 // An IP address or a name of letters, digits, `.` and `-` (the
                 // sanitiser's rule; Punycode is fine).
                 && wemailit_core::is_plain_link_host(url)
-                && url.host_str().is_some_and(|host| {
-                    let host = host.trim_end_matches('.').to_ascii_lowercase();
-                    !host.is_empty() && host != "localhost" && !host.ends_with(".localhost")
-                })
+                && url.host_str().is_some_and(|host| !is_this_computer(host))
         }
         // One plausible address (`mailto:` with nothing else would only open an
-        // empty message).
-        "mailto" => plausible_mail_address(url.path()),
+        // empty message), and nothing else: the sanitiser drops a mail link's
+        // query and fragment, so one that still has them did not come from it.
+        "mailto" => {
+            url.query().is_none() && url.fragment().is_none() && plausible_mail_address(url.path())
+        }
         _ => false,
     };
     if allowed {
@@ -302,7 +334,11 @@ mod tests {
         ("https://bücher.example/", OpenOutside, Refuse),
         ("https://example.org/a%20b%2F", OpenOutside, Refuse),
         ("mailto:ada@example.org", OpenOutside, Refuse),
-        ("mailto:ada@example.org?subject=Hi", OpenOutside, Refuse),
+        // A mail link's query or fragment: the sanitiser drops them.
+        ("mailto:ada@example.org?subject=Hi", Refuse, Refuse),
+        ("mailto:ada@example.org?bcc=eve@example.org", Refuse, Refuse),
+        ("mailto:ada@example.org?", Refuse, Refuse),
+        ("mailto:ada@example.org#x", Refuse, Refuse),
         ("mailto:ada%40example.org", OpenOutside, Refuse),
         // Characters a receiving program might read as more than an address.
         ("https://example.org/a^b", Refuse, Refuse),
@@ -349,6 +385,22 @@ mod tests {
         ("http://LOCALHOST./", Refuse, Refuse),
         ("http://evil.localhost/", Refuse, Refuse),
         ("http://ipc.localhost/cmd", Refuse, Refuse),
+        ("http://127.0.0.1:8080/", Refuse, Refuse),
+        ("http://127.1.2.3/", Refuse, Refuse),
+        ("http://2130706433/", Refuse, Refuse),
+        ("http://0x7f000001/", Refuse, Refuse),
+        ("http://0.0.0.0:3000/", Refuse, Refuse),
+        ("http://0/", Refuse, Refuse),
+        ("http://[::1]/", Refuse, Refuse),
+        ("http://[::]/", Refuse, Refuse),
+        ("http://[::ffff:127.0.0.1]/", Refuse, Refuse),
+        ("http://[::ffff:0.0.0.0]/", Refuse, Refuse),
+        ("http://[0:0:0:0:0:0:0:1]/", Refuse, Refuse),
+        // Near this computer, but not it.
+        ("http://128.0.0.1/", OpenOutside, Refuse),
+        ("http://[::2]/", OpenOutside, Refuse),
+        ("http://[::ffff:192.0.2.1]/", OpenOutside, Refuse),
+        ("http://localhost.example/", OpenOutside, Refuse),
         // Credentials in the address.
         ("https://bank.example@evil.example/", Refuse, Refuse),
         ("https://user:pw@example.org/", Refuse, Refuse),
@@ -442,6 +494,16 @@ mod tests {
     fn very_long_addresses_are_refused() {
         let url = parse(&format!("https://example.org/{}", "a".repeat(9000))).unwrap();
         assert_eq!(new_window(&url), Refuse);
+        // The sanitiser's limit, not more.
+        assert_eq!(MAX_OUTSIDE_URL_BYTES, 2048);
+        let prefix = "https://example.org/";
+        let at_limit = format!(
+            "{prefix}{}",
+            "a".repeat(MAX_OUTSIDE_URL_BYTES - prefix.len())
+        );
+        assert_eq!(new_window(&parse(&at_limit).unwrap()), OpenOutside);
+        let over = format!("{at_limit}a");
+        assert_eq!(new_window(&parse(&over).unwrap()), Refuse);
     }
 
     #[test]

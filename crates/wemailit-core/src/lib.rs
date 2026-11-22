@@ -87,7 +87,10 @@ pub mod testing;
 /// `Some(marker)` when this crate was built with the `test-support` feature
 /// (test hooks such as trusting a fixed certificate are compiled in), `None`
 /// otherwise. A host binary refuses to run when it is `Some`, whatever the build
-/// profile; the marker text exists only in such builds, so CI can check that a
+/// profile, and prints the marker in its refusal (the server's `refuse_test_build`,
+/// the desktop app's `build_guard`): code `main` runs then uses the text, so it
+/// is in every executable built with this feature, optimised or not. The marker
+/// text exists only in such builds, so CI can check that a
 /// release binary does not contain it.
 #[cfg(feature = "test-support")]
 pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
@@ -95,12 +98,15 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 /// `Some(marker)` when this crate was built with the `test-support` feature
 /// (test hooks such as trusting a fixed certificate are compiled in), `None`
 /// otherwise. A host binary refuses to run when it is `Some`, whatever the build
-/// profile; the marker text exists only in such builds, so CI can check that a
+/// profile, and prints the marker in its refusal (the server's `refuse_test_build`,
+/// the desktop app's `build_guard`): code `main` runs then uses the text, so it
+/// is in every executable built with this feature, optimised or not. The marker
+/// text exists only in such builds, so CI can check that a
 /// release binary does not contain it.
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result};
-pub use html::{is_plain_link_host, HtmlProblem, SafeHtml};
+pub use html::{is_plain_link_host, HtmlProblem, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,

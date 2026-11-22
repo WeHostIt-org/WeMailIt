@@ -17,9 +17,11 @@
 //!    temporary file in the same folder, renamed over the chosen name only when
 //!    everything was written, within the server's sending deadline (60 seconds
 //!    plus one second per 64 KiB). On any failure the temporary file is removed,
-//!    and nothing is left behind. The file is never opened or run. On Windows it
-//!    is then marked as coming from the internet ([`mark_from_internet`], the
-//!    `Zone.Identifier` stream with `ZoneId=3`), where the volume allows it. The
+//!    and nothing is left behind. The file is never opened or run. On Windows
+//!    the temporary file is marked as coming from the internet before the rename
+//!    ([`mark_from_internet`], the `Zone.Identifier` stream with `ZoneId=3`),
+//!    where the volume allows it, so the chosen name never holds an unmarked
+//!    file. The
 //!    write counts as work in flight, so the app does not exit in the middle of
 //!    it when the window closes.
 //!
@@ -199,9 +201,12 @@ where
     if Instant::now() > deadline {
         return Err(WriteError::TimedOut);
     }
+    // The mark goes on the temporary file, before the rename: the stream moves
+    // with the file, so it never exists under the chosen name without the
+    // mark, and the stream's path is never built from the chosen name.
+    mark_from_internet(part.path());
     // On failure the error holds the temporary file, which is removed with it.
     part.persist(target).map_err(|_| WriteError::Io)?;
-    mark_from_internet(target);
     Ok(u64::try_from(written).unwrap_or(u64::MAX))
 }
 
@@ -212,7 +217,8 @@ where
 pub const ZONE_IDENTIFIER: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
 
 /// Writes [`ZONE_IDENTIFIER`] to `target`'s `Zone.Identifier` alternate data
-/// stream (Windows only). Returns whether it was written. A volume without
+/// stream (Windows only). Returns whether it was written. [`write_file`] calls
+/// it on its temporary file, before renaming that into place. A volume without
 /// alternate data streams (FAT32, exFAT, many network shares) cannot take it;
 /// that is not an error, the file is still saved.
 pub fn mark_from_internet(target: &Path) -> bool {
@@ -562,6 +568,40 @@ mod tests {
             // No alternate data streams on this volume: the save worked, and
             // the mark is simply not there.
             assert!(!mark_from_internet(&target));
+            eprintln!("skipped: the test directory's volume has no alternate data streams");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The mark is written on the temporary file `write_file` creates (still
+    /// open, under its temporary name) and moves with it when it is renamed
+    /// into place, so the chosen name never holds an unmarked file.
+    #[cfg(windows)]
+    #[test]
+    fn the_mark_goes_on_the_temporary_file_and_moves_with_the_rename() {
+        let dir = test_dir("zone-part");
+        let target = dir.join("report.docx");
+        let mut part = tempfile::Builder::new()
+            .prefix(".wemailit-")
+            .suffix(".part")
+            .tempfile_in(&dir)
+            .unwrap();
+        part.write_all(b"PK").unwrap();
+        let stream_of = |path: &Path| {
+            let mut stream = path.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            PathBuf::from(stream)
+        };
+        if mark_from_internet(part.path()) {
+            assert_eq!(
+                std::fs::read(stream_of(part.path())).unwrap(),
+                ZONE_IDENTIFIER
+            );
+            part.persist(&target).unwrap();
+            assert_eq!(std::fs::read(stream_of(&target)).unwrap(), ZONE_IDENTIFIER);
+            assert_eq!(std::fs::read(&target).unwrap(), b"PK");
+            assert_eq!(entries(&dir), ["report.docx"]);
+        } else {
             eprintln!("skipped: the test directory's volume has no alternate data streams");
         }
         let _ = std::fs::remove_dir_all(dir);

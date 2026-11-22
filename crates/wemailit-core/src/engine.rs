@@ -2681,9 +2681,10 @@ impl Scope {
         };
 
         // Saved with no sync running: a sync of the old server must not store
-        // its mail under the new one.
-        let wait = self.inner().limits.sync_timeout;
-        let access = self.access(account, Access::SyncWaitFor(wait)).await?;
+        // its mail under the new one. A running sync is waited for at most
+        // `limit` (the check's time limit, not the sync timeout): the host may
+        // hold its own locks for this call, and a sync can run for minutes.
+        let access = self.access(account, Access::SyncWaitFor(limit)).await?;
         let before = &access.account.config;
         let mail_removed = !same_host(&before.imap.host, &config.imap.host);
         let owner = self.owner.clone();
@@ -3942,7 +3943,8 @@ owner_operations! {
     /// sending password (nothing is sent). Each check is given up after `limit`.
     ///
     /// Only when both checks work is anything changed, and then without a sync
-    /// of the account running. When the IMAP host name changes (ignoring case),
+    /// of the account running: a running sync is waited for at most `limit`
+    /// too, then the call fails as busy without changing anything. When the IMAP host name changes (ignoring case),
     /// the mail stored for the account is removed and the new server's folder
     /// list stored; the next sync downloads the mail again. A changed port or
     /// security, or a changed SMTP server, keeps the stored mail. Nothing is
@@ -3953,8 +3955,8 @@ owner_operations! {
     /// [`ServerUpdate::CheckFailed`] (not an error) when a check failed;
     /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::InvalidInput`]
     /// for invalid settings or an unencrypted transport, [`ErrorCode::Busy`] at
-    /// the credential-check rate or while a sync runs past the sync timeout,
-    /// [`ErrorCode::Internal`] if the store fails.
+    /// the credential-check rate or while a sync of the account still runs
+    /// `limit` after the checks, [`ErrorCode::Internal`] if the store fails.
     UpdateServers => fn update_servers(account: AccountId, imap: ServerEndpoint, smtp: ServerEndpoint, limit: Duration) -> ServerUpdate;
 
     /// Records what the host found on the last sync or check of an account, with

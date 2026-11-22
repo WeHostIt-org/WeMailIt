@@ -290,8 +290,10 @@ opening a message or checking Server Settings is never removed.
   **A new host is confirmed in a Windows dialog.** When the IMAP host or the SMTP host
   is not the one saved (a change of only the port or security does not count), Windows
   shows **Sign In To A New Mail Server?** before WeMailIt connects anywhere. It names the
-  account and the new server and says WeMailIt will sign in there with the saved
-  password. **Cancel** is the default; only **Sign In** goes on. This question comes
+  account, shows the saved server and the new server for each one that changes
+  (incoming, outgoing), each on a line of its own, and says WeMailIt will sign in there
+  with the saved password. A new server name longer than 100 characters is not
+  accepted: Server Settings asks for a shorter one instead. **Cancel** is the default; only **Sign In** goes on. This question comes
   from WeMailIt itself, outside the app window, so nothing shown in the window can send
   your saved password to another server without you agreeing. If you choose Cancel,
   nothing is contacted or changed, and Server Settings says so.
