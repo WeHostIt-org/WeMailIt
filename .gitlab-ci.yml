@@ -1,43 +1,103 @@
-# You can override the included template(s) by including variable overrides
-# SAST customization: https://docs.gitlab.com/user/application_security/sast/#available-cicd-variables
-# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
-# Dependency Scanning customization: https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/#customizing-analyzer-behavior
-# Container Scanning customization: https://docs.gitlab.com/user/application_security/container_scanning/#customizing-analyzer-behavior
-# Note that environment variables can be set in several places
-# See https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
+# WeMailIt pipeline. See docs/releases.md.
+#
+# Every branch: build and test everything, and build the Windows desktop app.
+# The server image is built (linux/amd64, not pushed) and started to check
+# that it works: automatically on protected branches, by hand on others.
+#
+# The default branch also releases: release:plan decides the next version
+# from the commits since the last v* tag (scripts/release-plan.sh); the
+# release job builds the server image, pushes it to this project's container
+# registry, uploads the Windows desktop app, and creates a GitLab release
+# with release notes and a changelog, which also creates the v<version> tag.
+# GitLab adds the source archives to every release. Nothing is released when
+# no shipped file changed (only docs, mockups or CI).
+#
+#   $CI_REGISTRY_IMAGE/server:<version>   also <major>.<minor>, <major>, latest
+#
+# CI/CD variables:
+#   RELEASE_BUMP     patch, minor or major: force the next bump (run a pipeline
+#                    on the default branch with it set).
+#   RELEASE_TOKEN    project access token (api scope, Maintainer), only needed
+#                    when the job token may not create releases and tags.
+#   IMAGE_PLATFORMS  defaults to linux/amd64. linux/amd64,linux/arm64 also
+#                    builds for arm64, under emulation, which is slow.
+#
+# Image jobs use Docker-in-Docker, so the runner must allow privileged
+# containers.
+#
+# Security scanning customization:
+# SAST: https://docs.gitlab.com/user/application_security/sast/#available-cicd-variables
+# Secret Detection: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
+# Dependency Scanning: https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/#customizing-analyzer-behavior
+# Container Scanning: https://docs.gitlab.com/user/application_security/container_scanning/#customizing-analyzer-behavior
+# Variable precedence: https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
+
+workflow:
+  rules:
+    # Release tags are created by the release job; their commits were
+    # already built and tested on the default branch.
+    - if: $CI_COMMIT_TAG
+      when: never
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
+
 stages:
-- build
-- test
-- deploy
-- review
-- dast
-- staging
-- canary
-- production
-- incremental rollout 10%
-- incremental rollout 25%
-- incremental rollout 50%
-- incremental rollout 100%
-- performance
-- cleanup
-- secret-detection
+  - build
+  - test
+  - images
+  - release
+  - scan
+  - secret-detection
+
+# These replace the Auto DevOps template, whose own build, test and deploy
+# jobs guessed at a Heroku buildpack and a Kubernetes cluster.
+include:
+  - template: Jobs/SAST.gitlab-ci.yml
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+  - template: Jobs/Dependency-Scanning.gitlab-ci.yml
+  - template: Jobs/Container-Scanning.gitlab-ci.yml
+
+variables:
+  SECRET_DETECTION_ENABLED: "true"
+  IMAGE_PLATFORMS: linux/amd64
+  SERVER_IMAGE: $CI_REGISTRY_IMAGE/server
+  # Gitaly occasionally answers the runner's ref listing with an HTTP 500;
+  # retry the checkout instead of failing the job.
+  GET_SOURCES_ATTEMPTS: "3"
+
 sast:
   stage: test
-include:
-- template: Auto-DevOps.gitlab-ci.yml
-variables:
-  SECRET_DETECTION_ENABLED: 'true'
-  # Auto DevOps' own "test" job guesses a Heroku buildpack and finds none for
-  # this workspace; the project's tests are the rust:* and web:* jobs below.
-  TEST_DISABLED: 'true'
 secret_detection:
   stage: secret-detection
 
 # ---------------------------------------------------------------------------
-# WeMailIt project checks (added on top of the security templates above).
-# Job names use a "rust:"/"web:"/"desktop:" prefix so they never collide with
-# Auto DevOps job names.
+# WeMailIt project checks. Job names use a "rust:"/"web:"/"desktop:" prefix
+# so they never collide with the security templates' job names.
 # ---------------------------------------------------------------------------
+
+# The next version, on the default branch only. Later jobs read VERSION and
+# RELEASE from its dotenv report; on other branches (and when nothing is
+# released) they fall back to 0.0.0-git.<commit>.
+release:plan:
+  stage: build
+  image: alpine:3.22
+  variables:
+    GIT_DEPTH: 0
+    GIT_STRATEGY: clone
+  script:
+    - apk add --no-cache git
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - git fetch --tags --force origin
+    - sh scripts/release-plan.sh release
+  artifacts:
+    name: release-plan
+    paths: [release/]
+    expire_in: 1 week
+    reports:
+      dotenv: release/release.env
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 .rust:
   image: rust:1-trixie
@@ -80,10 +140,10 @@ rust:test:
 # showing at the smallest allowed memory limit, no inherited descriptors, the
 # CPU limit ending a worker whose parent was killed, and the worker being
 # non-dumpable with oom_score_adj 1000. rust:test runs the same tests as root;
-# this job runs them as the user the image runs as. NOT proven here: the
-# built image itself with the compose.yaml settings (read_only filesystem),
-# since this pipeline does not run Docker. Each failing test says what it
-# means in its message below.
+# this job runs them as the user the image runs as. The built image itself is
+# started with the compose.yaml settings (read_only filesystem) by the images
+# and release jobs (scripts/smoke-image.sh), which do not run these tests
+# inside it. Each failing test says what it means in its message below.
 rust:linux-containment:
   extends: .rust
   stage: test
@@ -183,3 +243,231 @@ desktop:linux:
         echo "the release desktop app contains test-support code" >&2
         exit 1
       fi
+
+# The Windows desktop app, cross-compiled with MinGW-w64 (the same GNU
+# toolchain the app is developed with). The result is a zip of
+# wemailit-desktop.exe and WebView2Loader.dll, which must stay beside it.
+# Not made here: an installer, and a code signature.
+desktop:windows:
+  extends: .rust
+  stage: test
+  needs:
+    - job: "web:build"
+    - job: "release:plan"
+      optional: true
+  variables:
+    TARGET: x86_64-pc-windows-gnu
+    # Debian ships two MinGW-w64 flavours; Rust needs the POSIX-threads one.
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-posix
+    CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc-posix
+    CXX_x86_64_pc_windows_gnu: x86_64-w64-mingw32-g++-posix
+    AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
+  cache:
+    key:
+      prefix: desktop-windows
+      files: [Cargo.lock]
+    paths: [.cargo-home/registry, target/]
+  before_script:
+    - apt-get update
+    - >
+      apt-get install -y --no-install-recommends
+      gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix
+      binutils-mingw-w64-x86-64 zip
+    - rustup show active-toolchain
+    - rustup target add "$TARGET"
+  script:
+    - |
+      if [ "${RELEASE:-}" != true ]; then VERSION=0.0.0-git.$CI_COMMIT_SHORT_SHA; fi
+    - sh scripts/set-version.sh "$VERSION"
+    - cargo build --release --locked --target "$TARGET" -p wemailit-desktop --features custom-protocol
+    - OUT=target/$TARGET/release
+    - test -f "$OUT/wemailit-desktop.exe"
+    - test -f "$OUT/WebView2Loader.dll" || { echo "the build left no WebView2Loader.dll beside the program" >&2; exit 1; }
+    # As desktop:linux: no test-support code in the released program.
+    - |
+      if grep -a -q 'WEMAILIT-TEST-SUPPORT-BUILD-7c1e' "$OUT/wemailit-desktop.exe"; then
+        echo "the release desktop app contains test-support code" >&2
+        exit 1
+      fi
+    # The program must need no MinGW runtime DLL: nobody's Windows has them.
+    - x86_64-w64-mingw32-objdump -p "$OUT/wemailit-desktop.exe" | grep 'DLL Name' | sort -u | tee dlls.txt
+    - |
+      if grep -i -E 'libgcc|libstdc|libwinpthread' dlls.txt; then
+        echo "the desktop app needs a MinGW runtime DLL that Windows does not have" >&2
+        exit 1
+      fi
+    - mkdir -p dist/desktop
+    - (cd "$OUT" && zip -9 "$CI_PROJECT_DIR/dist/desktop/WeMailIt-$VERSION-windows-x64.zip" wemailit-desktop.exe WebView2Loader.dll)
+    - (cd dist/desktop && sha256sum WeMailIt-* > SHA256SUMS && cat SHA256SUMS)
+  artifacts:
+    name: wemailit-desktop-windows
+    paths: [dist/desktop/]
+    expire_in: 1 week
+
+# Images ---------------------------------------------------------------------
+
+# Pinned by digest (docker:28 and docker:28-dind are the same image); update
+# both together.
+.docker:
+  image: docker:28@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac
+  services:
+    - name: docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac
+      alias: docker
+  variables:
+    # TLS between the job and its own dind service needs a /certs volume in
+    # the runner configuration; the service is only reachable from this job.
+    DOCKER_HOST: tcp://docker:2375
+    DOCKER_TLS_CERTDIR: ""
+  before_script:
+    - for i in $(seq 30); do docker info > /dev/null 2>&1 && break; sleep 1; done
+    - docker info --format 'Docker {{.ServerVersion}}'
+
+# Checks that the server image builds and starts with the compose.yaml
+# settings (scripts/smoke-image.sh). Branches only: the release job builds
+# the published image.
+images:
+  extends: .docker
+  # Uses no other job's artifacts.
+  dependencies: []
+  stage: images
+  script:
+    - docker build --build-arg VERSION="0.0.0-git.$CI_COMMIT_SHORT_SHA" --tag wemailit-server:ci .
+    - sh scripts/smoke-image.sh wemailit-server:ci "0.0.0-git.$CI_COMMIT_SHORT_SHA"
+  rules:
+    # Privileged Docker-in-Docker: automatically on protected branches,
+    # by hand elsewhere.
+    - if: $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+    - if: $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+
+# Release --------------------------------------------------------------------
+
+release:
+  extends: .docker
+  stage: release
+  # One release at a time.
+  resource_group: release
+  # RELEASE_TOKEN, when it is needed, belongs to this environment.
+  environment:
+    name: release
+    deployment_tier: production
+  dependencies: ["release:plan", "desktop:windows"]
+  variables:
+    GIT_DEPTH: 0
+    GIT_STRATEGY: clone
+  script:
+    - |
+      if [ "${RELEASE:-}" != true ]; then
+        echo "Nothing is released (see the release:plan job)."
+        exit 0
+      fi
+    - apk add --no-cache git curl jq
+    - git config --global --add safe.directory "$CI_PROJECT_DIR"
+    - git fetch --tags --force origin
+    # A newer pipeline may have released while this one ran.
+    - |
+      if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+        echo "v$VERSION already exists: a newer pipeline released first. Nothing is released."
+        exit 0
+      fi
+    - test -f "dist/desktop/WeMailIt-$VERSION-windows-x64.zip" || { echo "the desktop app for $VERSION is missing from desktop:windows" >&2; exit 1; }
+    # Drop a redundant :443 from the registry address (as in
+    # registry.example.org:443/group/project). BuildKit looks credentials up
+    # by registry host and can miss ones saved under host:443, which makes
+    # pushes fail with "unauthorized: authentication required".
+    - export REGISTRY="${CI_REGISTRY%:443}"
+    - export SERVER_IMAGE="$(echo "$SERVER_IMAGE" | sed 's#^\([^/]*\):443/#\1/#')"
+    - echo "Publishing $SERVER_IMAGE:$VERSION"
+    # Log in under both spellings of the registry address.
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$REGISTRY"
+    - if [ "$REGISTRY" != "$CI_REGISTRY" ]; then echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"; fi
+    # Emulation, for when IMAGE_PLATFORMS names another architecture.
+    - |
+      if [ "$IMAGE_PLATFORMS" != linux/amd64 ]; then
+        docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install all
+      fi
+    - docker buildx create --use --name wemailit --driver docker-container
+    # Smoke-test the native build before publishing anything.
+    - docker buildx build --build-arg VERSION="$VERSION" --load --tag wemailit-server:release .
+    - sh scripts/smoke-image.sh wemailit-server:release "$VERSION"
+    # Pushing a multi-platform image in one go makes the registry reject the
+    # index with "blob unknown to registry" for a platform manifest it has
+    # just received. Push each platform under its own tag first, then build
+    # the index from those tags. See
+    # https://docs.gitlab.com/user/packages/container_registry/troubleshoot_container_registry/
+    - |
+      sources=""
+      for platform in $(echo "$IMAGE_PLATFORMS" | tr , ' '); do
+        arch_tag="$SERVER_IMAGE:$VERSION-$(echo "${platform#linux/}" | tr / -)"
+        for attempt in 1 2 3; do
+          if docker buildx build --platform "$platform" --build-arg VERSION="$VERSION" \
+            --label "org.opencontainers.image.title=WeMailIt" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+            --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+            --label "org.opencontainers.image.created=$CI_PIPELINE_CREATED_AT" \
+            --provenance=false \
+            --tag "$arch_tag" --push .; then
+            break
+          fi
+          if [ "$attempt" = 3 ]; then
+            echo "Pushing $arch_tag failed three times."
+            exit 1
+          fi
+          echo "Pushing $arch_tag failed (attempt $attempt); retrying in 20 seconds."
+          sleep 20
+        done
+        sources="$sources $arch_tag"
+      done
+      # Creating the index copies nothing, so retrying it is cheap.
+      for attempt in 1 2 3 4 5; do
+        if docker buildx imagetools create \
+          --tag "$SERVER_IMAGE:$VERSION" --tag "$SERVER_IMAGE:$VERSION_MINOR" --tag "$SERVER_IMAGE:$VERSION_MAJOR" --tag "$SERVER_IMAGE:latest" \
+          $sources; then
+          break
+        fi
+        if [ "$attempt" = 5 ]; then
+          echo "Creating the $SERVER_IMAGE index failed five times."
+          exit 1
+        fi
+        echo "Creating the $SERVER_IMAGE index failed (attempt $attempt); retrying in 30 seconds."
+        sleep 30
+      done
+    # Prove the registry serves what was pushed: pull each tag back from it
+    # and check the version it reports.
+    - |
+      for tag in "$VERSION" "$VERSION_MINOR" "$VERSION_MAJOR" latest; do
+        docker pull --quiet "$SERVER_IMAGE:$tag"
+        got=$(docker run --rm "$SERVER_IMAGE:$tag" --version)
+        if [ "$got" != "wemailit-server $VERSION" ]; then
+          echo "$SERVER_IMAGE:$tag reports '$got', not $VERSION" >&2
+          exit 1
+        fi
+        echo "$SERVER_IMAGE:$tag is $VERSION"
+      done
+    - docker buildx imagetools inspect "$SERVER_IMAGE:$VERSION" | tee -a release/image.txt
+    - cp release/CHANGELOG.md dist/desktop/CHANGELOG.md
+    - export VERSION SERVER_IMAGE
+    - sh scripts/release-publish.sh release dist/desktop
+  artifacts:
+    name: release
+    expose_as: Release notes and changelog
+    paths:
+      - release/RELEASE_NOTES.md
+      - release/CHANGELOG.md
+      - release/release.env
+      - release/image.txt
+    when: always
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true"
+
+# Scans the released image on the default branch.
+container_scanning:
+  stage: scan
+  variables:
+    CS_IMAGE: $SERVER_IMAGE:latest
+  rules:
+    - if: $CONTAINER_SCANNING_DISABLED == "true"
+      when: never
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

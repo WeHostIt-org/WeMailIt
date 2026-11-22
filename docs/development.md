@@ -941,8 +941,10 @@ the helper; the helper is the backstop, not a replacement.
   descriptors 0, 1 and 2 while the parent holds a listener and a SQLite database; a
   spinning worker whose parent was killed is gone within its CPU limit plus a margin.
   The start-up self-check and the real-sized messages at the minimum memory run on
-  every platform. Not proven by the pipeline: the built image with the `compose.yaml`
-  settings (read-only filesystem), as the pipeline runs no Docker.
+  every platform. The built image is started with the `compose.yaml` settings
+  (read-only filesystem, no capabilities) by the pipeline's `images` and `release` jobs
+  (`scripts/smoke-image.sh`), which check that it starts and is healthy; they do not run
+  these containment tests inside it.
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
 
@@ -1831,7 +1833,8 @@ seconds, or null) and `state` (`{status, at}` or null).
 
 ## Checks
 
-These are the same checks CI runs.
+These are the same checks CI runs. CI also builds the Windows desktop app and the
+server image, and makes releases from the default branch: see [Releases](releases.md).
 
 ```sh
 # Rust

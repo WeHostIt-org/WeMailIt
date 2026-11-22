@@ -24,9 +24,14 @@ COPY crates ./crates
 # The desktop app is a workspace member, so its manifest must be present even
 # though it is not built here.
 COPY apps/desktop/src-tauri ./apps/desktop/src-tauri
+# The version the server reports. Empty (a plain `docker build`) keeps the
+# version in Cargo.toml; the release pipeline passes the released version.
+ARG VERSION=""
+COPY scripts/set-version.sh ./scripts/set-version.sh
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p wemailit-server \
+    sh scripts/set-version.sh "$VERSION" \
+ && cargo build --release --locked -p wemailit-server \
  && install -D target/release/wemailit-server /out/wemailit-server
 
 # ---- 3. Runtime ------------------------------------------------------------
