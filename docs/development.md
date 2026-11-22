@@ -91,6 +91,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
 | `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
+| `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
@@ -237,6 +238,40 @@ Security rules for this code, which reviews should check:
   searching. If the request is dropped (the client went away, or the request
   deadline), `CancelOnDrop` sets the query's cancel flag and the store's progress
   handler stops the query at its next check (`SEARCH_CANCELLED`).
+
+  **Mail actions** (`api/mail_actions.rs`): `POST /mail/folders/{folderId}/flags`
+  (`FlagsRequest { messageIds?, conversationIds?, seen?, flagged? }`) and `POST
+  /mail/folders/{folderId}/move` (`MoveRequest { messageIds?, conversationIds?, target?:
+  inbox|archive|trash|junk, targetFolderId? }`, exactly one of the two targets). Both
+  `Access::Mail`, CSRF like every session POST, `deny_unknown_fields`. The folder is
+  looked up within the handle **before the body is looked at** (like the send route),
+  so a caller without the folder always gets the same `404`. A conversation stands for
+  its messages in the path's folder only. The answer is `ActionReportView { folderId,
+  targetFolderId?, done, failed, results: [{ messageId, outcome: done|gone|failed|
+  copied_not_removed, movedToMessageId? }] }`; `gone` (moved or deleted elsewhere
+  meanwhile) counts in neither total. There is no route that deletes permanently, and
+  "Not Junk" is a move from Junk with `target: inbox`. The engine's per-operation
+  rules are in [Mail Actions](#mail-actions).
+
+  | Case | Status (`code`) |
+  |---|---|
+  | malformed, missing or another person's folder, message or conversation (also a message of the person in another folder) | `404 not_found` (identical) |
+  | body not JSON, an unknown field, a wrong type, an unknown `target` | `400 invalid_body` |
+  | not `application/json` | `415 unsupported_media_type` |
+  | no ids, more than 1000 ids in a list, more than `maxActionMessages` (`GET /mail/limits`) before or after conversations are expanded | `422 validation_failed`, field `messageIds` (`required` / `too_many` / `invalid`) |
+  | flags without `seen` or `flagged` | `422 validation_failed`, field `seen` |
+  | no target or both, no Archive folder, a target in another account, a virtual or non-selectable target, the same folder (Trash to Trash: "WeMailIt does not delete mail permanently.") | `422 validation_failed`, field `target` (`required` / `invalid`; the engine's fixed text) |
+  | the mail server refused: read-only folder, `NOPERM`, `CANNOT`, `TRYCREATE`, `NONEXISTENT`, or a server with neither `MOVE` nor `UIDPLUS` | `422 mail_action_refused` (fixed engine text, never the server's) |
+  | stored password rejected | as for the other mail routes (`mail_authentication_failed`, the password is deleted) |
+  | more than 120 actions a minute (`Policies::mail_action`) | `429 rate_limited` |
+  | `ACTIONS_PER_PERSON` (2) actions of the person running, or `ACTIONS_SERVER_WIDE` (8) on the server (`AppState::action_permits`), or the account's sync still running after `action_lock_wait` | `429 mail_busy` |
+
+  Logs and the audit log never name a message, subject or folder. `tests/mail_actions.rs`
+  covers the contract (flags, Trash and back without a duplicate after sync, no Archive
+  folder, validation before any IMAP command, `NOPERM`, the rate limit); the routes are
+  pinned in `tests/routes.rs` and swept by `tests/mail.rs` (foreign ids) and
+  `tests/mail_security.rs` (every non-mail session refused; a re-pointed mail server
+  receives no `STORE`/`MOVE`/`COPY`/`EXPUNGE`).
 
   The words are never logged or audited by WeMailIt: they are in the body, the
   request span (`lib.rs`, `TraceLayer`) records the method and path only, body errors
@@ -438,11 +473,11 @@ The UI is the main mail window from the approved mockup
 | `App.css` | Shell styles: rail, top bar, status bar, theme menu, module placeholders |
 | `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K, the search box state and its 300 ms debounce), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
 | `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
-| `mail/source.ts` | The `MailSource` interface: everything the mail view reads |
+| `mail/source.ts` | The `MailSource` interface: everything the mail view reads, and the optional actions (`setFlags`, `moveConversations`) |
 | `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests) |
 | `mail/serverSource.ts` | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()` |
 | `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
-| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading |
+| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading; mail actions (optimistic changes and their rollback, read after `READ_DWELL_MS`, E and Delete, focus to the next conversation) |
 | `mail/searchText.ts` | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits) |
 | `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes (`ReadingPane.tsx` shows HTML mail in a sandboxed frame; its helpers are in `htmlFrame.ts`) |
 | `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
@@ -487,6 +522,26 @@ covers every other folder. Choosing a folder ends the search. Matched words are 
 with `<mark>` around React text nodes (`MessageList`), never HTML. The fake implements
 the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
 `?fake=search-busy` starts with it on.
+
+**Mail actions.** A source that can change mail implements the optional
+`MailSource.setFlags` and `moveConversations` (`ServerMailSource` through
+`MailClient.setFlags` / `moveMessages`, the flags and move routes with `conversationIds`
+and the conversation's own `folderId`; `SampleMailSource` changes its data in memory).
+Without them Archive, Delete and Flag stay inert. `MailView` applies a change at once to
+the listed conversations (`Pending`: removed ids and patched `unread` / `flagged`, kept
+only for the listing they were made on) and takes it back when the source throws,
+showing the reason under the reading pane's toolbar (`.action-error`, the reading pane's
+error style, with Dismiss). If the outcome says some messages failed, it says how many
+and loads the list again. After Archive or Delete the next conversation (else the
+previous) opens and a layout effect focuses its row. Archive without an Archive folder
+and Delete in Trash are refused before a request. A conversation the person chose (not
+the one opened for them when the list loads) is marked read with `setFlags({ seen:
+true })` after `READ_DWELL_MS` (1000 ms) open. E and Delete are window shortcuts that
+ignore text fields. Folder counts are loaded again with `getOverview()` after each
+change (`ServerMailSource` drops its folder cache). Move To, Tag, More Actions and Open
+in New Window stay inert; there is no undo toast. The fake implements both routes like
+the server (Archive `f3`, Trash `f4` and Junk `f5` folders, new message ids after a
+move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`).
 
 **Attachments.** `getBody` lists a message's attachments with the server's `index` as
 their id (inline parts are left out). A source that can download implements the
@@ -1141,6 +1196,8 @@ so a real authenticator app works with the setup key it shows):
 | `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
 | `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
 | `search-busy` | Signed in; every search answers `429 mail_busy` (the search error state) |
+| `actions-refused` | Signed in; the next 50 mail actions answer `422 mail_action_refused` (the rollback and its message) |
+| `actions-partial` | Signed in; the next 50 mail actions change every message but the first (the partial-result message) |
 
 Administration · Single Sign-On states (signed in as the administrator; open
 Administration from the account menu, then Single Sign-On in the side navigation). The
@@ -1193,7 +1250,8 @@ WeManageIt's palette changes, update both files.
 ## Desktop App
 
 The desktop app embeds the engine and loads the same UI. Its `engine_info` command is
-what the UI calls when it detects Tauri.
+what the UI calls when it detects Tauri; `startup_status` says whether the engine
+started (no UI uses it yet).
 
 ```sh
 cd web && pnpm install && pnpm build && cd ..   # the shell bundles web/dist
@@ -1219,6 +1277,106 @@ The icons in `apps/desktop/src-tauri/icons` are generated placeholders
 an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.
 The linker also prints a harmless `.rsrc merge failure: multiple non-default manifests`
 warning.
+
+### Desktop Crate Layout
+
+`apps/desktop/src-tauri/src`:
+
+| Module | What it does |
+|---|---|
+| `lib.rs` | Builds the Tauri app: single-instance plugin, `setup`, command handler. |
+| `main.rs` | Entry point: the hidden `html-worker` mode first, then the app; the capped allocator. |
+| `paths.rs` | The data directory and the files in it. |
+| `engine_host.rs` | Opens the engine in `setup`, the instance lock, `EngineState`, `startup_status`, the desktop limits. |
+| `secrets.rs` | `CredentialManagerStore`, the Windows Credential Manager `SecretStore`. |
+| `logging.rs` | The size-capped log file (and standard error in debug builds). |
+| `worker.rs` | The `html-worker` argument and the worker body. |
+| `commands.rs` | The commands the webview may call. |
+
+### Desktop Data And Passwords
+
+- **Data directory**: Tauri's local (not roaming) app data directory,
+  `%LOCALAPPDATA%\org.wehostit.wemailit` on Windows. It holds `mail.db` (with
+  SQLite's `-wal` and `-shm`), `wemailit.log` (rotated to `wemailit.log.1` at 5 MiB,
+  so at most about 10 MiB of log) and `wemailit.lock`. It is created if missing.
+- **`WEMAILIT_DESKTOP_DATA_DIR`**: an absolute path that replaces the data directory,
+  for development and tests (a relative path is a start-up error; empty counts as
+  unset). Use it to keep a development database apart from your real one:
+  `WEMAILIT_DESKTOP_DATA_DIR=G:\wemailit-dev cargo run -p wemailit-desktop`.
+- **`WEMAILIT_LOG`**: the log filter (default `info`). The log holds paths, ids,
+  counts and error codes, never passwords or mail content.
+- **Passwords**: in Windows Credential Manager, one generic credential per account,
+  target name `WeMailIt/<owner>/<account id>` (the desktop owner is `local`, so
+  `WeMailIt/local/7`), user name `WeMailIt`. The blob is JSON holding every secret
+  kind of the account (`{"v":1,"secrets":{"imap-password":"…"}}`), so removing an
+  account is one delete; it may be at most 2560 bytes (Credential Manager's limit for
+  a generic credential), and a password that would not fit is refused with an error
+  that says so. You can see the entries in Control Panel, Credential Manager, Windows
+  Credentials, or with `cmdkey /list:WeMailIt*`.
+- **Persistence**: the `keyring` crate writes `CRED_PERSIST_ENTERPRISE`: the entry
+  belongs to this Windows user on this machine and, on a domain with roaming user
+  profiles, also roams with the profile. `keyring` 3 cannot choose
+  `CRED_PERSIST_LOCAL_MACHINE`, and calling `CredWriteW` directly would need `unsafe`
+  (forbidden in this workspace). On a machine without a roaming domain profile the two
+  behave the same.
+- **Other systems**: macOS and Linux have no store yet; `CredentialManagerStore` is a
+  stub there whose every call fails, so start-up reports `credential_manager`.
+
+### Desktop Start-Up
+
+`setup` calls `engine_host::start`: data directory, log, Credential Manager check (a
+lookup of an entry that does not exist), HTML helper command, then the engine with
+`StoreLocation::File(<data dir>/mail.db)`, `ConnectPolicy::desktop()`,
+`CredentialManagerStore` and `engine_host::desktop_limits()`. The managed state is
+`EngineState`: `Running` or `Failed(StartupError)`; nothing panics. `startup_status`
+returns `{"status":"ok","dataDir":"…"}` or
+`{"status":"error","kind":"…","message":"…","dataDir":"…"|null}` with `kind` one of
+`data_directory`, `already_running`, `credential_manager`, `database`,
+`helper_process`. The message is fixed text; the detail goes to the log only.
+
+**Limits.** The engine defaults are made for a shared server. The desktop raises
+`max_connections_per_owner` from 4 to 16 (and `max_connections` from 64 to 16, the
+one owner's share): every account belongs to the one local owner, so 4 would be
+shared by background sync of all accounts, opening bodies, sending and the Sent copy.
+Everything else keeps the default.
+
+**One instance.** `tauri-plugin-single-instance` makes a second launch focus the
+running window and exit. Behind it, the engine host holds an exclusive OS lock on
+`wemailit.lock` (`File::try_lock`, released when the process ends, also after a
+crash) while the engine is open; a second process on the same data directory gets
+`already_running`. The engine alone would not stop it: SQLite in WAL mode lets two
+processes open the same database.
+
+**HTML helper.** As in the server (see [HTML Mail](#html-mail), **Containment**),
+HTML mail is sanitised in a helper process: the desktop executable with the hidden
+argument `html-worker`, handled at the top of `main` before Tauri starts (no window,
+no log, no data directory, no secrets). Further arguments and a terminal on standard
+input are refused (exit 2). The binary installs the same capped global allocator as
+the server on every platform but Linux. A release build is a GUI-subsystem program;
+the engine starts the worker with piped standard input and output and
+`CREATE_NO_WINDOW`, which works the same. After start-up a background task runs
+`html_worker::self_check`; if it fails, it logs an error and HTML mail is shown as
+text. The server's glue is private to the server binary, so `worker.rs` and `main.rs`
+repeat those few lines.
+
+**Webview permissions.** `build.rs` declares the app's commands in an app manifest,
+so each gets an `allow-<command>` permission and is callable only when
+`capabilities/default.json` grants it (today: `core:default`, `allow-engine-info`,
+`allow-startup-status`; a test keeps the lists in step). A new command goes into
+`commands::COMMANDS`, `build.rs`, `generate_handler!` and the capability. The CSP
+adds `object-src 'none'; base-uri 'none'; form-action 'none'`.
+
+**Desktop tests.** `cargo test -p wemailit-desktop` writes real entries to your
+Windows Credential Manager under a random `WeMailIt-Test-<pid>-<time>-<n>` prefix
+(never `WeMailIt/`) and deletes each one when the test ends, also when it fails.
+`cmdkey /list:WeMailIt-Test*` should list nothing afterwards. Test data directories go
+under `WEMAILIT_DESKTOP_TEST_DIR` (or the system temp directory), never your profile.
+`tests/engine_start.rs` also starts the built `wemailit-desktop` executable as an HTML
+worker (`cargo test --release` does the same with the GUI-subsystem release build).
+On Windows a test executable that links Tauri does not start without the application
+manifest (`STATUS_ENTRYPOINT_NOT_FOUND`), which `tauri-build` links into the app
+binary only; `build.rs` links the same compiled resource into the integration tests
+and `lib.rs` into the library's unit tests.
 
 ## Checks
 
@@ -1254,7 +1412,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 
 | Module | What it does |
 |---|---|
-| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending; fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
+| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending, mail actions (`engine/actions.rs`); fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
 | `owner.rs` | `OwnerId`, the tenant an account belongs to. |
 | `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
 | `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
@@ -1264,7 +1422,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 | `smtp/client.rs` | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing. |
 | `tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP. |
 | `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
-| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
+| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `actions.rs` finds the messages of a mail action and applies a confirmed move. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
 | `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
 | `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
 | `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
@@ -1274,6 +1432,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 | `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server (also behind `test-support`, as `testing::FakeSmtp`); SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
 | `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
 | `owner_tests.rs` | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy. |
+| `action_tests.rs` | Mail action tests against the fake IMAP server (see [Mail Actions](#mail-actions)). |
 
 Engine API (all `async` except construction):
 
@@ -1302,6 +1461,9 @@ Engine API (all `async` except construction):
   [Idempotent Sending](#idempotent-sending).
   `set_smtp_password(account, Option<Secret>)` sets a separate SMTP password (default:
   the IMAP password).
+- `set_flags`, `mark_read_on_open`, `move_messages`, `archive`, `move_to_trash`,
+  `mark_junk`, `mark_not_junk`: see [Mail Actions](#mail-actions). Nothing deletes mail
+  permanently.
 
 Account lifecycle: ids (accounts, folders, messages, conversations) are never reused
 (`AUTOINCREMENT`, store migration 2). Every operation on an account holds the
@@ -1449,14 +1611,73 @@ The submission runs in its own Tokio task that owns the account access: dropping
 caller's future does not cut off a message handed to SMTP, and the outcome is still
 recorded under the key and the Sent copy still saved.
 
+### Mail Actions
+
+`OwnerHandle` operations that change mail (`engine/actions.rs`; the SQL is in
+`store/actions.rs`):
+
+| Operation | What it does |
+|---|---|
+| `set_flags(ActionSelection, FlagChange { seen, flagged })` | `UID STORE +FLAGS` / `-FLAGS` (one per direction, not `.SILENT`, so the server reports the resulting flags, which are stored) |
+| `mark_read_on_open(folder, conversation)` | `\Seen` for the conversation's messages in that folder: the explicit read-on-open path. `fetch_body` keeps using `BODY.PEEK` and never marks anything read |
+| `move_messages(selection, MoveTarget)` | To a folder by id (same account, selectable, not virtual), or by role: `Inbox`, `Archive`, `Trash`, `Junk` |
+| `archive`, `move_to_trash`, `mark_junk` | `move_messages` to that role |
+| `mark_not_junk(selection)` | From Junk only, to the Inbox |
+
+`ActionSelection { folder, messages, conversations }`: a conversation stands for its
+messages **in that folder only**. Every id is looked up within the owner (and a
+restricted handle's scope) and must be in the folder; anything else is `not_found`,
+uniformly. The folder must be selectable. At most `EngineLimits::max_action_messages`
+(1000) messages, checked before and after expanding conversations. The result is an
+`ActionReport` with one `ActionResult { message, outcome, moved_to }` per message.
+
+- **Server first.** The engine logs in, `SELECT`s the folder (a stored `UIDVALIDITY`
+  that no longer matches is refused: sync first; a `READ-ONLY` select is refused), runs
+  the commands, and changes the store only for what the server confirmed. Messages the
+  server no longer has (no `FETCH` reply, then absent from a `UID SEARCH`) are `gone`
+  and removed locally.
+- **Moves.** `UID MOVE` when the server has `MOVE`; otherwise `UID COPY`, `UID STORE
+  +FLAGS.SILENT (\Deleted)` on exactly those UIDs and `UID EXPUNGE` of exactly those
+  UIDs (`UIDPLUS`; plain `EXPUNGE` is never sent). If the expunge fails, `\Deleted` is
+  removed again and the messages are `copied_not_removed`. Neither `MOVE` nor
+  `UIDPLUS`: `refused` before any command changes anything. Afterwards a `UID SEARCH`
+  checks which source UIDs are really gone.
+- **Local copy after a move.** With a `COPYUID` response (tagged or untagged), the moved
+  messages are inserted in the target folder under their new UIDs (flags, body, search
+  index, threading in the target's scope, so Junk/Trash stay separate) when the target's
+  stored `UIDVALIDITY` matches; otherwise the target picks them up at its next sync. The
+  sync's `fetch_new` refreshes the flags of such already-stored copies instead of
+  fetching them again, so a move followed by a sync never duplicates a message.
+- **Junk keywords.** When the folder's `PERMANENTFLAGS` allow keywords (`\*`, or both
+  `$Junk` and `$NotJunk`), Junk and Not Junk first set `$Junk` / `$NotJunk` (best
+  effort, `.SILENT`).
+- **Concurrency.** Actions take the account's sync lock, waiting up to
+  `action_lock_wait` (10 s, `Access::SyncWaitFor`) before answering `busy`, and are cut
+  off after `action_timeout` (2 min). Flag changes use `+FLAGS` / `-FLAGS`, so a
+  different flag changed elsewhere meanwhile is kept; for the same flag the later change
+  wins (no `UNCHANGEDSINCE`). Account removal interrupts a running action.
+- **Errors.** Tagged `NO` with `READ-ONLY`, `NOPERM`, `CANNOT`, `TRYCREATE` or
+  `NONEXISTENT` becomes `ErrorCode::Refused` with a fixed text; validation problems are
+  `invalid_input` with field `target`, `change` or `messages`. Folder names reach IMAP
+  only as quoted strings or literals (`Command::astring`), never as atoms.
+- **Tests.** `action_tests.rs` runs the operations against the fake IMAP server with
+  `MOVE` and `UIDPLUS` on and off, with and without CONDSTORE/QRESYNC: the conversation
+  scope, concurrent changes, gone messages, read-on-open, threading and search after a
+  move, no Archive folder, no permanent delete, junk keywords, refusals,
+  copied-not-removed, the cap, busy, non-selectable folders, a folder name with quotes
+  and backslashes, and another account's folder. `owner_tests.rs` covers every new
+  operation for cross-owner and restricted-handle refusal. Nothing here has run against
+  a real Dovecot yet.
+
 ### Secret Store Contract
 
 `SecretStore` is synchronous and may block; the engine only calls it on Tokio's
 blocking pool. Keys are `SecretKey { owner, account, kind }` with the storage name
 `owner/<owner>/account/<id>/<kind>` (owner ids cannot contain `/`).
 `delete_account(owner, account)` must remove every key of that account at once.
-`MemorySecretStore` is the in-memory implementation. Persistent stores (not built
-yet) will need:
+`MemorySecretStore` is the in-memory implementation. The persistent stores are the
+server's `mail_secrets` table and the desktop app's Windows Credential Manager store
+(see "Desktop App"); both follow these rules:
 
 - **Server**: a table keyed by (owner, account, kind) holding the value encrypted with
   an AEAD (for example AES-256-GCM / XChaCha20-Poly1305) under a key from outside the

@@ -24,7 +24,30 @@ tauri-build.workspace = true
 [dependencies]
 wemailit-core.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
+# A second launch focuses the running window instead of opening the same mail
+# database again (see src/lib.rs).
+tauri-plugin-single-instance = "2"
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
+# `serde` for `Zeroizing<String>` in the serialised Credential Manager entry.
+zeroize = { version = "1", features = ["serde"] }
+
+# The account passwords: Windows Credential Manager through `keyring`'s native
+# Windows backend only (no Secret Service, no Keychain, no default features).
+# Other targets get the stub in src/secrets.rs until their stores are built.
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+# The HTML mail worker's memory limit where the operating system gives none
+# (everything but Linux): a capped global allocator, as in wemailit-server. See
+# src/main.rs.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cap = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints]
 workspace = true
