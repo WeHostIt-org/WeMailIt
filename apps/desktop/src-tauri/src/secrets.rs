@@ -13,13 +13,23 @@
 //!   [`MAX_ENTRY_BYTES`] (Credential Manager's limit for a generic credential's
 //!   blob, `CRED_MAX_CREDENTIAL_BLOB_SIZE`). A value that would not fit is refused
 //!   with a clear error and the stored entry is left as it was.
-//! - Synchronous: the engine calls it on Tokio's blocking pool. Changing one kind
-//!   reads, changes and rewrites the account's entry under a lock, so two writes in
-//!   this process cannot lose each other's change (the instance lock keeps a
-//!   second process away).
+//! - Synchronous: the engine calls it on Tokio's blocking pool.
 //! - Errors never contain a secret or the stored blob (only Windows error codes
 //!   and fixed text), `Debug` shows nothing, and buffers holding secrets are
 //!   zeroized when dropped.
+//!
+//! **One Credential Manager call at a time per process.** Windows Credential
+//! Manager does not keep concurrent calls apart: on Windows 11 (build 26200),
+//! `CredReadW`, `CredWriteW` and `CredDeleteW` running at the same time, from
+//! different threads or processes and on *different* target names, lose writes
+//! (a credential just written reads back as not found) and bring deleted
+//! credentials back later, while every call reports success. So every call of
+//! this module, reads included, runs under one process-wide lock, and a
+//! read-change-write of an entry holds that lock throughout, whichever store
+//! instance makes it. Each write is read back and compared, and each delete is
+//! read back and must be gone; otherwise the call fails. Only Windows'
+//! `ERROR_NOT_FOUND` counts as "no entry". Other processes calling Credential
+//! Manager at the same moment are outside this lock (see `docs/development.md`).
 //!
 //! **Persistence.** `keyring` 3 writes every credential with
 //! `CRED_PERSIST_ENTERPRISE`: stored for this Windows user on this machine, and
@@ -32,7 +42,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use wemailit_core::model::AccountId;
@@ -52,8 +61,6 @@ const ENTRY_VERSION: u8 = 1;
 /// Account passwords in Windows Credential Manager (see the module docs).
 pub struct CredentialManagerStore {
     prefix: String,
-    /// Serialises read-change-write of entries within this process.
-    write: Mutex<()>,
 }
 
 impl fmt::Debug for CredentialManagerStore {
@@ -129,7 +136,6 @@ impl CredentialManagerStore {
     pub fn with_prefix(prefix: impl Into<String>) -> Self {
         Self {
             prefix: prefix.into(),
-            write: Mutex::new(()),
         }
     }
 
@@ -146,17 +152,13 @@ impl CredentialManagerStore {
     /// [`Error::SecretStore`] when Credential Manager is not available (always on
     /// targets other than Windows).
     pub fn check_available(&self) -> Result<()> {
-        backend::read(&format!("{}/availability-check", self.prefix)).map(drop)
+        backend::session()
+            .read(&format!("{}/availability-check", self.prefix))
+            .map(drop)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
-        self.write
-            .lock()
-            .map_err(|_| store_error("the secret store lock is poisoned"))
-    }
-
-    fn read_entry(target: &str) -> Result<Option<Entry>> {
-        match backend::read(target)? {
+    fn read_entry(session: &backend::Session, target: &str) -> Result<Option<Entry>> {
+        match session.read(target)? {
             Some(blob) => Entry::decode(&blob).map(Some),
             None => Ok(None),
         }
@@ -166,7 +168,8 @@ impl CredentialManagerStore {
 impl SecretStore for CredentialManagerStore {
     fn get(&self, key: &SecretKey) -> Result<Option<Secret>> {
         let target = self.target(key.owner(), key.account());
-        let Some(mut entry) = Self::read_entry(&target)? else {
+        let session = backend::session();
+        let Some(mut entry) = Self::read_entry(&session, &target)? else {
             return Ok(None);
         };
         Ok(entry
@@ -177,8 +180,9 @@ impl SecretStore for CredentialManagerStore {
 
     fn set(&self, key: &SecretKey, secret: Secret) -> Result<()> {
         let target = self.target(key.owner(), key.account());
-        let _guard = self.lock()?;
-        let mut entry = match Self::read_entry(&target) {
+        // Held across the read, the change and the write.
+        let session = backend::session();
+        let mut entry = match Self::read_entry(&session, &target) {
             Ok(entry) => entry.unwrap_or_else(Entry::empty),
             Err(err) => {
                 // An entry this version cannot read (damaged, or written by a
@@ -198,36 +202,37 @@ impl SecretStore for CredentialManagerStore {
             Zeroizing::new(secret.expose().to_owned()),
         );
         let blob = entry.encode()?;
-        backend::write(&target, &blob)
+        session.write(&target, &blob)
     }
 
     fn delete(&self, key: &SecretKey) -> Result<()> {
         let target = self.target(key.owner(), key.account());
-        let _guard = self.lock()?;
-        let Some(mut entry) = Self::read_entry(&target)? else {
+        let session = backend::session();
+        let Some(mut entry) = Self::read_entry(&session, &target)? else {
             return Ok(());
         };
         if entry.secrets.remove(key.kind().as_str()).is_none() {
             return Ok(());
         }
         if entry.secrets.is_empty() {
-            backend::delete(&target)
+            session.delete(&target)
         } else {
-            backend::write(&target, &entry.encode()?)
+            session.write(&target, &entry.encode()?)
         }
     }
 
     fn delete_account(&self, owner: &OwnerId, account: AccountId) -> Result<()> {
         let target = self.target(owner, account);
-        let _guard = self.lock()?;
-        // One entry per account: one delete removes every kind at once.
-        backend::delete(&target)
+        // One entry per account: one (verified) delete removes every kind at once.
+        backend::session().delete(&target)
     }
 }
 
 /// Windows Credential Manager through `keyring`'s native backend.
 #[cfg(windows)]
 mod backend {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use keyring::windows::WinCredential;
     use keyring::Entry;
     use wemailit_core::{Error, Result};
@@ -235,6 +240,29 @@ mod backend {
 
     /// The user name stored with each entry (Credential Manager shows it).
     const USER: &str = "WeMailIt";
+
+    /// One Credential Manager call at a time in this process (see the module
+    /// docs of `secrets`): concurrent calls lose writes and undo deletes.
+    static CREDENTIAL_MANAGER: Mutex<()> = Mutex::new(());
+
+    /// Exclusive use of Credential Manager within this process, for as long as
+    /// it lives. Every call goes through one, so a read-change-write holding a
+    /// session cannot interleave with any other call of this process.
+    pub(super) struct Session {
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    /// Waits for and takes the process's Credential Manager session. Do not call
+    /// it while holding one (it would wait for itself).
+    pub(super) fn session() -> Session {
+        // The lock guards no data, only Windows: a panic while holding it
+        // leaves nothing inconsistent here, so poisoning is ignored.
+        Session {
+            _guard: CREDENTIAL_MANAGER
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        }
+    }
 
     fn entry(target: &str) -> Result<Entry> {
         let credential =
@@ -266,25 +294,48 @@ mod backend {
         Error::SecretStore(message)
     }
 
-    /// The blob of `target`, if it exists.
-    pub(super) fn read(target: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        match entry(target)?.get_secret() {
-            Ok(blob) => Ok(Some(Zeroizing::new(blob))),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(err) => Err(map_error(err)),
+    #[allow(clippy::unused_self)] // `&self` proves the process's session is held.
+    impl Session {
+        /// The blob of `target`, if it exists. Only Windows' `ERROR_NOT_FOUND`
+        /// (`keyring`'s `NoEntry`) means it does not; every other failure is an
+        /// error.
+        pub(super) fn read(&self, target: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            match entry(target)?.get_secret() {
+                Ok(blob) => Ok(Some(Zeroizing::new(blob))),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(err) => Err(map_error(err)),
+            }
         }
-    }
 
-    /// Creates or replaces `target` with `blob`.
-    pub(super) fn write(target: &str, blob: &[u8]) -> Result<()> {
-        entry(target)?.set_secret(blob).map_err(map_error)
-    }
+        /// Creates or replaces `target` with `blob`, then reads it back: an error
+        /// unless Credential Manager now holds exactly `blob`.
+        pub(super) fn write(&self, target: &str, blob: &[u8]) -> Result<()> {
+            entry(target)?.set_secret(blob).map_err(map_error)?;
+            match self.read(target)? {
+                Some(stored) if stored.as_slice() == blob => Ok(()),
+                Some(_) => Err(Error::SecretStore(
+                    "Windows Credential Manager kept a different value than the one written"
+                        .to_owned(),
+                )),
+                None => Err(Error::SecretStore(
+                    "Windows Credential Manager did not keep the entry just written".to_owned(),
+                )),
+            }
+        }
 
-    /// Removes `target`; a missing entry is not an error.
-    pub(super) fn delete(target: &str) -> Result<()> {
-        match entry(target)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(map_error(err)),
+        /// Removes `target` (a missing entry is not an error), then reads it back:
+        /// an error if the entry is still there.
+        pub(super) fn delete(&self, target: &str) -> Result<()> {
+            match entry(target)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(err) => return Err(map_error(err)),
+            }
+            match self.read(target)? {
+                None => Ok(()),
+                Some(_) => Err(Error::SecretStore(
+                    "Windows Credential Manager still holds the entry after deleting it".to_owned(),
+                )),
+            }
         }
     }
 }
@@ -296,22 +347,31 @@ mod backend {
     use wemailit_core::{Error, Result};
     use zeroize::Zeroizing;
 
+    pub(super) struct Session;
+
+    pub(super) fn session() -> Session {
+        Session
+    }
+
     fn unavailable() -> Error {
         Error::SecretStore(
             "no credential store is available for the desktop app on this system yet".to_owned(),
         )
     }
 
-    pub(super) fn read(_target: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
-        Err(unavailable())
-    }
+    #[allow(clippy::unused_self)] // the same calls as the Windows `Session`
+    impl Session {
+        pub(super) fn read(&self, _target: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            Err(unavailable())
+        }
 
-    pub(super) fn write(_target: &str, _blob: &[u8]) -> Result<()> {
-        Err(unavailable())
-    }
+        pub(super) fn write(&self, _target: &str, _blob: &[u8]) -> Result<()> {
+            Err(unavailable())
+        }
 
-    pub(super) fn delete(_target: &str) -> Result<()> {
-        Err(unavailable())
+        pub(super) fn delete(&self, _target: &str) -> Result<()> {
+            Err(unavailable())
+        }
     }
 }
 
@@ -363,9 +423,9 @@ mod tests {
         assert!(!err.contains("hunter2"), "{err}");
     }
 
-    /// The real Credential Manager. Every test uses its own random prefix and a
+    /// The real Credential Manager. Every test uses its own unique prefix and a
     /// [`Cleanup`] guard that deletes every entry it may have created, also when
-    /// the test fails.
+    /// the test fails, and fails the test if anything under the prefix remains.
     #[cfg(windows)]
     mod credential_manager {
         use super::*;
@@ -389,7 +449,30 @@ mod tests {
             )
         }
 
-        /// Deletes the entries of the listed accounts when dropped.
+        /// Every Credential Manager target name under `prefix` (`<prefix>/…`),
+        /// listed by Windows' own `cmdkey /list` (`keyring` cannot enumerate,
+        /// and `CredEnumerateW` needs `unsafe`). Runs under the process's
+        /// Credential Manager session, so no other call of this process overlaps
+        /// it. Matches the prefix text itself, so the language of `cmdkey`'s
+        /// labels does not matter.
+        fn targets_under(prefix: &str) -> Vec<String> {
+            assert!(prefix.starts_with(TEST_PREFIX_ROOT));
+            let _session = backend::session();
+            let output = std::process::Command::new("cmdkey")
+                .arg("/list")
+                .output()
+                .expect("cmdkey /list could not be started");
+            assert!(output.status.success(), "cmdkey /list failed");
+            let needle = format!("{prefix}/");
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.find(&needle).map(|at| line[at..].trim().to_owned()))
+                .collect()
+        }
+
+        /// Deletes the entries of the listed accounts when dropped, then checks
+        /// that the deletes held and that nothing at all is left under the
+        /// store's prefix; panics (failing the test) if anything remains.
         struct Cleanup<'a> {
             store: &'a CredentialManagerStore,
             accounts: Vec<(OwnerId, AccountId)>,
@@ -397,11 +480,27 @@ mod tests {
 
         impl Drop for Cleanup<'_> {
             fn drop(&mut self) {
-                for (owner, account) in &self.accounts {
-                    let target = self.store.target(owner, *account);
-                    if let Err(err) = backend::delete(&target) {
-                        eprintln!("could not remove test entry {target}: {err}");
+                let mut problems = Vec::new();
+                {
+                    let session = backend::session();
+                    for (owner, account) in &self.accounts {
+                        let target = self.store.target(owner, *account);
+                        if let Err(err) = session.delete(&target) {
+                            problems.push(format!("{target}: {err}"));
+                        }
                     }
+                }
+                for target in targets_under(&self.store.prefix) {
+                    problems.push(format!("{target}: still listed by cmdkey"));
+                }
+                if problems.is_empty() {
+                    return;
+                }
+                let message = format!("test entries remain: {}", problems.join("; "));
+                if std::thread::panicking() {
+                    eprintln!("{message}");
+                } else {
+                    panic!("{message}");
                 }
             }
         }
@@ -420,7 +519,8 @@ mod tests {
         }
 
         fn exists(store: &CredentialManagerStore, account: i64) -> bool {
-            backend::read(&store.target(&OwnerId::local(), AccountId(account)))
+            backend::session()
+                .read(&store.target(&OwnerId::local(), AccountId(account)))
                 .unwrap()
                 .is_some()
         }
@@ -450,7 +550,8 @@ mod tests {
                 "smtp \"quoted\" \\ pw"
             );
             // Both kinds live in the one entry of the account.
-            let blob = backend::read(&store.target(&OwnerId::local(), AccountId(1)))
+            let blob = backend::session()
+                .read(&store.target(&OwnerId::local(), AccountId(1)))
                 .unwrap()
                 .unwrap();
             let entry = Entry::decode(&blob).unwrap();
@@ -594,17 +695,120 @@ mod tests {
                 accounts,
             };
             let target = store.target(&OwnerId::local(), AccountId(5));
-            backend::write(
-                &target,
-                b"{\"v\":1,\"secrets\":{\"imap-password\":\"hunter2",
-            )
-            .unwrap();
+            backend::session()
+                .write(
+                    &target,
+                    b"{\"v\":1,\"secrets\":{\"imap-password\":\"hunter2",
+                )
+                .unwrap();
             let imap = key(5, SecretKind::ImapPassword);
             let err = store.get(&imap).unwrap_err();
             let text = format!("{err} {err:?}");
             assert!(!text.contains("hunter2"), "{text}");
             store.set(&imap, Secret::from("fresh")).unwrap();
             assert_eq!(store.get(&imap).unwrap().unwrap().expose(), "fresh");
+        }
+
+        /// Regression test for leaked and resurrected entries: concurrent calls
+        /// (different threads, different store instances with the same prefix,
+        /// different and shared accounts, reads mixed with writes and deletes)
+        /// must each see the right result, lose no update, and leave nothing
+        /// behind. Before every call went through one process-wide session,
+        /// Windows lost writes and brought deleted entries back under exactly
+        /// this kind of load.
+        #[test]
+        fn concurrent_use_loses_nothing_and_leaves_nothing_behind() {
+            use std::time::{Duration, Instant};
+
+            const OWN_ACCOUNTS: i64 = 6;
+            const SHARED: i64 = 100;
+            const NEVER_WRITTEN: i64 = 101;
+            let prefix = test_prefix();
+            let stores: Vec<CredentialManagerStore> = (0..3)
+                .map(|_| CredentialManagerStore::with_prefix(prefix.clone()))
+                .collect();
+            let guard_store = CredentialManagerStore::with_prefix(prefix.clone());
+            let _cleanup = Cleanup {
+                store: &guard_store,
+                accounts: (1..=OWN_ACCOUNTS)
+                    .chain([SHARED, NEVER_WRITTEN])
+                    .map(|id| (OwnerId::local(), AccountId(id)))
+                    .collect(),
+            };
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let go_on = |round: u32| round < 2 || Instant::now() < deadline;
+
+            std::thread::scope(|scope| {
+                // Each account's own full cycle, on three store instances.
+                for id in 1..=OWN_ACCOUNTS {
+                    let store = &stores[usize::try_from(id).unwrap() % stores.len()];
+                    scope.spawn(move || {
+                        let imap = key(id, SecretKind::ImapPassword);
+                        let smtp = key(id, SecretKind::SmtpPassword);
+                        let mut round = 0;
+                        while go_on(round) {
+                            let (i, s) = (format!("i{id}-{round}"), format!("s{id}-{round}"));
+                            store.set(&imap, Secret::from(i.as_str())).unwrap();
+                            store.set(&smtp, Secret::from(s.as_str())).unwrap();
+                            assert_eq!(store.get(&imap).unwrap().unwrap().expose(), i);
+                            assert_eq!(store.get(&smtp).unwrap().unwrap().expose(), s);
+                            store.delete(&imap).unwrap();
+                            assert!(store.get(&imap).unwrap().is_none());
+                            assert_eq!(store.get(&smtp).unwrap().unwrap().expose(), s);
+                            store
+                                .delete_account(&OwnerId::local(), AccountId(id))
+                                .unwrap();
+                            assert!(store.get(&imap).unwrap().is_none());
+                            assert!(store.get(&smtp).unwrap().is_none());
+                            assert!(!exists(store, id));
+                            round += 1;
+                        }
+                    });
+                }
+                // One account changed by two instances at once, one kind each:
+                // a lost read-change-write would bring back the other's old value.
+                for (n, kind) in [SecretKind::ImapPassword, SecretKind::SmtpPassword]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let store = &stores[n];
+                    scope.spawn(move || {
+                        let shared = key(SHARED, kind);
+                        let mut round = 0;
+                        while go_on(round) {
+                            let value = format!("{}-{round}", kind.as_str());
+                            store.set(&shared, Secret::from(value.as_str())).unwrap();
+                            assert_eq!(store.get(&shared).unwrap().unwrap().expose(), value);
+                            round += 1;
+                        }
+                    });
+                }
+                // Reads of an entry that never exists, and the start-up check.
+                let reader = &stores[2];
+                scope.spawn(move || {
+                    let mut round = 0;
+                    while go_on(round) {
+                        reader.check_available().unwrap();
+                        assert!(reader
+                            .get(&key(NEVER_WRITTEN, SecretKind::ImapPassword))
+                            .unwrap()
+                            .is_none());
+                        round += 1;
+                    }
+                });
+            });
+
+            // Both kinds of the shared account survived each other's writes.
+            for kind in [SecretKind::ImapPassword, SecretKind::SmtpPassword] {
+                assert!(stores[0].get(&key(SHARED, kind)).unwrap().is_some());
+            }
+            stores[1]
+                .delete_account(&OwnerId::local(), AccountId(SHARED))
+                .unwrap();
+            for id in (1..=OWN_ACCOUNTS).chain([SHARED, NEVER_WRITTEN]) {
+                assert!(!exists(&guard_store, id), "account {id} remains");
+            }
+            assert_eq!(targets_under(&prefix), Vec::<String>::new());
         }
     }
 }
