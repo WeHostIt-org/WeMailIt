@@ -737,7 +737,6 @@ fn linux_a_worker_outliving_its_parent_ends_at_its_cpu_limit() {
         return;
     }
     let dir = TempDir::new();
-    let pid_file = dir.path().join("spinner.pid");
     let preamble = dir.path().join("preamble");
     std::fs::write(
         &preamble,
@@ -745,34 +744,36 @@ fn linux_a_worker_outliving_its_parent_ends_at_its_cpu_limit() {
     )
     .unwrap();
     // The parent: a shell that starts the worker in the background and waits.
+    // The worker inherits the shell's standard output, a pipe to this test.
     let mut parent = Command::new("sh")
         .args([
             "-c",
-            "\"$0\" spin-limited \"$1\" < \"$2\" & wait",
+            "\"$0\" spin-limited < \"$1\" & wait",
             HELPER,
-            pid_file.to_str().unwrap(),
             preamble.to_str().unwrap(),
         ])
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    // The worker writes its pid once its limits apply.
-    let waited = Instant::now();
-    let pid: u32 = loop {
-        if let Some(pid) = std::fs::read_to_string(&pid_file)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-        {
-            break pid;
-        }
-        assert!(
-            waited.elapsed() < Duration::from_secs(10),
-            "the spinning worker did not start"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    // The worker prints its pid once its limits apply. It cannot write a pid
+    // file by then: the limits forbid writing to files (RLIMIT_FSIZE 0).
+    let mut out = std::io::BufReader::new(parent.stdout.take().unwrap());
+    let (said, hears) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(&mut out, &mut line);
+        let _ = said.send(line);
+        // Keep the pipe open, so the worker never gets SIGPIPE.
+        std::thread::sleep(Duration::from_secs(60));
+    });
+    let line = hears
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the spinning worker did not start within 30 s");
+    let pid: u32 = line.trim().parse().unwrap_or_else(|_| {
+        panic!("the spinning worker ended before its limits applied (it printed {line:?})")
+    });
     let limited = Instant::now();
     parent.kill().unwrap();
     parent.wait().unwrap();
