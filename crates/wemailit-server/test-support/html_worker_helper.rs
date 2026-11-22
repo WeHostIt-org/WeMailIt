@@ -9,7 +9,7 @@
 //! such modes.
 //!
 //! `wemailit-test-html-worker <mode> [pid file]`: writes its process id to the
-//! pid file if given (for `spin-limited` only once its limits apply), then:
+//! pid file if given (not for `spin-limited`, which prints it instead), then:
 //!
 //! - `exit-early`: exits with status 7 without reading anything;
 //! - `exit-bad-request`: exits with status 2 (the real worker's protocol
@@ -19,8 +19,10 @@
 //! - `spin`: burns CPU forever without reading anything;
 //! - `sleep`: sleeps forever without reading anything;
 //! - `spin-limited`: reads the preamble and applies the same limits as the
-//!   real worker, then burns CPU forever (so only its CPU limit, or a kill,
-//!   ends it);
+//!   real worker, prints its process id and a line feed on standard output,
+//!   then burns CPU forever (so only its CPU limit, or a kill, ends it). It
+//!   cannot write a pid file: the limits forbid writing to any file
+//!   (`RLIMIT_FSIZE` 0), so standard output must be a pipe;
 //!
 //! and for the other modes reads the preamble and applies the same limits as
 //! the real worker, reads the rest of its input, and then:
@@ -107,7 +109,11 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if mode == "spin-limited" {
-        write_pid();
+        // A pipe, not a file: the limits now forbid writing to files.
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", std::process::id());
+        let _ = out.flush();
+        drop(out);
         spin();
     }
     let mut request = Vec::new();

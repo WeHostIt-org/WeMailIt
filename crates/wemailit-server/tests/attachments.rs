@@ -658,8 +658,11 @@ async fn a_pipelined_request_does_not_lift_the_download_deadline() {
     );
 }
 
-/// An attachment too large to be queued at once: the connection is reset at
+/// An attachment too large to be queued at once: the connection is ended at
 /// the deadline while the server still sends, and the slot is held until then.
+/// The client may see the end a little later: it reads slowly, and first gets
+/// what the operating system had already taken from the server. What must hold
+/// at the deadline is the server's side: the slot is free again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_slow_reader_is_cut_off_at_the_download_deadline() {
     const SIZE: usize = 4 * 1024 * 1024;
@@ -667,10 +670,15 @@ async fn a_slow_reader_is_cut_off_at_the_download_deadline() {
     assert_eq!(seen.responses(), 1);
     assert!(
         seen.ended + std::time::Duration::from_millis(500) >= seen.deadline
-            && seen.ended <= seen.deadline + std::time::Duration::from_secs(2),
+            && seen.ended <= seen.deadline + std::time::Duration::from_secs(6),
         "the connection ends at the deadline ({:?}): {:?}",
         seen.deadline,
         seen.ended
+    );
+    assert_eq!(
+        seen.slot_after_deadline.unwrap_or(0),
+        0,
+        "the server-side connection and its slot are gone by the deadline"
     );
     assert!(
         seen.received.len() < SIZE,
