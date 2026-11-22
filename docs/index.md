@@ -30,6 +30,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
   it does not.
 - [Sending mail](sending.md): what happens when you send (SMTP, attachments, Bcc, the
   Sent folder, limits, results), and what is not supported yet.
+- [Releases](releases.md): what a release contains (the web client image and its tags,
+  the Windows desktop app, release notes, source code), when one is made, and how to
+  use it.
 - [Development](development.md): set up a development environment, run checks,
   update the API contract.
 

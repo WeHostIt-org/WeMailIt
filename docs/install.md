@@ -1,7 +1,8 @@
 # Install
 
-> WeMailIt is an early scaffold. There are no release downloads yet; both options below
-> build from source.
+> WeMailIt is in early development. Both options below build from source. Each release
+> also has a ready-made web client image and Windows desktop app: see
+> [Releases](releases.md).
 
 ## Web Client (Docker)
 
