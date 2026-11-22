@@ -594,9 +594,10 @@ function MessageContent({
 }
 
 /**
- * Downloading attachments of one message, when the source can (the server's mail): one
- * download at a time from here, the file handed to the browser to save, never opened.
- * Sample data cannot: its attachments stay "Not Available Yet".
+ * Downloading attachments of one message, when the source can: one download at a time
+ * from here, never opened. The server's mail hands the file to the browser to save; the
+ * desktop app saves it itself, asking where with its own Save dialog (closing the dialog
+ * is not a failure). Sample data cannot: its attachments stay "Not Available Yet".
  */
 function useAttachmentDownload(messageId: string | undefined) {
   const source = useMailSource();
@@ -604,15 +605,17 @@ function useAttachmentDownload(messageId: string | undefined) {
   const [failure, setFailure] = useState<{ fileName: string; message: string } | null>(null);
   const busy = useRef(false);
   const fetchFile = source.downloadAttachment?.bind(source);
+  const saveToFile = source.saveAttachment?.bind(source);
   const download =
-    fetchFile && messageId !== undefined
+    (saveToFile || fetchFile) && messageId !== undefined
       ? async (a: Attachment) => {
           if (busy.current) return;
           busy.current = true;
           setDownloading(a.id);
           setFailure(null);
           try {
-            saveFile(await fetchFile(messageId, a.id), a.fileName);
+            if (saveToFile) await saveToFile(messageId, a.id);
+            else if (fetchFile) saveFile(await fetchFile(messageId, a.id), a.fileName);
           } catch (error) {
             const message =
               error instanceof Error && error.message

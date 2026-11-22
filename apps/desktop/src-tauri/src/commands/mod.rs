@@ -12,8 +12,13 @@
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
+//! - The attachment command ([`attachments::ATTACHMENT_COMMANDS`]):
+//!   `mail_save_attachment`, which asks where to save with the native Save
+//!   dialog and writes the file from Rust, see [`attachments`]. Same argument and
+//!   error rules; it takes no path or file name.
 
 pub mod accounts;
+pub mod attachments;
 pub mod error;
 pub mod limits;
 pub mod mail;
@@ -56,6 +61,7 @@ pub const COMMANDS: &[&str] = &[
     "account_change_password",
     "account_remove",
     "account_update_servers",
+    "mail_save_attachment",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -161,9 +167,26 @@ account_commands!(
     account_update_servers,
 );
 
+/// The `mail_save_attachment` command (see [`attachments`]).
+///
+/// # Errors
+///
+/// The command's error, in the server's error shape.
+#[tauri::command]
+pub async fn mail_save_attachment(
+    host: State<'_, MailHost>,
+    request: Request<'_>,
+) -> Result<Value, CommandError> {
+    let args = arguments(&request)?;
+    let host = host.inner().clone();
+    attachments::dispatch(&host, "mail_save_attachment", args).await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{accounts::ACCOUNT_COMMANDS, mail::MAIL_COMMANDS, COMMANDS};
+    use super::{
+        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS, COMMANDS,
+    };
 
     #[test]
     fn every_command_is_in_the_manifest_and_allowed_and_nothing_else_is() {
@@ -197,9 +220,62 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert!(capability.get("remote").is_none());
         assert!(capability.get("webviews").is_none());
-        // Then the mail commands, then the account commands, in order.
+        // Then the mail commands, the account commands and the attachment
+        // command, in order.
         let mail_end = 2 + MAIL_COMMANDS.len();
+        let accounts_end = mail_end + ACCOUNT_COMMANDS.len();
         assert_eq!(&COMMANDS[2..mail_end], MAIL_COMMANDS);
-        assert_eq!(&COMMANDS[mail_end..], ACCOUNT_COMMANDS);
+        assert_eq!(&COMMANDS[mail_end..accounts_end], ACCOUNT_COMMANDS);
+        assert_eq!(&COMMANDS[accounts_end..], ATTACHMENT_COMMANDS);
+    }
+
+    /// The window may call the app's own commands and nothing else: no
+    /// permission of Tauri's core or of a plugin (no file system, dialog, shell
+    /// or opener), no remote URL, nothing for the mail frame's scheme or origin.
+    #[test]
+    fn the_capability_grants_nothing_to_the_mail_frame_or_remote_content() {
+        let text = include_str!("../../capabilities/default.json");
+        let capability: serde_json::Value = serde_json::from_str(text).unwrap();
+        let object = capability.as_object().unwrap();
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "$schema",
+                "description",
+                "identifier",
+                "permissions",
+                "windows"
+            ],
+            "no `remote`, `webviews`, `local` or `platforms` override"
+        );
+        for permission in capability["permissions"].as_array().unwrap() {
+            // Plain strings only (no scoped objects), each `allow-<command>`.
+            let p = permission.as_str().expect("a plain permission name");
+            assert!(p.starts_with("allow-") && !p.contains(':'), "{p}");
+            for banned in ["fs", "dialog", "shell", "opener", "http", "core"] {
+                assert!(!p.contains(&format!("{banned}:")), "{p}");
+            }
+        }
+        let lower = text.to_ascii_lowercase();
+        for banned in [
+            crate::mail_frame::SCHEME,
+            crate::mail_frame::WINDOWS_HOST,
+            "localhost",
+            "http:",
+            "https:",
+            "://",
+            "\"urls\"",
+        ] {
+            assert!(!lower.contains(banned), "the capability mentions {banned}");
+        }
+        // No other capability file exists to grant anything.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, ["default.json"]);
     }
 }

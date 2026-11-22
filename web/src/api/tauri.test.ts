@@ -208,6 +208,57 @@ describe("TauriMailClient", () => {
     await expect(mail.attachment()).rejects.toMatchObject({ code: "not_available_yet" });
   });
 
+  it("gives the mail frame's address on the app's scheme, from plain ids only", () => {
+    const convert = (path: string, protocol: string) =>
+      `http://${protocol}.localhost/${encodeURIComponent(path)}`;
+    const mail = new TauriMailClient(fakeInvoke({}).invoke, convert);
+    expect(mail.htmlUrl("11")).toBe("http://wemailit-mail.localhost/11");
+    for (const bad of ["0", "-1", "01", "1.5", "a", "11/../x", "11?x", "99999999999999999"])
+      expect(mail.htmlUrl(bad)).toBeNull();
+    // Elsewhere Tauri's own form is used as it is.
+    const other = new TauriMailClient(fakeInvoke({}).invoke, (p, s) => `${s}://localhost/${p}`);
+    expect(other.htmlUrl("7")).toBe("wemailit-mail://localhost/7");
+    // Outside the app (no `convertFileSrc`): no frame, the text is shown.
+    expect(new TauriMailClient(fakeInvoke({}).invoke).htmlUrl("11")).toBeNull();
+  });
+
+  it("saves attachments through the app with the two ids only, and reads its errors", async () => {
+    const answers: Record<string, unknown> = { mail_save_attachment: { status: "saved" } };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.saveAttachment("11", 0)).toBe("saved");
+    expect(calls).toEqual([{ command: "mail_save_attachment", args: { messageId: 11, index: 0 } }]);
+    answers.mail_save_attachment = { status: "cancelled" };
+    expect(await mail.saveAttachment("11", 2)).toBe("cancelled");
+    // Unreadable ids never reach the app.
+    await expect(mail.saveAttachment("x", 0)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.saveAttachment("11", -1)).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(2);
+    const cases: [unknown, string][] = [
+      [
+        commandError(413, "message_too_large"),
+        "This attachment is larger than WeMailIt downloads.",
+      ],
+      [
+        commandError(429, "mail_busy"),
+        "Other attachments are still being saved. Wait for them to finish and try again.",
+      ],
+      [
+        { status: 500, code: "internal", message: "The attachment could not be saved there." },
+        "The attachment could not be saved there.",
+      ],
+      [commandError(404, "not_found"), "This item is no longer available."],
+      [commandError(429, "rate_limited"), "Too many requests."],
+      [{ status: 200, unexpected: true }, "The desktop app did not answer."],
+    ];
+    for (const [error, text] of cases) {
+      answers.mail_save_attachment = reject(error);
+      await expect(mail.saveAttachment("11", 0)).rejects.toThrow(text);
+    }
+    answers.mail_save_attachment = { status: "lost" };
+    await expect(mail.saveAttachment("11", 0)).rejects.toBeInstanceOf(ApiError);
+  });
+
   it("reads send outcomes like the server's, and an unknown failure is ambiguous", async () => {
     const answers: Record<string, unknown> = {};
     const { invoke } = fakeInvoke(answers);

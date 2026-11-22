@@ -9,7 +9,9 @@
 > **Desktop app: your own mail once you add an account.** Add your mail account in
 > First Time Setup or in **Settings → Accounts** (see
 > [First Time Setup](first-time-setup.md#desktop-app-accounts)); the mail window then
-> shows its mail after you press **Sync**. Until the app has an account it shows a
+> shows its mail after you press **Sync**, formatted messages included, and saves
+> attachments where you choose (see
+> [Your Mail in the Desktop App](#your-mail-in-the-desktop-app)). Until the app has an account it shows a
 > built-in, fictional sample mailbox so you can see how the window works. Nothing in it
 > is real mail; the status bar and the top bar both say **Sample Data**. Only the
 > desktop app ever shows sample data.
@@ -139,6 +141,38 @@ your mailbox was added but has never been synced: press Sync.
 If something cannot be loaded, the list or reading pane says why, for example "Your
 session has ended. Sign in again." A recovery sign-in cannot open mail; the window says
 so.
+
+## Your Mail in the Desktop App
+
+Once the desktop app has an account, the mail window works as described above for the
+web client, with your computer doing the server's part. The differences:
+
+- **Formatted (HTML) messages** are cleaned on your computer, in the same way and with
+  the same limits as on the server, and shown in the same locked-down box. Remote
+  images are always blocked; there is no button to load them. When many messages are
+  being prepared at once, the note says "WeMailIt is busy…" instead of "The server is
+  busy…".
+- **Clicking a link** in a message never opens a page inside WeMailIt and never opens a
+  new WeMailIt window. A web link (`http://` or `https://`) opens in your default
+  browser; an email link (`mailto:`) opens a new message in your default mail program.
+  Nothing else opens: links to files on your computer or a network share, scripts and
+  every other kind of link do nothing. Web links to your own computer (`localhost`) and
+  links with a user name or password in them do nothing either.
+- **Attachments**: click one and WeMailIt's own **Save** dialog opens, usually in your
+  **Downloads** folder, with the attachment's name filled in. Choose any folder and
+  name and press Save; Windows asks first if a file of that name is already there. The
+  file is saved exactly where you chose and is never opened or run. Press Cancel to
+  save nothing; that is not an error. The name filled in is cleaned as described under
+  **Attachment names** above, so it is always a plain file name that Windows accepts.
+- **Saving is all or nothing.** WeMailIt first writes the attachment to a temporary
+  file in the folder you chose (its name starts with `.wemailit-` and ends with
+  `.part`) and gives it your chosen name only once it is complete. If saving fails, the
+  temporary file is removed, a file you already had under that name is left as it was,
+  and the reason is shown under the attachments (for example "The attachment could not
+  be saved there. Choose another folder and try again.").
+- **Limits**: as on the server, an attachment can be at most **40 MB**, at most two are
+  saved at once and at most 60 a minute, and saving an attachment does not mark its
+  message as read. **Save All** and previews are not available yet.
 
 ## Writing and Sending
 
@@ -298,7 +332,7 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client), archive, delete (move to Trash) and flag
+client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash) and flag
 conversations, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 

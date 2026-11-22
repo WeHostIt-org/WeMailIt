@@ -37,7 +37,8 @@
 //!   Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
 //!   `LPT1`–`LPT9`, with any extension, any case) gets a `_` in front; it is at
 //!   most [`MAX_FILENAME_CHARS`] characters (keeping a short extension), trimmed
-//!   again after shortening; an empty result is [`FALLBACK_FILENAME`]. The web
+//!   again after shortening; an empty result is [`FALLBACK_FILENAME`]
+//!   ([`wemailit_core::file_name`], shared with the desktop app). The web
 //!   client's `safeFileName` does exactly the same; both are tested against
 //!   `api/file-name-vectors.json`. It is sent as an ASCII `filename` and an RFC
 //!   5987 `filename*` (RFC 6266).
@@ -211,150 +212,12 @@ impl hyper::body::Body for DeadlineBody {
     }
 }
 
-/// Longest file name sent, in characters.
-pub const MAX_FILENAME_CHARS: usize = 120;
-
-/// Longest extension kept when a file name is shortened, in characters.
-const MAX_EXTENSION_CHARS: usize = 16;
-
-/// The file name used when a message gives none (or nothing usable).
-pub const FALLBACK_FILENAME: &str = "attachment";
+// The file name rules are shared with the desktop app's Save dialog.
+pub use wemailit_core::file_name::{safe_filename, FALLBACK_FILENAME, MAX_FILENAME_CHARS};
 
 /// The content policy of a download (the security headers layer sets the API's
 /// policy, which includes both directives, on every API response).
 pub const DOWNLOAD_CSP: &str = "sandbox; default-src 'none'";
-
-/// Characters a file name never contains: Unicode format characters that change
-/// how a name is displayed (bidirectional controls can disguise an extension),
-/// hide in it (zero-width, tag, filler, variation selector and combining
-/// grapheme joiner characters) or break it into lines. The web client's
-/// `safeFileName` uses the same set.
-fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
-            | '\u{E0100}'..='\u{E01EF}'
-    )
-}
-
-/// Whitespace as both sanitisers see it (after control and invisible characters
-/// were replaced): Unicode `White_Space`.
-fn is_space(c: char) -> bool {
-    c.is_whitespace()
-}
-
-/// Windows device names, which name a device whatever the extension (the
-/// superscript-digit ports and the console names included).
-const RESERVED_NAMES: [&str; 30] = [
-    "CON",
-    "PRN",
-    "AUX",
-    "NUL",
-    "COM1",
-    "COM2",
-    "COM3",
-    "COM4",
-    "COM5",
-    "COM6",
-    "COM7",
-    "COM8",
-    "COM9",
-    "COM\u{00B9}",
-    "COM\u{00B2}",
-    "COM\u{00B3}",
-    "LPT1",
-    "LPT2",
-    "LPT3",
-    "LPT4",
-    "LPT5",
-    "LPT6",
-    "LPT7",
-    "LPT8",
-    "LPT9",
-    "LPT\u{00B9}",
-    "LPT\u{00B2}",
-    "LPT\u{00B3}",
-    "CONIN$",
-    "CONOUT$",
-];
-
-fn trim_name(name: &str) -> &str {
-    name.trim_matches(|c: char| c == '.' || is_space(c))
-}
-
-/// A file name that is safe to offer for saving (see the module docs).
-pub fn safe_filename(raw: Option<&str>) -> String {
-    let mut cleaned = String::new();
-    let mut in_space = false;
-    for c in raw.unwrap_or_default().chars() {
-        let c = if c.is_control()
-            || is_invisible(c)
-            || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        {
-            '_'
-        } else {
-            c
-        };
-        if is_space(c) {
-            if !in_space {
-                cleaned.push(' ');
-            }
-            in_space = true;
-        } else {
-            cleaned.push(c);
-            in_space = false;
-        }
-    }
-    let trimmed = trim_name(&cleaned);
-    let stem = trimmed.split('.').next().unwrap_or_default().trim_end();
-    let named = if RESERVED_NAMES.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
-        format!("_{trimmed}")
-    } else {
-        trimmed.to_owned()
-    };
-    let name = trim_name(&shorten(&named)).to_owned();
-    if name.chars().all(|c| c == '_') {
-        FALLBACK_FILENAME.to_owned()
-    } else {
-        name
-    }
-}
-
-/// At most [`MAX_FILENAME_CHARS`] characters, keeping a short extension.
-fn shorten(name: &str) -> String {
-    if name.chars().count() <= MAX_FILENAME_CHARS {
-        return name.to_owned();
-    }
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, e)| e)
-        .filter(|e| !e.is_empty() && e.chars().count() <= MAX_EXTENSION_CHARS);
-    match extension {
-        Some(ext) => {
-            let room = MAX_FILENAME_CHARS - ext.chars().count() - 1;
-            let stem: String = name.chars().take(room).collect();
-            format!(
-                "{}.{ext}",
-                stem.trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-            )
-        }
-        None => name.chars().take(MAX_FILENAME_CHARS).collect(),
-    }
-}
 
 /// `Content-Disposition: attachment` for a name from [`safe_filename`]: an ASCII
 /// `filename` (other characters, quotes and `%` as `_`) and the full name as an

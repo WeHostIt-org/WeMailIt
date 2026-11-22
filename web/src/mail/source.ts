@@ -12,6 +12,7 @@ import type {
   SearchQuery,
   SearchResults,
 } from "./model.ts";
+import type { SaveOutcome } from "../api/types.ts";
 
 /**
  * Where the mail view gets its data.
@@ -55,6 +56,14 @@ export interface MailSource {
    * attachments without a download.
    */
   downloadAttachment?(messageId: string, attachmentId: string): Promise<Blob>;
+
+  /**
+   * Saves one attachment of a message from `getBody` straight to a file the person
+   * chooses in the app's own Save dialog (the desktop app, whose page never gets the
+   * bytes): `saved`, or `cancelled` when the dialog was closed. Throws an error whose
+   * message can be shown as it is. A source has either this or `downloadAttachment`.
+   */
+  saveAttachment?(messageId: string, attachmentId: string): Promise<SaveOutcome>;
 
   /**
    * Marks the selected conversations' messages in their folder read or unread, flagged or

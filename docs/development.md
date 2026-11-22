@@ -560,7 +560,14 @@ optional `MailSource.downloadAttachment` (`ServerMailSource`, through
 `MailClient.attachment`, `GET /mail/messages/{id}/attachments/{index}`); the reading
 pane then shows each attachment as a **Download** button, fetches the bytes into a
 `Blob` of type `application/octet-stream` and hands it to the browser with an
-`<a download>` (`mail/saveFile.ts`). `safeFileName` cleans the name exactly like the server's `safe_filename` (both test suites read `api/file-name-vectors.json`), and the reading pane and the composer's forward list show and label attachments only by that cleaned name.
+`<a download>` (`mail/saveFile.ts`). `safeFileName` cleans the name exactly like the engine's `safe_filename` (`wemailit-core/src/file_name.rs`, used by the server's downloads and the desktop app's Save dialog; every test suite reads `api/file-name-vectors.json`), and the reading pane and the composer's forward list show and label attachments only by that cleaned name.
+In the desktop app the source has the optional `MailSource.saveAttachment` instead
+(`ServerMailSource` with `desktop`, through `TauriMailClient.saveAttachment`): the same
+Download button sends only the message id and the index to `mail_save_attachment`, and
+the app asks where to save with its own Save dialog and writes the file (see
+[Desktop Mail Commands](#desktop-mail-commands)). The page never gets the bytes. A
+closed dialog (`cancelled`) shows nothing; a failure shows in the same place as on the
+web.
 Nothing is opened, previewed or rendered, and names and types are shown as text only.
 One download runs at a time per message view; a refusal (`413`, `429 mail_busy`,
 `404`…) is shown under the attachments in the reading pane's error style. Without
@@ -644,7 +651,8 @@ control to fake behaviour; make it inert until the feature exists.
 **CSP.** The desktop app's Content Security Policy, and the one `wemailit-server`
 sends with the web UI, are `script-src 'self'; style-src 'self'` with no
 `unsafe-inline` (the server's also has `connect-src 'self'`, `frame-src 'self'` for
-the HTML mail frame, and `frame-ancestors 'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
+the HTML mail frame, and `frame-ancestors 'none'`; the desktop app's has `frame-src
+http://wemailit-mail.localhost wemailit-mail://localhost` for its mail frame scheme). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
 scripts. The only runtime styles are genuinely dynamic values set through the CSSOM (the
 storage and attachment meter widths and the tooltip position), which the policy allows.
 
@@ -1132,7 +1140,8 @@ sender hides with allowed styling (`display:none`, white on white, tiny fonts). 
 cannot reach WeMailIt or run anything, but a message can contain text the reader does
 not see.
 
-**The frame document** (`wemailit-server/src/api/mail_html.rs`): a fixed head
+**The frame document** (`wemailit-server/src/api/mail_html.rs`, built with
+`wemailit-core/src/frame_document.rs`, which the desktop app's mail frame shares): a fixed head
 (`<meta charset>`, `<meta name=referrer content=no-referrer>`, one fixed `<style>`
 whose SHA-256 is in the policy) and the sanitised body, or the escaped text with a
 notice. Headers: `Content-Security-Policy: default-src 'none'; img-src data:;
@@ -1168,6 +1177,57 @@ even if something got past the sanitiser. `allow-popups` and
 `allow-popups-to-escape-sandbox` are there only so that links can open in a new tab as
 normal pages. The UI policy gained `frame-src 'self'` (already allowed by
 `default-src 'self'`; stated so a later change cannot widen it).
+
+**In the desktop app** (`apps/desktop/src-tauri/src/mail_frame.rs`, `links.rs`). The
+same frame, with the same `sandbox` attribute, loads the document from a custom URI
+scheme the app registers in Rust (`register_asynchronous_uri_scheme_protocol`), not
+from a server or the `asset:` protocol:
+
+- **Address**: `http://wemailit-mail.localhost/{messageId}` on Windows (how Tauri
+  presents a custom scheme to WebView2), `wemailit-mail://localhost/{messageId}`
+  elsewhere. `TauriMailClient.htmlUrl` builds it with Tauri's `convertFileSrc` from a
+  plain positive id only; outside the app it is null and the text is shown.
+- **Answer**: only `GET` of `/{id}` (digits, no sign, no leading zero, at most 18 of
+  them), no query, on that host, from the main webview. Another method or a query is an
+  empty `400`; anything else an empty `404` (with `nosniff`, `no-store` and
+  `Content-Security-Policy: default-src 'none'; sandbox`). For a valid id the handler
+  does what the server route does, with the local owner's `OwnerHandle`: the
+  owner-scoped lookup, `render_html` (through the HTML helper process that
+  `engine_host` sets up), else the text with the same notices (the busy notice says
+  "WeMailIt is busy" instead of "The server is busy"), as the same document from
+  `frame_document`, with the same `FRAME_HEADERS`. Engine errors are small documents
+  with the commands' status and fixed text (`404 Not found.` for a missing or foreign
+  message). At most 30 seconds per document (`504` after).
+- **Policy**: the server's, except `frame-ancestors` names the app window's origin
+  (`http://tauri.localhost`, or the development server's origin in development) instead
+  of `'self'`, and there is no `X-Frame-Options`: the frame's origin is the scheme's,
+  not the window's, so `'self'` and `SAMEORIGIN` would forbid the window to show it.
+  The window's own policy (`tauri.conf.json`) gained `frame-src
+  http://wemailit-mail.localhost wemailit-mail://localhost` and nothing else.
+- **No IPC from the frame.** The frame's address is a different origin from the
+  window's; the sandbox (no `allow-same-origin`) makes its real origin opaque, so a
+  request from it carries `Origin: null`, which Tauri's IPC refuses before any
+  permission check; it can run no script (no `allow-scripts`, and the policy's
+  `default-src 'none'` and `sandbox`); Tauri injects its scripts into the main frame
+  only. The capability lists only the app's own commands, no remote URL and nothing for
+  the scheme (a test reads `capabilities/default.json`). Note that Tauri's permission
+  check counts every registered custom scheme as a "local" origin, like the app's own
+  pages; what keeps the frame out is that it can send no IPC request at all, not the
+  permission check.
+- **Links and windows** (`links.rs`). The main window is opened by `lib.rs` from its
+  configuration (`create: false` in `tauri.conf.json`) with two handlers. Navigation:
+  the window may load only the app's own origin; an `http`, `https` or `mailto`
+  address it is asked to load opens outside instead, anything else is refused (the mail
+  scheme too: the document is shown only inside the frame). New windows: never created.
+  Every mail link has `target="_blank"` (the sanitiser's), so a click asks for a new
+  window; the handler refuses it and, for `http` and `https` with a host that is not
+  this computer (`localhost`, `*.localhost`) and without a user name or password, or a
+  `mailto` address, opens it in the default browser or mail program with the `open`
+  crate, from Rust, on a thread of its own. `file:`, `javascript:`, `data:`, UNC paths
+  and every other scheme are refused, and nothing opens. The window has no opener,
+  shell or dialog permission. Logs name the decision only, never the address.
+- **Remote images** stay blocked exactly as on the web (the same sanitiser and policy);
+  there is no Load Images control.
 
 **Layout and accessibility.** No script measures the document, so the frame has a
 fixed height (`--mail-frame-h`, 480 px), scrolls inside and can be dragged taller
@@ -1295,7 +1355,9 @@ warning.
 
 | Module | What it does |
 |---|---|
-| `lib.rs` | Builds the Tauri app: single-instance plugin, `setup`, command handler. |
+| `lib.rs` | Builds the Tauri app: single-instance plugin, the mail frame scheme, `setup` (which opens the main window with the link handlers), command handler. |
+| `mail_frame.rs` | The `wemailit-mail` scheme: HTML mail for the sandboxed frame. |
+| `links.rs` | Where the window may go; links clicked in mail open in the default browser or mail program. |
 | `main.rs` | Entry point: the hidden `html-worker` mode first, then the app; the capped allocator. |
 | `paths.rs` | The data directory and the files in it. |
 | `engine_host.rs` | Opens the engine in `setup`, the instance lock, `EngineState`, `startup_status`, the desktop limits. |
@@ -1306,6 +1368,7 @@ warning.
 | `commands/mod.rs` | The commands the webview may call, and their Tauri wrappers. |
 | `commands/mail.rs` | `MailHost` and `dispatch`: every mail command, its checks and limits. |
 | `commands/accounts.rs` | The account commands: add, list, change the password of and remove accounts. |
+| `commands/attachments.rs` | `mail_save_attachment`: the Save dialog, the Windows file name check, the temporary-file write. |
 | `commands/wire.rs` | Argument and result types, field for field the server's. |
 | `commands/error.rs` | The server's error shape and codes, and the engine-error mapping. |
 | `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
@@ -1496,6 +1559,33 @@ for one route of the server and returns that route's result shape:
 | `mail_move` | `{folderId, request: MoveRequest}` | `ActionReportView` | `POST /mail/folders/{id}/move` |
 | `mail_send` | `{accountId, request: SendMessageRequest}` | `SendResultView` | `POST /mail/accounts/{id}/send` |
 | `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
+| `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
+
+HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
+(see **In the desktop app** under [HTML Mail](#html-mail)).
+
+- **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
+  only the message id and the attachment's `index` from `mail_body`, never a path or a
+  file name (unknown fields are refused). It counts the save (60 a minute, `429
+  rate_limited`), checks the message is the local owner's, takes one of 2 places (`429
+  mail_busy`), and takes the attachment from the engine (body cache or mail server,
+  `BODY.PEEK`, so the message is not marked read; at most
+  `max_attachment_download_size`, 40 MiB, `413 message_too_large`; within 30 seconds,
+  `504`). Then Rust opens the native Save dialog itself (`rfd`, over the main window,
+  starting in the Downloads folder) through the small `SaveDialog` trait, which tests
+  replace. The suggested name is the engine's `safe_filename` of the message's name
+  (the server's download name), checked once more by `is_windows_safe_name` (not empty,
+  at most 120 characters, no control character, no `/ \ : * ? " < > |`, no device
+  name such as `CON`, `NUL`, `COM1` or `LPT1` with any extension, no leading or
+  trailing dot or space) and cleaned again or replaced by `attachment` if it somehow
+  fails. Closing the dialog answers `{status: "cancelled"}`, which is not an error. The
+  file is written into a new temporary file (`.wemailit-….part`) in the chosen folder,
+  in 64 KiB pieces, at most the engine's limit and within the server's sending deadline
+  (60 seconds plus one second per 64 KiB), flushed to disk, then renamed over the chosen
+  name; on any failure the temporary file is removed and an existing file of that name
+  is left as it was (`500` with a fixed text, or `413`, `504`). Only the chosen folder
+  is written to. The file is never opened or run. The window has no dialog or file
+  system permission; logs carry the command and the error code only.
 
 - **Arguments.** Ids are JSON integers (in results they stay strings, as on the
   server). Every argument type refuses unknown fields; a wrong type, a missing field or
@@ -1511,7 +1601,8 @@ for one route of the server and returns that route's result shape:
   search checks, ported).
 - **Contract.** The argument and result types are defined again in the desktop crate
   (`commands/wire.rs`; it cannot depend on the server crate). `contract_tests.rs`
-  reads `api/openapi.json` and checks that every mail command maps to one operation;
+  reads `api/openapi.json` and checks that every mail command (all but
+  `mail_save_attachment`, whose result is not the route's file) maps to one operation;
   serialised results of every command, with every optional field filled and with them
   empty, against the operation's response schema at the server's status (a field
   missing on either side fails); every error the commands build, without `status`,
@@ -1554,9 +1645,7 @@ for one route of the server and returns that route's result shape:
   10 000, as on the server; after a restart `mail_sent_copy` answers `not_found`.
 - **Logging.** A failed command logs its name and error code only (`warn` for 5xx,
   `debug` otherwise), never arguments or mail content.
-- **Not connected yet.** The HTML frame (`htmlUrl` is null, so HTML mail shows its
-  text) and saving attachments (listed, "Not Available Yet"). Accounts are added,
-  changed and removed with the account commands below.
+- **Accounts** are added, changed and removed with the account commands below.
 
 ### Desktop Account Commands
 

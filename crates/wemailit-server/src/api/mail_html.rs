@@ -30,7 +30,9 @@
 //! fixed style sheet [`FRAME_STYLE`]) and a body that is either the sanitised
 //! HTML ([`wemailit_core::OwnerHandle::render_html`]) or, when the message has no
 //! HTML or it cannot be shown safely, the plain text, escaped, with a short
-//! notice. The raw HTML is never sent.
+//! notice. The raw HTML is never sent. The document, its style sheet, its
+//! policy and its headers are [`wemailit_core::frame_document`]'s, which the
+//! desktop app's mail frame uses too.
 //!
 //! # Response headers
 //!
@@ -58,16 +60,17 @@
 // Handler errors are documents with the status listed in the `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
 
-use std::sync::LazyLock;
-
 use axum::{
     body::Body,
     extract::Path,
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
-use base64::Engine as _;
-use wemailit_core::{ErrorCode as MailCode, HtmlOutcome, HtmlProblem, MessageId};
+use wemailit_core::frame_document::{document, notice_document, text_document, FRAME_HEADERS};
+use wemailit_core::{ErrorCode as MailCode, HtmlOutcome, MessageId};
+
+// The document, its style sheet and its policy are shared with the desktop app.
+pub use wemailit_core::frame_document::{frame_csp, problem_notice, FRAME_STYLE};
 
 use super::error::{AppError, ErrorCode};
 use super::mail::{mail_error, parse_id, MailAccess};
@@ -78,138 +81,23 @@ use super::mail::{mail_error, parse_id, MailAccess};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameDocument;
 
-/// The frame document's only style sheet: a light page (most HTML mail is
-/// designed for one), readable type, images and tables kept within the width,
-/// blocked images shown as a dashed outline with their `alt` text, links whose
-/// address was removed shown as plain text, and a
-/// visible focus ring for keyboard use. Element and attribute selectors plus
-/// two `wm-` classes of the document's own; mail cannot carry `class`
-/// attributes, so it cannot use them.
-pub const FRAME_STYLE: &str = "\
-:root{color-scheme:light}\
-html{background:#ffffff;color:#1d2125}\
-body{margin:0;padding:16px;font:14px/1.5 system-ui,-apple-system,\"Segoe UI\",Roboto,\
-\"Helvetica Neue\",Arial,sans-serif;overflow-wrap:break-word}\
-img{max-width:100%;height:auto}\
-img:not([src]){display:inline-block;min-width:24px;min-height:24px;\
-outline:1px dashed #8a949e;outline-offset:-1px;color:#5b6570;font-size:12px}\
-table{max-width:100%}\
-pre{white-space:pre-wrap}\
-a{color:#0a6c94}\
-a:not([href]){color:inherit;text-decoration:none}\
-a:focus-visible{outline:2px solid #0a6c94;outline-offset:2px}\
-.wm-notice{margin:0 0 12px;color:#5b6570;font-size:13px}\
-.wm-text{margin:0;font:inherit;white-space:pre-wrap}";
-
-/// The content policy of the frame document (see the module docs).
-pub fn frame_csp() -> &'static str {
-    static CSP: LazyLock<String> = LazyLock::new(|| {
-        let hash = ring::digest::digest(&ring::digest::SHA256, FRAME_STYLE.as_bytes());
-        let hash = base64::engine::general_purpose::STANDARD.encode(hash.as_ref());
-        format!(
-            "default-src 'none'; img-src data:; style-src 'sha256-{hash}'; \
-             style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; \
-             frame-ancestors 'self'; sandbox allow-popups allow-popups-to-escape-sandbox"
-        )
-    });
-    &CSP
-}
-
-/// Text escaped for an HTML text node or a double-quoted attribute.
-fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + text.len() / 8);
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            // NUL is not allowed in HTML text.
-            '\0' => out.push('\u{FFFD}'),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// A complete frame document around `body`, which must be sanitised HTML or
-/// escaped text.
-fn document(body: &str) -> String {
-    format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"referrer\" content=\"no-referrer\">\
-         <style>{FRAME_STYLE}</style></head><body>{body}</body></html>"
-    )
-}
-
-/// The text shown instead of the HTML, with a notice saying why.
-fn text_document(notice: Option<&str>, text: Option<&str>) -> String {
-    let mut body = String::new();
-    if let Some(n) = notice {
-        body.push_str("<p class=\"wm-notice\">");
-        body.push_str(&escape(n));
-        body.push_str("</p>");
-    }
-    match text {
-        Some(t) => {
-            body.push_str("<pre class=\"wm-text\">");
-            body.push_str(&escape(t));
-            body.push_str("</pre>");
-        }
-        None => body.push_str("<p class=\"wm-notice\">This message has no text.</p>"),
-    }
-    document(&body)
-}
-
-/// Why the HTML is not shown, for people.
-pub fn problem_notice(problem: HtmlProblem) -> &'static str {
-    match problem {
-        HtmlProblem::TooLarge => {
-            "This message's formatting is too large to show safely. Showing its text."
-        }
-        HtmlProblem::TooComplex => {
-            "This message's formatting is too complex to show safely. Showing its text."
-        }
-        HtmlProblem::TimedOut => {
-            "This message's formatting took too long to prepare. Showing its text."
-        }
-        HtmlProblem::Unsafe => {
-            "This message's formatting could not be shown safely. Showing its text."
-        }
-    }
-}
-
 /// Shown when every display slot is taken.
 const BUSY_NOTICE: &str =
     "The server is busy preparing other messages, so this message's formatting is not shown. \
      Showing its text.";
 
-/// A frame document response with `status`.
+/// A frame document response with `status`: the shared
+/// [`FRAME_HEADERS`](wemailit_core::frame_document::FRAME_HEADERS).
 fn respond(status: StatusCode, html: String) -> Response {
     let mut res = Response::new(Body::from(html));
     *res.status_mut() = status;
     let h = res.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    h.insert(
-        "cross-origin-resource-policy",
-        HeaderValue::from_static("same-origin"),
-    );
-    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
-    // Nothing in the document may make the browser resolve names ahead of use.
-    h.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
+    for (name, value) in FRAME_HEADERS {
+        h.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
     res.extensions_mut().insert(FrameDocument);
     res
 }
@@ -217,18 +105,12 @@ fn respond(status: StatusCode, html: String) -> Response {
 /// An error shown inside the frame: its status, and its fixed message as text.
 fn error_document(err: AppError) -> Response {
     match err {
-        AppError::Api { status, body } => respond(
-            status,
-            document(&format!(
-                "<p class=\"wm-notice\">{}</p>",
-                escape(&body.message)
-            )),
-        ),
+        AppError::Api { status, body } => respond(status, notice_document(&body.message)),
         AppError::Internal(err) => {
             tracing::error!(error = %format!("{err:#}"), "request failed");
             respond(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                document("<p class=\"wm-notice\">Something went wrong on the server.</p>"),
+                notice_document("Something went wrong on the server."),
             )
         }
     }

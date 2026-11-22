@@ -4,6 +4,7 @@ import type {
   MailAttachmentWire,
   MailClient,
   MailFolderWire,
+  SaveOutcome,
   SessionUser,
   SyncResult,
 } from "../api/types.ts";
@@ -123,14 +124,18 @@ function attachment(a: MailAttachmentWire): Attachment {
  *
  * The desktop app uses the same source over its embedded engine (`api/tauri.ts`):
  * there is no signed-in person (`user` is null; the first account names the owner),
- * the status says "This Computer", and attachments are listed but cannot be saved yet
- * (`desktop`), so `downloadAttachment` is left out and they stay "Not Available Yet".
+ * the status says "This Computer", and attachments are saved by the app itself
+ * (`desktop`): `saveAttachment` instead of `downloadAttachment`, so the page never gets
+ * the bytes and the app's own Save dialog asks where to put the file.
  */
 export class ServerMailSource implements MailSource {
   readonly kind = "engine";
 
-  /** Absent on the desktop, which cannot save attachments yet. */
+  /** The server's download: the bytes, saved by the browser. Absent on the desktop. */
   readonly downloadAttachment?: (messageId: string, attachmentId: string) => Promise<Blob>;
+
+  /** The desktop app's: saved with its own Save dialog. Absent on the web. */
+  readonly saveAttachment?: (messageId: string, attachmentId: string) => Promise<SaveOutcome>;
 
   constructor(
     private readonly client: MailClient,
@@ -144,6 +149,7 @@ export class ServerMailSource implements MailSource {
     private readonly desktop = false,
   ) {
     if (!desktop) this.downloadAttachment = (m, a) => this.download(m, a);
+    else if (client.saveAttachment) this.saveAttachment = (m, a) => this.saveToFile(m, a);
   }
 
   now(): Date {
@@ -318,6 +324,13 @@ export class ServerMailSource implements MailSource {
     if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index))
       return Promise.reject(new Error("This attachment cannot be downloaded."));
     return this.client.attachment(messageId, index);
+  }
+
+  private saveToFile(messageId: string, attachmentId: string): Promise<SaveOutcome> {
+    const index = Number(attachmentId);
+    if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index) || !this.client.saveAttachment)
+      return Promise.reject(new Error("This attachment cannot be saved."));
+    return this.client.saveAttachment(messageId, index);
   }
 
   /** `POST /mail/folders/{id}/flags`; folder counts are loaded again afterwards. */

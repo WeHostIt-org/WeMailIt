@@ -55,6 +55,21 @@ pub struct Policy {
     /// How long a send waits for its Sent copy before answering `pending`.
     /// Server: 5 seconds.
     pub sent_copy_wait: Duration,
+    /// Attachments saved (`mail_save_attachment`), counted before anything is
+    /// looked at. Server: 60 downloads per minute.
+    pub downloads: WindowLimit,
+    /// Attachments being saved at once. Server: 2 downloads per person.
+    pub downloads_at_once: usize,
+    /// How long fetching an attachment from the engine may take. Server: the
+    /// 30-second limit of every request.
+    pub download_fetch_time: Duration,
+    /// How long writing a saved attachment may take: this plus one second per
+    /// `download_min_rate` bytes. Server: 60 seconds plus one second per 64 KiB
+    /// for sending a download (`MailOptions::download_send_time`,
+    /// `DOWNLOAD_MIN_BYTES_PER_SECOND`).
+    pub download_send_time: Duration,
+    /// See `download_send_time`, in bytes per second.
+    pub download_min_rate: u64,
 }
 
 impl Policy {
@@ -91,6 +106,14 @@ impl Policy {
             actions_at_once: 2,
             sync_wait: Duration::from_secs(20),
             sent_copy_wait: Duration::from_secs(5),
+            downloads: WindowLimit {
+                max: 60,
+                window: Duration::from_secs(60),
+            },
+            downloads_at_once: 2,
+            download_fetch_time: Duration::from_secs(30),
+            download_send_time: Duration::from_secs(60),
+            download_min_rate: 64 * 1024,
         }
     }
 }

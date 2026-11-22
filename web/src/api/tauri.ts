@@ -13,16 +13,27 @@
  * - Ids are integers in the commands' arguments (they stay strings everywhere else). An
  *   id that is not a positive whole number is answered here, as the server answers it:
  *   404 `not_found`.
- * - There is no HTML frame yet (`htmlUrl` is null: the text is shown) and attachments
- *   cannot be saved yet.
+ * - HTML mail's frame document comes from the app's own scheme (`htmlUrl`:
+ *   `http://wemailit-mail.localhost/{id}` on Windows, `wemailit-mail://localhost/{id}`
+ *   elsewhere), not from `/mail/messages/{id}/html`.
+ * - Attachments are not handed to the page: `saveAttachment` asks the app to save one,
+ *   and the app shows its own Save dialog and writes the file (`mail_save_attachment`).
  * - A refused password is not fixed by signing in again (`DESKTOP_MAIL_TEXTS`).
  */
 
-import { ReplyMailClient, type MailExchange, type MailTexts, type Reply } from "./http.ts";
+import {
+  errorCode,
+  mailFailure,
+  ReplyMailClient,
+  type MailExchange,
+  type MailTexts,
+  type Reply,
+} from "./http.ts";
 import {
   ApiError,
   type FlagsRequestWire,
   type MoveRequestWire,
+  type SaveOutcome,
   type SearchParamsWire,
   type SendRequestWire,
 } from "./types.ts";
@@ -30,6 +41,12 @@ import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
+
+/** Tauri's address of a path on a custom scheme (`convertFileSrc`). */
+export type ConvertFileSrc = (path: string, protocol: string) => string;
+
+/** The app's scheme for HTML mail (`apps/desktop/src-tauri/src/mail_frame.rs`). */
+export const MAIL_FRAME_SCHEME = "wemailit-mail";
 
 /** Wire: `startup_status`. `message` is a fixed text that can be shown as it is. */
 export type StartupStatusWire =
@@ -150,14 +167,22 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_body", () => ({ messageId: id(messageId) }));
   }
 
-  /** Not offered by the desktop app yet. */
+  /** The bytes never reach the page in the desktop app: see `saveAttachment`. */
   attachment(): Promise<Reply & { file: Blob | null }> {
     return Promise.resolve({
       ...reply(501, {
         code: "not_available_yet",
-        message: "Attachments cannot be saved in the desktop app yet.",
+        message: DESKTOP_DOWNLOAD_TEXT,
       }),
       file: null,
+    });
+  }
+
+  /** The app shows its Save dialog and writes the file; only the two ids travel. */
+  saveAttachment(messageId: string, index: number): Promise<Reply> {
+    return this.call("mail_save_attachment", () => {
+      if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
+      return { messageId: id(messageId), index };
     });
   }
 
@@ -223,16 +248,75 @@ function linkId(value: string): number {
   }
 }
 
+const DESKTOP_DOWNLOAD_TEXT = "The desktop app saves attachments with its own Save dialog.";
+
+/** Tauri's `convertFileSrc`, when the page runs inside the app. */
+function tauriConvertFileSrc(): ConvertFileSrc | undefined {
+  if (typeof window === "undefined") return undefined;
+  const internals = (window as { __TAURI_INTERNALS__?: { convertFileSrc?: unknown } })
+    .__TAURI_INTERNALS__;
+  const convert = internals?.convertFileSrc;
+  return typeof convert === "function" ? (convert as ConvertFileSrc) : undefined;
+}
+
+/**
+ * The address of a message's frame document on the app's scheme, from its id only: null
+ * for an id that is not a positive whole number, or outside the app (the text is shown).
+ */
+export function mailFrameUrl(
+  messageId: string,
+  convert: ConvertFileSrc | undefined = tauriConvertFileSrc(),
+): string | null {
+  if (!/^[1-9][0-9]{0,15}$/.test(messageId) || !Number.isSafeInteger(Number(messageId)))
+    return null;
+  return convert ? convert(messageId, MAIL_FRAME_SCHEME) : null;
+}
+
 /** The mail client of the desktop app (see the module docs). */
 export class TauriMailClient extends ReplyMailClient {
-  constructor(invoke: Invoke = tauriInvoke) {
-    super(new TauriMailExchange(invoke), { htmlUrl: () => null, texts: DESKTOP_MAIL_TEXTS });
+  private readonly desktop: TauriMailExchange;
+
+  /** `convert`: Tauri's `convertFileSrc` (found in the page when left out). */
+  constructor(invoke: Invoke = tauriInvoke, convert?: ConvertFileSrc) {
+    const exchange = new TauriMailExchange(invoke);
+    super(exchange, {
+      htmlUrl: (messageId) => mailFrameUrl(messageId, convert),
+      texts: DESKTOP_MAIL_TEXTS,
+    });
+    this.desktop = exchange;
   }
 
   override attachment(): Promise<Blob> {
-    return Promise.reject(
-      new ApiError("Attachments cannot be saved in the desktop app yet.", 501, "not_available_yet"),
-    );
+    return Promise.reject(new ApiError(DESKTOP_DOWNLOAD_TEXT, 501, "not_available_yet"));
+  }
+
+  /**
+   * `mail_save_attachment`: the app asks where to save with its own Save dialog and
+   * writes the file. `cancelled` when the person closed the dialog. Failures throw an
+   * `ApiError` whose message can be shown as it is.
+   */
+  async saveAttachment(messageId: string, index: number): Promise<SaveOutcome> {
+    const answer = await this.desktop.saveAttachment(messageId, index);
+    const body = answer.body;
+    if (answer.status === 200 && typeof body === "object" && body !== null) {
+      const status = (body as { status?: unknown }).status;
+      if (status === "saved" || status === "cancelled") return status;
+    }
+    const code = errorCode(body);
+    if (answer.status === 413)
+      throw new ApiError("This attachment is larger than WeMailIt downloads.", 413, code);
+    if (answer.status === 429 && code === "mail_busy")
+      throw new ApiError(
+        "Other attachments are still being saved. Wait for them to finish and try again.",
+        429,
+        code,
+      );
+    // The app's own fixed texts ("could not be saved there…", "took too long…").
+    if (answer.status === 500 || answer.status === 504) {
+      const message = (body as { message?: unknown } | null)?.message;
+      if (typeof message === "string" && message) throw new ApiError(message, answer.status, code);
+    }
+    throw mailFailure(answer, "Saving the attachment", DESKTOP_MAIL_TEXTS);
   }
 }
 

@@ -29,6 +29,9 @@
 //! - [`compose`]: [`Draft`], the message to send, and how it becomes MIME.
 //! - [`secret`]: [`Secret`] and the [`SecretStore`] trait for passwords.
 //! - [`thread`]: threading rules.
+//! - [`file_name`]: safe names for attachments that are saved.
+//! - [`frame_document`]: the document and headers of the reading pane's mail
+//!   frame, shared by the server and the desktop app.
 //! - `store` (private): the SQLite store. All SQL lives there.
 //! - `imap` (private): the IMAP client.
 //! - `smtp` (private): the SMTP submission client.
@@ -42,6 +45,8 @@ pub mod compose;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod file_name;
+pub mod frame_document;
 mod html;
 mod html_cache;
 pub mod html_worker;

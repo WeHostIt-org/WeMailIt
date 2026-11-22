@@ -9,8 +9,10 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 > web client then shows **their own mail**, synced by the server when they press Sync,
 > they can **search it**, **download attachments**, **write, reply to and forward messages**,
 > and **archive, delete (move to Trash) and flag** conversations. The desktop app adds your
-> mail account in First Time Setup or in Settings → Accounts, and its mail window reads,
-> searches, syncs (when you press Sync), flags, moves and sends with its embedded engine.
+> mail account in First Time Setup or in Settings → Accounts, and its mail window reads
+> (formatted messages included), searches, syncs (when you press Sync), flags, moves and
+> sends with its embedded engine, and saves attachments where you choose. Links in
+> messages open in your default browser or mail program.
 
 ## Pages
 
@@ -48,6 +50,8 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Mail window: folders, threaded list, reading pane, theme, density | Available |
 | Reading your own mail in the web client (manual Sync; see [The Mail Window](mail-window.md)) | Available |
 | Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; loading remote images and a plain-text switch planned |
+| Formatted (HTML) messages in the desktop app, sanitised on your computer, same frame and blocked remote images; links open in your default browser or mail program (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available |
+| Saving attachments in the desktop app with its Save dialog, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available; Save All and previews planned |
 | Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
 | Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
 | Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server and the desktop app (when you press Sync) |

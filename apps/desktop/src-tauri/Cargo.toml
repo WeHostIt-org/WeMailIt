@@ -43,6 +43,14 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
 # `serde` for `Zeroizing<String>` in the serialised Credential Manager entry.
 zeroize = { version = "1", features = ["serde"] }
+# A link clicked in a mail opens in the person's browser or mail program, from
+# Rust only (src/links.rs; `http`, `https` and `mailto` only). No IPC command,
+# unlike Tauri's opener plugin.
+open = "5"
+# A saved attachment is written to a temporary file next to the chosen one and
+# renamed into place; the temporary file is removed on any failure
+# (src/commands/attachments.rs).
+tempfile = "3"
 
 # The account passwords: Windows Credential Manager through `keyring`'s native
 # Windows backend only (no Secret Service, no Keychain, no default features).
@@ -50,11 +58,19 @@ zeroize = { version = "1", features = ["serde"] }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 
-# The HTML mail worker's memory limit where the operating system gives none
-# (everything but Linux): a capped global allocator, as in wemailit-server. See
-# src/main.rs.
+# - `cap`: the HTML mail worker's memory limit where the operating system gives
+#   none (everything but Linux): a capped global allocator, as in
+#   wemailit-server. See src/main.rs.
+# - `rfd`: the native Save dialog for attachments, opened from Rust only (the
+#   window gets no dialog or file permission; src/commands/attachments.rs). The
+#   library Tauri's dialog plugin uses, without the plugin's IPC commands.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cap = "0.1"
+rfd = { version = "0.15", default-features = false }
+
+# `rfd` on Linux: through GTK, as Tauri itself.
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }

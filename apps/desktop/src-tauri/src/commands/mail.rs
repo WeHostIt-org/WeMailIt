@@ -18,7 +18,7 @@
 //! send in its own task and records its outcome under the idempotency key.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -31,6 +31,7 @@ use wemailit_core::{
 };
 
 use super::accounts::AccountStatus;
+use super::attachments::SaveDialog;
 use super::error::{action_error, mail_error, CommandError};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
 use super::send::{link_not_found, prepare, send_error, Prepared};
@@ -85,6 +86,8 @@ struct Inner {
     state: Mutex<State>,
     sent_copies: Mutex<Registry>,
     in_flight: InFlight,
+    /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
+    save_dialog: OnceLock<Arc<dyn SaveDialog>>,
 }
 
 #[derive(Debug, Default)]
@@ -95,11 +98,14 @@ struct State {
     searches: Window,
     actions: Window,
     checks: Window,
+    downloads: Window,
     syncing: bool,
     sending: bool,
     checking: bool,
     searching: usize,
     acting: usize,
+    /// Attachments being saved (`mail_save_attachment`).
+    downloading: usize,
     /// Stops the account check that is running (`account_add_cancel`).
     cancel_check: Option<tokio::sync::oneshot::Sender<()>>,
     /// Per account, bumped whenever its passwords or servers change (and when it
@@ -116,6 +122,7 @@ enum SlotKind {
     Search,
     Action,
     Check,
+    Download,
 }
 
 /// One running sync, send, search, action or account check; dropping it frees its place.
@@ -133,6 +140,7 @@ impl Drop for Slot {
             SlotKind::Send => state.sending = false,
             SlotKind::Search => state.searching = state.searching.saturating_sub(1),
             SlotKind::Action => state.acting = state.acting.saturating_sub(1),
+            SlotKind::Download => state.downloading = state.downloading.saturating_sub(1),
             SlotKind::Check => {
                 state.checking = false;
                 state.cancel_check = None;
@@ -178,6 +186,7 @@ impl MailHost {
                 state: Mutex::new(State::default()),
                 sent_copies: Mutex::new(Registry::default()),
                 in_flight: InFlight::default(),
+                save_dialog: OnceLock::new(),
             }),
         }
     }
@@ -196,7 +205,7 @@ impl MailHost {
     }
 
     /// The local owner's handle: every command goes through it.
-    pub(super) fn mail(&self) -> Result<OwnerHandle, CommandError> {
+    pub(crate) fn mail(&self) -> Result<OwnerHandle, CommandError> {
         Ok(self.engine()?.for_owner(OwnerId::local()))
     }
 
@@ -247,6 +256,15 @@ impl MailHost {
                 }
                 state.acting += 1;
             }
+            SlotKind::Download => {
+                if state.downloading >= policy.downloads_at_once {
+                    return Err(CommandError::mail_busy(
+                        "Other attachments of yours are still being saved. Wait for them to \
+                         finish and try again.",
+                    ));
+                }
+                state.downloading += 1;
+            }
             SlotKind::Check => {
                 if state.checking {
                     return Err(CommandError::mail_busy(
@@ -260,6 +278,34 @@ impl MailHost {
             inner: self.inner.clone(),
             kind,
         })
+    }
+}
+
+/// What `mail_save_attachment` uses of the host.
+impl MailHost {
+    /// Sets the Save dialog `mail_save_attachment` asks where to save (the
+    /// native one in the app, a stand-in in tests). Only the first call counts;
+    /// without one, saving fails with `internal`.
+    pub fn set_save_dialog(&self, dialog: Arc<dyn SaveDialog>) {
+        let _ = self.inner.save_dialog.set(dialog);
+    }
+
+    pub(super) fn save_dialog(&self) -> Result<Arc<dyn SaveDialog>, CommandError> {
+        self.inner
+            .save_dialog
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
+    }
+
+    /// Counts one attachment save, before anything is looked at.
+    pub(super) fn hit_download(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.downloads, |p| p.downloads)
+    }
+
+    /// One of the saves that may run at once.
+    pub(super) fn download_slot(&self) -> Result<Slot, CommandError> {
+        self.slot(SlotKind::Download)
     }
 }
 
@@ -432,7 +478,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
 
 /// The size of `value` as JSON, roughly (strings by their bytes), counting no
 /// further than `stop`.
-fn json_size(value: &Value, stop: usize) -> usize {
+pub(super) fn json_size(value: &Value, stop: usize) -> usize {
     let mut size = 0usize;
     let mut stack = vec![value];
     while let Some(v) = stack.pop() {
@@ -460,17 +506,19 @@ fn json_size(value: &Value, stop: usize) -> usize {
 
 /// The arguments as `T`: wrong types and unknown fields are `400 invalid_body`
 /// (the parser's detail is not echoed).
-fn parse<T: DeserializeOwned>(args: Value) -> Result<T, CommandError> {
+pub(super) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, CommandError> {
     serde_json::from_value(args).map_err(|_| CommandError::invalid_body())
 }
 
-fn to_json<T: Serialize>(result: Result<T, CommandError>) -> Result<Value, CommandError> {
+pub(super) fn to_json<T: Serialize>(
+    result: Result<T, CommandError>,
+) -> Result<Value, CommandError> {
     serde_json::to_value(result?).map_err(|_| CommandError::internal())
 }
 
 /// A positive id; anything else is "not found", like an unknown or foreign id
 /// (the server's `parse_id`).
-fn id(value: i64) -> Result<i64, CommandError> {
+pub(super) fn id(value: i64) -> Result<i64, CommandError> {
     if value > 0 {
         Ok(value)
     } else {
@@ -620,8 +668,9 @@ async fn body(host: &MailHost, args: MessageArgs) -> Result<MessageBodyView, Com
     // The owner-scoped lookup first, as on the server.
     mail.message(message).await.map_err(|e| mail_error(&e))?;
     let body = mail.fetch_body(message).await.map_err(|e| mail_error(&e))?;
-    // The status and counts only; the HTML itself is not returned, and the
-    // desktop has no frame document yet, so the text is shown.
+    // The status and counts only; the HTML itself is never returned: the
+    // window shows it in the sandboxed frame from the mail frame scheme
+    // (`crate::mail_frame`).
     let html = if body.html.is_some() {
         match mail.html_status(message).await {
             Ok(status) => MessageHtmlView::of(status),

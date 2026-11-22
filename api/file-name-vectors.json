@@ -1,5 +1,5 @@
 {
-  "description": "Attachment file names and the safe name both sanitisers make of them: the server's safe_filename (crates/wemailit-server/src/api/download.rs) and the web client's safeFileName (web/src/mail/saveFile.ts). Both test suites read this file, so the two cannot drift. Each case is [sender's name, safe name]; null is a message that gives no name.",
+  "description": "Attachment file names and the safe name both sanitisers make of them: the engine's safe_filename (crates/wemailit-core/src/file_name.rs), used by the server's downloads and the desktop app's Save dialog, and the web client's safeFileName (web/src/mail/saveFile.ts). Every test suite reads this file, so they cannot drift. Each case is [sender's name, safe name]; null is a message that gives no name.",
   "cases": [
     ["report.pdf", "report.pdf"],
     ["Gr\u00fc\u00dfe.csv", "Gr\u00fc\u00dfe.csv"],

@@ -92,7 +92,7 @@ async fn fakes() -> (FakeImap, FakeImap, FakeSmtp, TestHooks) {
 }
 
 async fn fixture_with(
-    policy: Policy,
+    policy: &Policy,
     secrets: HostSecrets,
     store: Arc<dyn SecretStore>,
 ) -> Fixture {
@@ -111,7 +111,7 @@ async fn fixture_with(
         imap2,
         smtp,
         hooks,
-        mail: MailHost::with_policy(Some(engine), policy),
+        mail: MailHost::with_policy(Some(engine), *policy),
         secrets: store,
         host: Some(host),
         dir,
@@ -120,7 +120,7 @@ async fn fixture_with(
 
 async fn fixture() -> Fixture {
     let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
-    fixture_with(Policy::desktop(), HostSecrets::Other(store.clone()), store).await
+    fixture_with(&Policy::desktop(), HostSecrets::Other(store.clone()), store).await
 }
 
 fn code(e: &CommandError) -> &'static str {
@@ -631,7 +631,7 @@ async fn checks_are_rate_limited() {
         ..Policy::desktop()
     };
     let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
-    let f = fixture_with(policy, HostSecrets::Other(store.clone()), store).await;
+    let f = fixture_with(&policy, HostSecrets::Other(store.clone()), store).await;
     for _ in 0..2 {
         f.fail("account_add", f.add_args("wrong")).await;
     }
@@ -688,7 +688,7 @@ async fn removing_leaves_nothing_in_credential_manager() {
     let store = Arc::new(CredentialManagerStore::with_prefix(prefix));
     let dyn_store: Arc<dyn SecretStore> = store.clone();
     let f = fixture_with(
-        Policy::desktop(),
+        &Policy::desktop(),
         HostSecrets::CredentialManager(store.clone()),
         dyn_store,
     )

@@ -17,12 +17,13 @@ use wemailit_core::{
     AccountConfig, AccountId, HtmlWorker, MemorySecretStore, OwnerId, Secret, TestHooks,
     TransportSecurity,
 };
+use wemailit_desktop_lib::commands::attachments::{self, SaveDialog};
 use wemailit_desktop_lib::commands::error::CommandError;
 use wemailit_desktop_lib::commands::limits::{Policy, WindowLimit};
 use wemailit_desktop_lib::commands::mail::dispatch;
 use wemailit_desktop_lib::commands::MailHost;
 use wemailit_desktop_lib::engine_host::{self, EngineHost, HostSecrets};
-use wemailit_desktop_lib::paths;
+use wemailit_desktop_lib::{mail_frame, paths};
 
 const ADA: &str = "ada@example.com";
 const ADA_PASSWORD: &str = "Ada-Mailbox-Secret-1";
@@ -88,7 +89,7 @@ fn account_config(imap: &FakeImap, smtp: &FakeSmtp) -> AccountConfig {
     config
 }
 
-async fn fixture_with(policy: Policy, smtp: FakeSmtpOptions) -> Fixture {
+async fn fixture_with(policy: &Policy, smtp: FakeSmtpOptions) -> Fixture {
     let (imap, smtp, hooks) = fakes(smtp).await;
     let dir = test_dir("mail-commands");
     let data = paths::prepare(dir.clone()).unwrap();
@@ -111,14 +112,14 @@ async fn fixture_with(policy: Policy, smtp: FakeSmtpOptions) -> Fixture {
     Fixture {
         imap,
         smtp,
-        mail: MailHost::with_policy(Some(engine), policy),
+        mail: MailHost::with_policy(Some(engine), *policy),
         host: Some(host),
         dir,
     }
 }
 
 async fn fixture() -> Fixture {
-    fixture_with(Policy::desktop(), FakeSmtpOptions::default()).await
+    fixture_with(&Policy::desktop(), FakeSmtpOptions::default()).await
 }
 
 impl Fixture {
@@ -390,7 +391,7 @@ async fn sending_saves_a_sent_copy_and_a_repeat_sends_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_goes_on_when_its_command_is_dropped_and_holds_the_exit() {
     let f = fixture_with(
-        Policy::desktop(),
+        &Policy::desktop(),
         FakeSmtpOptions {
             hold_after_data: true,
             ..FakeSmtpOptions::default()
@@ -599,7 +600,7 @@ async fn the_limits_refuse_a_runaway_loop() {
         max: 1,
         window: minute,
     };
-    let f = fixture_with(policy, FakeSmtpOptions::default()).await;
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
     let account = f.synced().await;
     f.call("mail_sync_account", json!({ "accountId": account }))
         .await;
@@ -653,6 +654,275 @@ async fn without_an_engine_the_commands_fail_with_internal() {
         .await
         .unwrap_err();
     assert_eq!((code(&e), e.status), ("internal", 500));
+}
+
+/// The Save dialog of the tests: answers with a fixed path (or cancels) and
+/// remembers the names it was asked to suggest.
+#[derive(Debug, Default)]
+struct TestDialog {
+    answer: std::sync::Mutex<Option<PathBuf>>,
+    suggested: std::sync::Mutex<Vec<String>>,
+}
+
+impl TestDialog {
+    fn answer(&self, path: Option<PathBuf>) {
+        *self.answer.lock().unwrap() = path;
+    }
+
+    fn suggested(&self) -> Vec<String> {
+        self.suggested.lock().unwrap().clone()
+    }
+}
+
+impl SaveDialog for TestDialog {
+    fn choose(&self, suggested_name: &str) -> Option<PathBuf> {
+        self.suggested
+            .lock()
+            .unwrap()
+            .push(suggested_name.to_owned());
+        self.answer.lock().unwrap().clone()
+    }
+}
+
+fn folder_entries(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+impl Fixture {
+    /// The id of the first message of the conversation with this subject.
+    async fn message(&self, subject: &str) -> i64 {
+        let inbox = self.folder("inbox").await;
+        let page = self
+            .call("mail_conversations", json!({ "folderId": inbox }))
+            .await;
+        let conversation = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["subject"] == subject)
+            .unwrap_or_else(|| panic!("no {subject} in {page}"));
+        let conversation = self
+            .call(
+                "mail_conversation",
+                json!({ "conversationId": num(&conversation["id"]) }),
+            )
+            .await;
+        num(&conversation["messages"][0]["id"])
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_an_attachment_writes_only_where_the_person_chose() {
+    let f = fixture().await;
+    let dialog = Arc::new(TestDialog::default());
+    f.mail.set_save_dialog(dialog.clone());
+    f.synced().await;
+    let message = f.message("Holiday photos").await;
+    let out = f.dir.join("saved");
+    std::fs::create_dir_all(&out).unwrap();
+    let out = std::path::absolute(out).unwrap();
+    let save = |args: Value| attachments::dispatch(&f.mail, "mail_save_attachment", args);
+
+    // Saved: the attachment's bytes under the chosen name, nothing else.
+    let target = out.join("chosen name.pdf");
+    dialog.answer(Some(target.clone()));
+    let saved = save(json!({ "messageId": message, "index": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(saved, json!({ "status": "saved" }));
+    assert_eq!(std::fs::read(&target).unwrap(), b"%PDF-1.4\n");
+    assert_eq!(folder_entries(&out), ["chosen name.pdf"]);
+    // The engine's cleaned name was suggested.
+    assert_eq!(dialog.suggested(), ["a.pdf"]);
+    // Saving does not mark the message read on the mail server.
+    let uid = *f.imap.uids("INBOX").last().unwrap();
+    assert!(!f
+        .imap
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("\\Seen")));
+
+    // Cancelled: a normal answer, nothing written.
+    dialog.answer(None);
+    let cancelled = save(json!({ "messageId": message, "index": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(cancelled, json!({ "status": "cancelled" }));
+    assert_eq!(folder_entries(&out), ["chosen name.pdf"]);
+
+    // A folder that does not exist: an error, and nothing written anywhere.
+    dialog.answer(Some(out.join("missing").join("a.pdf")));
+    let e = save(json!({ "messageId": message, "index": 0 }))
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("internal", 500));
+    // A fixed text: no path, no name.
+    assert_eq!(
+        e.message,
+        "The attachment could not be saved there. Choose another folder and try again."
+    );
+    assert_eq!(folder_entries(&out), ["chosen name.pdf"]);
+
+    // Unknown attachments and messages, and malformed ids, are "not found"
+    // before any dialog opens.
+    let asked = dialog.suggested().len();
+    for args in [
+        json!({ "messageId": message, "index": 1 }),
+        json!({ "messageId": message, "index": -1 }),
+        json!({ "messageId": message, "index": 4_294_967_296_i64 }),
+        json!({ "messageId": 999_999, "index": 0 }),
+        json!({ "messageId": 0, "index": 0 }),
+    ] {
+        let e = save(args.clone()).await.unwrap_err();
+        assert_eq!((code(&e), e.status), ("not_found", 404), "{args}");
+    }
+    // Paths and names from the window are refused outright.
+    for args in [
+        json!({ "messageId": message, "index": 0, "path": "C:\\Windows\\x.pdf" }),
+        json!({ "messageId": message, "index": 0, "fileName": "x.exe" }),
+        json!({ "messageId": message }),
+    ] {
+        let e = save(args.clone()).await.unwrap_err();
+        assert_eq!((code(&e), e.status), ("invalid_body", 400), "{args}");
+    }
+    assert_eq!(dialog.suggested().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachment_saves_are_rate_limited_and_need_a_dialog() {
+    let policy = Policy {
+        downloads: WindowLimit {
+            max: 1,
+            window: Duration::from_secs(60),
+        },
+        ..Policy::desktop()
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    f.synced().await;
+    let message = f.message("Holiday photos").await;
+    let args = json!({ "messageId": message, "index": 0 });
+    // Without a dialog (never in the app): internal, and it counted.
+    let e = attachments::dispatch(&f.mail, "mail_save_attachment", args.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "internal");
+    let dialog = Arc::new(TestDialog::default());
+    f.mail.set_save_dialog(dialog.clone());
+    let e = attachments::dispatch(&f.mail, "mail_save_attachment", args)
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    assert_eq!(dialog.suggested(), Vec::<String>::new());
+    let e = attachments::dispatch(&f.mail, "mail_drop_tables", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "not_found");
+}
+
+const HTML_MAIL: &str = "From: Bea <bea@example.net>\r\n\
+To: Ada <ada@example.com>\r\n\
+Subject: Newsletter\r\n\
+Message-ID: <news-1@example.net>\r\n\
+Date: Mon, 2 Mar 2026 10:00:00 +0000\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=\"b1\"\r\n\
+\r\n\
+--b1\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Hello in text.\r\n\
+--b1\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<html><body><h1>Hello</h1><script>alert(1)</script>\
+<img src=\"https://tracker.example/pixel.gif\" alt=\"pixel\">\
+<a href=\"https://example.org/offer\" target=\"_top\">Offer</a>\
+<a href=\"javascript:alert(1)\">Bad</a></body></html>\r\n\
+--b1--\r\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mail_frame_serves_the_sanitised_document_with_the_servers_headers() {
+    use tauri::http::{Method, Uri};
+    use wemailit_core::frame_document::{frame_csp_for, FRAME_HEADERS};
+
+    let f = fixture().await;
+    f.imap.add_raw_message("INBOX", HTML_MAIL.as_bytes());
+    f.synced().await;
+    let html = f.message("Newsletter").await;
+    let text = f.message("Quarterly invoice").await;
+    let app = "http://tauri.localhost";
+    let get = |id: String| {
+        let uri: Uri = format!("http://wemailit-mail.localhost/{id}")
+            .parse()
+            .unwrap();
+        let mail = f.mail.clone();
+        async move { mail_frame::answer(Some(&mail), app, &Method::GET, &uri).await }
+    };
+
+    let res = get(html.to_string()).await;
+    assert_eq!(res.status(), 200);
+    for (name, value) in FRAME_HEADERS {
+        assert_eq!(res.headers()[name], value, "{name}");
+    }
+    assert_eq!(
+        res.headers()["content-security-policy"],
+        frame_csp_for(app).as_str()
+    );
+    let body = String::from_utf8(res.body().clone()).unwrap();
+    assert!(body.starts_with("<!DOCTYPE html>"), "{body}");
+    assert!(body.contains("<h1>Hello</h1>"), "{body}");
+    assert!(
+        !body.contains("<script") && !body.contains("alert(1)"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("tracker.example"),
+        "remote images stay blocked: {body}"
+    );
+    assert!(!body.contains("javascript:"), "{body}");
+    assert!(
+        body.contains("href=\"https://example.org/offer\""),
+        "{body}"
+    );
+    assert!(body.contains("target=\"_blank\""), "{body}");
+    assert!(!body.contains("_top"), "{body}");
+    // The body command reports the same document as shown, one image blocked.
+    let status = f.call("mail_body", json!({ "messageId": html })).await;
+    assert_eq!(status["html"]["status"], "ready", "{status}");
+
+    // A text-only message: its text, escaped, in the same document.
+    let res = get(text.to_string()).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(res.body().clone()).unwrap();
+    assert!(
+        body.contains("<pre class=\"wm-text\">Please pay soon."),
+        "{body}"
+    );
+
+    // Another owner's or a missing message: the same 404 document.
+    let res = get("999999".into()).await;
+    assert_eq!(res.status(), 404);
+    let body = String::from_utf8(res.body().clone()).unwrap();
+    assert!(body.contains("Not found."), "{body}");
+    // Not a plain id: empty.
+    let bad_ids = [
+        "0".to_owned(),
+        "-1".to_owned(),
+        "01".to_owned(),
+        format!("{html}?x=1"),
+        format!("{html}/x"),
+    ];
+    for bad in bad_ids {
+        let res = get(bad.clone()).await;
+        assert!(matches!(res.status().as_u16(), 400 | 404), "{bad}");
+        assert_eq!(res.body(), &Vec::<u8>::new(), "{bad}");
+    }
 }
 
 /// B1 end to end: two data directories with the same Credential Manager

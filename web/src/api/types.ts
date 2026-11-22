@@ -954,6 +954,9 @@ export type SendResult =
   /** Anything else (session ended, account gone …); `message` can be shown as it is. */
   | { kind: "failed"; message: string };
 
+/** How saving an attachment with the desktop app's Save dialog ended. */
+export type SaveOutcome = "saved" | "cancelled";
+
 /**
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
  * above throw an `ApiError` whose message can be shown as it is.
@@ -988,6 +991,13 @@ export interface MailClient {
    * whose message can be shown as it is (too large, busy, gone…).
    */
   attachment(messageId: string, index: number): Promise<Blob>;
+  /**
+   * Saves one attachment straight to a file the person chooses in the app's own Save
+   * dialog (the desktop app only; the bytes never reach the page): `saved`, or
+   * `cancelled` when the dialog was closed. Throws an `ApiError` whose message can be
+   * shown as it is. Clients without it hand the bytes to `attachment` instead.
+   */
+  saveAttachment?(messageId: string, index: number): Promise<SaveOutcome>;
   syncAccount(accountId: string): Promise<SyncResult>;
   /**
    * Marks messages read or unread, flagged or not, in one folder. Throws an `ApiError`

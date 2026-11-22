@@ -24,6 +24,7 @@
     "allow-account-add-cancel",
     "allow-account-change-password",
     "allow-account-remove",
-    "allow-account-update-servers"
+    "allow-account-update-servers",
+    "allow-mail-save-attachment"
   ]
 }

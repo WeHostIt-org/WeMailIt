@@ -1207,7 +1207,12 @@ export const SERVER_MAIL_TEXTS: MailTexts = {
     "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
 };
 
-function mailFailure(reply: Reply, what: string, texts: MailTexts = SERVER_MAIL_TEXTS): ApiError {
+/** A failed mail reply as an `ApiError` whose message can be shown as it is. */
+export function mailFailure(
+  reply: Reply,
+  what: string,
+  texts: MailTexts = SERVER_MAIL_TEXTS,
+): ApiError {
   const code = errorCode(reply.body);
   const text = ((): string => {
     switch (reply.status) {
