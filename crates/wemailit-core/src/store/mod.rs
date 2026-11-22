@@ -348,6 +348,8 @@ impl Store {
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "query_only", "ON")?;
+        // See `init`: temporary data must not need a writable directory.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if usize::try_from(version).ok() != Some(migrations::MIGRATIONS.len()) {
             return Err(Error::Store(
@@ -379,6 +381,10 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Sorts, temporary indexes and index rebuilds otherwise spill to files
+        // in the temporary directory, which the container's read-only file
+        // system does not have.
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         migrations::migrate(&mut conn)?;
         let (deadline, interrupt) = watch_deadline(&mut conn)?;
         Ok(Self {

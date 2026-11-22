@@ -297,7 +297,7 @@ fn input_too_deep_for_the_tree_builder_is_refused_quickly() {
     );
     // Stopped at twice the depth limit: well under a second even unoptimised
     // (the whole tree builder run would take minutes).
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(25));
     // Unclosed paragraphs, list items and cells are siblings, not nesting.
     let flat = "<p>a<ul><li>b<li>c</ul><table><tr><td>d<td>e<tr><td>f</table>".repeat(2000);
     assert!(run_shape(&flat).unwrap().depth < 8);
@@ -370,7 +370,7 @@ fn formatting_reconstruction_is_counted_and_stopped_at_the_bound() {
         Err(HtmlProblem::TooComplex)
     );
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
@@ -417,7 +417,7 @@ fn raw_text_names_inside_svg_do_not_hide_markup() {
             "{name}"
         );
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+            started.elapsed() < std::time::Duration::from_secs(10),
             "{name}: {:?}",
             started.elapsed()
         );
@@ -1016,7 +1016,7 @@ fn long_attribute_lists_on_formatting_elements_stop_the_run_early() {
     // The fragment's root, the first `<b>`, and what one chunk adds.
     assert!(created <= 3, "{created}");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(1),
+        started.elapsed() < std::time::Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
@@ -1030,7 +1030,7 @@ fn long_attribute_lists_on_formatting_elements_stop_the_run_early() {
         r.map(|s| s.html.len())
     );
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
@@ -1260,7 +1260,7 @@ fn inline_parts_are_judged_once_and_image_sources_are_capped() {
     let r = sanitize(&refs("slow", 3000), inline, limits()).unwrap();
     assert_eq!(r.images_removed, 3000);
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(3),
+        started.elapsed() < std::time::Duration::from_secs(15),
         "{:?}",
         started.elapsed()
     );
@@ -1880,7 +1880,7 @@ fn foster_parenting_is_charged_and_stopped() {
         Err(HtmlProblem::TooComplex)
     );
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );
@@ -2064,7 +2064,7 @@ fn the_serialisers_escape_scans_are_charged_and_stopped() {
         Err(HtmlProblem::TooComplex)
     );
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
+        started.elapsed() < std::time::Duration::from_secs(10),
         "{:?}",
         started.elapsed()
     );

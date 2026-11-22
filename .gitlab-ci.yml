@@ -27,6 +27,9 @@ include:
 - template: Auto-DevOps.gitlab-ci.yml
 variables:
   SECRET_DETECTION_ENABLED: 'true'
+  # Auto DevOps' own "test" job guesses a Heroku buildpack and finds none for
+  # this workspace; the project's tests are the rust:* and web:* jobs below.
+  TEST_DISABLED: 'true'
 secret_detection:
   stage: secret-detection
 
@@ -86,8 +89,11 @@ rust:linux-containment:
   stage: test
   script:
     - cargo test --locked -p wemailit-server --test html_worker --no-run 2>&1 | tee build.log
-    - TESTS=$(grep -o 'target/debug/deps/html_worker-[0-9a-f]*' build.log | head -n 1)
+    # Cargo prints "Executable tests/html_worker.rs (<path>)"; the path's
+    # directory differs between cargo versions and the line may be coloured.
+    - TESTS=$(sed -n 's/.*tests\/html_worker\.rs (\([^)]*\)).*/\1/p' build.log | head -n 1)
     - test -n "$TESTS" || { echo "could not find the html_worker test binary in the build output" >&2; exit 1; }
+    - test -x "$TESTS" || { echo "the html_worker test binary is not at $TESTS" >&2; exit 1; }
     - echo "kernel $(uname -r); core_pattern '$(cat /proc/sys/kernel/core_pattern)'; running as UID 10001 without capabilities"
     - |
       setpriv --reuid=10001 --regid=10001 --clear-groups \
