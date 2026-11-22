@@ -97,7 +97,7 @@ export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 export type FakeDownloadTrouble = "busy" | "unavailable";
 
 /** See `FakeServer.nextActions`. */
-export type FakeActionTrouble = "refused" | "busy" | "unavailable" | "partial";
+export type FakeActionTrouble = "refused" | "busy" | "unavailable" | "partial" | "cut";
 
 /**
  * Recipient addresses with special effects in the fake "mail server", for tests and for
@@ -234,6 +234,17 @@ const FAKE_SSO_PEOPLE: { id: string; name: string; email: string; admin?: boolea
 
 const RELINK_DAYS = 7;
 const DAY = 86_400;
+
+/**
+ * "Ten minutes ago", but never before today's local midnight: the pages say
+ * "today" for the same calendar day, so sample data dated just now must not
+ * become yesterday in the first minutes of a day.
+ */
+function earlierToday(now: number): number {
+  const midnight = new Date(now * 1000);
+  midnight.setHours(0, 0, 0, 0);
+  return Math.max(now - 600, Math.floor(midnight.getTime() / 1000));
+}
 export const FAKE_SSO_PROVIDER_ID = "p-example-sso";
 
 const DEFAULT_SIGN_IN: FakeSignIn = {
@@ -494,7 +505,8 @@ export class FakeServer implements ApiClients {
   /**
    * What the next flag changes and moves meet, one entry per request: `refused` is
    * `422 mail_action_refused` (a read-only folder), `busy` `429 mail_busy`, `unavailable`
-   * `502`, `partial` changes every message but the first (its outcome is `failed`).
+   * `502`, `partial` changes every message but the first (its outcome is `failed`), `cut`
+   * likewise but the first one's outcome is `unknown` (a move cut off part-way).
    */
   readonly nextActions: FakeActionTrouble[] = [];
   /** Tests: message body requests wait for this before they are answered (null: at once). */
@@ -1827,22 +1839,22 @@ export class FakeServer implements ApiClients {
         ),
       );
     if (people === "everyone") {
-      const ago = [600, DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
+      const ago = [now - earlierToday(now), DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
       FAKE_SSO_PEOPLE.forEach((p, i) => {
         this.ssoLinks.set(p.id, link({ lastSignInAt: now - (ago[i] ?? DAY) }));
       });
       return;
     }
     if (people === "after") {
-      this.ssoIssuerChangedAt = now - 600;
-      const ago = [600, DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
+      this.ssoIssuerChangedAt = earlierToday(now);
+      const ago = [now - earlierToday(now), DAY, 3 * DAY, 3 * DAY, 8 * DAY, 49 * DAY];
       FAKE_SSO_PEOPLE.forEach((p, i) => {
         this.ssoLinks.set(
           p.id,
           link({
             status: "not_linked",
             linkedAt: null,
-            unlinkedAt: now - 600,
+            unlinkedAt: earlierToday(now),
             lastSignInAt: now - (ago[i] ?? DAY),
           }),
         );
@@ -2801,8 +2813,9 @@ export class FakeServer implements ApiClients {
       });
     if (trouble === "unavailable")
       return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
-    // `partial`: the first chosen message fails, the rest are done.
-    const failing = trouble === "partial" ? [...chosen][0] : undefined;
+    // `partial` / `cut`: the first chosen message fails (or its outcome is not known),
+    // the rest are done.
+    const failing = trouble === "partial" || trouble === "cut" ? [...chosen][0] : undefined;
 
     const results: { messageId: string; outcome: string; movedToMessageId?: string }[] = [];
     for (const conv of inFolder) {
@@ -2810,7 +2823,7 @@ export class FakeServer implements ApiClients {
       for (const m of conv.messages) {
         if (!chosen.has(m.meta.id)) continue;
         if (m.meta.id === failing) {
-          results.push({ messageId: m.meta.id, outcome: "failed" });
+          results.push({ messageId: m.meta.id, outcome: trouble === "cut" ? "unknown" : "failed" });
           continue;
         }
         if (kind === "flags") {
@@ -2841,11 +2854,13 @@ export class FakeServer implements ApiClients {
     for (const c of box.conversations) refreshSummary(c);
     recount(box);
     const done = results.filter((r) => r.outcome === "done").length;
+    const unknown = results.filter((r) => r.outcome === "unknown").length;
     return ok({
       folderId: folder.id,
       ...(target ? { targetFolderId: target.id } : {}),
       done,
-      failed: results.length - done,
+      failed: results.length - done - unknown,
+      unknown,
       results,
     });
   }
