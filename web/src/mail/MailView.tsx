@@ -92,9 +92,17 @@ const DESTINATION_NAME: Record<MoveDestination, string> = { archive: "Archive", 
 
 /** The honest sentence after an action that changed some messages but not all. */
 function partly(outcome: ActionOutcome, what: string): string {
-  const total = outcome.done + outcome.failed;
-  return `${String(outcome.failed)} of ${plural(total, "message", "messages")} could not be ${what}. The list shows them as they are now.`;
+  const total = outcome.done + outcome.failed + outcome.unknown;
+  const of = plural(total, "message", "messages");
+  if (outcome.unknown === 0)
+    return `${String(outcome.failed)} of ${of} could not be ${what}. The list shows them as they are now.`;
+  const failed =
+    outcome.failed > 0 ? ` ${String(outcome.failed)} could not be ${what} at all.` : "";
+  return `The connection to the mail server was lost while ${String(outcome.unknown)} of ${of} were being ${what}: they may still be here.${failed} The next sync shows where they are.`;
 }
+
+/** Whether an action left messages that did not change, or may not have. */
+const incomplete = (outcome: ActionOutcome) => outcome.failed > 0 || outcome.unknown > 0;
 
 /** The heading of search results: what was searched, how many matched, and where. */
 function searchTitle(
@@ -207,6 +215,9 @@ export function MailView({
   const [filter, setFilter] = useState<ListFilter>("all");
   const [sort, setSort] = useState<ListSort>("newest");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The conversation opened for the person after Archive or Delete: shown, but not marked
+  // read until they choose it themselves (click, Enter).
+  const [autoOpenedId, setAutoOpenedId] = useState<string | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(
     () => initialSidebarOpen ?? window.innerWidth >= SIDEBAR_MIN_WINDOW,
   );
@@ -313,26 +324,36 @@ export function MailView({
     [changePending],
   );
 
-  /** Flags or read state of one conversation (its messages in its folder). */
+  /**
+   * Flags or read state of one conversation (its messages in its folder). `quiet` (the
+   * automatic mark-read): a failure only takes the change back, without a message, since
+   * the person did not ask for it.
+   */
   const setFlags = useCallback(
-    (conv: Conversation, change: { seen?: boolean; flagged?: boolean }, what: string) => {
+    (
+      conv: Conversation,
+      change: { seen?: boolean; flagged?: boolean },
+      what: string,
+      quiet = false,
+    ) => {
       if (!source.setFlags) return;
       const before = { unread: conv.unread, flagged: conv.flagged };
       patch(conv.id, {
         ...(change.seen === undefined ? {} : { unread: !change.seen }),
         ...(change.flagged === undefined ? {} : { flagged: change.flagged }),
       });
-      setActionError(null);
+      if (!quiet) setActionError(null);
       source.setFlags({ folderId: conv.folderId, conversationIds: [conv.id] }, change).then(
         (outcome) => {
           recount();
-          if (outcome.failed > 0) {
-            setActionError(partly(outcome, what));
+          if (incomplete(outcome)) {
+            if (!quiet) setActionError(partly(outcome, what));
             setReloads((n) => n + 1);
           }
         },
         (err: unknown) => {
           patch(conv.id, before);
+          if (quiet) return;
           setActionError(
             `Cannot change this conversation: ${err instanceof Error ? err.message : String(err)}`,
           );
@@ -365,8 +386,14 @@ export function MailView({
       const index = conversations.findIndex((c) => c.id === conv.id);
       const next = conversations[index + 1] ?? conversations[index - 1] ?? null;
       changePending((p) => ({ ...p, removed: new Set([...p.removed, conv.id]) }));
-      setSelectedId(next?.id ?? null);
-      focusOpened.current = true;
+      // The open conversation moved: the next one opens. Another one (a focused row)
+      // moved: the open one stays open.
+      const wasOpen = conv.id === selected?.id;
+      if (wasOpen) {
+        setSelectedId(next?.id ?? null);
+        setAutoOpenedId(next?.id ?? null);
+        focusOpened.current = true;
+      }
       setActionError(null);
       const restore = () => {
         changePending((p) => {
@@ -380,7 +407,7 @@ export function MailView({
         .then(
           (outcome) => {
             recount();
-            if (outcome.failed > 0) {
+            if (incomplete(outcome)) {
               restore();
               setActionError(partly(outcome, `moved to ${name}`));
               setReloads((n) => n + 1);
@@ -388,24 +415,32 @@ export function MailView({
           },
           (err: unknown) => {
             restore();
-            setSelectedId(conv.id);
+            if (wasOpen) {
+              setSelectedId(conv.id);
+              setAutoOpenedId(null);
+            }
             setActionError(
               `Cannot move this conversation to ${name}: ${err instanceof Error ? err.message : String(err)}`,
             );
           },
         );
     },
-    [source, overview, conversations, changePending, recount],
+    [source, overview, conversations, selected, changePending, recount],
   );
 
   // A conversation the person opened is marked read once it stayed open a moment.
-  // Opening alone never changes anything: the first one, opened for them, stays unread.
+  // Opening alone never changes anything: the first one, and the next one after Archive
+  // or Delete, opened for them, stay unread until they choose them.
   const readCandidate =
-    selected !== null && selected.id === selectedId && selected.unread && source.setFlags
+    selected !== null &&
+    selected.id === selectedId &&
+    selected.id !== autoOpenedId &&
+    selected.unread &&
+    source.setFlags
       ? selected
       : null;
   const markRead = useEffectEvent((id: string) => {
-    if (readCandidate?.id === id) setFlags(readCandidate, { seen: true }, "marked read");
+    if (readCandidate?.id === id) setFlags(readCandidate, { seen: true }, "marked read", true);
   });
   const readId = readCandidate?.id ?? null;
   useEffect(() => {
@@ -442,14 +477,40 @@ export function MailView({
         }
       : undefined;
 
-  // E archives, Delete moves to Trash (not while typing).
+  const composing =
+    compose.newOpen || (selected !== null && compose.drafts.has(replyKey(selected.id)));
+
+  /**
+   * The conversation a shortcut acts on, from where the key was pressed: the focused row
+   * of the list, or the conversation open in the reading pane if the person chose it (or
+   * it opened after Archive or Delete). Nothing elsewhere, and never the first
+   * conversation shown only because nothing was chosen.
+   */
+  const shortcutTarget = (target: EventTarget | null): Conversation | null => {
+    if (!(target instanceof Element) || actionsOn === null) return null;
+    const list = listRef.current;
+    if (list?.contains(target)) {
+      const row = target.closest<HTMLElement>('[role="option"][data-conversation-id]');
+      if (!row || !list.contains(row)) return null;
+      return conversations.find((c) => c.id === row.dataset.conversationId) ?? null;
+    }
+    if (target.closest('article.reader[aria-labelledby="conv-title"]') === null) return null;
+    return actionsOn.id === selectedId ? actionsOn : null;
+  };
+
+  // E archives, Delete moves to Trash: only from the list or the reading pane, not while
+  // typing, and not while a dialog or the composer is open.
   const onShortcut = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (isTyping(e.target)) return;
-    const run = e.key === "e" || e.key === "E" ? archive : e.key === "Delete" ? remove : undefined;
-    if (!run) return;
+    const destination: MoveDestination | undefined =
+      e.key === "e" || e.key === "E" ? "archive" : e.key === "Delete" ? "trash" : undefined;
+    if (!destination || !source.moveConversations) return;
+    if (composing || document.querySelector('[aria-modal="true"]') !== null) return;
+    const conv = shortcutTarget(e.target);
+    if (!conv) return;
     e.preventDefault();
-    run();
+    move(conv, destination);
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -489,9 +550,6 @@ export function MailView({
     }
   }
 
-  const composing =
-    compose.newOpen || (selected !== null && compose.drafts.has(replyKey(selected.id)));
-
   const { title, meta } = searching
     ? searchTitle(
         search,
@@ -516,6 +574,7 @@ export function MailView({
         onSelect={(v) => {
           setView(v);
           setSelectedId(null);
+          setAutoOpenedId(null);
           setActionError(null);
           onClearSearch?.();
         }}
@@ -606,6 +665,7 @@ export function MailView({
                 selectedId={selected?.id ?? null}
                 onOpen={(id) => {
                   setSelectedId(id);
+                  setAutoOpenedId(null);
                   compose.hideNew();
                 }}
                 accounts={overview.accounts}

@@ -835,7 +835,8 @@ export interface MoveRequestWire {
 }
 
 /** Wire: `ActionOutcomeView`. */
-export type ActionOutcomeWire = "done" | "gone" | "failed" | "copied_not_removed";
+export type ActionOutcomeWire =
+  "done" | "gone" | "failed" | "copied_not_removed" | "copied_marked_deleted" | "unknown";
 
 /** Wire: `ActionResultView`. */
 export interface ActionResultWire {
@@ -851,8 +852,13 @@ export interface ActionReportWire {
   targetFolderId?: string | null;
   /** Messages changed. */
   done: number;
-  /** Messages not changed (`failed`, `copied_not_removed`); `gone` ones count in neither. */
+  /**
+   * Messages not changed (`failed`, `copied_not_removed`, `copied_marked_deleted`); `gone`
+   * ones count in none of these.
+   */
   failed: number;
+  /** Messages that may or may not have changed (`unknown`: a move cut off part-way). */
+  unknown: number;
   results: ActionResultWire[];
 }
 /** Wire: `AddressInput`. */

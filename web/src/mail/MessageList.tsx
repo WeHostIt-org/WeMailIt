@@ -137,6 +137,7 @@ export function MessageList({
                     else rowRefs.current.delete(c.id);
                   }}
                   role="option"
+                  data-conversation-id={c.id}
                   className={classes}
                   aria-selected={c.id === selectedId}
                   aria-label={rowLabel(c, time)}

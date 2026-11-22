@@ -103,8 +103,16 @@ pub enum ActionOutcomeView {
     /// The mail server did not carry out the change for this message.
     Failed,
     /// Moving on a server without `MOVE`: copied to the target but still in this
-    /// folder as well.
+    /// folder as well (not marked deleted).
     CopiedNotRemoved,
+    /// Like `copied_not_removed`, but the message in this folder may still be
+    /// marked deleted on the mail server (removing the mark failed): another
+    /// mail program that expunges the folder would remove it. The copy stays.
+    CopiedMarkedDeleted,
+    /// The move was cut off (connection lost, time limit) or refused part-way,
+    /// and whether this message moved is not known: it is in this folder or the
+    /// target (or both). Both folders are checked in full at their next sync.
+    Unknown,
 }
 
 /// The outcome for one message.
@@ -132,9 +140,11 @@ pub struct ActionReportView {
     pub target_folder_id: Option<String>,
     /// How many messages the action changed (`done`).
     pub done: u32,
-    /// How many it did not change (`failed`, `copied_not_removed`). `gone` ones
-    /// count in neither.
+    /// How many it did not change (`failed`, `copied_not_removed`,
+    /// `copied_marked_deleted`). `gone` ones count in none of these.
     pub failed: u32,
+    /// How many may or may not have changed (`unknown`).
+    pub unknown: u32,
     /// One entry per message.
     pub results: Vec<ActionResultView>,
 }
@@ -143,6 +153,7 @@ impl ActionReportView {
     fn of(report: ActionReport) -> Self {
         let mut done = 0u32;
         let mut failed = 0u32;
+        let mut unknown = 0u32;
         let results = report
             .results
             .into_iter()
@@ -161,6 +172,14 @@ impl ActionReportView {
                         failed += 1;
                         ActionOutcomeView::CopiedNotRemoved
                     }
+                    ActionOutcome::CopiedMarkedDeleted => {
+                        failed += 1;
+                        ActionOutcomeView::CopiedMarkedDeleted
+                    }
+                    ActionOutcome::Unknown => {
+                        unknown += 1;
+                        ActionOutcomeView::Unknown
+                    }
                 };
                 ActionResultView {
                     message_id: r.message.0.to_string(),
@@ -174,6 +193,7 @@ impl ActionReportView {
             target_folder_id: report.target.map(|t| t.0.to_string()),
             done,
             failed,
+            unknown,
             results,
         }
     }
@@ -307,6 +327,8 @@ pub async fn set_flags(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<ActionReportView>> {
+    // Counted first, so probing folder ids or bodies costs from the same budget.
+    mail.count_action()?;
     let (folder_id, account) = own_folder(&mail, &folder).await?;
     super::extract::require_json(&headers)?;
     let body: FlagsRequest = super::extract::parse_json(&body)?;
@@ -368,6 +390,8 @@ pub async fn move_messages(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<ActionReportView>> {
+    // Counted first, so probing folder ids or bodies costs from the same budget.
+    mail.count_action()?;
     let (folder_id, account) = own_folder(&mail, &folder).await?;
     super::extract::require_json(&headers)?;
     let body: MoveRequest = super::extract::parse_json(&body)?;

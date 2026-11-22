@@ -679,8 +679,20 @@ pub enum ActionOutcome {
     /// The server did not carry out the change for this message; nothing changed.
     Failed,
     /// Moving without `MOVE`: the server copied the message to the target but
-    /// could not remove it from the source, so it is in both folders now.
+    /// it was not removed from the source, so it is in both folders now. The
+    /// original is not marked `\Deleted` (the mark was never set, or was cleared
+    /// again).
     CopiedNotRemoved,
+    /// Like `CopiedNotRemoved`, but the original may still be marked `\Deleted`
+    /// in the source: clearing the mark failed (or the server could not be
+    /// reached to clear it). Another mail program that expunges the folder would
+    /// remove it; the copy in the target stays.
+    CopiedMarkedDeleted,
+    /// The change was cut off (the connection failed or the time limit ended
+    /// it) or refused half-way, and whether this message moved is not known. It
+    /// is in the source or the target (or both); both folders are compared with
+    /// the server in full at their next sync.
+    Unknown,
 }
 
 /// The outcome for one message of a mail action.

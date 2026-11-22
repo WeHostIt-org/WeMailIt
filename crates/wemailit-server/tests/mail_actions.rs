@@ -427,3 +427,46 @@ async fn actions_are_rate_limited_per_person() {
         r.body
     );
 }
+
+/// Requests that only probe (unknown folder ids, malformed bodies) count against
+/// the same limit as real changes: they are counted before the folder or the
+/// body is looked at.
+#[tokio::test]
+async fn probing_requests_count_against_the_action_limit() {
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.mail_action.max = 3;
+    let (_fakes, s) =
+        mailfake::start_with(FakeSmtpOptions::default(), |o| o, |b| b.throttle(&policies)).await;
+    let mut c = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let inbox = folder(&mut c, "inbox").await;
+    let (_, message) = first_message(&mut c, &inbox).await.unwrap();
+    // An unknown folder id, a malformed one, and a body that is not valid.
+    let r = c
+        .post(
+            &flags_path("999999"),
+            &json!({ "messageIds": [message], "seen": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    let r = c
+        .post(&move_path("not-an-id"), &json!({ "messageIds": [message] }))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    let r = c
+        .post(&flags_path(&inbox), &json!({ "unknownField": true }))
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    // The limit is used up: a real change is refused now.
+    let r = c
+        .post(
+            &flags_path(&inbox),
+            &json!({ "messageIds": [message], "seen": true }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+        "{}",
+        r.body
+    );
+}

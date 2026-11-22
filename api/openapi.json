@@ -5376,7 +5376,9 @@
           "done",
           "gone",
           "failed",
-          "copied_not_removed"
+          "copied_not_removed",
+          "copied_marked_deleted",
+          "unknown"
         ]
       },
       "ActionReportView": {
@@ -5386,6 +5388,7 @@
           "folderId",
           "done",
           "failed",
+          "unknown",
           "results"
         ],
         "properties": {
@@ -5398,7 +5401,7 @@
           "failed": {
             "type": "integer",
             "format": "int32",
-            "description": "How many it did not change (`failed`, `copied_not_removed`). `gone` ones\ncount in neither.",
+            "description": "How many it did not change (`failed`, `copied_not_removed`,\n`copied_marked_deleted`). `gone` ones count in none of these.",
             "minimum": 0
           },
           "folderId": {
@@ -5418,6 +5421,12 @@
               "null"
             ],
             "description": "For a move: the folder the messages went to."
+          },
+          "unknown": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many may or may not have changed (`unknown`).",
+            "minimum": 0
           }
         }
       },

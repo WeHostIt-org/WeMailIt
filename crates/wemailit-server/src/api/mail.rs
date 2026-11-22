@@ -575,24 +575,36 @@ mod access {
             }
         }
 
-        /// Takes a mail action from the person's rate limit, counts it as running
-        /// and takes a server-wide action permit.
+        /// Takes a mail action request from the person's rate limit
+        /// (`mail_action`). Called first thing in each action route, before the
+        /// folder or the body is looked at, so every request counts, also one
+        /// that only probes ids.
         ///
         /// # Errors
         ///
-        /// `429 rate_limited`, or `429 mail_busy` while the person has
+        /// `429 rate_limited`.
+        pub fn count_action(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_action;
+            state
+                .throttle()
+                .hit(Scope::MailAction, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Counts a mail action as running and takes a server-wide action permit
+        /// (the request was counted by [`Self::count_action`]).
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` while the person has
         /// [`ACTIONS_PER_PERSON`](crate::mail::ACTIONS_PER_PERSON) actions running
         /// or all [`ACTIONS_SERVER_WIDE`](crate::mail::ACTIONS_SERVER_WIDE)
         /// permits are taken.
         pub fn begin_action(&self) -> Result<ActionSlot, AppError> {
             let state = &self.ctx.state;
-            let now = state.clock().now();
             let user_id = self.ctx.user_id;
-            let limit = state.throttle().policies.mail_action;
-            state
-                .throttle()
-                .hit(Scope::MailAction, &user_id.to_string(), limit, now)
-                .map_err(|r| AppError::rate_limited(r.0))?;
             let mut map = state
                 .acting()
                 .lock()

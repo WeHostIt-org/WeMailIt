@@ -212,15 +212,25 @@ The reading pane's toolbar changes the open conversation:
   server cannot be reached right now." Close the message with its **Dismiss** button.
 - **Partly done is said so.** If only some of a conversation's messages could be
   changed, the message says how many, for example "1 of 2 messages could not be moved to
-  Archive.", and the list is loaded again to show the messages as they are now.
+  Archive.", and the list is loaded again to show the messages as they are now. If the
+  connection to the mail server was lost in the middle of a move, it says that those
+  messages may still be here and that the next sync shows where they are.
 - **Marking read.** Opening a conversation does not mark it read at once. When you keep
   a conversation you opened for about a second, its messages in that folder are marked
   read on the mail server. Passing over it quickly (with the arrow keys and Enter, or by
   clicking on to the next one) leaves it unread. The conversation the list opens for you
-  when it loads is not marked read until you choose it.
+  when it loads, and the one that opens after Archive or Delete, are not marked read
+  until you choose them (click them, or press Enter on them). If marking read fails, the
+  conversation simply shows as unread again, without a message.
 - **Folder counts** are loaded again after each change.
-- E and Delete do nothing while you type in a text field (the search box, the
-  composer).
+- **Which conversation E and Delete change.** In the list, the conversation whose row
+  has the keyboard focus (which may not be the open one: the open one then stays open).
+  In the reading pane, the open conversation, once you have chosen it (or it opened after
+  Archive or Delete); the conversation shown only because the list opened it for you is
+  not changed by a key press (use the toolbar button). Anywhere else (the folder list,
+  the list's filter buttons, the page outside both panes) the keys do nothing.
+- E and Delete do nothing while you type in a text field (the search box), while the
+  composer is open, or while a dialog is open.
 - **Not available yet:** **Move To** (choosing any folder), Mark Unread, Junk and Not
   Junk, Tag, **More Actions**, **Open in New Window**, choosing several conversations at
   once, and undoing a change (move the conversation back by hand instead). The server can

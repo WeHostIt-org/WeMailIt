@@ -232,7 +232,8 @@ const MAX_COPYUID: usize = 100_000;
 
 impl CopyUid {
     /// Builds the pairs from a parsed code. `None` if the two sets differ in length,
-    /// name a UID of 0 or expand past [`MAX_COPYUID`].
+    /// name a UID of 0 or twice (in either set: two messages cannot have gone to
+    /// one UID, and one message not to two), or expand past [`MAX_COPYUID`].
     pub(crate) fn from_sets(
         uidvalidity: u32,
         source: &[UidSetMember],
@@ -241,6 +242,13 @@ impl CopyUid {
         let source = expand_uid_set(source)?;
         let target = expand_uid_set(target)?;
         if source.len() != target.len() || uidvalidity == 0 {
+            return None;
+        }
+        let distinct = |uids: &[u32]| {
+            let mut seen = std::collections::HashSet::with_capacity(uids.len());
+            uids.iter().all(|u| seen.insert(*u))
+        };
+        if !distinct(&source) || !distinct(&target) {
             return None;
         }
         Some(Self {
@@ -298,6 +306,7 @@ impl Tagged {
             TaggedStatus::Ok => Ok(self),
             TaggedStatus::No | TaggedStatus::Bad => Err(Error::CommandFailed {
                 command,
+                code: self.code,
                 reason: self.text,
             }),
         }
@@ -661,6 +670,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if let Some(done) = parse_tagged(&raw, tag)? {
                 return Err(Error::CommandFailed {
                     command: "literal",
+                    code: done.code,
                     reason: done.text,
                 });
             }
@@ -902,6 +912,23 @@ mod tests {
         assert_eq!(trailing_literal_len(b"* OK done\r\n"), None);
         assert_eq!(trailing_literal_len(b"* OK {x}\r\n"), None);
         assert_eq!(trailing_literal_len(b"* OK {}\r\n"), None);
+    }
+
+    /// A COPYUID that maps two messages to one UID (or one message to two) cannot
+    /// be true and is ignored, like a malformed one.
+    #[test]
+    fn copyuid_with_repeated_uids_is_ignored() {
+        let parse = |raw: &'static [u8]| {
+            let t = parse_tagged(raw, "W1").unwrap().unwrap();
+            t.copy_uid.map(|c| c.pairs)
+        };
+        assert_eq!(
+            parse(b"W1 OK [COPYUID 7 1:2 10:11] done\r\n"),
+            Some(vec![(1, 10), (2, 11)])
+        );
+        assert_eq!(parse(b"W1 OK [COPYUID 7 1:2 10,10] done\r\n"), None);
+        assert_eq!(parse(b"W1 OK [COPYUID 7 1,1 10:11] done\r\n"), None);
+        assert_eq!(parse(b"W1 OK [COPYUID 7 1:4 10,11:12,11] done\r\n"), None);
     }
 
     #[test]

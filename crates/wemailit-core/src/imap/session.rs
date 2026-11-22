@@ -195,6 +195,7 @@ async fn read_greeting<S: AsyncRead + AsyncWrite + Unpin>(
             )),
             Status::Bye => Err(Error::CommandFailed {
                 command: "greeting",
+                code: None,
                 reason: server_text(outcome.information.as_deref().unwrap_or("")),
             }),
             Status::No | Status::Bad => Err(Error::protocol("unexpected server greeting")),
@@ -679,32 +680,42 @@ impl Session {
         } else {
             Command::new("LIST \"\" \"*\"")
         };
-        let mut folders = Vec::new();
+        // `LIST` responses are kept raw: whether a name came as a quoted string
+        // (with escapes) or as a literal (verbatim) shows only there.
+        let mut listed = 0usize;
         let mut too_many = false;
-        self.run(&cmd, |u| {
-            if let Untagged::Parsed(Response::MailboxData(MailboxDatum::List(list))) = u {
-                if folders.len() >= MAX_FOLDERS {
-                    too_many = true;
-                    return;
-                }
-                // `imap-proto` hands quoted strings over with their escapes
-                // (`\"`, `\\`) still in place; the path must be the real name,
-                // or commands naming the folder (which escape it again) would
-                // name another one.
-                let name = unescape_quoted(&list.name);
-                let delimiter = list.delimiter.as_deref().map(unescape_quoted);
-                folders.push(remote_folder(
-                    &name,
-                    delimiter.as_deref(),
-                    &list.name_attributes,
-                ));
-            }
-        })
-        .await?
-        .ok_or_fail("LIST")?;
+        let literal_plus = self.literal_plus();
+        let selected = self.selected;
+        let unsolicited = &mut self.unsolicited;
+        let (done, kept) = self
+            .conn
+            .run_keeping(
+                &cmd,
+                literal_plus,
+                |raw| {
+                    if !is_list_response(raw) {
+                        return false;
+                    }
+                    listed += 1;
+                    if listed > MAX_FOLDERS {
+                        too_many = true;
+                        return false;
+                    }
+                    true
+                },
+                |u| {
+                    if let Untagged::Parsed(r) = &u {
+                        Self::record_unsolicited(selected, unsolicited, r);
+                    }
+                },
+            )
+            .await?;
+        done.ok_or_fail("LIST")?;
         if too_many {
             return Err(too_many_folders());
         }
+        let mut folders: Vec<RemoteFolder> =
+            kept.iter().filter_map(|raw| list_folder(raw)).collect();
         assign_fallback_roles(&mut folders, self.has("SPECIAL-USE"));
         Ok(folders)
     }
@@ -852,6 +863,21 @@ impl Session {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+
+    /// Which of `uids` (ascending, no duplicates) are still in the selected
+    /// mailbox: `UID SEARCH UID <set>`, split like the changing commands. Only
+    /// UIDs that were asked about are returned.
+    pub async fn present(&mut self, uids: &[u32]) -> Result<std::collections::BTreeSet<u32>> {
+        let mut out = std::collections::BTreeSet::new();
+        for batch in uid_batches(uids, MAX_UID_SET_LEN) {
+            let asked = parse_uid_set(&uid_set(batch));
+            let found = self
+                .uid_search(&format!("UID {}", checked_set(batch)?))
+                .await?;
+            out.extend(found.into_iter().filter(|u| in_ranges(&asked, *u)));
+        }
+        Ok(out)
     }
 
     /// `UID FETCH <set> (<items>) [(<modifiers>)]`. `VANISHED` and `EXPUNGE`
@@ -1352,9 +1378,72 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
     f
 }
 
-/// Removes the escapes of an IMAP quoted string (`\"` and `\\`). Mailbox names
-/// are 7-bit (modified UTF-7), so servers send them quoted; a literal holding a
-/// backslash pair would be read the same way, which no real server sends.
+/// Whether a raw untagged response is `* LIST ...`.
+fn is_list_response(raw: &[u8]) -> bool {
+    raw.get(..7)
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"* LIST "))
+}
+
+/// Whether the mailbox name of a raw `* LIST (<attributes>) <delimiter> <name>`
+/// response is a quoted string. Attributes are atoms (no parentheses or quotes
+/// inside the list) and the delimiter is `NIL` or a quoted string.
+fn list_name_is_quoted(raw: &[u8]) -> bool {
+    let Some(rest) = raw.get(7..) else {
+        return false;
+    };
+    let Some(close) = rest.iter().position(|&b| b == b')') else {
+        return false;
+    };
+    let mut i = close + 1;
+    while rest.get(i) == Some(&b' ') {
+        i += 1;
+    }
+    // The delimiter.
+    match rest.get(i) {
+        Some(b'"') => {
+            i += 1;
+            while i < rest.len() && rest[i] != b'"' {
+                i += if rest[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+        }
+        _ => {
+            while i < rest.len() && rest[i] != b' ' {
+                i += 1;
+            }
+        }
+    }
+    while rest.get(i) == Some(&b' ') {
+        i += 1;
+    }
+    rest.get(i) == Some(&b'"')
+}
+
+/// The folder a raw `LIST` response describes, or `None` if it cannot be parsed.
+///
+/// `imap-proto` hands a quoted name over with its escapes (`\"`, `\\`) still in
+/// place, and a literal verbatim, without saying which it was. The path must be
+/// the real name, or commands naming the folder (which escape it again) would
+/// name another one: so the escapes are removed only from a name that was
+/// quoted. The delimiter is always a quoted string (or `NIL`).
+fn list_folder(raw: &[u8]) -> Option<RemoteFolder> {
+    let Some(Response::MailboxData(MailboxDatum::List(list))) = parse_response(raw) else {
+        return None;
+    };
+    let name = if list_name_is_quoted(raw) {
+        unescape_quoted(&list.name)
+    } else {
+        list.name.to_string()
+    };
+    let delimiter = list.delimiter.as_deref().map(unescape_quoted);
+    Some(remote_folder(
+        &name,
+        delimiter.as_deref(),
+        &list.name_attributes,
+    ))
+}
+
+/// Removes the escapes of an IMAP quoted string (`\"` and `\\`).
 fn unescape_quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -1376,14 +1465,66 @@ fn unescape_quoted(text: &str) -> String {
 }
 
 /// The set for a changing command: `uids` must be non-empty, ascending and free of
-/// 0 and duplicates, so the set names exactly those messages and never `*`.
+/// 0 and duplicates, so the set names exactly those messages and never `*`, and
+/// its set at most [`MAX_UID_SET_LEN`] bytes long (callers split with
+/// [`uid_batches`]).
 fn checked_set(uids: &[u32]) -> Result<String> {
     if uids.is_empty() || uids[0] == 0 || uids.windows(2).any(|w| w[0] >= w[1]) {
         return Err(Error::Internal(
             "invalid UID list for a changing command".into(),
         ));
     }
-    Ok(uid_set(uids))
+    let set = uid_set(uids);
+    if set.len() > MAX_UID_SET_LEN {
+        return Err(Error::Internal(
+            "UID list too long for one changing command".into(),
+        ));
+    }
+    Ok(set)
+}
+
+/// Longest UID set one changing command (or the `UID SEARCH` that checks it)
+/// carries, in bytes. Servers limit command lines (often to a few kilobytes), so
+/// a long selection is split into several commands.
+pub(crate) const MAX_UID_SET_LEN: usize = 1000;
+
+/// Splits sorted UIDs into consecutive slices whose sets ([`uid_set`]) are at
+/// most `max_len` bytes long. A range is never split, so every set stays as
+/// compact as the whole one would be.
+pub(crate) fn uid_batches(uids: &[u32], max_len: usize) -> Vec<&[u32]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut len = 0usize;
+    let mut i = 0;
+    while i < uids.len() {
+        // One run of consecutive UIDs: `a` or `a:b`.
+        let mut end = i;
+        while end + 1 < uids.len() && uids[end + 1] == uids[end].wrapping_add(1) {
+            end += 1;
+        }
+        let run = if end == i {
+            digits(uids[i])
+        } else {
+            digits(uids[i]) + 1 + digits(uids[end])
+        };
+        let added = if len == 0 { run } else { run + 1 };
+        if len > 0 && len + added > max_len {
+            out.push(&uids[start..i]);
+            start = i;
+            len = run;
+        } else {
+            len += added;
+        }
+        i = end + 1;
+    }
+    if start < uids.len() {
+        out.push(&uids[start..]);
+    }
+    out
+}
+
+fn digits(n: u32) -> usize {
+    n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
 /// Formats sorted UIDs as a compact sequence set, e.g. `1:3,7,9:10`.
@@ -1414,11 +1555,57 @@ pub(crate) fn uid_set(uids: &[u32]) -> String {
 mod tests {
     use super::*;
 
+    /// Escapes are removed from a quoted mailbox name only: a literal name is the
+    /// name exactly as sent, backslashes and quotes included.
+    #[test]
+    fn list_names_are_unescaped_only_when_quoted() {
+        let quoted = list_folder(b"* LIST (\\HasNoChildren) \"/\" \"A\\\\B\\\"C\"\r\n").unwrap();
+        assert_eq!(quoted.path, "A\\B\"C");
+        let literal =
+            list_folder(b"* LIST (\\HasNoChildren) \"/\" {9}\r\nA\\\\B\\\"C\"D\r\n").unwrap();
+        assert_eq!(literal.path, "A\\\\B\\\"C\"D");
+        let atom = list_folder(b"* LIST () NIL Plain\r\n").unwrap();
+        assert_eq!(atom.path, "Plain");
+        assert_eq!(atom.delimiter, None);
+        let escaped_delimiter =
+            list_folder(b"* LIST (\\Noselect) \"\\\\\" {4}\r\nA\\\"B\r\n").unwrap();
+        assert_eq!(escaped_delimiter.delimiter.as_deref(), Some("\\"));
+        assert_eq!(escaped_delimiter.path, "A\\\"B");
+        let quoted_after_escaped_delimiter =
+            list_folder(b"* LIST () \"\\\\\" \"X\\\\Y\"\r\n").unwrap();
+        assert_eq!(quoted_after_escaped_delimiter.path, "X\\Y");
+        assert!(list_folder(b"* SEARCH 1\r\n").is_none());
+    }
+
     #[test]
     fn uid_sets() {
         assert_eq!(uid_set(&[1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
         assert_eq!(uid_set(&[5]), "5");
         assert_eq!(uid_set(&[]), "");
+    }
+
+    #[test]
+    fn uid_batches_bound_the_set_length() {
+        assert_eq!(uid_batches(&[], 10), Vec::<&[u32]>::new());
+        assert_eq!(uid_batches(&[1, 2, 3, 7], 1000), vec![&[1, 2, 3, 7][..]]);
+        // "1:3" + ",7" is 5 bytes; ",9" would make 7.
+        assert_eq!(
+            uid_batches(&[1, 2, 3, 7, 9, 11], 6),
+            vec![&[1, 2, 3, 7][..], &[9, 11][..]]
+        );
+        // Every other UID up to 100 000: no ranges, many batches, none too long,
+        // all UIDs kept in order.
+        let uids: Vec<u32> = (1..100_000).step_by(2).collect();
+        let batches = uid_batches(&uids, MAX_UID_SET_LEN);
+        assert!(batches.len() > 100);
+        for b in &batches {
+            assert!(uid_set(b).len() <= MAX_UID_SET_LEN, "{}", uid_set(b).len());
+        }
+        let joined: Vec<u32> = batches.concat();
+        assert_eq!(joined, uids);
+        // One run, whatever its size, is one batch.
+        let run: Vec<u32> = (1_000_000..1_010_000).collect();
+        assert_eq!(uid_batches(&run, 20).len(), 1);
     }
 
     #[test]

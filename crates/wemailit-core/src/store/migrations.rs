@@ -381,11 +381,57 @@ CREATE TRIGGER message_search_body_delete AFTER DELETE ON message_bodies BEGIN
         WHERE id = old.message_id;
 END;
 ",
+    // 6: `meta`, a small key/value table for facts about the database itself.
+    //    Its first key is `store_id` (see `ensure_store_id`), a random identifier
+    //    of this database that never changes, so a host can tell two databases
+    //    apart (the desktop app binds its saved passwords to it: account ids
+    //    restart at 1 in every database). The value is written by `migrate`
+    //    right after the migrations, from the OS random source.
+    r"
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+",
 ];
 
-/// Brings the schema up to date.
+/// The `meta` key of the database's identifier ([`ensure_store_id`]).
+pub(super) const STORE_ID_KEY: &str = "store_id";
+
+/// Brings the schema up to date, and gives the database its identifier if it
+/// has none yet.
 pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
-    migrate_to(conn, MIGRATIONS.len())
+    migrate_to(conn, MIGRATIONS.len())?;
+    ensure_store_id(conn)
+}
+
+/// Stores a new random identifier under [`STORE_ID_KEY`] unless the database
+/// already has one: 128 bits from the operating system's random source, as 32
+/// lower-case hex digits. Once stored it never changes. It is not a secret.
+pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+        [STORE_ID_KEY],
+        |r| r.get(0),
+    )?;
+    if exists {
+        return Ok(());
+    }
+    let mut bytes = [0u8; 16];
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| Error::Store("the random source failed".into()))?;
+    let id: String = bytes
+        .iter()
+        .flat_map(|b| [b >> 4, b & 0x0f])
+        .map(|n| char::from_digit(u32::from(n), 16).unwrap_or('0'))
+        .collect();
+    conn.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
+        rusqlite::params![STORE_ID_KEY, id],
+    )?;
+    Ok(())
 }
 
 /// Applies the migrations up to version `target` (tests start from old versions).

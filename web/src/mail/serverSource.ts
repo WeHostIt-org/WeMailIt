@@ -315,7 +315,7 @@ export class ServerMailSource implements MailSource {
       ...change,
     });
     this.folderCache = null;
-    return { done: report.done, failed: report.failed };
+    return { done: report.done, failed: report.failed, unknown: report.unknown };
   }
 
   /** `POST /mail/folders/{id}/move` to the account's Archive or Trash folder. */
@@ -328,7 +328,7 @@ export class ServerMailSource implements MailSource {
       target: destination,
     });
     this.folderCache = null;
-    return { done: report.done, failed: report.failed };
+    return { done: report.done, failed: report.failed, unknown: report.unknown };
   }
 
   getContact(): Promise<Contact | null> {

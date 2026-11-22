@@ -194,7 +194,7 @@ export class SampleMailSource implements MailSource {
       if (change.flagged !== undefined) c.flagged = change.flagged;
       done += messages.length;
     }
-    return Promise.resolve({ done, failed: 0 });
+    return Promise.resolve({ done, failed: 0, unknown: 0 });
   }
 
   /**
@@ -227,7 +227,7 @@ export class SampleMailSource implements MailSource {
       c.folderId = target.id;
       done += (this.messages.get(c.id) ?? []).length;
     }
-    return Promise.resolve({ done, failed: 0 });
+    return Promise.resolve({ done, failed: 0, unknown: 0 });
   }
 
   private selected(selection: ConversationSelection): Conversation[] {

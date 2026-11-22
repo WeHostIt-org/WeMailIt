@@ -1078,9 +1078,13 @@ describe("contract with api/openapi.json", () => {
     fake.nextActions.push("partial");
     expect(
       await mail.moveMessages("f1", { conversationIds: ["c1"], targetFolderId: "f3" }),
-    ).toMatchObject({ done: 1, failed: 1 });
+    ).toMatchObject({ done: 1, failed: 1, unknown: 0 });
+    fake.nextActions.push("cut");
+    const cut = await mail.moveMessages("f1", { conversationIds: ["c1"], target: "trash" });
+    expect(cut).toMatchObject({ done: 0, failed: 0, unknown: 1 });
+    expect(cut.results.map((r) => r.outcome)).toContain("unknown");
     expectContract(fake);
-    expect(fake.exchanges.slice(-5).map((e) => e.status)).toEqual([422, 404, 422, 429, 200]);
+    expect(fake.exchanges.slice(-6).map((e) => e.status)).toEqual([422, 404, 422, 429, 200, 200]);
   });
 
   it("a server with Local Accounts off answers method_disabled", async () => {

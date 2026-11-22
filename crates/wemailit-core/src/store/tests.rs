@@ -910,6 +910,47 @@ fn migration_3_assigns_existing_accounts_to_the_local_owner() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Migration 6: a database from before it gets a random identifier when it is
+/// migrated; it never changes after that, and every new database (in memory
+/// too) gets its own.
+#[test]
+fn migration_6_gives_every_database_a_lasting_random_id() {
+    let dir = std::env::temp_dir().join(format!("wemailit-store-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v5.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut conn = Connection::open(&path).unwrap();
+        migrations::migrate_to(&mut conn, 5).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, config_json, created_at, owner) VALUES (1, '{}', 0, 'local');",
+        )
+        .unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let id = store.store_id().unwrap();
+    assert_eq!(id.len(), 32, "{id}");
+    assert!(id
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+    assert!(store.owners().unwrap().len() == 1, "data kept");
+    drop(store);
+    // Reopened: the same id.
+    let again = Store::open(&path).unwrap();
+    assert_eq!(again.store_id().unwrap(), id);
+    drop(again);
+    // Another database: another id; in memory, a fresh one per open.
+    let other = dir.join("other.sqlite3");
+    let _ = std::fs::remove_file(&other);
+    let other_id = Store::open(&other).unwrap().store_id().unwrap();
+    assert_ne!(other_id, id);
+    let a = Store::open_in_memory().unwrap().store_id().unwrap();
+    let b = Store::open_in_memory().unwrap().store_id().unwrap();
+    assert_ne!(a, b);
+    assert_ne!(a, id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn accounts_per_owner_are_capped() {
     let mut store = Store::open_in_memory().unwrap();

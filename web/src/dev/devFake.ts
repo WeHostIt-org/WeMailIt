@@ -79,6 +79,8 @@ const ACTIONS: Record<string, FakeActionTrouble> = {
   "actions-refused": "refused",
   // Every message but the first changes: the honest partial result.
   "actions-partial": "partial",
+  // The first message's outcome is not known (a move cut off part-way).
+  "actions-cut": "cut",
 };
 
 export function devFakeProps(env: ImportMetaEnv): AppProps {

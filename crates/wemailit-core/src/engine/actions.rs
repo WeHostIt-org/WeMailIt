@@ -7,29 +7,54 @@
 //! 2. Take the account's sync lock (waiting at most
 //!    [`EngineLimits::action_lock_wait`](super::EngineLimits::action_lock_wait)),
 //!    so an action never interleaves with a sync of the same account.
-//! 3. Change the server. Commands name messages by UID sets built from stored
-//!    integers and folders through the IMAP string encoder, never from caller
+//! 3. From here everything runs in its own task, which the caller only awaits:
+//!    a caller that goes away (a closed browser tab, a request time-out) cannot
+//!    stop the action half-way. The task holds the sync lock to the end.
+//! 4. Change the server. Commands name messages by UID sets built from stored
+//!    integers (at most [`MAX_UID_SET_LEN`] bytes per command; longer selections
+//!    are split) and folders through the IMAP string encoder, never from caller
 //!    text.
-//! 4. Check what the server reports, per message.
-//! 5. Only then change the local store, to exactly what the server confirmed.
+//! 5. Check what the server reports, per message.
+//! 6. Only then change the local store, to exactly what the server confirmed,
+//!    still under the sync lock (so no sync interleaves and removing the account
+//!    waits for it).
 //!
 //! Concurrency with other clients: flags are changed with `+FLAGS`/`-FLAGS`, which
 //! touch only the named flag, so another client's change of a different flag is
 //! never undone; for the same flag the last change wins (no `UNCHANGEDSINCE`:
 //! there is nothing to merge for a single on/off flag). A message another client
 //! moved or deleted meanwhile is reported as gone and removed locally.
+//!
+//! Moves that are cut off: a move can end at any command (connection failure,
+//! the time limit). Without `MOVE` it is `UID COPY`, `UID STORE +FLAGS.SILENT
+//! (\Deleted)`, `UID EXPUNGE`; cut after the copy, the engine reconnects once and
+//! clears `\Deleted` on exactly those UIDs, so no other client's expunge removes
+//! originals whose move did not finish, and reports per message what is known
+//! ([`ActionOutcome::CopiedNotRemoved`], [`ActionOutcome::CopiedMarkedDeleted`]
+//! when clearing failed). With `MOVE`, a cut (or a refusal after part of the
+//! messages moved) leaves the outcome unknown ([`ActionOutcome::Unknown`]). Both
+//! folders are then marked so that their next sync compares every stored
+//! message with the server.
 
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::time::Duration;
 
-use super::{folder_not_found, Access, Scope};
+use tokio::sync::oneshot;
+
+use super::{folder_not_found, Access, AccountAccess, Scope};
 use crate::error::{Error, Result};
-use crate::imap::conn::{Tagged, TaggedStatus};
-use crate::imap::session::{uid_set, Changed, Selected, Session, StoreFlag};
+use crate::imap::conn::{CopyUid, Tagged, TaggedStatus};
+use crate::imap::session::{uid_batches, Changed, Selected, Session, StoreFlag, MAX_UID_SET_LEN};
 use crate::model::{
-    ActionOutcome, ActionReport, ActionResult, ActionSelection, ConversationId, FlagChange, Folder,
-    FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
+    Account, AccountId, ActionOutcome, ActionReport, ActionResult, ActionSelection, ConversationId,
+    FlagChange, Folder, FolderId, FolderRole, MessageFlags, MessageId, MoveTarget,
 };
 use crate::store::{ActionTarget, Moved};
+
+/// How long the engine tries to undo a move that was cut off (reconnect, clear
+/// `\Deleted`, check what is left), on top of the action's time limit.
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The checked source of an action.
 struct Source {
@@ -52,6 +77,7 @@ fn refusal(command: &'static str, done: &Tagged) -> Error {
         ),
         _ => Error::CommandFailed {
             command,
+            code: done.code.clone(),
             reason: done.text.clone(),
         },
     }
@@ -69,6 +95,10 @@ fn invalid(field: &'static str, reason: &str) -> Error {
         field,
         reason: reason.to_owned(),
     }
+}
+
+fn timed_out() -> Error {
+    Error::Timeout("changing mail (time limit reached)")
 }
 
 /// Whether a folder can be a move target or source: virtual folders (All Mail,
@@ -99,6 +129,129 @@ fn changed_flags(mut flags: MessageFlags, change: FlagChange) -> MessageFlags {
         flags.flagged = flagged;
     }
     flags
+}
+
+// ------------------------------------------------------------------ moves
+
+/// How far one batch of a move got on the server. Set **before** each command
+/// is sent, so that after a cut the batch says which command may or may not
+/// have been carried out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Nothing sent for this batch.
+    NotStarted,
+    /// Refused before anything changed.
+    Refused,
+    /// `UID MOVE` sent, no completion.
+    MoveSent,
+    /// `UID MOVE` completed `OK`.
+    Moved,
+    /// `UID MOVE` refused, and some of the messages are gone from the source.
+    MoveRefused,
+    /// `UID COPY` sent, no completion.
+    CopySent,
+    /// `UID STORE +FLAGS.SILENT (\Deleted)` sent after a successful copy, no
+    /// completion: the mark may be set.
+    DeleteSent,
+    /// Marking `\Deleted` was refused: copied, the originals untouched.
+    DeleteRefused,
+    /// `UID EXPUNGE` sent, no completion: originals marked `\Deleted`, some may
+    /// be gone.
+    ExpungeSent,
+    /// `UID EXPUNGE` completed `OK`.
+    Expunged,
+    /// Originals marked `\Deleted` are still there (the expunge was refused, or
+    /// left some): the mark must be cleared.
+    MarkedLeft,
+    /// The `\Deleted` mark was cleared again.
+    Undeleted,
+    /// Clearing the `\Deleted` mark failed or could not be tried.
+    UndeleteFailed,
+}
+
+impl Phase {
+    /// Whether originals may carry a `\Deleted` mark the engine set.
+    fn may_be_marked(self) -> bool {
+        matches!(
+            self,
+            Self::DeleteSent | Self::ExpungeSent | Self::MarkedLeft
+        )
+    }
+}
+
+#[derive(Debug)]
+struct Batch {
+    uids: Vec<u32>,
+    phase: Phase,
+    copy_uid: Option<CopyUid>,
+    /// Which of `uids` are still in the source, once checked.
+    present: Option<BTreeSet<u32>>,
+}
+
+impl Batch {
+    /// The outcome for `uid` of this batch.
+    fn outcome(&self, uid: u32) -> ActionOutcome {
+        let present = self.present.as_ref().map(|p| p.contains(&uid));
+        // Whether COPYUID names it (`None`: no COPYUID at all).
+        let copied = self
+            .copy_uid
+            .as_ref()
+            .map(|c| c.pairs.iter().any(|(old, _)| *old == uid));
+        // Gone from the source after a move or an expunge: moved, unless the
+        // server's COPYUID leaves it out (then another client removed it first).
+        let gone = || {
+            if copied == Some(false) {
+                ActionOutcome::Gone
+            } else {
+                ActionOutcome::Done
+            }
+        };
+        match self.phase {
+            Phase::NotStarted | Phase::Refused => ActionOutcome::Failed,
+            Phase::MoveSent | Phase::CopySent => ActionOutcome::Unknown,
+            Phase::Moved | Phase::Expunged => match present {
+                Some(true) => ActionOutcome::Failed,
+                Some(false) => gone(),
+                None if copied == Some(true) => ActionOutcome::Done,
+                None => ActionOutcome::Unknown,
+            },
+            Phase::MoveRefused => match present {
+                Some(true) => ActionOutcome::Failed,
+                _ => ActionOutcome::Unknown,
+            },
+            Phase::DeleteRefused => ActionOutcome::CopiedNotRemoved,
+            Phase::Undeleted => match present {
+                Some(true) => ActionOutcome::CopiedNotRemoved,
+                Some(false) => gone(),
+                None => ActionOutcome::Unknown,
+            },
+            Phase::UndeleteFailed | Phase::DeleteSent | Phase::ExpungeSent | Phase::MarkedLeft => {
+                match present {
+                    Some(false) => gone(),
+                    _ => ActionOutcome::CopiedMarkedDeleted,
+                }
+            }
+        }
+    }
+}
+
+/// A move, checked: where from, what, where to.
+struct MovePlan {
+    source: Source,
+    targets: Vec<ActionTarget>,
+    target_folder: Folder,
+    target_path: String,
+}
+
+impl MovePlan {
+    fn is_into_junk(&self) -> bool {
+        self.target_folder.role == Some(FolderRole::Junk)
+    }
+
+    fn is_out_of_junk(&self) -> bool {
+        self.source.folder.role == Some(FolderRole::Junk)
+            && self.target_folder.role != Some(FolderRole::Trash)
+    }
 }
 
 impl Scope {
@@ -163,11 +316,7 @@ impl Scope {
 
     /// Logs in and selects the source folder read-write, refusing a folder the
     /// server opens read-only or that changed since the last sync.
-    async fn open_source(
-        &self,
-        account: &crate::model::Account,
-        source: &Source,
-    ) -> Result<(Session, Selected)> {
+    async fn open_source(&self, account: &Account, source: &Source) -> Result<(Session, Selected)> {
         let mut session = self.login(account).await?;
         session.enable_qresync().await?;
         let selected = session.select(&source.path).await?;
@@ -175,6 +324,7 @@ impl Scope {
             session.logout().await;
             return Err(Error::CommandFailed {
                 command: "SELECT",
+                code: None,
                 reason: "the folder changed on the server; sync it first".into(),
             });
         }
@@ -187,29 +337,27 @@ impl Scope {
         Ok((session, selected))
     }
 
-    /// Runs `work` under the account's sync lock, the removal watch and the
-    /// action time limit.
-    async fn run_action<T, F, Fut>(&self, source: &Source, work: F) -> Result<T>
+    /// Takes the account's sync lock (waiting at most
+    /// [`EngineLimits::action_lock_wait`](super::EngineLimits::action_lock_wait)),
+    /// then runs `work` in a task of its own and waits for its result. Dropping
+    /// this future does not stop the task: an action, once started on the
+    /// server, runs to its end (bounded by its time limits), and its store
+    /// update with it.
+    async fn run_detached<T, F, Fut>(&self, account: AccountId, work: F) -> Result<T>
     where
-        F: FnOnce(crate::model::Account) -> Fut,
-        Fut: std::future::Future<Output = Result<T>>,
+        T: Send + 'static,
+        F: FnOnce(Scope, AccountAccess) -> Fut,
+        Fut: Future<Output = Result<T>> + Send + 'static,
     {
-        let limits = &self.inner().limits;
-        let access = self
-            .access(
-                source.folder.account_id,
-                Access::SyncWaitFor(limits.action_lock_wait),
-            )
-            .await?;
-        let timeout = limits.action_timeout;
-        let account = access.account.clone();
-        access
-            .interruptible(async move {
-                tokio::time::timeout(timeout, work(account))
-                    .await
-                    .map_err(|_| Error::Timeout("changing mail (time limit reached)"))?
-            })
-            .await
+        let wait = self.inner().limits.action_lock_wait;
+        let access = self.access(account, Access::SyncWaitFor(wait)).await?;
+        let task = work(self.clone(), access);
+        let (tx, rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let _ = tx.send(task.await);
+        });
+        rx.await
+            .map_err(|_| Error::Internal("the mail action task stopped".into()))?
     }
 
     pub(crate) async fn set_flags(
@@ -251,11 +399,30 @@ impl Scope {
         self.store_flags(source, unread, change).await
     }
 
-    #[allow(clippy::too_many_lines)] // one server conversation, then its outcomes
     async fn store_flags(
         &self,
         source: Source,
         targets: Vec<ActionTarget>,
+        change: FlagChange,
+    ) -> Result<ActionReport> {
+        let account = source.folder.account_id;
+        self.run_detached(account, move |scope, access| async move {
+            // A flag change cut short by the account's removal leaves nothing to
+            // repair: the server has the flag or not, and the account's data goes.
+            access
+                .interruptible(scope.store_flags_locked(&access.account, &source, &targets, change))
+                .await
+        })
+        .await
+    }
+
+    /// The flag change, under the sync lock: the server first, then the store.
+    #[allow(clippy::too_many_lines)] // one server conversation, then its outcomes
+    async fn store_flags_locked(
+        &self,
+        account: &Account,
+        source: &Source,
+        targets: &[ActionTarget],
         change: FlagChange,
     ) -> Result<ActionReport> {
         let folder = source.folder.id;
@@ -271,18 +438,19 @@ impl Scope {
                 None => stores.push((add, vec![flag])),
             }
         }
-        let (source_ref, uids_ref, stores_ref) = (&source, &uids, &stores);
-        let outcome = self
-            .run_action(&source, |account| async move {
-                let (mut session, _) = self.open_source(&account, source_ref).await?;
-                let mut reported: HashMap<u32, (MessageFlags, Option<u64>)> = HashMap::new();
-                let mut failure = None;
-                for (add, flags) in stores_ref {
+        let timeout = self.inner().limits.flag_action_timeout;
+        // Flags the server reported, kept whatever happens next.
+        let mut reported: HashMap<u32, (MessageFlags, Option<u64>)> = HashMap::new();
+        let server = tokio::time::timeout(timeout, async {
+            let (mut session, _) = self.open_source(account, source).await?;
+            let mut failure = None;
+            'batches: for batch in uid_batches(&uids, MAX_UID_SET_LEN) {
+                for (add, flags) in &stores {
                     let Changed { done, fetched, .. } =
-                        session.uid_store(uids_ref, *add, flags, false).await?;
+                        session.uid_store(batch, *add, flags, false).await?;
                     if let Err(e) = check("UID STORE", &done) {
                         failure = Some(e);
-                        break;
+                        break 'batches;
                     }
                     for f in fetched {
                         if let Some(list) = &f.flags {
@@ -296,42 +464,46 @@ impl Scope {
                         }
                     }
                 }
-                // Messages the server sent no flags for: still there, or gone?
-                let silent: Vec<u32> = uids_ref
-                    .iter()
-                    .copied()
-                    .filter(|u| !reported.contains_key(u))
-                    .collect();
-                let present: BTreeSet<u32> = if silent.is_empty() || failure.is_some() {
-                    BTreeSet::new()
-                } else {
-                    session
-                        .uid_search(&format!("UID {}", uid_set(&silent)))
-                        .await?
-                        .into_iter()
-                        .collect()
-                };
-                session.logout().await;
-                Ok((reported, present, failure))
-            })
-            .await;
-        let (reported, present, failure) = outcome?;
-        if let Some(e) = failure {
-            // The server refused (part of) the change. Flags it did report (from an
-            // earlier store of this action) are the server's state: keep them.
-            let updates: Vec<(u32, MessageFlags, Option<u64>)> = reported
-                .into_iter()
-                .map(|(uid, (flags, modseq))| (uid, flags, modseq))
+            }
+            // Messages the server sent no flags for: still there, or gone?
+            let silent: Vec<u32> = uids
+                .iter()
+                .copied()
+                .filter(|u| !reported.contains_key(u))
                 .collect();
-            self.db()
-                .call(move |s| s.update_flags(folder, &updates))
-                .await?;
-            return Err(e);
-        }
+            let present = if silent.is_empty() || failure.is_some() {
+                BTreeSet::new()
+            } else {
+                session.present(&silent).await?
+            };
+            session.logout().await;
+            Ok::<_, Error>((present, failure))
+        })
+        .await;
+        let failure = match server {
+            Ok(Ok((present, None))) => Ok(present),
+            Ok(Ok((_, Some(e))) | Err(e)) => Err(e),
+            Err(_) => Err(timed_out()),
+        };
+        let present = match failure {
+            Ok(present) => present,
+            Err(e) => {
+                // Refused or cut off part-way. Flags the server did report (from an
+                // earlier store of this action) are the server's state: keep them.
+                let updates: Vec<(u32, MessageFlags, Option<u64>)> = reported
+                    .into_iter()
+                    .map(|(uid, (flags, modseq))| (uid, flags, modseq))
+                    .collect();
+                self.db()
+                    .call(move |s| s.update_flags(folder, &updates))
+                    .await?;
+                return Err(e);
+            }
+        };
         let mut updates = Vec::new();
         let mut gone = Vec::new();
         let mut results = Vec::with_capacity(targets.len());
-        for t in &targets {
+        for t in targets {
             let outcome = if let Some((flags, modseq)) = reported.get(&t.uid) {
                 updates.push((t.uid, flags.clone(), *modseq));
                 ActionOutcome::Done
@@ -459,7 +631,6 @@ impl Scope {
         Ok((folder, path))
     }
 
-    #[allow(clippy::too_many_lines)] // one server conversation, then its outcomes
     pub(crate) async fn move_messages(
         &self,
         selection: ActionSelection,
@@ -473,108 +644,307 @@ impl Scope {
             ));
         }
         let (target_folder, target_path) = self.move_target(&source, target).await?;
-        let uids: Vec<u32> = targets.iter().map(|t| t.uid).collect();
-        let into_junk = target_folder.role == Some(FolderRole::Junk);
-        let out_of_junk = source.folder.role == Some(FolderRole::Junk)
-            && target_folder.role != Some(FolderRole::Trash);
-        let (source_ref, uids, target_path) = (&source, &uids, &target_path);
-        let server = self
-            .run_action(&source, |account| async move {
-                let (mut session, selected) = self.open_source(&account, source_ref).await?;
-                // Decided before anything is changed: without MOVE and UIDPLUS a
-                // move would need a plain EXPUNGE, which could also remove messages
-                // another client marked \Deleted. Refuse instead.
-                let use_move = session.has("MOVE");
-                if !use_move && !session.has("UIDPLUS") {
-                    session.logout().await;
-                    return Err(Error::Refused(
-                        "The mail server cannot move messages safely (it supports neither \
-                         MOVE nor UIDPLUS)."
-                            .into(),
-                    ));
-                }
-                if selected.junk_keywords && (into_junk || out_of_junk) {
-                    // Best effort, for the server's spam filter: a refusal does not
-                    // stop the move.
-                    let (add, remove) = if into_junk {
-                        (StoreFlag::Junk, StoreFlag::NotJunk)
-                    } else {
-                        (StoreFlag::NotJunk, StoreFlag::Junk)
-                    };
-                    let _ = session.uid_store(uids, true, &[add], true).await?;
-                    let _ = session.uid_store(uids, false, &[remove], true).await?;
-                }
-                let mut copied_not_removed = false;
-                let copy_uid = if use_move {
-                    let changed = session.uid_move(uids, target_path).await?;
-                    check("UID MOVE", &changed.done)?;
-                    changed.copy_uid
-                } else {
-                    let changed = session.uid_copy(uids, target_path).await?;
-                    check("UID COPY", &changed.done)?;
-                    let copy_uid = changed.copy_uid;
-                    let deleted = session
-                        .uid_store(uids, true, &[StoreFlag::Deleted], true)
-                        .await?;
-                    if deleted.done.status == TaggedStatus::Ok {
-                        let expunged = session.uid_expunge(uids).await?;
-                        if expunged.done.status != TaggedStatus::Ok {
-                            copied_not_removed = true;
-                            // Do not leave the originals marked for deletion.
-                            let _ = session
-                                .uid_store(uids, false, &[StoreFlag::Deleted], true)
-                                .await?;
-                        }
-                    } else {
-                        copied_not_removed = true;
-                    }
-                    copy_uid
-                };
-                let present: BTreeSet<u32> = session
-                    .uid_search(&format!("UID {}", uid_set(uids)))
-                    .await?
-                    .into_iter()
-                    .collect();
-                session.logout().await;
-                Ok((copy_uid, present, copied_not_removed))
+        let account = source.folder.account_id;
+        let plan = MovePlan {
+            source,
+            targets,
+            target_folder,
+            target_path,
+        };
+        // Not cut short by the account's removal either: removal waits for the
+        // move (bounded by its time limits), so a half-done move is always
+        // repaired or reported.
+        self.run_detached(account, move |scope, access| async move {
+            scope.move_locked(&access.account, &plan).await
+        })
+        .await
+    }
+
+    /// The move, under the sync lock: the server conversation (repaired once if
+    /// it was cut off), then the store.
+    async fn move_locked(&self, account: &Account, plan: &MovePlan) -> Result<ActionReport> {
+        let mut uids: Vec<u32> = plan.targets.iter().map(|t| t.uid).collect();
+        uids.sort_unstable();
+        let mut batches: Vec<Batch> = uid_batches(&uids, MAX_UID_SET_LEN)
+            .into_iter()
+            .map(|b| Batch {
+                uids: b.to_vec(),
+                phase: Phase::NotStarted,
+                copy_uid: None,
+                present: None,
             })
-            .await;
-        let (copy_uid, present, copied_not_removed) = server?;
-        let new_uids: HashMap<u32, u32> = copy_uid
-            .as_ref()
-            .map_or_default(|c| c.pairs.iter().copied().collect());
+            .collect();
+        let timeout = self.inner().limits.action_timeout;
+        let result =
+            tokio::time::timeout(timeout, self.move_on_server(account, plan, &mut batches)).await;
+        let cut = match result {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e),
+            Err(_) => Some(timed_out()),
+        };
+        if let Some(err) = cut {
+            if batches
+                .iter()
+                .all(|b| matches!(b.phase, Phase::NotStarted | Phase::Refused))
+            {
+                // Nothing changed on the server: a plain failure.
+                return Err(err);
+            }
+            tracing::warn!(
+                owner = %self.owner,
+                folder = %plan.source.folder.id,
+                error = %err,
+                "a move was cut off part-way"
+            );
+            if batches.iter().any(|b| b.phase.may_be_marked()) {
+                let repaired = tokio::time::timeout(
+                    RECOVERY_TIMEOUT,
+                    self.clear_deleted(account, &plan.source, &mut batches),
+                )
+                .await;
+                let failure = match repaired {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(e),
+                    Err(_) => Some(timed_out()),
+                };
+                if let Some(e) = failure {
+                    tracing::warn!(
+                        owner = %self.owner,
+                        folder = %plan.source.folder.id,
+                        error = %e,
+                        "clearing \\Deleted after a cut-off move failed"
+                    );
+                }
+                for b in batches.iter_mut().filter(|b| b.phase.may_be_marked()) {
+                    b.phase = Phase::UndeleteFailed;
+                }
+            }
+        }
+        self.record_move(plan, &batches).await
+    }
+
+    /// The server side of a move, recording each batch's progress in `batches`
+    /// as it goes. Returns an error only for a refusal before anything changed,
+    /// or for a failure that cut the conversation off (the batches say where).
+    #[allow(clippy::too_many_lines)] // one server conversation
+    async fn move_on_server(
+        &self,
+        account: &Account,
+        plan: &MovePlan,
+        batches: &mut [Batch],
+    ) -> Result<()> {
+        let (mut session, _) = self.open_source(account, &plan.source).await?;
+        // Decided before anything is changed: without MOVE and UIDPLUS a move
+        // would need a plain EXPUNGE, which could also remove messages another
+        // client marked \Deleted. Refuse instead.
+        let use_move = session.has("MOVE");
+        if !use_move && !session.has("UIDPLUS") {
+            session.logout().await;
+            return Err(Error::Refused(
+                "The mail server cannot move messages safely (it supports neither \
+                 MOVE nor UIDPLUS)."
+                    .into(),
+            ));
+        }
+        for (index, batch) in batches.iter_mut().enumerate() {
+            let uids = batch.uids.clone();
+            if use_move {
+                batch.phase = Phase::MoveSent;
+                let changed = session.uid_move(&uids, &plan.target_path).await?;
+                if let Err(refused) = check("UID MOVE", &changed.done) {
+                    // A server may refuse after moving some of the messages: what
+                    // is still here?
+                    batch.phase = Phase::MoveRefused;
+                    batch.copy_uid = changed.copy_uid;
+                    let present = session.present(&uids).await?;
+                    let all_here = present.len() == uids.len();
+                    batch.present = Some(present);
+                    if all_here {
+                        batch.phase = Phase::Refused;
+                        if index == 0 {
+                            session.logout().await;
+                            return Err(refused);
+                        }
+                    }
+                    break;
+                }
+                batch.copy_uid = changed.copy_uid;
+                batch.phase = Phase::Moved;
+            } else {
+                batch.phase = Phase::CopySent;
+                let copied = session.uid_copy(&uids, &plan.target_path).await?;
+                if let Err(refused) = check("UID COPY", &copied.done) {
+                    batch.phase = Phase::Refused;
+                    if index == 0 {
+                        session.logout().await;
+                        return Err(refused);
+                    }
+                    break;
+                }
+                batch.copy_uid = copied.copy_uid;
+                batch.phase = Phase::DeleteSent;
+                let marked = session
+                    .uid_store(&uids, true, &[StoreFlag::Deleted], true)
+                    .await?;
+                if marked.done.status != TaggedStatus::Ok {
+                    batch.phase = Phase::DeleteRefused;
+                    break;
+                }
+                batch.phase = Phase::ExpungeSent;
+                let expunged = session.uid_expunge(&uids).await?;
+                if expunged.done.status != TaggedStatus::Ok {
+                    batch.phase = Phase::MarkedLeft;
+                    let present = session.present(&uids).await?;
+                    batch.present = Some(present);
+                    self.undelete(&mut session, batch).await?;
+                    break;
+                }
+                batch.phase = Phase::Expunged;
+            }
+        }
+        // What the server should have moved: is it gone from here?
+        for batch in batches
+            .iter_mut()
+            .filter(|b| matches!(b.phase, Phase::Moved | Phase::Expunged))
+        {
+            let present = session.present(&batch.uids).await?;
+            let left = !present.is_empty();
+            batch.present = Some(present);
+            if left && batch.phase == Phase::Expunged {
+                // Originals the expunge left behind still carry our \Deleted.
+                batch.phase = Phase::MarkedLeft;
+                self.undelete(&mut session, batch).await?;
+            }
+        }
+        if plan.is_into_junk() || plan.is_out_of_junk() {
+            // Best effort, for the server's spam filter, on the copies in the
+            // target (only after the move: a refused move must not leave $Junk on
+            // a message still in the Inbox). Without COPYUID the copies cannot be
+            // named and keep the keywords they had.
+            let copies: Vec<u32> = moved_copies(batches);
+            if !copies.is_empty() {
+                let _ = self.junk_keywords(&mut session, plan, &copies).await;
+            }
+        }
+        session.logout().await;
+        Ok(())
+    }
+
+    /// Clears `\Deleted` on the batch's originals that are still there (their
+    /// move did not finish), on the open connection.
+    async fn undelete(&self, session: &mut Session, batch: &mut Batch) -> Result<()> {
+        let left: Vec<u32> = match &batch.present {
+            Some(present) => present.iter().copied().collect(),
+            None => batch.uids.clone(),
+        };
+        if left.is_empty() {
+            batch.phase = Phase::Undeleted;
+            return Ok(());
+        }
+        let cleared = session
+            .uid_store(&left, false, &[StoreFlag::Deleted], true)
+            .await?;
+        batch.phase = if cleared.done.status == TaggedStatus::Ok {
+            Phase::Undeleted
+        } else {
+            Phase::UndeleteFailed
+        };
+        Ok(())
+    }
+
+    /// After a cut-off move: reconnects once, clears `\Deleted` on the originals
+    /// of every batch that may carry it, and checks which are still there.
+    async fn clear_deleted(
+        &self,
+        account: &Account,
+        source: &Source,
+        batches: &mut [Batch],
+    ) -> Result<()> {
+        let (mut session, _) = self.open_source(account, source).await?;
+        for batch in batches.iter_mut().filter(|b| b.phase.may_be_marked()) {
+            let present = session.present(&batch.uids).await?;
+            batch.present = Some(present);
+            self.undelete(&mut session, batch).await?;
+        }
+        session.logout().await;
+        Ok(())
+    }
+
+    /// Sets `$Junk` (or `$NotJunk`) on the moved copies in the target, if the
+    /// target allows keywords.
+    async fn junk_keywords(
+        &self,
+        session: &mut Session,
+        plan: &MovePlan,
+        copies: &[u32],
+    ) -> Result<()> {
+        let selected = session.select(&plan.target_path).await?;
+        if !selected.junk_keywords || selected.read_only {
+            return Ok(());
+        }
+        let (add, remove) = if plan.is_into_junk() {
+            (StoreFlag::Junk, StoreFlag::NotJunk)
+        } else {
+            (StoreFlag::NotJunk, StoreFlag::Junk)
+        };
+        for batch in uid_batches(copies, MAX_UID_SET_LEN) {
+            session.uid_store(batch, true, &[add], true).await?;
+            session.uid_store(batch, false, &[remove], true).await?;
+        }
+        Ok(())
+    }
+
+    /// Applies the outcome of a move to the store and builds the report.
+    async fn record_move(&self, plan: &MovePlan, batches: &[Batch]) -> Result<ActionReport> {
+        let batch_of: HashMap<u32, &Batch> = batches
+            .iter()
+            .flat_map(|b| b.uids.iter().map(move |u| (*u, b)))
+            .collect();
+        // One UIDVALIDITY for the stored copies: every batch's COPYUID must agree.
+        let validities: BTreeSet<u32> = batches
+            .iter()
+            .filter_map(|b| b.copy_uid.as_ref().map(|c| c.uidvalidity))
+            .collect();
+        let validity = (validities.len() == 1)
+            .then(|| validities.first().copied())
+            .flatten();
         let mut moved = Vec::new();
         let mut gone = Vec::new();
-        let mut outcomes = Vec::with_capacity(targets.len());
-        for t in &targets {
-            let outcome = if present.contains(&t.uid) {
-                if copied_not_removed {
-                    ActionOutcome::CopiedNotRemoved
-                } else {
-                    ActionOutcome::Failed
-                }
-            } else if copy_uid.is_some() && !new_uids.contains_key(&t.uid) {
-                // Not copied, yet not there: another client removed it first.
-                gone.push(t.uid);
-                ActionOutcome::Gone
-            } else {
-                moved.push(Moved {
+        let mut unsure = false;
+        let mut outcomes = Vec::with_capacity(plan.targets.len());
+        for t in &plan.targets {
+            let batch = batch_of.get(&t.uid);
+            let outcome = batch.map_or(ActionOutcome::Failed, |b| b.outcome(t.uid));
+            match outcome {
+                ActionOutcome::Done => moved.push(Moved {
                     uid: t.uid,
-                    new_uid: new_uids.get(&t.uid).copied(),
-                });
-                ActionOutcome::Done
-            };
+                    new_uid: validity.and_then(|_| {
+                        batch
+                            .and_then(|b| b.copy_uid.as_ref())
+                            .and_then(|c| c.pairs.iter().find(|(old, _)| *old == t.uid))
+                            .map(|(_, new)| *new)
+                    }),
+                }),
+                ActionOutcome::Gone => gone.push(t.uid),
+                ActionOutcome::Failed => {}
+                ActionOutcome::CopiedNotRemoved
+                | ActionOutcome::CopiedMarkedDeleted
+                | ActionOutcome::Unknown => unsure = true,
+            }
             outcomes.push((t.id, t.uid, outcome));
         }
-        let source_id = source.folder.id;
-        let target_id = target_folder.id;
-        let validity = copy_uid.as_ref().map(|c| c.uidvalidity);
+        let source_id = plan.source.folder.id;
+        let target_id = plan.target_folder.id;
         let moved_for_store = moved.clone();
         let stored = self
             .db()
             .call(move |s| {
                 s.remove_uids(source_id, &gone)?;
-                s.apply_move(source_id, target_id, validity, &moved_for_store)
+                let stored = s.apply_move(source_id, target_id, validity, &moved_for_store)?;
+                if unsure {
+                    s.mark_for_resync(&[source_id, target_id])?;
+                }
+                Ok(stored)
             })
             .await?;
         let stored_ids: HashMap<u32, Option<MessageId>> =
@@ -596,4 +966,23 @@ impl Scope {
             results,
         })
     }
+}
+
+/// The target UIDs (from `COPYUID`) of the messages the batches moved, ascending.
+fn moved_copies(batches: &[Batch]) -> Vec<u32> {
+    let mut out: Vec<u32> = batches
+        .iter()
+        .filter(|b| matches!(b.phase, Phase::Moved | Phase::Expunged))
+        .flat_map(|b| {
+            b.copy_uid.iter().flat_map(move |c| {
+                c.pairs
+                    .iter()
+                    .filter(move |(old, _)| b.outcome(*old) == ActionOutcome::Done)
+                    .map(|(_, new)| *new)
+            })
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }

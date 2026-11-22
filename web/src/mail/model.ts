@@ -258,6 +258,11 @@ export interface ActionOutcome {
   done: number;
   /** Messages not changed; they are still as they were. */
   failed: number;
+  /**
+   * Messages whose move was cut off part-way (a lost connection): they may be in either
+   * folder until the next sync shows where they are.
+   */
+  unknown: number;
 }
 
 /** Where Archive and Delete move conversations. Delete moves to Trash: nothing is deleted permanently. */

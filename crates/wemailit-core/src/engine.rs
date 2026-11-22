@@ -297,9 +297,15 @@ pub struct EngineLimits {
     /// How long a mail action waits for a running sync (or another action) of
     /// the account to finish before it fails as busy. Default: 10 s.
     pub action_lock_wait: Duration,
-    /// Time limit for one mail action, connection and login included (every IMAP
-    /// command also has its own time limit). Default: 2 min.
+    /// Time limit for one move (archive, delete, junk), connection and login
+    /// included (every IMAP command also has its own time limit). When it ends a
+    /// move half-way, the engine reconnects once (for at most 30 s more) to undo
+    /// what it can and reports the rest per message. Default: 2 min.
     pub action_timeout: Duration,
+    /// Time limit for one flag change (read, flagged), connection and login
+    /// included; at most `action_timeout`. Flag changes are small, so a slow
+    /// mail server holds an action slot for much less time. Default: 20 s.
+    pub flag_action_timeout: Duration,
 }
 
 impl Default for EngineLimits {
@@ -349,6 +355,7 @@ impl Default for EngineLimits {
             max_action_messages: 1000,
             action_lock_wait: Duration::from_secs(10),
             action_timeout: Duration::from_mins(2),
+            flag_action_timeout: Duration::from_secs(20),
         }
     }
 }
@@ -370,6 +377,7 @@ impl EngineLimits {
         for (field, value) in [
             ("limits.action_lock_wait", self.action_lock_wait),
             ("limits.action_timeout", self.action_timeout),
+            ("limits.flag_action_timeout", self.flag_action_timeout),
         ] {
             if value.is_zero() || value > Duration::from_hours(1) {
                 return Err(Error::invalid_config(
@@ -377,6 +385,12 @@ impl EngineLimits {
                     "must be more than 0 and at most one hour",
                 ));
             }
+        }
+        if self.flag_action_timeout > self.action_timeout {
+            return Err(Error::invalid_config(
+                "limits.flag_action_timeout",
+                "must not exceed limits.action_timeout",
+            ));
         }
         Ok(())
     }
@@ -986,6 +1000,8 @@ pub(crate) struct Db {
     location: Arc<StoreLocation>,
     store: Arc<Mutex<Option<Store>>>,
     readers: Option<Arc<Readers>>,
+    /// The store's identifier ([`Engine::store_id`]), read when it is opened.
+    id: Arc<std::sync::OnceLock<String>>,
 }
 
 impl fmt::Debug for Db {
@@ -1014,15 +1030,37 @@ impl Db {
             location: Arc::new(location),
             store: Arc::new(Mutex::new(None)),
             readers,
+            id: Arc::new(std::sync::OnceLock::new()),
         }
     }
 
     fn open_now(&self) -> Result<()> {
         let mut guard = self.store.lock().map_err(poisoned)?;
         if guard.is_none() {
-            *guard = Some(open_store(&self.location)?);
+            *guard = Some(self.open_store()?);
         }
         Ok(())
+    }
+
+    /// Opens (and migrates) the store, remembering its identifier.
+    fn open_store(&self) -> Result<Store> {
+        let store = open_store(&self.location)?;
+        let id = store.store_id()?;
+        // Only the first open of this `Db` sets it; one `Db` is one database.
+        let _ = self.id.set(id);
+        Ok(store)
+    }
+
+    /// The store's identifier, opening the store if it is not open yet.
+    fn store_id(&self) -> Result<String> {
+        if let Some(id) = self.id.get() {
+            return Ok(id.clone());
+        }
+        self.open_now()?;
+        self.id
+            .get()
+            .cloned()
+            .ok_or_else(|| Error::Internal("store opened without an identifier".into()))
     }
 
     /// Runs `f` with the writer connection on the blocking thread pool.
@@ -1035,7 +1073,7 @@ impl Db {
         blocking(move || {
             let mut guard = db.store.lock().map_err(poisoned)?;
             if guard.is_none() {
-                *guard = Some(open_store(&db.location)?);
+                *guard = Some(db.open_store()?);
             }
             match guard.as_mut() {
                 Some(store) => f(store),
@@ -1699,6 +1737,24 @@ impl Engine {
             name: crate::PRODUCT_NAME,
             version: self.version(),
         }
+    }
+
+    /// The mail store's identifier: 32 lower-case hex digits (128 random bits
+    /// from the operating system's random source), generated once when the
+    /// store is first created (or, for a store from before it existed, when it
+    /// is migrated) and never changed afterwards. Two databases never share one
+    /// (short of copying the file); an in-memory store gets a fresh one each
+    /// time it is opened. Not a secret: a host may use it to bind its own data
+    /// to this database (the desktop app's saved passwords, for example, since
+    /// account ids restart at 1 in every database).
+    ///
+    /// Opens the store if it is not open yet ([`Engine::new`] opens lazily).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Store`] if the store cannot be opened.
+    pub fn store_id(&self) -> Result<String> {
+        self.inner.db.store_id()
     }
 
     /// The engine's resource limits.
@@ -2438,6 +2494,7 @@ impl Scope {
         if !info.selectable {
             return Err(Error::CommandFailed {
                 command: "SELECT",
+                code: None,
                 reason: "the folder cannot hold messages".into(),
             });
         }
@@ -2816,6 +2873,7 @@ impl Scope {
             session.logout().await;
             return Err(Error::CommandFailed {
                 command: "EXAMINE",
+                code: None,
                 reason: "the folder changed on the server; sync it first".into(),
             });
         }
@@ -3311,6 +3369,20 @@ impl OwnerHandle {
         self
     }
 
+    /// The mail store's identifier ([`Engine::store_id`]); the same for every
+    /// owner of the engine.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store cannot be opened.
+    pub fn store_id(&self) -> Result<String, MailError> {
+        let result = self.scope.engine.store_id();
+        result.map_err(|err| {
+            tracing::warn!(error = %err, "reading the store identifier failed");
+            self.scope.client_error(&err)
+        })
+    }
+
     /// Maps an internal error to the client-safe one and logs the detail.
     fn finish<T>(&self, op: Operation, result: Result<T>) -> Result<T, MailError> {
         result.map_err(|err| {
@@ -3733,6 +3805,31 @@ mod tests {
         let err = handle.list_folders(AccountId(1)).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
         assert_eq!(err.message, "The account was not found.");
+    }
+
+    /// The store identifier is stable for one store, the same through every
+    /// owner handle, and different for another store.
+    #[tokio::test]
+    async fn store_id_identifies_the_store() {
+        let engine = Engine::new();
+        let id = engine.store_id().unwrap();
+        assert_eq!(id.len(), 32);
+        assert_eq!(engine.store_id().unwrap(), id);
+        assert_eq!(engine.clone().store_id().unwrap(), id);
+        assert_eq!(engine.for_owner(OwnerId::local()).store_id().unwrap(), id);
+        let bob = OwnerId::new("user:bob").unwrap();
+        assert_eq!(engine.for_owner(bob).store_id().unwrap(), id);
+        // Accounts work as before alongside it.
+        assert_eq!(
+            engine
+                .for_owner(OwnerId::local())
+                .accounts()
+                .await
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_ne!(Engine::new().store_id().unwrap(), id);
     }
 
     #[tokio::test]

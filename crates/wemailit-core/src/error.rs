@@ -86,11 +86,17 @@ pub enum Error {
     AuthUnavailable(String),
 
     /// The server answered a command with `NO` or `BAD`.
-    #[error("IMAP {command} failed: {reason}")]
+    ///
+    /// Shown (and so logged) as the command name and the response code only: the
+    /// server's text may name a mailbox or other mail data, so it is kept in
+    /// `reason` for programs and tests but never displayed.
+    #[error("IMAP {command} failed{}", .code.as_deref().map_or_else(String::new, |c| format!(" [{c}]")))]
     CommandFailed {
         /// The command name, e.g. `SELECT`.
         command: &'static str,
-        /// The server's explanation.
+        /// The response code (`NONEXISTENT`, `SERVERBUG`, …), if the server sent one.
+        code: Option<String>,
+        /// The server's explanation (sanitised). Never displayed or logged.
         reason: String,
     },
 
@@ -561,6 +567,7 @@ mod tests {
             Error::Insecure("the SMTP server refused STARTTLS: 454 secret-banner".into()),
             Error::CommandFailed {
                 command: "greeting",
+                code: None,
                 reason: "secret-banner".into(),
             },
             Error::protocol("unexpected server greeting"),
@@ -607,6 +614,25 @@ mod tests {
         );
         assert!(auth.message.len() < 220, "{auth:?}");
         assert!(!auth.message.contains('\n'));
+    }
+
+    /// A refused command shows (and logs) its name and response code, never the
+    /// server's text, which may name a mailbox.
+    #[test]
+    fn refused_commands_display_no_server_text() {
+        let err = Error::CommandFailed {
+            command: "UID MOVE",
+            code: Some("SERVERBUG".into()),
+            reason: "cannot write to mailbox \"Private/Lawyer\"".into(),
+        };
+        assert_eq!(err.to_string(), "IMAP UID MOVE failed [SERVERBUG]");
+        let err = Error::CommandFailed {
+            command: "SELECT",
+            code: None,
+            reason: "Mailbox Private/Lawyer does not exist".into(),
+        };
+        assert_eq!(err.to_string(), "IMAP SELECT failed");
+        assert!(!format!("{err}").contains("Lawyer"));
     }
 
     #[test]

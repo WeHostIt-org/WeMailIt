@@ -37,6 +37,15 @@ pub(crate) struct Moved {
     pub new_uid: Option<u32>,
 }
 
+/// What identifies a stored message well enough to tell a server's claim about
+/// it apart from another message: its `Message-ID` header, size and internal date
+/// (all of which a copy on the server keeps).
+type Identity = (Option<String>, u32, Option<i64>);
+
+fn identity(m: &NewMessage) -> Identity {
+    (m.message_id_header.clone(), m.size, m.internal_date)
+}
+
 fn flags_from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<MessageFlags> {
     let keywords: String = row.get(first + 5)?;
     Ok(MessageFlags {
@@ -132,6 +141,7 @@ impl Store {
     /// Stored copies are threaded like newly synced mail of the target, so a
     /// message moved to Junk or Trash leaves the regular conversation and the
     /// other way round. Returns, per entry of `moved`, the id of the stored copy.
+    #[allow(clippy::too_many_lines)] // one transaction: read, check, insert or reuse, delete
     pub fn apply_move(
         &mut self,
         source: FolderId,
@@ -210,18 +220,28 @@ impl Store {
                 // `\Deleted` set by the copy-and-expunge fallback never reaches the
                 // copy (the server copies before the flag is set).
                 message.flags.deleted = false;
-                let exists: Option<i64> = tx
+                let exists: Option<(i64, Identity)> = tx
                     .query_row(
-                        "SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                        "SELECT id, message_id_header, size, internal_date FROM messages \
+                         WHERE folder_id = ?1 AND uid = ?2",
                         params![target.0, uid],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, (r.get(1)?, u32_col(r, 2)?, r.get(3)?))),
                     )
                     .optional()?;
-                let id = if let Some(id) = exists {
-                    update_flags_tx(&tx, target, uid, &message.flags, None)?;
-                    id
-                } else {
-                    insert_copy(&tx, account, target, scope, &own, &message)?
+                let id = match exists {
+                    // The sync stored it first: the same message, if it looks the
+                    // same. COPYUID is the server's word only; a row that differs
+                    // is left alone (and the moved message to the next sync).
+                    Some((id, found)) if found == identity(&message) => {
+                        update_flags_tx(&tx, target, uid, &message.flags, None)?;
+                        id
+                    }
+                    Some(_) => {
+                        tx.execute("DELETE FROM messages WHERE id = ?1", [old_id])?;
+                        out.push(None);
+                        continue;
+                    }
+                    None => insert_copy(&tx, account, target, scope, &own, &message)?,
                 };
                 tx.execute(
                     "INSERT OR IGNORE INTO message_bodies (message_id, account_id, raw, size, \
@@ -237,6 +257,45 @@ impl Store {
         }
         delete_empty_conversations(&tx, account)?;
         tx.commit()?;
+        Ok(out)
+    }
+
+    /// Makes the next sync of each folder compare every stored message with the
+    /// server again (all flags, and which messages still exist) instead of only
+    /// the changes since the last mod-sequence: after an action whose outcome on
+    /// the server is not known.
+    pub fn mark_for_resync(&mut self, folders: &[FolderId]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for folder in folders {
+            tx.execute(
+                "UPDATE folders SET highestmodseq = NULL WHERE id = ?1",
+                [folder.0],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The UIDs among `fetched` (new-message data the server just sent for UIDs
+    /// already stored in `folder`) whose stored row is a different message: its
+    /// `Message-ID`, size or internal date differ. Those rows were stored from a
+    /// `COPYUID` claim that the server's own description contradicts.
+    pub fn mismatched_copies(&self, folder: FolderId, fetched: &[NewMessage]) -> Result<Vec<u32>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT message_id_header, size, internal_date FROM messages \
+             WHERE folder_id = ?1 AND uid = ?2",
+        )?;
+        let mut out = Vec::new();
+        for m in fetched {
+            let stored: Option<Identity> = stmt
+                .query_row(params![folder.0, m.uid], |r| {
+                    Ok((r.get(0)?, u32_col(r, 1)?, r.get(2)?))
+                })
+                .optional()?;
+            if stored.is_some_and(|s| s != identity(m)) {
+                out.push(m.uid);
+            }
+        }
         Ok(out)
     }
 }

@@ -923,7 +923,7 @@ fn migration_5_rebuilds_the_index_with_the_account() {
         assert_eq!(columns, 3, "version 4 has no account column");
     }
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert!(store.schema_version().unwrap() >= 5);
     let find = |store: &Store, owner: &OwnerId, account: i64, text: &str| {
         search_in(
             store,

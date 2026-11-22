@@ -1514,7 +1514,8 @@ class HttpMailClient implements MailClient {
         !isObject(body) ||
         objects(body.results) === null ||
         typeof body.done !== "number" ||
-        typeof body.failed !== "number"
+        typeof body.failed !== "number" ||
+        typeof body.unknown !== "number"
       )
         throw new ApiError("Unexpected answer from the server", 200);
       return body as unknown as ActionReportWire;

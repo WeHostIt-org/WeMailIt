@@ -299,6 +299,19 @@ pub(crate) struct FakeState {
     pub fail: Vec<(String, String)>,
     /// `PERMANENTFLAGS` leaves out `\*` (keywords such as `$Junk` cannot be stored).
     pub no_keywords: bool,
+    /// `(verb, status)`: the next command with that verb **is** carried out, then
+    /// answered with `status` (a server that refuses after doing part of it), once.
+    pub fail_after: Vec<(String, String)>,
+    /// The next command with this verb closes the connection without being
+    /// carried out or answered, once.
+    pub drop_before: Option<String>,
+    /// The next command with this verb is carried out, then the connection is
+    /// closed without an answer, once.
+    pub drop_after: Option<String>,
+    /// The next `COPYUID` code sent (by `UID COPY` or `UID MOVE`) is this text
+    /// instead of the true one, e.g. `[COPYUID 1000 3 1] ` (with the trailing
+    /// space), once.
+    pub copyuid_override: Option<String>,
 }
 
 impl FakeState {
@@ -740,6 +753,16 @@ async fn session<S: Io>(
             hold.reached.notify_one();
             hold.release.notified().await;
         }
+        let take = |slot: &mut Option<String>| {
+            if slot.as_deref() == Some(verb.as_str()) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if take(&mut state.lock().unwrap().drop_before).is_some() {
+            return Ok(End::Closed);
+        }
         let failing = {
             let mut st = state.lock().unwrap();
             st.fail
@@ -750,7 +773,7 @@ async fn session<S: Io>(
 
         let mut out = String::new();
         let mut binary: Vec<u8> = Vec::new();
-        let status: String;
+        let mut status: String;
         match verb.as_str() {
             "CAPABILITY" => {
                 let _ = write!(out, "* CAPABILITY {}\r\n", capabilities(config, conn));
@@ -909,6 +932,15 @@ async fn session<S: Io>(
                 (binary, out, status) = uid_fetch(&st, config, conn, args);
             }
             _ => status = "BAD unknown command".into(),
+        }
+        {
+            let mut st = state.lock().unwrap();
+            if let Some(i) = st.fail_after.iter().position(|(v, _)| *v == verb) {
+                status = st.fail_after.remove(i).1;
+            }
+            if take(&mut st.drop_after).is_some() {
+                return Ok(End::Closed);
+            }
         }
         let mut response = binary;
         response.extend_from_slice(out.as_bytes());
@@ -1361,7 +1393,11 @@ fn uid_copy(
         pairs.push((old, m.uid));
         target_mb.messages.push(m);
     }
-    let code = if config.uidplus {
+    let forged = st.copyuid_override.take();
+    let target_mb = st.mailbox_mut(&target);
+    let code = if let Some(forged) = forged {
+        forged
+    } else if config.uidplus {
         let (old, new): (Vec<u32>, Vec<u32>) = pairs.iter().copied().unzip();
         format!(
             "[COPYUID {} {} {}] ",

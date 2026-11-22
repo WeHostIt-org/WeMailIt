@@ -81,7 +81,22 @@ marked read; the other changes are available through the server's API only so fa
   extension). If the copy worked but the originals could not be removed, they are
   unmarked again and reported as "copied, not removed": the message is then in both
   folders, never in none. A server with neither MOVE nor UIDPLUS is refused before
-  anything changes.
+  anything changes. Large selections are sent in several commands, each naming at most
+  1 000 bytes of message numbers.
+- **A move that is cut off.** Once a move has started on the server it runs to its end
+  even if you close the browser tab, and the local copy is updated with it. If the
+  connection is lost or the time limit is reached half-way, WeMailIt connects once more
+  to unmark the originals it had marked deleted, so that no other mail program removes
+  them; each message is then reported as moved, "copied, not removed", "copied, still
+  marked deleted" (unmarking failed: the message is in both folders, and another mail
+  program that removes deleted messages would remove the original) or "not known"
+  (with MOVE, or if the server refused part-way). Both folders are then checked in full
+  at their next sync, which shows where the messages are.
+- **The server's word on copies is checked.** After a move WeMailIt stores the copies
+  under the numbers the server reports. It ignores a report that names one number
+  twice, does not reuse a stored message unless it has the same Message-ID, size and
+  date, and at the next sync it checks such copies against the server again, replacing
+  any that turn out to be another message and removing any that are not there.
 - **A conversation means its messages in one folder.** Archiving or deleting a
   conversation moves only its messages in the folder you are looking at; your reply in
   *Sent* stays in *Sent*. Marking a conversation read works the same way.
@@ -89,7 +104,8 @@ marked read; the other changes are available through the server's API only so fa
   archive. If an account has none, Archive says so and changes nothing.
 - **Junk.** Marking as junk moves messages to the Junk folder; "Not Junk" moves them from
   Junk back to the Inbox. Where the server allows it, WeMailIt also sets the `$Junk` or
-  `$NotJunk` keyword, so the server's spam filter can learn from it.
+  `$NotJunk` keyword on the moved messages after the move, so the server's spam filter
+  can learn from it (a move that fails leaves no keyword behind).
 - **Changes made at the same time elsewhere.** Only the flag you change is touched: if
   another mail program flags a message while WeMailIt marks it read, both changes stay.
   If both change the same flag, the later change wins. The next sync picks up whatever
@@ -98,9 +114,10 @@ marked read; the other changes are available through the server's API only so fa
   server does not allow changes in this folder"), and nothing changes.
 - **Limits.** One change covers at most 1 000 messages (counting a conversation as its
   messages in the folder). A change waits up to 10 seconds for a running sync of the
-  account, then reports that it is busy; it is cut off after 2 minutes. On a shared
-  server each person can run 2 changes at once and 120 a minute, and the whole server 8
-  at once.
+  account, then reports that it is busy; marking read or flagging is cut off after 20
+  seconds, a move after 2 minutes (then up to 30 seconds more to undo what it can). On a
+  shared server each person can run 2 changes at once and 120 a minute (every request
+  counts, also one that is refused), and the whole server 24 at once.
 
 ## Protection Against Broken or Hostile Servers
 

@@ -751,17 +751,25 @@ async fn junk_and_not_junk_set_keywords_where_allowed() {
         .mark_junk(messages(inbox.id, &[plan.id]))
         .await
         .unwrap();
-    let commands = changing(&f.commands());
-    assert_eq!(
-        commands[0],
-        format!("UID STORE {} +FLAGS.SILENT ($Junk)", plan.uid)
-    );
-    assert_eq!(
-        commands[1],
-        format!("UID STORE {} -FLAGS.SILENT ($NotJunk)", plan.uid)
-    );
     let spam = f.folder("Spam").await;
     let junk = f.message("Spam", "Plan").await;
+    // The move first; the keywords then on the copy in Junk, never on the
+    // message while it is still in the Inbox.
+    let commands = changing(&f.commands());
+    assert_eq!(
+        commands,
+        vec![
+            format!("UID MOVE {} \"Spam\"", plan.uid),
+            format!("UID STORE {} +FLAGS.SILENT ($Junk)", junk.uid),
+            format!("UID STORE {} -FLAGS.SILENT ($NotJunk)", junk.uid),
+        ]
+    );
+    assert!(
+        f.commands()
+            .contains(&"SELECT \"Spam\" (CONDSTORE)".to_owned()),
+        "{:?}",
+        f.commands()
+    );
     assert!(
         junk.flags.keywords.contains(&"$Junk".to_owned()) || {
             // The stored copy carries the flags it had; the sync brings $Junk.
@@ -816,6 +824,21 @@ async fn junk_and_not_junk_set_keywords_where_allowed() {
         "{:?}",
         f.commands()
     );
+
+    // A move into Junk the server refuses leaves no $Junk on the message that
+    // stays in the Inbox.
+    f.server.with(|s| {
+        s.no_keywords = false;
+        s.fail
+            .push(("UID MOVE".into(), "NO [SERVERBUG] Oops".into()));
+    });
+    let reply = f.message("INBOX", "Re: Plan").await;
+    f.engine
+        .mark_junk(messages(inbox.id, &[reply.id]))
+        .await
+        .unwrap_err();
+    let flags = f.server.flags("INBOX", reply.uid).unwrap();
+    assert!(!flags.iter().any(|x| x == "$Junk"), "{flags:?}");
 }
 
 #[tokio::test]
@@ -1124,4 +1147,423 @@ async fn another_accounts_folder_is_not_a_target() {
         .await
         .unwrap_err();
     assert_eq!(client(&err).code, ErrorCode::NotFound);
+}
+
+// ------------------------------------------------------- cut-off actions
+
+fn copy_fallback() -> FakeConfig {
+    FakeConfig {
+        move_ext: false,
+        ..FakeConfig::default()
+    }
+}
+
+/// Like [`setup`], with `limits`.
+async fn setup_limited(config: FakeConfig, limits: EngineLimits) -> Fixture {
+    let f = setup_with(config, limits, |s| {
+        s.add_mailbox("Archiv", Some("\\Archive"));
+        s.add_mailbox("Spam", Some("\\Junk"));
+    })
+    .await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    f
+}
+
+fn has_deleted(f: &Fixture, uid: u32) -> bool {
+    f.server
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|x| x == "\\Deleted")
+}
+
+/// Moves "Plan" to Trash and returns it with its outcome.
+async fn trash_plan(f: &Fixture) -> (MessageSummary, ActionOutcome) {
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    let report = f
+        .engine
+        .move_to_trash(messages(inbox.id, &[plan.id]))
+        .await
+        .unwrap();
+    let outcomes = outcomes(&report);
+    assert_eq!(outcomes.len(), 1);
+    (plan, outcomes[0])
+}
+
+/// After a cut-off move: the next sync shows the server's state.
+async fn assert_sync_repairs(f: &Fixture) {
+    let report = f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    f.assert_matches_server().await;
+    f.assert_no_drift().await;
+}
+
+#[tokio::test]
+async fn a_move_finishes_and_is_stored_when_the_caller_goes_away() {
+    let f = setup(copy_fallback()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    let hold = Hold::new("UID EXPUNGE");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let selection = messages(inbox.id, &[plan.id]);
+    let caller = tokio::spawn(async move { engine.move_to_trash(selection).await });
+    hold.reached.notified().await;
+    // The caller (a closed tab, a request time-out) goes away mid-move.
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    hold.release.notify_one();
+    let mut stored = false;
+    for _ in 0..100 {
+        if !f.messages("INBOX").await.iter().any(|m| m.id == plan.id) {
+            stored = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(stored, "the move's store update did not happen");
+    assert!(!f.server.uids("INBOX").contains(&plan.uid));
+    let trash = f.messages("Trash").await;
+    assert_eq!(trash.len(), 1);
+    assert_eq!(trash[0].subject.as_deref(), Some("Plan"));
+    f.assert_no_drift().await;
+}
+
+#[tokio::test]
+async fn a_move_cut_off_by_the_time_limit_clears_deleted_again() {
+    let limits = EngineLimits {
+        action_timeout: Duration::from_secs(1),
+        flag_action_timeout: Duration::from_secs(1),
+        ..EngineLimits::default()
+    };
+    let f = setup_limited(copy_fallback(), limits).await;
+    let hold = Hold::new("UID EXPUNGE");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let logins = f.server.with(|s| s.logins);
+    let (plan, outcome) = trash_plan(&f).await;
+    assert_eq!(outcome, ActionOutcome::CopiedNotRemoved);
+    // Reconnected once and cleared the mark on exactly that message.
+    assert_eq!(f.server.with(|s| s.logins), logins + 2);
+    assert!(f
+        .commands()
+        .contains(&format!("UID STORE {} -FLAGS.SILENT (\\Deleted)", plan.uid)));
+    assert!(!has_deleted(&f, plan.uid));
+    // The stalled expunge, carried out late, removes nothing.
+    hold.release.notify_one();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(f.server.uids("INBOX").contains(&plan.uid));
+    assert!(f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    assert_eq!(f.server.uids("Trash").len(), 1);
+    assert_sync_repairs(&f).await;
+    assert_eq!(f.messages("Trash").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_connection_lost_after_the_copy_leaves_the_original() {
+    // Lost before the copy was confirmed: unknown.
+    let f = setup(copy_fallback()).await;
+    f.server.with(|s| s.drop_after = Some("UID COPY".into()));
+    let (plan, outcome) = trash_plan(&f).await;
+    assert_eq!(outcome, ActionOutcome::Unknown);
+    assert!(f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    assert!(!has_deleted(&f, plan.uid));
+    assert_sync_repairs(&f).await;
+    assert_eq!(f.messages("Trash").await.len(), 1);
+
+    // Lost after the copy was confirmed, before the \Deleted mark.
+    let f = setup(copy_fallback()).await;
+    f.server.with(|s| s.drop_before = Some("UID STORE".into()));
+    let (plan, outcome) = trash_plan(&f).await;
+    assert_eq!(outcome, ActionOutcome::CopiedNotRemoved);
+    assert!(!has_deleted(&f, plan.uid));
+    assert!(f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    assert_sync_repairs(&f).await;
+    assert_eq!(f.messages("Trash").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_connection_lost_after_the_deleted_mark_clears_it_again() {
+    let f = setup(copy_fallback()).await;
+    f.server.with(|s| s.drop_after = Some("UID STORE".into()));
+    let logins = f.server.with(|s| s.logins);
+    let (plan, outcome) = trash_plan(&f).await;
+    assert_eq!(outcome, ActionOutcome::CopiedNotRemoved);
+    assert_eq!(f.server.with(|s| s.logins), logins + 2, "reconnected once");
+    assert!(!has_deleted(&f, plan.uid));
+    assert!(f.server.uids("INBOX").contains(&plan.uid));
+    assert_sync_repairs(&f).await;
+}
+
+#[tokio::test]
+async fn a_failed_undelete_is_reported_as_marked_deleted() {
+    let f = setup(copy_fallback()).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    let hold = Hold::new("UID EXPUNGE");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let selection = messages(inbox.id, &[plan.id]);
+    let mover = tokio::spawn(async move { engine.move_to_trash(selection).await });
+    hold.reached.notified().await;
+    // The expunge is lost with the connection, and clearing the mark afterwards
+    // is refused.
+    f.server.with(|s| {
+        s.drop_before = Some("UID EXPUNGE".into());
+        s.fail
+            .push(("UID STORE".into(), "NO [SERVERBUG] Try later".into()));
+    });
+    hold.release.notify_one();
+    let report = mover.await.unwrap().unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::CopiedMarkedDeleted]);
+    assert!(
+        has_deleted(&f, plan.uid),
+        "the mark is still there, as reported"
+    );
+    assert!(f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    let sync = f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(sync.failed.is_empty(), "{:?}", sync.failed);
+    f.assert_matches_server().await;
+}
+
+#[tokio::test]
+async fn a_move_cut_off_with_move_is_unknown_and_resynced() {
+    let f = setup(FakeConfig::default()).await;
+    f.server.with(|s| s.drop_after = Some("UID MOVE".into()));
+    let (plan, outcome) = trash_plan(&f).await;
+    assert_eq!(outcome, ActionOutcome::Unknown);
+    // Nothing is assumed locally; the next sync shows where it went.
+    assert!(f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    assert!(!f.server.uids("INBOX").contains(&plan.uid));
+    assert_sync_repairs(&f).await;
+    assert!(!f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    assert_eq!(f.messages("Trash").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_move_refused_after_moving_is_unknown_and_resynced() {
+    for (name, config) in [
+        ("move", FakeConfig::default()),
+        (
+            "move without uidplus",
+            FakeConfig {
+                uidplus: false,
+                ..FakeConfig::default()
+            },
+        ),
+    ] {
+        let f = setup(config).await;
+        // Carried out, then answered NO.
+        f.server.with(|s| {
+            s.fail_after
+                .push(("UID MOVE".into(), "NO [SERVERBUG] Partly done".into()));
+        });
+        let (_, outcome) = trash_plan(&f).await;
+        assert_eq!(outcome, ActionOutcome::Unknown, "{name}");
+        assert_sync_repairs(&f).await;
+        assert_eq!(f.messages("Trash").await.len(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_check_after_a_move_is_unknown_without_copyuid() {
+    for (uidplus, expected) in [(false, ActionOutcome::Unknown), (true, ActionOutcome::Done)] {
+        let f = setup(FakeConfig {
+            uidplus,
+            ..FakeConfig::default()
+        })
+        .await;
+        // The move completes; the check of what is left is lost.
+        f.server.with(|s| s.drop_before = Some("UID SEARCH".into()));
+        let (_, outcome) = trash_plan(&f).await;
+        assert_eq!(outcome, expected, "uidplus={uidplus}");
+        assert_sync_repairs(&f).await;
+        assert_eq!(f.messages("Trash").await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_slow_flag_change_ends_at_its_own_time_limit() {
+    let limits = EngineLimits {
+        flag_action_timeout: Duration::from_millis(500),
+        ..EngineLimits::default()
+    };
+    let f = setup_limited(FakeConfig::default(), limits).await;
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    let hold = Hold::new("UID STORE");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let started = tokio::time::Instant::now();
+    let err = f
+        .engine
+        .set_flags(messages(inbox.id, &[plan.id]), flagged(true))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Timeout(_)), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    hold.release.notify_one();
+}
+
+#[tokio::test]
+async fn long_selections_are_split_into_bounded_commands() {
+    let f = setup_with(FakeConfig::default(), EngineLimits::default(), |_| {}).await;
+    // UIDs 1..=600: odd ones in one thread, even ones in another, so one
+    // conversation is 300 scattered UIDs (a set of more than 1000 bytes).
+    for uid in 1..=600u32 {
+        let (root, subject) = if uid % 2 == 1 {
+            ("odd@example.org", "Odd")
+        } else {
+            ("even@example.org", "Even")
+        };
+        let spec = if uid <= 2 {
+            Spec::new(root, subject)
+        } else {
+            Spec::new(&format!("m{uid}@example.org"), &format!("Re: {subject}"))
+                .reply_to(root, &[root])
+        };
+        assert_eq!(f.server.add("INBOX", &spec), uid);
+    }
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    let odd = f.conversation_of("INBOX", "Odd").await;
+    f.clear_commands();
+    let report = f
+        .engine
+        .set_flags(conversations(inbox.id, &[odd]), flagged(true))
+        .await
+        .unwrap();
+    assert_eq!(report.results.len(), 300);
+    assert!(outcomes(&report).iter().all(|o| *o == ActionOutcome::Done));
+    assert_eq!(changing(&f.commands()).len(), 2, "{:?}", f.commands());
+    let report = f
+        .engine
+        .move_to_trash(conversations(inbox.id, &[odd]))
+        .await
+        .unwrap();
+    assert!(outcomes(&report).iter().all(|o| *o == ActionOutcome::Done));
+    let commands = f.commands();
+    let moves = commands
+        .iter()
+        .filter(|c| c.starts_with("UID MOVE"))
+        .count();
+    assert_eq!(moves, 2);
+    for c in commands.iter().filter(|c| c.starts_with("UID ")) {
+        let set = c.split(' ').nth(2).unwrap_or_default();
+        assert!(set.len() <= 1000, "{} bytes in {c:.60}", set.len());
+    }
+    assert_eq!(f.server.uids("INBOX").len(), 300);
+    assert_eq!(f.server.uids("Trash").len(), 300);
+    f.assert_no_drift().await;
+}
+
+// ------------------------------------------------------ COPYUID and sync
+
+#[tokio::test]
+async fn a_copyuid_naming_another_stored_message_is_not_trusted() {
+    let f = setup(FakeConfig::default()).await;
+    f.server.add("Trash", &Spec::new("old@example.org", "Old"));
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let old = f.message("Trash", "Old").await;
+    let plan = f.message("INBOX", "Plan").await;
+    // The server claims Plan's copy is the stored "Old".
+    f.server.with(|s| {
+        s.copyuid_override = Some(format!("[COPYUID 1000 {} {}] ", plan.uid, old.uid));
+    });
+    let inbox = f.folder("INBOX").await;
+    let report = f
+        .engine
+        .move_to_trash(messages(inbox.id, &[plan.id]))
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&report), [ActionOutcome::Done]);
+    assert_eq!(report.results[0].moved_to, None);
+    // "Old" keeps its own row and flags; Plan left INBOX.
+    let kept = f.message("Trash", "Old").await;
+    assert_eq!((kept.id, kept.flags), (old.id, old.flags));
+    assert!(!f.messages("INBOX").await.iter().any(|m| m.id == plan.id));
+    let sync = f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(sync.failed.is_empty(), "{:?}", sync.failed);
+    let subjects: Vec<String> = f
+        .messages("Trash")
+        .await
+        .into_iter()
+        .map(|m| m.subject.unwrap_or_default())
+        .collect();
+    assert_eq!(subjects, ["Old", "Plan"]);
+    f.assert_no_drift().await;
+}
+
+#[tokio::test]
+async fn the_next_sync_replaces_a_copy_stored_under_a_wrong_uid() {
+    let f = setup(FakeConfig::default()).await;
+    // Another client puts a message into Trash; it is not synced yet.
+    let intruder = f
+        .server
+        .add("Trash", &Spec::new("x@example.org", "Intruder"));
+    let plan = f.message("INBOX", "Plan").await;
+    f.server.with(|s| {
+        s.copyuid_override = Some(format!("[COPYUID 1000 {} {intruder}] ", plan.uid));
+    });
+    let inbox = f.folder("INBOX").await;
+    f.engine
+        .move_to_trash(messages(inbox.id, &[plan.id]))
+        .await
+        .unwrap();
+    // Stored under the UID the server named, which is another message.
+    let sync = f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(sync.failed.is_empty(), "{:?}", sync.failed);
+    let trash: Vec<(u32, String)> = f
+        .messages("Trash")
+        .await
+        .into_iter()
+        .map(|m| (m.uid, m.subject.unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        trash,
+        [
+            (intruder, "Intruder".to_owned()),
+            (intruder + 1, "Plan".to_owned())
+        ]
+    );
+    f.assert_no_drift().await;
+}
+
+#[tokio::test]
+async fn a_stored_copy_missing_on_the_server_is_removed_by_the_next_sync() {
+    let mut checked = 0;
+    for (name, config) in configs() {
+        let f = setup(config).await;
+        let plan = f.message("INBOX", "Plan").await;
+        // The server names a copy UID that does not exist (the real copy is 1).
+        f.server.with(|s| {
+            s.copyuid_override = Some(format!("[COPYUID 1000 {} 50] ", plan.uid));
+        });
+        let inbox = f.folder("INBOX").await;
+        let Ok(report) = f.engine.move_to_trash(messages(inbox.id, &[plan.id])).await else {
+            // Without MOVE and UIDPLUS nothing moves.
+            continue;
+        };
+        assert_eq!(outcomes(&report), [ActionOutcome::Done], "{name}");
+        let stored: Vec<u32> = f.messages("Trash").await.iter().map(|m| m.uid).collect();
+        if stored != [50] {
+            continue;
+        }
+        let sync = f.engine.sync_account(f.account.id).await.unwrap();
+        assert!(sync.failed.is_empty(), "{name}: {:?}", sync.failed);
+        let trash: Vec<(u32, String)> = f
+            .messages("Trash")
+            .await
+            .into_iter()
+            .map(|m| (m.uid, m.subject.unwrap_or_default()))
+            .collect();
+        assert_eq!(trash, [(1, "Plan".to_owned())], "{name}");
+        f.assert_no_drift().await;
+        checked += 1;
+    }
+    assert!(checked >= 6, "only {checked} server kinds stored the copy");
 }

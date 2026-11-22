@@ -247,9 +247,13 @@ Security rules for this code, which reviews should check:
   looked up within the handle **before the body is looked at** (like the send route),
   so a caller without the folder always gets the same `404`. A conversation stands for
   its messages in the path's folder only. The answer is `ActionReportView { folderId,
-  targetFolderId?, done, failed, results: [{ messageId, outcome: done|gone|failed|
-  copied_not_removed, movedToMessageId? }] }`; `gone` (moved or deleted elsewhere
-  meanwhile) counts in neither total. There is no route that deletes permanently, and
+  targetFolderId?, done, failed, unknown, results: [{ messageId, outcome: done|gone|
+  failed|copied_not_removed|copied_marked_deleted|unknown, movedToMessageId? }] }`;
+  `failed` counts `failed`, `copied_not_removed` and `copied_marked_deleted`, `unknown`
+  the moves cut off part-way, and `gone` (moved or deleted elsewhere meanwhile) counts
+  in none. Every request is counted against the rate limit first, before the folder or
+  the body is looked at, so probing ids costs from the same budget. There is no route
+  that deletes permanently, and
   "Not Junk" is a move from Junk with `target: inbox`. The engine's per-operation
   rules are in [Mail Actions](#mail-actions).
 
@@ -263,8 +267,8 @@ Security rules for this code, which reviews should check:
   | no target or both, no Archive folder, a target in another account, a virtual or non-selectable target, the same folder (Trash to Trash: "WeMailIt does not delete mail permanently.") | `422 validation_failed`, field `target` (`required` / `invalid`; the engine's fixed text) |
   | the mail server refused: read-only folder, `NOPERM`, `CANNOT`, `TRYCREATE`, `NONEXISTENT`, or a server with neither `MOVE` nor `UIDPLUS` | `422 mail_action_refused` (fixed engine text, never the server's) |
   | stored password rejected | as for the other mail routes (`mail_authentication_failed`, the password is deleted) |
-  | more than 120 actions a minute (`Policies::mail_action`) | `429 rate_limited` |
-  | `ACTIONS_PER_PERSON` (2) actions of the person running, or `ACTIONS_SERVER_WIDE` (8) on the server (`AppState::action_permits`), or the account's sync still running after `action_lock_wait` | `429 mail_busy` |
+  | more than 120 action requests a minute (`Policies::mail_action`; counted before any other check, so also refused ones) | `429 rate_limited` |
+  | `ACTIONS_PER_PERSON` (2) actions of the person running, or `ACTIONS_SERVER_WIDE` (24) on the server (`AppState::action_permits`), or the account's sync still running after `action_lock_wait` | `429 mail_busy` |
 
   Logs and the audit log never name a message, subject or folder. `tests/mail_actions.rs`
   covers the contract (flags, Trash and back without a duplicate after sync, no Archive
@@ -1319,6 +1323,27 @@ warning.
   `CRED_PERSIST_LOCAL_MACHINE`, and calling `CredWriteW` directly would need `unsafe`
   (forbidden in this workspace). On a machine without a roaming domain profile the two
   behave the same.
+- **One Credential Manager call at a time.** Windows Credential Manager does not keep
+  concurrent calls apart. Measured on Windows 11 (build 26200) with `keyring`'s
+  `CredReadW`/`CredWriteW`/`CredDeleteW` on *different* target names: with 8 threads
+  each running write, read, delete, read on its own targets, every call reported the
+  right result, yet 18 to 36 of 400 deleted credentials were back afterwards; some
+  runs also saw a credential just written read back as not found, then reappear.
+  Serialising only writes and deletes was worse (reads overlapping them also lose
+  updates); one lock over every call gave zero, run after run. Three processes each
+  doing the same on one thread at the same time hit it too. So `secrets.rs` runs
+  every Credential Manager call, reads included, under one process-wide lock (a
+  `backend::Session`), and a read-change-write of an entry holds it throughout,
+  whichever store instance makes it. The store then guarantees, within this process:
+  no lost update between two kinds of one account; a write is read back and must
+  match, or the call fails; a delete (`delete`, `delete_account`) is read back and
+  must be gone, or the call fails (so removing an account never reports success while
+  the password is still there); only Windows' `ERROR_NOT_FOUND` counts as "no
+  entry", any other failure is an error. **What remains:** another process calling
+  Credential Manager at the same moment (any program: a browser, Git's credential
+  helper, `cmdkey`) is outside the lock and could, by the same Windows behaviour,
+  undo a write or a delete of ours after the read-back passed. The single-instance
+  lock rules out a second WeMailIt; nothing can rule out other programs.
 - **Other systems**: macOS and Linux have no store yet; `CredentialManagerStore` is a
   stub there whose every call fails, so start-up reports `credential_manager`.
 
@@ -1368,8 +1393,31 @@ adds `object-src 'none'; base-uri 'none'; form-action 'none'`.
 
 **Desktop tests.** `cargo test -p wemailit-desktop` writes real entries to your
 Windows Credential Manager under a random `WeMailIt-Test-<pid>-<time>-<n>` prefix
-(never `WeMailIt/`) and deletes each one when the test ends, also when it fails.
-`cmdkey /list:WeMailIt-Test*` should list nothing afterwards. Test data directories go
+(never `WeMailIt/`) and deletes each one when the test ends, also when it fails. The
+`Cleanup` guard checks that each delete held and lists everything under the test's
+prefix with `cmdkey /list`; anything left fails the test. A regression test,
+`concurrent_use_loses_nothing_and_leaves_nothing_behind`, runs set, get, delete and
+`delete_account` from nine threads on three store instances for about three seconds;
+with the process-wide lock removed it fails on every run and leaves entries behind.
+Before that lock, parallel runs (the default) left a few entries on every run while
+all tests passed: the deletes and the checks after them succeeded, and the entries
+came back afterwards. Running another program that writes credentials at the same
+time as the tests can still, rarely, make them fail (see **One Credential Manager
+call at a time** above).
+
+Count leftovers correctly: Git Bash turns `/list` into a path, so a plain
+`cmdkey /list` there fails (and a `grep -c` after it prints 0). From Git Bash use
+`cmdkey //list | grep -c "target=WeMailIt"`; from PowerShell,
+`(cmdkey /list | Select-String 'target=WeMailIt').Count`. Both should print 0 after
+the tests. To remove test leftovers, from PowerShell only (Git Bash mangles
+`/delete:` too), and only for targets starting `WeMailIt-Test-`:
+
+```powershell
+cmdkey /list | Select-String 'target=(WeMailIt-Test-\S+)' |
+  ForEach-Object { cmdkey "/delete:$($_.Matches[0].Groups[1].Value)" }
+```
+
+Test data directories go
 under `WEMAILIT_DESKTOP_TEST_DIR` (or the system temp directory), never your profile.
 `tests/engine_start.rs` also starts the built `wemailit-desktop` executable as an HTML
 worker (`cargo test --release` does the same with the GUI-subsystem release build).
@@ -1464,6 +1512,16 @@ Engine API (all `async` except construction):
 - `set_flags`, `mark_read_on_open`, `move_messages`, `archive`, `move_to_trash`,
   `mark_junk`, `mark_not_junk`: see [Mail Actions](#mail-actions). Nothing deletes mail
   permanently.
+- `Engine::store_id()` and `OwnerHandle::store_id()`: the store's own random id, 32
+  lowercase hex characters (128 bits from the operating system's random source, via
+  rustls' `ring` provider), made once by the store migrations and kept in the `meta`
+  table (store migration 6, `key`/`value`, key `store_id`) for the life of the
+  database file. An in-memory store gets a fresh one at every open. It names this
+  database, for example to key secrets that belong to it, and says nothing about its
+  contents. Opening the store reads it once and caches it (`Db::open_store`).
+  `store/tests.rs` (`migration_6_gives_every_database_a_lasting_random_id`) upgrades a
+  version 5 database and checks the id is stable on reopen and differs per database;
+  `engine.rs` (`store_id_identifies_the_store`) checks the engine and owner handles.
 
 Account lifecycle: ids (accounts, folders, messages, conversations) are never reused
 (`AUTOINCREMENT`, store migration 2). Every operation on an account holds the
@@ -1642,32 +1700,81 @@ uniformly. The folder must be selectable. At most `EngineLimits::max_action_mess
   removed again and the messages are `copied_not_removed`. Neither `MOVE` nor
   `UIDPLUS`: `refused` before any command changes anything. Afterwards a `UID SEARCH`
   checks which source UIDs are really gone.
+- **Batches.** UID sets are built from stored integers and split so that no command
+  names more than `MAX_UID_SET_LEN` (1000) bytes of set (`session::uid_batches`, runs
+  kept whole where they fit); every command of a move or flag change goes per batch.
+- **Detached, store update included.** After the sync lock is taken, the server work
+  and the store update run in a task of their own (`run_detached`): a caller that goes
+  away (closed tab, request time-out) cannot stop a move half-way or skip its store
+  update, which happens under the same sync lock.
+- **Cut-off moves.** Each batch records its phase before each command (`Phase` in
+  `engine/actions.rs`). If a move ends early (I/O error, `action_timeout`), and the
+  copy fallback may have left `\Deleted` on originals, the engine reconnects once (at
+  most 30 s, `RECOVERY_TIMEOUT`), checks which originals are still there and clears
+  `\Deleted` on exactly those. Per message: `copied_not_removed` (cleared),
+  `copied_marked_deleted` (clearing failed or could not be tried), `unknown` (a
+  `UID MOVE` or `UID COPY` without a completion, a `UID MOVE` refused after some
+  messages left, or a failed check after `MOVE` without `COPYUID`), `done` / `gone` /
+  `failed` when known. With any of the first three, both folders' stored
+  `highestmodseq` is cleared (`Store::mark_for_resync`) so their next sync fetches all
+  flags and compares UIDs. Account removal does not interrupt a move (it waits for it,
+  bounded by the two time limits); flag changes are interrupted.
 - **Local copy after a move.** With a `COPYUID` response (tagged or untagged), the moved
   messages are inserted in the target folder under their new UIDs (flags, body, search
   index, threading in the target's scope, so Junk/Trash stay separate) when the target's
-  stored `UIDVALIDITY` matches; otherwise the target picks them up at its next sync. The
-  sync's `fetch_new` refreshes the flags of such already-stored copies instead of
-  fetching them again, so a move followed by a sync never duplicates a message.
-- **Junk keywords.** When the folder's `PERMANENTFLAGS` allow keywords (`\*`, or both
-  `$Junk` and `$NotJunk`), Junk and Not Junk first set `$Junk` / `$NotJunk` (best
-  effort, `.SILENT`).
+  stored `UIDVALIDITY` matches and every batch's `COPYUID` names the same validity;
+  otherwise the target picks them up at its next sync. A `COPYUID` naming a UID twice
+  (in either set) is ignored. If a row already exists under the new UID (a sync stored
+  it first), it is reused only when Message-ID, size and internal date match; otherwise
+  it is left alone and the moved message waits for the next sync.
+- **The sync checks such copies.** `fetch_new` fetches the envelope, size and internal
+  date of rows already stored at or above the last sync's `UIDNEXT` (the copies a move
+  stored), replaces any that do not match the server's message
+  (`Store::mismatched_copies`), and removes stored rows in that range that `UID SEARCH`
+  does not return (only when the search returned something). The expunge check
+  (step 4) already removed such rows whenever the counts differed; this makes it
+  happen in the same sync regardless.
+- **Junk keywords.** When the target folder's `PERMANENTFLAGS` allow keywords (`\*`, or
+  both `$Junk` and `$NotJunk`), Junk and Not Junk set `$Junk` / `$NotJunk` on the moved
+  copies (named by `COPYUID`) **after** the move, best effort, `.SILENT`: a refused move
+  leaves no keyword on a message still in the Inbox. Without `COPYUID` the keywords are
+  not set.
 - **Concurrency.** Actions take the account's sync lock, waiting up to
-  `action_lock_wait` (10 s, `Access::SyncWaitFor`) before answering `busy`, and are cut
-  off after `action_timeout` (2 min). Flag changes use `+FLAGS` / `-FLAGS`, so a
+  `action_lock_wait` (10 s, `Access::SyncWaitFor`) before answering `busy`. Moves are
+  cut off after `action_timeout` (2 min), flag changes after `flag_action_timeout`
+  (20 s, at most `action_timeout`). Flag changes use `+FLAGS` / `-FLAGS`, so a
   different flag changed elsewhere meanwhile is kept; for the same flag the later change
-  wins (no `UNCHANGEDSINCE`). Account removal interrupts a running action.
+  wins (no `UNCHANGEDSINCE`). Flags the server reported before a flag change failed are
+  stored.
+- **Connections.** Every action logs in, selects, works and logs out; there is no
+  connection cache. The web client sends at most one automatic mark-read per
+  conversation the person keeps open for about a second, so there is nothing to
+  coalesce cheaply. A per-account cache of one selected, idle session (reused by the
+  next action within a few seconds, checked with `NOOP`, dropped on any error, on
+  account removal and when the sync takes the lock) would save the login; it is not
+  built.
 - **Errors.** Tagged `NO` with `READ-ONLY`, `NOPERM`, `CANNOT`, `TRYCREATE` or
   `NONEXISTENT` becomes `ErrorCode::Refused` with a fixed text; validation problems are
   `invalid_input` with field `target`, `change` or `messages`. Folder names reach IMAP
-  only as quoted strings or literals (`Command::astring`), never as atoms.
+  only as quoted strings or literals (`Command::astring`), never as atoms. A refused
+  command (`Error::CommandFailed`) displays and logs only the command name and the
+  response code (`IMAP UID MOVE failed [SERVERBUG]`), never the server's text.
 - **Tests.** `action_tests.rs` runs the operations against the fake IMAP server with
   `MOVE` and `UIDPLUS` on and off, with and without CONDSTORE/QRESYNC: the conversation
   scope, concurrent changes, gone messages, read-on-open, threading and search after a
-  move, no Archive folder, no permanent delete, junk keywords, refusals,
-  copied-not-removed, the cap, busy, non-selectable folders, a folder name with quotes
-  and backslashes, and another account's folder. `owner_tests.rs` covers every new
-  operation for cross-owner and restricted-handle refusal. Nothing here has run against
-  a real Dovecot yet.
+  move, no Archive folder, no permanent delete, junk keywords (and none after a refused
+  move), refusals, copied-not-removed, the cap, busy, non-selectable folders, a folder
+  name with quotes and backslashes, and another account's folder. Cut-off moves use the
+  fake's `drop_before` / `drop_after` (connection closed before or after carrying out a
+  verb), `fail_after` (carried out, then `NO`), `Hold` and a short `action_timeout`:
+  the caller dropped mid-move, the time limit, a connection lost after `UID COPY`,
+  before and after the `\Deleted` mark, a failed un-delete, a cut and a partial refusal
+  of `UID MOVE`, a lost check after `MOVE`. Also the flag time limit, 300 scattered UIDs
+  split into bounded commands, and `copyuid_override` (a forged `COPYUID`) for a reused
+  row that does not match, a copy stored under another message's UID and one under a
+  UID the server does not have. `owner_tests.rs` covers every new operation for
+  cross-owner and restricted-handle refusal. Nothing here has run against a real
+  Dovecot yet.
 
 ### Secret Store Contract
 

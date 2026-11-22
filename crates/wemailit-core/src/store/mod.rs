@@ -397,6 +397,15 @@ impl Store {
         })
     }
 
+    /// The database's random identifier (see `migrations::ensure_store_id`).
+    pub fn store_id(&self) -> Result<String> {
+        Ok(self.conn.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [migrations::STORE_ID_KEY],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Sets a deadline for the statements run until the guard is dropped.
     fn deadline_in(&self, timeout: Duration) -> (DeadlineGuard<'_>, u64) {
         let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
