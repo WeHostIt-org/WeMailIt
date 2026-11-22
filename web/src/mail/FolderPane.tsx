@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 
-import { Icon, type IconName } from "../ui/Icon.tsx";
+import { Icon } from "../ui/Icon.tsx";
+import { ROLE_ICON } from "./folderIcons.ts";
 import { sameView, type Folder, type MailboxOverview, type MailboxView } from "./model.ts";
 
 interface FolderPaneProps {
@@ -8,16 +9,6 @@ interface FolderPaneProps {
   view: MailboxView;
   onSelect: (view: MailboxView) => void;
 }
-
-const ROLE_ICON: Record<Folder["role"], IconName> = {
-  inbox: "inbox",
-  drafts: "draft",
-  sent: "send",
-  archive: "archive",
-  junk: "spam",
-  trash: "trash",
-  custom: "folder",
-};
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
 

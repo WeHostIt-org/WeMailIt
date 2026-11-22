@@ -538,21 +538,32 @@ the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
 `MailSource.setFlags` and `moveConversations` (`ServerMailSource` through
 `MailClient.setFlags` / `moveMessages`, the flags and move routes with `conversationIds`
 and the conversation's own `folderId`; `SampleMailSource` changes its data in memory).
-Without them Archive, Delete and Flag stay inert. `MailView` applies a change at once to
+Without them the toolbar's actions stay inert. `MailView` applies a change at once to
 the listed conversations (`Pending`: removed ids and patched `unread` / `flagged`, kept
 only for the listing they were made on) and takes it back when the source throws,
 showing the reason under the reading pane's toolbar (`.action-error`, the reading pane's
-error style, with Dismiss). If the outcome says some messages failed, it says how many
-and loads the list again. After Archive or Delete the next conversation (else the
-previous) opens and a layout effect focuses its row. Archive without an Archive folder
-and Delete in Trash are refused before a request. A conversation the person chose (not
+error style, with Dismiss). The outcome (`ActionOutcome`: `done`, `failed`,
+`copiedNotRemoved`, `copiedMarkedDeleted`, `unknown`) is counted from the engine's
+per-message `results` by `outcomeOf` in `serverSource.ts` (`gone` is left out); the
+sentences live in `actionNotice.ts` (design/mockups/mail-actions.html, view 6), and an
+incomplete outcome loads the list again. After a move the conversation below the last
+one moved (else above) opens and a layout effect focuses its row. Archive or Junk
+without that folder, Delete in Trash, a move to the current folder, Move To across two
+accounts and more messages than `limits().maxActionMessages` (`actionLimit()`) are
+refused before a request. Several chosen conversations (`chosenIds`, two or more) are
+sent as one request per folder (`Promise.allSettled`); a refused folder is taken back
+alone. The right-click menu (`ConversationMenu.tsx`) and the Move To picker
+(`MoveToPicker.tsx`) are positioned with `floating.ts` through the CSSOM (the CSP
+allows no inline style). A conversation the person chose (not
 the one opened for them when the list loads) is marked read with `setFlags({ seen:
-true })` after `READ_DWELL_MS` (1000 ms) open. E and Delete are window shortcuts that
-ignore text fields. Folder counts are loaded again with `getOverview()` after each
-change (`ServerMailSource` drops its folder cache). Move To, Tag, More Actions and Open
-in New Window stay inert; there is no undo toast. The fake implements both routes like
+true })` after `READ_DWELL_MS` (1000 ms) open. E, Delete, Ctrl+Alt+J, Shift+U, Shift+I and V
+are window shortcuts (`onShortcut`) that ignore text fields, the composer, dialogs and
+the open menu or picker, and act on the chosen conversations, else the open one. Folder counts are loaded again with `getOverview()` after each
+change (`ServerMailSource` drops its folder cache). Tag, More Actions and Open in New Window
+stay inert; there is no undo toast. The fake implements both routes like
 the server (Archive `f3`, Trash `f4` and Junk `f5` folders, new message ids after a
-move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`).
+move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`, `cut`,
+`copied`, `marked`, `mixed`).
 
 **Attachments.** `getBody` lists a message's attachments with the server's `index` as
 their id (inline parts are left out). A source that can download implements the

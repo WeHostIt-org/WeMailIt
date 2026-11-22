@@ -9,6 +9,12 @@ const options = () =>
   within(screen.getByRole("listbox", { name: "Conversations" })).getAllByRole("option");
 const reader = () => screen.getByRole("article");
 const readerTitle = () => within(reader()).getByRole("heading", { level: 1 });
+/** The open conversation's messages (not the toolbar, whose Move To also expands). */
+const thread = () => {
+  const el = reader().querySelector(".thread");
+  if (!(el instanceof HTMLElement)) throw new Error("no thread");
+  return el;
+};
 
 describe("mail view with sample data", () => {
   it("opens the newest conversation and shows its thread", async () => {
@@ -17,9 +23,10 @@ describe("mail view with sample data", () => {
     expect(options()[0]).toHaveAttribute("aria-selected", "true");
     expect(readerTitle()).toHaveTextContent("Mailcow Cutover Weekend — Final Checklist");
     // Three messages; the two newest start expanded.
-    const toggles = await within(reader()).findAllByRole("button", { expanded: true });
+    await within(reader()).findAllByRole("region");
+    const toggles = within(thread()).getAllByRole("button", { expanded: true });
     expect(toggles).toHaveLength(2);
-    expect(within(reader()).getAllByRole("button", { expanded: false })).toHaveLength(1);
+    expect(within(thread()).getAllByRole("button", { expanded: false })).toHaveLength(1);
     expect(screen.getByText("3 Attachments · 1.4 MB")).toBeInTheDocument();
   });
 
@@ -48,7 +55,8 @@ describe("mail view with sample data", () => {
 
   it("expands and collapses messages in a thread", async () => {
     await renderApp();
-    const collapsed = await within(reader()).findByRole("button", { expanded: false });
+    await within(reader()).findAllByRole("region");
+    const collapsed = within(thread()).getByRole("button", { expanded: false });
     expect(within(reader()).queryByText(/Freeze mailbox changes/)).not.toBeInTheDocument();
     fireEvent.click(collapsed);
     expect(collapsed).toHaveAttribute("aria-expanded", "true");

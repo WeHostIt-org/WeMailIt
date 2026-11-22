@@ -254,6 +254,12 @@
   --account-kv-label-w: 140px; /* account details label column */
   --popover-w: 320px; /* sync chip notice ("Password Needed") */
 
+  /* Mail actions (design/mockups/mail-actions.html) */
+  --ctx-menu-w: 248px; /* right-click menu of a conversation */
+  --picker-w: 304px; /* Move To folder picker */
+  --picker-list-h: 272px; /* picker folder list, scrolls beyond */
+  --summary-w: 440px; /* reading pane while several are chosen */
+
   /* Motion and states */
   --transition-fast: 120ms ease;
 

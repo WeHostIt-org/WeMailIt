@@ -14,6 +14,7 @@ import type {
   SearchQuery,
   SearchResults,
 } from "./model.ts";
+import { NO_OUTCOME } from "./model.ts";
 import * as data from "./sampleData.ts";
 import { matches, parseSearch, searchProblem } from "./searchText.ts";
 import type { MailSource } from "./source.ts";
@@ -23,7 +24,8 @@ const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase(
 /**
  * Built-in sample data behind the `MailSource` interface.
  *
- * In memory. Flag, Archive, Delete and marking read change the sample data here only,
+ * In memory. Flag, Mark Read and Unread, Archive, Delete, Junk, Not Junk and Move To
+ * change the sample data here only,
  * until the app is reloaded. Folder and tag counts are derived from the sample
  * conversations so the numbers in the folder pane match what the list shows.
  */
@@ -194,32 +196,41 @@ export class SampleMailSource implements MailSource {
       if (change.flagged !== undefined) c.flagged = change.flagged;
       done += messages.length;
     }
-    return Promise.resolve({ done, failed: 0, unknown: 0 });
+    return Promise.resolve({ ...NO_OUTCOME, done });
   }
 
   /**
-   * Moves sample conversations to their account's Archive or Trash folder, in memory. The
-   * personal sample account has no Archive folder, as some mail servers do not.
+   * Moves sample conversations to a folder of their account, in memory: by its purpose
+   * (Archive, Trash, Junk, Inbox) or by its id (Move To). The personal sample account has
+   * no Archive folder, as some mail servers do not. A folder of another account is
+   * refused, as the engine refuses it.
    */
   moveConversations(
     selection: ConversationSelection,
     destination: MoveDestination,
   ): Promise<ActionOutcome> {
     const selected = this.selected(selection);
-    const accountId = selected[0]?.accountId;
-    const target = data.folderDefs.find((f) => f.accountId === accountId && f.role === destination);
-    if (!target)
+    const accountId = data.folderDefs.find((f) => f.id === selection.folderId)?.accountId;
+    const target =
+      typeof destination === "string"
+        ? data.folderDefs.find((f) => f.accountId === accountId && f.role === destination)
+        : data.folderDefs.find((f) => f.id === destination.folderId);
+    if (!target) {
+      if (typeof destination !== "string")
+        return Promise.reject(new Error("This folder is no longer there."));
+      const name = destination.replace(/^./, (ch) => ch.toUpperCase());
+      return Promise.reject(new Error(`This account has no ${name} folder.`));
+    }
+    if (target.accountId !== accountId)
       return Promise.reject(
-        new Error(
-          destination === "archive"
-            ? "This account has no Archive folder."
-            : "This account has no Trash folder.",
-        ),
+        new Error("Messages can only be moved to a folder of their own account."),
       );
     if (target.id === selection.folderId)
       return Promise.reject(
         new Error(
-          "These messages are already in Trash. WeMailIt does not delete mail permanently.",
+          target.role === "trash"
+            ? "These messages are already in Trash. WeMailIt does not delete mail permanently."
+            : "These messages are already in this folder.",
         ),
       );
     let done = 0;
@@ -227,7 +238,7 @@ export class SampleMailSource implements MailSource {
       c.folderId = target.id;
       done += (this.messages.get(c.id) ?? []).length;
     }
-    return Promise.resolve({ done, failed: 0, unknown: 0 });
+    return Promise.resolve({ ...NO_OUTCOME, done });
   }
 
   private selected(selection: ConversationSelection): Conversation[] {

@@ -1,4 +1,5 @@
 import type {
+  ActionReportWire,
   ConversationSummaryWire,
   MailAddressWire,
   MailAttachmentWire,
@@ -29,6 +30,7 @@ import type {
   SearchQuery,
   SearchResults,
 } from "./model.ts";
+import { NO_OUTCOME } from "./model.ts";
 import type { PeopleBook } from "../compose/peopleBook.ts";
 import type { MailSource } from "./source.ts";
 import { searchProblem } from "./searchText.ts";
@@ -98,6 +100,43 @@ function person(a: MailAddressWire): Person {
 }
 
 const fromSeconds = (s: number | null | undefined) => new Date((s ?? 0) * 1000);
+
+/**
+ * The per-message outcomes of a flag change or move, counted by kind (the same on the
+ * server and in the desktop app, whose commands answer the same `ActionReportView`).
+ * `gone` messages are counted in none. A report without per-message results (an older
+ * server) falls back to its totals, with everything not done counted as failed.
+ */
+export function outcomeOf(report: ActionReportWire): ActionOutcome {
+  const outcome: ActionOutcome = { ...NO_OUTCOME };
+  if (report.results.length === 0 && report.done + report.failed + report.unknown > 0)
+    return { ...outcome, done: report.done, failed: report.failed, unknown: report.unknown };
+  for (const r of report.results) {
+    switch (r.outcome) {
+      case "done":
+        outcome.done += 1;
+        break;
+      case "failed":
+        outcome.failed += 1;
+        break;
+      case "copied_not_removed":
+        outcome.copiedNotRemoved += 1;
+        break;
+      case "copied_marked_deleted":
+        outcome.copiedMarkedDeleted += 1;
+        break;
+      case "unknown":
+        outcome.unknown += 1;
+        break;
+      case "gone":
+        break;
+      default:
+        // An outcome this window does not know yet: not counted as done.
+        outcome.failed += 1;
+    }
+  }
+  return outcome;
+}
 
 /** The id is the server's `index`, the download route's (inline parts are left out). */
 function attachment(a: MailAttachmentWire): Attachment {
@@ -343,20 +382,36 @@ export class ServerMailSource implements MailSource {
       ...change,
     });
     this.folderCache = null;
-    return { done: report.done, failed: report.failed, unknown: report.unknown };
+    return outcomeOf(report);
   }
 
-  /** `POST /mail/folders/{id}/move` to the account's Archive or Trash folder. */
+  /**
+   * `POST /mail/folders/{id}/move` to a folder of the account by its purpose (Archive,
+   * Trash, Junk, Inbox) or by its id (Move To).
+   */
   async moveConversations(
     selection: ConversationSelection,
     destination: MoveDestination,
   ): Promise<ActionOutcome> {
     const report = await this.client.moveMessages(selection.folderId, {
       conversationIds: selection.conversationIds,
-      target: destination,
+      ...(typeof destination === "string"
+        ? { target: destination }
+        : { targetFolderId: destination.folderId }),
     });
     this.folderCache = null;
-    return { done: report.done, failed: report.failed, unknown: report.unknown };
+    return outcomeOf(report);
+  }
+
+  private limit: Promise<number> | null = null;
+
+  /** The server's `maxActionMessages`, asked once. */
+  actionLimit(): Promise<number> {
+    this.limit ??= this.client.limits().then((l) => l.maxActionMessages);
+    this.limit.catch(() => {
+      this.limit = null;
+    });
+    return this.limit;
   }
 
   getContact(): Promise<Contact | null> {
