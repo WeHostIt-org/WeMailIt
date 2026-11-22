@@ -1,0 +1,1756 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Mail Actions Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite"), as desktop-accounts.html. Tokens added for these screens
+   are grouped under "Mail actions" at the end; "mockup-only" ones belong
+   to the review strip and notes, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --quick-reply-h: 64px;
+  --menu-min-w: 176px;
+  --z-sticky: 1;
+  --z-menu: 10;
+
+  /* Mail actions (new) */
+  --ctx-menu-w: 248px;                   /* right-click menu */
+  --picker-w: 304px;                     /* Move To folder picker */
+  --picker-list-h: 272px;                /* picker folder list, scrolls beyond */
+  --summary-w: 440px;                    /* reading pane while several are chosen */
+  --keys-col-w: 210px;                   /* shortcut table: keys column */
+
+  /* Mockup-only */
+  --strip-h: 40px;                       /* review control strip */
+  --notes-w: 340px;                      /* review notes column */
+  --mock-folders-w: 200px;               /* folder pane, narrowed so the notes fit beside it */
+  --mock-list-w: 340px;                  /* message list, narrowed likewise */
+  --mock-shell-min-w: 1040px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+
+/* Mockup marker on controls this mockup adds (switch off in the strip) */
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost:disabled { color: var(--color-text-faint); }
+.btn-danger:hover:not(:disabled) { color: var(--color-danger); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.kbd {
+  font-family: var(--font-mono); font-size: var(--font-size-2xs);
+  padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--color-border); color: var(--color-text-faint);
+  white-space: nowrap;
+}
+
+.tag {
+  display: inline-flex; align-items: center;
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); }
+.tag-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.tag-amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.tag-pink { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+/* =====================================================================
+   STAGE, VIEWS AND NOTES (as desktop-accounts.html)
+   ===================================================================== */
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes .btn-secondary { margin-top: var(--space-5); }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .rec { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .alt { display: block; margin-top: var(--space-2); color: var(--color-text-muted); font-style: italic; }
+
+/* =====================================================================
+   MAIL WINDOW (as main-window.html and web/src/mail/mail.css)
+   ===================================================================== */
+.shell {
+  position: relative;
+  display: grid; height: 100%;
+  min-width: var(--mock-shell-min-w); min-height: var(--mock-shell-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-areas: "rail top" "rail main" "status status";
+  overflow: hidden;
+}
+.workspace {
+  grid-area: main;
+  display: grid; min-height: 0;
+  grid-template-columns: var(--mock-folders-w) var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed);
+}
+
+/* Rail */
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+
+/* Top bar */
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+  min-width: var(--space-0);
+}
+.topbar .new-msg { min-width: calc(var(--mock-folders-w) - var(--space-9)); }
+.search {
+  flex: 0 1 var(--search-w); min-width: 0;
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.topbar .spacer { flex: 1; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+/* Folder pane */
+.folders {
+  background: var(--color-bg-chrome);
+  border-right: var(--border-width) solid var(--color-border);
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-4) var(--space-8);
+}
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  color: var(--color-text-faint); border-radius: var(--radius-xs);
+}
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; }
+.folder-heading .acct-addr { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.folder {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%;
+  padding: var(--folder-pad-y) var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.folder.quarantine .icon { color: var(--color-flag); }
+.folder .pill-warn { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); padding: var(--space-1) var(--space-4); border-radius: var(--radius-pill); background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* Message list */
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-2); display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y));
+  padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.list-toolbar .spacer { flex: 1; }
+.chip-filter {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border-strong);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.chip-filter[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.sort-btn { font-size: var(--font-size-xs); }
+
+/* Selection bar: replaces the filter row while several conversations are chosen (new) */
+.sel-bar { gap: var(--space-4); background: var(--color-accent-soft); }
+.sel-bar .sel-count { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.sel-bar .btn { padding: var(--space-0) var(--space-4); }
+.sel-bar .sel-box { display: inline-grid; place-items: center; width: var(--avatar-md); height: var(--control-h); border-radius: var(--radius-xs); }
+
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.date-group {
+  position: sticky; top: var(--space-0); z-index: var(--z-sticky);
+  padding: var(--space-3) var(--row-pad-x);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps); text-transform: uppercase;
+  color: var(--color-text-muted);
+  display: flex; justify-content: space-between;
+}
+.date-group .n { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-medium); letter-spacing: normal; }
+.msg {
+  position: relative; display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5);
+  width: 100%;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
+  text-align: left; cursor: default;
+  border-bottom: var(--border-width) solid var(--color-divider);
+  transition: background var(--transition-fast);
+}
+.msg:hover { background: var(--color-surface-hover); }
+.msg:focus-visible, .msg.menu-target { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); }
+.msg.acct-1::before { background: var(--color-account-1); }
+.msg .avatar, .msg .row-check { grid-row: 1 / span 3; grid-column: 1; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); }
+.msg .thread-count { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); color: var(--color-text-muted); border: var(--border-width) solid var(--color-border); font-variant-numeric: tabular-nums; }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg .ind .flag { color: var(--color-flag); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.unread-dot { position: absolute; left: calc(var(--stripe-width) + var(--space-2)); top: calc(var(--row-pad-y) + var(--space-3)); width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-unread); }
+.msg:not(.unread) .unread-dot { visibility: hidden; }
+
+/* Row checkbox (new): takes the avatar's place on hover, and on every row while several are chosen */
+.row-check { width: var(--avatar-md); height: var(--avatar-md); display: none; place-items: center; border-radius: var(--radius-pill); }
+.msg:hover .row-check, .msg-scroll[data-checking="true"] .row-check { display: grid; }
+.msg:hover .avatar, .msg-scroll[data-checking="true"] .avatar { display: none; }
+.box {
+  width: var(--icon-md); height: var(--icon-md);
+  display: grid; place-items: center;
+  border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-xs);
+  background: var(--color-surface-raised); color: transparent;
+}
+.box svg.icon { width: var(--icon-sm); height: var(--icon-sm); stroke-width: var(--border-width-strong); }
+.box.on, .box.mixed { background: var(--color-action); border-color: var(--color-action); color: var(--color-text-on-accent); }
+.row-check:hover .box { border-color: var(--color-accent); }
+
+/* Reading pane */
+.reader { container-type: inline-size; container-name: reader; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--toolbar-pad-y) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  flex-wrap: nowrap; overflow: hidden;
+}
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-toolbar .btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+
+/* Result strip under the toolbar: the same element as today's ".reader-error.action-error" */
+.action-error {
+  display: flex; align-items: flex-start; gap: var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+  color: var(--color-danger);
+}
+.action-error .msgs { flex: 1; padding-top: var(--space-1); }
+.action-error ul { list-style: disc; padding-left: var(--space-8); margin-top: var(--space-2); }
+.action-error ul + p { margin-top: var(--space-2); }
+
+.conv-head { margin-bottom: var(--space-7); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.thread { display: flex; flex-direction: column; gap: var(--space-4); }
+.mail { padding: var(--msg-card-pad); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); width: 100%; text-align: left; }
+.mail-head .who { flex: 1; min-width: 0; overflow: hidden; }
+.mail-head .who > span { display: block; }
+.mail-head .name { font-weight: var(--font-weight-semibold); font-size: var(--font-size-md); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.mail-head .to, .mail-head .preview { color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mail.collapsed { padding-top: var(--space-5); padding-bottom: var(--space-5); background: var(--color-surface); }
+.mail.collapsed .mail-head { align-items: center; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.mail-body .sig { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.quick-reply { border-top: var(--border-width) solid var(--color-border); background: var(--color-surface); padding: var(--space-5) var(--space-9); }
+.quick-reply .inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.qr-box { display: flex; flex-direction: column; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.qr-box .qr-to { font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-3) var(--space-5) var(--space-0); }
+.qr-box .qr-ph { min-height: calc(var(--quick-reply-h) / 2); padding: var(--space-3) var(--space-5); font-size: var(--font-size-md); color: var(--color-text-faint); }
+
+.pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: var(--space-4); height: 100%; color: var(--color-text-muted); padding: var(--space-10); }
+.pane-empty h3 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+
+/* Several chosen: the reading pane says so (new) */
+.summary { max-width: var(--summary-w); margin: var(--space-10) auto var(--space-0); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); }
+.summary-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.summary h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.summary-meta { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.summary-list { align-self: stretch; margin-top: var(--space-4); text-align: left; }
+.summary-list li { display: grid; grid-template-columns: var(--avatar-sm) minmax(0, 1fr) auto; align-items: center; gap: var(--space-4); padding: var(--space-3) var(--space-5); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); }
+.summary-list li:first-child { border-top: var(--space-0); }
+.summary-list .s { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary-list .f { color: var(--color-text-muted); font-size: var(--font-size-xs); white-space: nowrap; }
+.summary-list .more { grid-template-columns: minmax(0, 1fr); color: var(--color-text-muted); }
+.summary-hint { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-top: var(--space-2); }
+
+/* Collapsed contact sidebar */
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.sidebar svg { transform: scaleX(-1); }
+
+/* Status bar */
+.statusbar {
+  grid-area: status;
+  display: flex; align-items: center; gap: var(--space-8);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-top: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap;
+}
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .spacer { flex: 1; }
+
+/* Menus (as web/src/App.css .menu, .menu-item; .menu-sep as twostep.css) */
+.menu {
+  position: absolute; z-index: var(--z-menu);
+  min-width: var(--menu-min-w);
+  display: flex; flex-direction: column; gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.ctx-menu { width: var(--ctx-menu-w); }
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--color-surface-hover); }
+.menu-item:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item.danger:hover:not(:disabled) { color: var(--color-danger); }
+.menu-item__label { flex: 1; }
+.menu-kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.menu-label { padding: var(--space-2) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+
+/* Move To picker (new) */
+.picker {
+  position: absolute; z-index: var(--z-menu);
+  width: var(--picker-w); margin-top: var(--space-2);
+  display: flex; flex-direction: column; gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.picker-h { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-1); }
+.picker-h span { display: block; font-weight: var(--font-weight-regular); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.picker .search { flex: none; }
+.picker-list { max-height: var(--picker-list-h); overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-1); }
+.picker-opt {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%;
+  min-height: var(--control-h); padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left;
+}
+.picker-opt .icon { color: var(--color-text-muted); }
+.picker-opt .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-opt .parent { color: var(--color-text-muted); }
+.picker-opt .nm b { font-weight: var(--font-weight-bold); color: var(--color-accent-text); }
+.picker-opt .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.picker-opt:hover:not(:disabled) { background: var(--color-surface-hover); }
+.picker-opt[aria-selected="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.picker-opt[aria-selected="true"] .icon { color: var(--color-accent-text); }
+.picker-opt:disabled, .picker-opt:disabled .icon { color: var(--color-text-faint); }
+.picker-opt.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.picker-group { padding: var(--space-3) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.picker-empty { padding: var(--space-7) var(--space-4); text-align: center; font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.picker-empty b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.picker-foot { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+
+/* Reader toolbar narrowing (as main-window.html) */
+@container reader (max-width: 520px) { .reader-toolbar .opt-narrow { display: none; } .reader-toolbar { padding-left: var(--space-4); padding-right: var(--space-4); } }
+@container reader (max-width: 440px) { .reader-toolbar .lbl-core { display: none; } }
+@container reader (max-width: 640px) { .reader-toolbar .lbl-opt { display: none; } .reader-toolbar .btn { padding: var(--space-0) var(--space-4); } }
+
+/* =====================================================================
+   KEYBOARD SHORTCUTS PAGE
+   ===================================================================== */
+.page { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.page h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.page .lede { margin-top: var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.keys-block { margin-top: var(--space-8); }
+.keys-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+table.keys { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
+.keys th, .keys td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.keys th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.keys td:first-child { width: var(--keys-col-w); }
+.keys td:first-child .kbd + .kbd { margin-left: var(--space-2); }
+.keys td.st { width: var(--keys-col-w); white-space: nowrap; }
+.keys .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.st-new { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.st-changed { background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6.5 12h11"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+    <symbol id="i-inboxes" viewBox="0 0 24 24"><path d="M4 11.5 6 5h12l2 6.5V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 11.5h4.5a3.5 3.5 0 0 0 7 0H20"/><path d="M7 2.5h10"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="m10 16 1-3 4.5-4.5 2 2L13 15z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+    <symbol id="i-not-junk" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-folder-move" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/><path d="M8.5 13h7M13 10.5l2.5 2.5-2.5 2.5"/></symbol>
+    <symbol id="i-mail-open" viewBox="0 0 24 24"><path d="M3.5 10 12 4.5l8.5 5.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="m3.5 10 8.5 5.5 8.5-5.5"/></symbol>
+    <symbol id="i-mail-dot" viewBox="0 0 24 24"><path d="M14 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m3.5 8 7 5 4-2.8"/><circle cx="18.5" cy="6.5" r="2.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="M12 8.5v4M12 15.5v.1"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M14 6h6.5M14 11h4.5M14 16h2.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M9 10l2 2-2 2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M6.5 6h11M9 3h6"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="toolbar" aria-pressed="true">1 Toolbar</button>
+    <button type="button" data-view="several" aria-pressed="false">2 Several Chosen</button>
+    <button type="button" data-view="picker" aria-pressed="false">3 Move To</button>
+    <button type="button" data-view="menu" aria-pressed="false">4 Right-Click Menu</button>
+    <button type="button" data-view="junk" aria-pressed="false">5 Inside Junk</button>
+    <button type="button" data-view="results" aria-pressed="false">6 Results</button>
+    <button type="button" data-view="keys" aria-pressed="false">7 Keyboard Shortcuts</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a mail server; all names are fictional.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Toolbar ===================== -->
+  <section class="view fill" data-view="toolbar" aria-label="Toolbar With One Conversation Open">
+    <div class="view-main" data-host="toolbar"></div>
+    <aside class="notes" aria-labelledby="n-tb-h">
+      <h2 class="notes-h" id="n-tb-h">About This View</h2>
+      <p class="notes-p">The work account's Inbox with one conversation open. Controls this mockup adds have a dashed magenta outline (mockup only: switch it off in the strip). Everything else is the window as built today.</p>
+      <p class="notes-p">The buttons work here: Archive, Delete and Junk take the conversation out of the list and open the next one; Mark Unread and Flag switch; Move To opens the folder picker. Reset puts the view back.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What Is New</h3>
+        <ul class="notes-list">
+          <li><b>Junk</b> (Ctrl+Alt+J), after Delete: moves the conversation's messages in this folder to the account's Junk folder. Where the mail server allows it, WeMailIt also marks them as junk so the spam filter learns.</li>
+          <li><b>Move To</b> (V): opens the folder picker under the button (view 3).</li>
+          <li><b>Mark Unread</b> (Shift+U) or <b>Mark Read</b> (Shift+I): one icon button beside Flag. Its icon and name always say what it will do: an unread conversation shows Mark Read.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li>Junk and Move To follow the Archive rules: the change shows at once, the next conversation opens (not marked read), and it is taken back with the reason shown if the mail server refuses.</li>
+          <li><b>Mark Unread keeps it unread.</b> The open conversation stays open and is not marked read again by the one-second rule until you choose it again (click it or press Enter). Try it: open an unread row, wait a second, then press Mark Unread.</li>
+          <li>Like Archive and Delete, the change covers the conversation's messages in this folder only.</li>
+          <li>In a narrow reading pane the labels go first, then Tag and Open in New Window, as today. Junk and Move To keep their icons.</li>
+          <li>In Quarantine the actions stay off, as today.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>Junk and Move To sit with Archive and Delete; Mark Unread sits with Flag.</b><span class="rec">Recommended: yes. The moves are together on the left, the two on/off states together on the right.</span><span class="alt">Or: Junk and Mark Unread only in the right-click menu, keeping the toolbar as it is?</span></li>
+          <li><b>One button that switches between Mark Read and Mark Unread.</b><span class="rec">Recommended: one button, like Flag. Two buttons would always show one that does nothing.</span></li>
+          <li><b>More stays "Not Available Yet" in this round.</b><span class="rec">Recommended: yes, it is not on the list. Later it could repeat the right-click menu for very narrow windows.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="toolbar">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Several chosen ===================== -->
+  <section class="view fill" data-view="several" aria-label="Several Conversations Chosen" hidden>
+    <div class="view-main" data-host="several"></div>
+    <aside class="notes" aria-labelledby="n-sv-h">
+      <h2 class="notes-h" id="n-sv-h">About This View</h2>
+      <p class="notes-p">Three conversations chosen in the Inbox. Click the checkboxes, Ctrl+click or Shift+click rows to change the choice; a plain click opens one conversation and ends the choice.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Choosing.</b> Point at a row: its avatar turns into a checkbox. Once two or more are chosen, every row shows its checkbox. Ctrl+click adds or removes a row, Shift+click chooses all rows from the last one clicked. With the keyboard: X on the focused row, Shift+Up or Shift+Down, Ctrl+A for every listed row.</li>
+          <li><b>One chosen row is the open conversation</b>, as today ("1 of 10 Selected" in the status bar). Two or more: the reading pane shows how many and which, and the status bar counts them.</li>
+          <li><b>The list header</b> changes while several are chosen: the count, Select All (every listed conversation) and Clear. Clear, or Escape in the list, goes back to the conversation you clicked last.</li>
+          <li><b>The actions</b> are the reading pane toolbar and the right-click menu, and they change every chosen conversation. Reply, Reply All and Forward are unavailable while several are chosen.</li>
+          <li><b>Mixed states:</b> the button shows Mark Read if any chosen conversation is unread, otherwise Mark Unread. Flag flags them all unless all are flagged already (then Remove Flag).</li>
+          <li><b>After a move</b> the chosen rows leave the list, the choice ends, and the conversation below the last chosen one opens (not marked read), with the keyboard focus on it.</li>
+          <li><b>Several folders or accounts</b> (All Inboxes, Flagged, search): each chosen conversation changes in the folder it is listed from. WeMailIt sends one change per folder and reports them together (view 6).</li>
+          <li><b>Limit:</b> one change covers at most 1,000 messages. With more chosen, the action says so and nothing is sent: "Choose fewer conversations: one change can cover at most 1,000 messages, and these have 1,240."</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>The checkbox takes the avatar's place when you point at a row.</b><span class="rec">Recommended: yes. The list keeps today's look until you choose.</span><span class="alt">Or: a checkbox column that is always there, before the avatar?</span></li>
+          <li><b>The actions stay in the reading pane toolbar.</b><span class="rec">Recommended: yes, one place for them whether one or several are chosen. The list header only shows the count, Select All and Clear.</span><span class="alt">Or: put Archive, Delete, Junk and Move To in the list header while several are chosen?</span></li>
+          <li><b>Move To across two accounts is unavailable.</b><span class="rec">Recommended: yes. The engine only moves within one account, so with conversations from two accounts Move To is greyed and says "Choose conversations from one account to move them to a folder." Archive, Delete and Junk still work, each into its own account's folder.</span></li>
+          <li><b>In Compact density</b> there are no avatars: the checkbox appears at the start of the row on pointing, and on every row while several are chosen.<span class="rec">Recommended: yes (not drawn here).</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="several">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Move To ===================== -->
+  <section class="view fill" data-view="picker" aria-label="Move To Folder Picker" hidden>
+    <div class="view-main" data-host="picker"></div>
+    <aside class="notes" aria-labelledby="n-pk-h">
+      <h2 class="notes-h" id="n-pk-h">About This View</h2>
+      <p class="notes-p">Move To pressed with three conversations chosen. The picker opens under the button with the keyboard focus in its filter box. Type to filter; the filter and the choice work in the mockup.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-pk">Filter</span>
+          <div class="segmented" role="group" aria-labelledby="c-pk" data-ctl="picker">
+            <button type="button" data-v="open" aria-pressed="false">Just Opened</button>
+            <button type="button" data-v="typed" aria-pressed="true">With Filter Text</button>
+            <button type="button" data-v="nomatch" aria-pressed="false">No Match</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Which folders:</b> every folder of the chosen conversations' account, in the folder pane's order. The folder they are in is shown but cannot be chosen ("Current Folder"). Quarantine is not a mail folder and is not listed.</li>
+          <li><b>Filter:</b> matches any part of a folder's name, upper or lower case alike, and also its parent folder's name ("proj" finds Projects and the folders inside it). The matching letters are bold. The first match is highlighted, so Enter moves at once.</li>
+          <li><b>Keys:</b> Up and Down choose a folder, Enter moves, Escape closes the picker and gives the focus back to Move To. Clicking outside closes it too.</li>
+          <li><b>No match:</b> the picker says so and offers nothing to press. Creating a folder is not possible yet, so the picker does not offer it.</li>
+          <li>After choosing, the picker closes and the move goes as in view 1: at once, next conversation opens, results as in view 6.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>A small picker under the button, not a dialog.</b><span class="rec">Recommended: picker. It is quicker and leaves the list in view.</span><span class="alt">Or: a dialog in the middle of the window with the folder tree?</span></li>
+          <li><b>Choosing Junk in the picker does the same as Junk; choosing Trash does the same as Delete; choosing Inbox from Junk does the same as Not Junk.</b><span class="rec">Recommended: yes, so the spam filter learns the same way whichever route you take. The picker says so beside those folders.</span><span class="alt">Or: leave Junk and Trash out of the picker?</span></li>
+          <li><b>No "Recent Folders" at the top for now.</b><span class="rec">Recommended: not now; the filter is quick enough with a handful of folders.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="picker">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Right-click menu ===================== -->
+  <section class="view fill" data-view="menu" aria-label="Right-Click Menu" hidden>
+    <div class="view-main" data-host="menu"></div>
+    <aside class="notes" aria-labelledby="n-mn-h">
+      <h2 class="notes-h" id="n-mn-h">About This View</h2>
+      <p class="notes-p">The menu after a right-click on a conversation row. Right-click any row to try it; the items work.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-mn">Right-Clicked</span>
+          <div class="segmented" role="group" aria-labelledby="c-mn" data-ctl="menu">
+            <button type="button" data-v="other" aria-pressed="true">A Row That Is Not Open</button>
+            <button type="button" data-v="selection" aria-pressed="false">One Of Three Chosen</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Same actions as the toolbar</b>, in the same order: Reply, Reply All, Forward; Mark Read or Unread, Flag; Archive, Delete, Junk (Not Junk inside Junk), Move To. Each shows its key.</li>
+          <li><b>Which conversations:</b> right-click a chosen row and the menu changes all chosen ones (it says how many at the top). Right-click any other row and it changes that row only; the open conversation and the choice stay as they are. The row gets a focus outline while the menu is open.</li>
+          <li>Move To… opens the picker where the menu was.</li>
+          <li><b>Keyboard:</b> the Menu key or Shift+F10 opens it for the focused row. Up and Down move, Enter chooses, Escape closes and gives the focus back to the row.</li>
+          <li>Tag and Open in New Window are not listed until they are built.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>Right-click on a row that is not chosen acts on that row only, without opening it.</b><span class="rec">Recommended: yes. It matches today's rule for E and Delete on a focused row: the open conversation stays open.</span><span class="alt">Or: as in Windows Explorer, right-click first chooses and opens that row?</span></li>
+          <li><b>With several chosen, Reply, Reply All and Forward stay in the menu, greyed.</b><span class="rec">Recommended: greyed, so the menu keeps the same shape and place for every item.</span><span class="alt">Or: leave them out while several are chosen?</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="menu">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Inside Junk ===================== -->
+  <section class="view fill" data-view="junk" aria-label="Inside The Junk Folder" hidden>
+    <div class="view-main" data-host="junk"></div>
+    <aside class="notes" aria-labelledby="n-jk-h">
+      <h2 class="notes-h" id="n-jk-h">About This View</h2>
+      <p class="notes-p">The work account's Junk folder with a real message that landed there. In Junk the Junk button becomes <b>Not Junk</b>, in the toolbar and in the right-click menu, with the same key (Ctrl+Alt+J).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Not Junk</b> moves the conversation's messages from Junk back to the account's Inbox and, where the server allows it, marks them "not junk" so the spam filter learns. It leaves the Junk list and the next one opens, as for Archive.</li>
+          <li>Archive, Delete, Move To, Mark Read and Flag work in Junk as anywhere else.</li>
+          <li>Junk is offered in every folder except Junk itself (and Quarantine, where no action is offered).</li>
+          <li>A search from inside Junk covers only Junk (as today), so a list never mixes Junk and other folders: the button is always either Junk or Not Junk.</li>
+          <li>If the account has no Junk folder, Junk says "This account has no Junk folder." and nothing changes (as Archive does today).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>Not Junk always goes back to the Inbox.</b><span class="rec">Recommended: yes, it is what the engine does. To put it elsewhere, use Move To.</span></li>
+          <li><b>Junk is offered in Sent and Drafts too.</b><span class="rec">Recommended: yes, one rule for every folder is simpler to learn.</span><span class="alt">Or: hide Junk in Sent and Drafts, where it is almost never wanted?</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="junk">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Results ===================== -->
+  <section class="view fill" data-view="results" aria-label="Results" hidden>
+    <div class="view-main" data-host="results"></div>
+    <aside class="notes" aria-labelledby="n-rs-h">
+      <h2 class="notes-h" id="n-rs-h">About This View</h2>
+      <p class="notes-p">Three conversations (7 messages) were moved to Projects. The engine reports each message as done, gone, failed, copied not removed, copied still marked deleted, or not known. Choose an outcome to see what the window says.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-rs">Outcome</span>
+          <div class="segmented" role="group" aria-labelledby="c-rs" data-ctl="results">
+            <button type="button" data-v="done" aria-pressed="false">All Done</button>
+            <button type="button" data-v="copied" aria-pressed="true">Copied, Not Removed</button>
+            <button type="button" data-v="marked" aria-pressed="false">Still Marked Deleted</button>
+            <button type="button" data-v="unknown" aria-pressed="false">Connection Lost</button>
+            <button type="button" data-v="mixed" aria-pressed="false">Several Kinds</button>
+            <button type="button" data-v="refused" aria-pressed="false">Refused</button>
+            <button type="button" data-v="unread" aria-pressed="false">Mark Unread, Partly</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour (as Archive and Delete today)</h3>
+        <ul class="notes-list">
+          <li><b>All done:</b> nothing is said. The rows leave the list and the folder counts are loaded again.</li>
+          <li><b>Refused or cannot connect:</b> the conversations come back as they were and the reason is shown under the toolbar, starting "Cannot move…", "Cannot change…".</li>
+          <li><b>Partly done:</b> the same strip says how many messages, and the list is loaded again to show them as they are now. Counts are in messages, as today. Messages that were moved or deleted elsewhere meanwhile ("gone") are not counted or mentioned.</li>
+          <li>The strip stays until you press Dismiss or start another action. The next conversation opens as usual.</li>
+          <li>With several folders in one action (All Inboxes), the outcomes are added up into one strip.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>"Copied, not removed" and "still marked deleted" get their own sentences.</b><span class="rec">Recommended: yes. Today the window counts them as failed and says "could not be moved", but the message is then in both folders, never in none. Saying so is more truthful. "Not known" keeps today's sentence word for word.</span></li>
+          <li><b>When outcomes are mixed, one strip lists one line per kind.</b><span class="rec">Recommended: yes, in a fixed order: moved, in both folders, still marked deleted, may still be here, could not be moved.</span></li>
+          <li><b>Partly done keeps today's red strip.</b><span class="rec">Recommended: yes, consistent with Archive and Delete.</span><span class="alt">Or: an amber strip for the "in both folders" outcomes, since nothing is lost?</span></li>
+          <li><b>Nothing is said when everything worked.</b><span class="rec">Recommended: yes, as today. There is no undo yet to offer in a message.</span><span class="alt">Or: a short "Moved 3 Conversations To Projects" note in the status bar?</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Keyboard shortcuts ===================== -->
+  <section class="view" data-view="keys" aria-label="Keyboard Shortcuts" hidden>
+    <div class="view-main">
+      <div class="page">
+        <h1>Keyboard Shortcuts</h1>
+        <p class="lede">Proposed keys for the new actions, beside the mail list keys that exist today. None clashes with an existing key, with the composer's formatting keys, or with a key the browser keeps for itself (the web client uses the same keys). Like E and Delete today, none works while you type in a text field, while the composer is open or while a dialog is open.</p>
+
+        <div class="keys-block">
+          <h2>New Actions</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Keys</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td><span class="kbd">Shift+U</span></td><td>Mark Unread<span class="why">As in Gmail. Plain U is left free.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Shift+I</span></td><td>Mark Read<span class="why">As in Gmail.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+Alt+J</span></td><td>Junk; Not Junk inside Junk<span class="why">As in Outlook. Ctrl+Shift+J would open the browser's console; Shift+J is kept for extending the choice like Shift+Down.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">V</span></td><td>Move To (opens the picker)<span class="why">As in Gmail.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">E</span> <span class="kbd">Delete</span></td><td>Archive, Move to Trash: now every chosen conversation when several are chosen<span class="why">Otherwise as today.</span></td><td class="st"><span class="tag st-changed">Changed</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="keys-block">
+          <h2>Choosing Several Conversations (In The List)</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Keys</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td><span class="kbd">X</span></td><td>Choose or unchoose the focused conversation<span class="why">As in Gmail. Space keeps opening it, as today.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Shift+Up</span> <span class="kbd">Shift+Down</span></td><td>Extend the choice to the previous or next conversation</td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+A</span></td><td>Choose every listed conversation</td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Escape</span></td><td>End the choice (back to the conversation clicked last)<span class="why">Only in the list; Escape elsewhere keeps its current meaning.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Menu</span> <span class="kbd">Shift+F10</span></td><td>Open the right-click menu for the focused conversation<span class="why">The Windows standard.</span></td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td>Ctrl+Click, Shift+Click</td><td>Add or remove one row; choose a range of rows</td><td class="st"><span class="tag st-new">New</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="keys-block">
+          <h2>In The Move To Picker</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Keys</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td>Typing</td><td>Filter the folders</td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Up</span> <span class="kbd">Down</span></td><td>Choose a folder</td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Enter</span></td><td>Move to the chosen folder</td><td class="st"><span class="tag st-new">New</span></td></tr>
+              <tr><td><span class="kbd">Escape</span></td><td>Close the picker; the focus goes back to Move To</td><td class="st"><span class="tag st-new">New</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="keys-block">
+          <h2>Existing Keys (Unchanged)</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Keys</th><th scope="col">Action</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              <tr><td><span class="kbd">Down</span> <span class="kbd">J</span></td><td>Next conversation in the list</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Up</span> <span class="kbd">K</span></td><td>Previous conversation</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Home</span> <span class="kbd">End</span></td><td>First or last conversation</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Enter</span> <span class="kbd">Space</span></td><td>Open the focused conversation (and end a choice of several)</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+1</span> … <span class="kbd">Ctrl+5</span></td><td>Mail, Calendar, Contacts, Tasks, Notes</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+K</span></td><td>Search box; Insert Link in the composer</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+Enter</span> <span class="kbd">Shift+Ctrl+O</span></td><td>Send; pop the composer out</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+B</span> <span class="kbd">Ctrl+I</span> <span class="kbd">Ctrl+U</span> <span class="kbd">Ctrl+Space</span></td><td>Composer formatting</td><td class="st"><span class="tag">Existing</span></td></tr>
+              <tr><td><span class="kbd">Ctrl+Shift+7</span> <span class="kbd">8</span> <span class="kbd">9</span></td><td>Composer lists and quote</td><td class="st"><span class="tag">Existing</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-ky-h">
+      <h2 class="notes-h" id="n-ky-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. It would replace the table under "Keyboard Shortcuts" in docs/mail-window.md once built.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>Gmail-style single keys (Shift+U, Shift+I, V, X)</b>, matching the J, K and E keys the list already has.<span class="rec">Recommended: yes.</span><span class="alt">Or: Outlook-style Ctrl+Q and Ctrl+U for read and unread? Ctrl+U shows the page source in browsers, so the web client could not use it.</span></li>
+          <li><b>Ctrl+Alt+J for Junk.</b><span class="rec">Recommended: yes (Outlook's key, free in browsers).</span><span class="alt">Or: Gmail's "!" key? It sits on different keys on non-English keyboards.</span></li>
+          <li><b>Each key shows in its button's tooltip and in the right-click menu</b>, as "Archive (E)" does today.<span class="rec">Recommended: yes.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  var NA = ' aria-disabled="true" title="Not Available Yet"';
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* ---------- Sample data (fictional; as main-window.html) ---------- */
+  var ACCT = 'dana.reyes@example.com';
+  var GROUPS = ['Today', 'Yesterday', 'Earlier This Week', 'Last Week'];
+  /* Folders of the work account, in folder pane order */
+  var FOLDERS = [
+    { id: 'inbox', name: 'Inbox', icon: 'i-inbox' },
+    { id: 'drafts', name: 'Drafts', icon: 'i-draft', count: 2 },
+    { id: 'sent', name: 'Sent', icon: 'i-send' },
+    { id: 'archive', name: 'Archive', icon: 'i-archive' },
+    { id: 'junk', name: 'Junk', icon: 'i-spam', hint: 'Same As Junk' },
+    { id: 'trash', name: 'Trash', icon: 'i-trash', hint: 'Same As Delete' },
+    { id: 'quarantine', name: 'Quarantine', icon: 'i-shield', quarantine: true },
+    { id: 'projects', name: 'Projects', icon: 'i-folder' },
+    { id: 'harbor', name: 'Harbor Migration', icon: 'i-folder', parent: 'Projects' },
+    { id: 'vendor', name: 'Vendor Contracts', icon: 'i-folder', parent: 'Projects' },
+    { id: 'receipts', name: 'Receipts', icon: 'i-folder' }
+  ];
+  function C(id, av, avc, from, n, time, subj, snip, o) {
+    o = o || {};
+    return { id: id, av: av, avc: avc, from: from, n: n, time: time, subj: subj, snip: snip,
+      unread: !!o.unread, flag: !!o.flag, clip: !!o.clip, tag: o.tag || null, g: o.g || 'Today' };
+  }
+  var DATA = {
+    inbox: [
+      C('t1', 'TL', 1, 'Tomas Lindqvist, Hiro Tanaka', 3, '9:42', 'Re: Mailcow Cutover Weekend — Final Checklist', 'Attached the updated checklist and the DNS export. Rollback plan is in the doc…', { flag: true, clip: true, tag: ['cyan', 'Project Harbor'] }),
+      C('a1', 'AO', 2, 'Ada Okafor', 1, '9:15', 'Invoice #4471 for October Hosting', 'Hi Dana, please find the October invoice attached. Payment terms are net 30…', { unread: true, clip: true, tag: ['green', 'Finance'] }),
+      C('b1', 'CI', 6, 'Build Bot', 1, '8:03', 'Nightly Build Passed: wemail-core #812', 'All 1,284 tests passed in 6m 12s. Artifacts are available for 14 days.'),
+      C('h1', 'HT', 3, 'Hiro Tanaka', 5, 'Tue 17:20', 'Re: DKIM Key Rotation Schedule', 'New 2048-bit selector is published. Old key stays live until the 30th.', { unread: true, flag: true, tag: ['cyan', 'Project Harbor'], g: 'Yesterday' }),
+      C('l1', 'LB', 4, 'Lena Brandt', 3, 'Tue 15:04', 'Design Review Notes — Composer Toolbar', 'Summary from today: keep formatting collapsed by default, move templates…', { unread: true, clip: true, tag: ['blue', 'Design'], g: 'Yesterday' }),
+      C('p1', 'PN', 1, 'Priya Natarajan', 1, 'Tue 09:10', 'Invitation: Sprint Planning — Thu 10:00', 'Accepted · Room Juniper · Agenda in the shared notes.', { g: 'Yesterday' }),
+      C('j1', 'JP', 2, 'Juno Park', 1, 'Mon', 'Contract Draft v3 — Support Renewal', 'Redlines from legal are in section 4. Could you confirm the SLA numbers?', { unread: true, clip: true, flag: true, tag: ['amber', 'Legal'], g: 'Earlier This Week' }),
+      C('s1', 'SW', 3, 'Sam Whitfield', 2, 'Mon', 'Re: Spam Filter Thresholds', 'Dropping the reject score to 12 cut quarantine volume by about a third.', { g: 'Earlier This Week' }),
+      C('o1', 'OB', 5, 'Okafor & Bell Hardware', 3, '13 Nov', 'Your Order Has Shipped', 'Rack shelf kit (2) is on its way. Estimated delivery Friday.', { g: 'Last Week' }),
+      C('p2', 'PN', 1, 'Priya Natarajan', 1, '11 Nov', 'Welcome to the Infrastructure Team', 'Glad to have you on board. Here are the docs and the on-call rota.', { g: 'Last Week' })
+    ],
+    junk: [
+      C('k1', 'TL', 1, 'Tomas Lindqvist', 1, '10:05', 'Re: Rack Inventory Update', 'Counted the spare drives in rack B: 14, not 12. The two extra are the 8 TB ones…', { unread: true }),
+      C('k2', 'PD', 6, 'Parcel Delivery Desk', 1, '7:48', 'Your Parcel Is Waiting: Confirm the Delivery Fee', 'A small fee of 1.99 is due before we can deliver your parcel. Confirm within 24 hours…', { unread: true }),
+      C('k3', 'MC', 3, 'Mailcow Community', 1, 'Tue 16:30', 'Webinar: Hardening Postfix and Rspamd', 'Join us next Thursday for a walk through the new Rspamd defaults…', { g: 'Yesterday' }),
+      C('k4', 'AR', 6, 'Accounts Receivable', 1, 'Mon', 'Overdue Invoice: Open the Attached Archive', 'Your account is overdue. Open the attached archive to see the invoice…', { clip: true, g: 'Earlier This Week' })
+    ]
+  };
+  var THREADS = {
+    t1: [
+      { av: 'TL', avc: 1, name: 'Tomas Lindqvist', when: 'Mon 16:05', collapsed: true, preview: 'Kicking off the thread for the cutover. Draft checklist below — please add anything I missed before Wednesday.' },
+      { av: 'HT', avc: 3, name: 'Hiro Tanaka', when: 'Tue 18:47', collapsed: true, preview: 'Two additions from the DNS side: we should drop the TTL on the MX records to 300 by Thursday…' },
+      { av: 'TL', avc: 1, name: 'Tomas Lindqvist', addr: 'tomas.lindqvist@example.com', when: 'Today 9:42', to: 'To Dana Reyes · Cc Hiro Tanaka',
+        body: ['Hi Dana,', 'Attached the updated checklist with Hiro’s DNS changes folded in, plus the current record export so we have a clean baseline.', 'Could you confirm the maintenance notice goes out to all users on Thursday morning? Once that’s done I think we’re ready.'], sig: 'Thanks, Tomas' }
+    ],
+    k1: [
+      { av: 'TL', avc: 1, name: 'Tomas Lindqvist', addr: 'tomas.lindqvist@example.com', when: 'Today 10:05', to: 'To Dana Reyes',
+        body: ['Counted the spare drives in rack B: 14, not 12. The two extra are the 8 TB ones from the old backup host.', 'I’ve updated the inventory sheet. Can you check whether we still need them before Friday’s pickup?'], sig: 'Tomas' }
+    ]
+  };
+
+  /* ---------- View state ---------- */
+  function base(folder, sel) {
+    return { folder: folder, rows: DATA[folder].map(function (c) { return Object.assign({}, c); }),
+      sel: sel.slice(), anchor: sel[sel.length - 1] || null, focusId: sel[0] || null,
+      menu: null, picker: null, notice: null, keepUnread: null };
+  }
+  var RESULTS = {
+    done: { removed: ['a1', 'l1', 'o1'] },
+    copied: { removed: ['a1', 'o1'], notice: { lines: ['2 of 7 messages were copied to Projects but could not be removed from Inbox, so they are in both folders now. The list shows them as they are now.'] } },
+    marked: { removed: ['a1', 'o1'], notice: { lines: ['1 of 7 messages is now in both Inbox and Projects, and the one in Inbox is still marked deleted on the mail server, so another mail program could remove it from Inbox. The copy in Projects stays. The list shows them as they are now.'] } },
+    unknown: { removed: ['a1', 'l1'], notice: { lines: ['The connection to the mail server was lost while 3 of 7 messages were being moved to Projects: they may still be here. The next sync shows where they are.'] } },
+    mixed: { removed: ['a1'], notice: { lead: 'Not all of the 7 messages were moved to Projects:', items: [
+      '3 were moved.',
+      '2 are in both folders: they were copied to Projects but could not be removed from Inbox.',
+      '1 is in both folders and still marked deleted in Inbox. Another mail program could remove it from Inbox; the copy in Projects stays.',
+      '1 may still be here: the connection to the mail server was lost while it was being moved. The next sync shows where it is.'
+    ], tail: 'The list shows them as they are now.' } },
+    refused: { removed: [], sel: ['a1', 'l1', 'o1'], notice: { lines: ['Cannot move these 3 conversations to Projects: The mail server does not allow changes in this folder.'] } },
+    unread: { removed: [], sel: ['t1'], unread: ['t1'], notice: { lines: ['1 of 3 messages could not be marked unread. The list shows them as they are now.'] } }
+  };
+  function resultState(k) {
+    var r = RESULTS[k];
+    var s = base('inbox', r.sel || ['p2']);
+    s.rows = s.rows.filter(function (c) { return r.removed.indexOf(c.id) < 0; });
+    if (r.unread) s.rows.forEach(function (c) { if (r.unread.indexOf(c.id) >= 0) c.unread = true; });
+    s.notice = r.notice || null;
+    return s;
+  }
+  var INIT = {
+    toolbar: function () { return base('inbox', ['t1']); },
+    several: function () { return base('inbox', ['a1', 'l1', 'o1']); },
+    picker: function (v) {
+      var s = base('inbox', ['a1', 'l1', 'o1']);
+      s.picker = { filter: v === 'nomatch' ? 'quarterly' : v === 'open' ? '' : 'proj', active: 0, from: 'toolbar', focus: true };
+      return s;
+    },
+    menu: function (v) {
+      var s = v === 'selection' ? base('inbox', ['a1', 'l1', 'o1']) : base('inbox', ['t1']);
+      s.menu = { row: v === 'selection' ? 'l1' : 'h1' };
+      return s;
+    },
+    junk: function () { return base('junk', ['k1']); },
+    results: function (v) { return resultState(v || 'copied'); }
+  };
+  var CTL = { picker: 'typed', menu: 'other', results: 'copied' };
+  var V = {};
+  function reset(v) { V[v] = INIT[v](CTL[v]); render(v); }
+
+  /* ---------- Helpers on state ---------- */
+  function conv(st, id) { for (var i = 0; i < st.rows.length; i++) if (st.rows[i].id === id) return st.rows[i]; return null; }
+  function targetsOf(st, fromMenu) {
+    if (fromMenu && st.menu && st.sel.indexOf(st.menu.row) < 0) return [st.menu.row];
+    return st.sel.slice();
+  }
+  function convs(st, ids) { return ids.map(function (id) { return conv(st, id); }).filter(Boolean); }
+  function readAction(list) { return list.some(function (c) { return c.unread; }) ? 'read' : 'unread'; }
+  function allFlagged(list) { return list.length > 0 && list.every(function (c) { return c.flag; }); }
+  function folderName(id) { for (var i = 0; i < FOLDERS.length; i++) if (FOLDERS[i].id === id) return FOLDERS[i].name; return id; }
+
+  /* ---------- Rendering ---------- */
+  var RAIL = '<aside class="rail" aria-label="Modules">' +
+    '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div>' +
+    '<ul>' +
+      '<li><button type="button" class="rail-btn" aria-current="page" aria-label="Mail" title="Mail (Ctrl+1)">' + icon('i-mail', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Calendar" title="Calendar (Ctrl+2)">' + icon('i-calendar', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Contacts" title="Contacts (Ctrl+3)">' + icon('i-contacts', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Tasks" title="Tasks (Ctrl+4)">' + icon('i-tasks', 'lg') + '</button></li>' +
+      '<li><button type="button" class="rail-btn" aria-label="Notes" title="Notes (Ctrl+5)">' + icon('i-notes', 'lg') + '</button></li>' +
+    '</ul><div class="rail-spacer"></div>' +
+    '<button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button></aside>';
+
+  var TOPBAR = '<header class="topbar">' +
+    '<button type="button" class="btn btn-primary new-msg">' + icon('i-pen') + 'New Message</button>' +
+    '<div class="search" role="search">' + icon('i-search') + '<input type="search" aria-label="Search Mail" placeholder="Search Mail"><span class="kbd" aria-hidden="true">Ctrl K</span></div>' +
+    '<span class="spacer"></span>' +
+    '<span class="sync-chip">' + icon('i-check-circle', 'sm') + 'Synced · 10:20</span>' +
+    '<div class="segmented" role="group" aria-label="Density"><button type="button" aria-pressed="true">Comfortable</button><button type="button" aria-pressed="false">Compact</button></div>' +
+    '<button type="button" class="icon-btn" aria-label="Theme" title="Theme">' + icon('i-sun') + '</button>' +
+    '<button type="button" class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes"><span class="avatar av-1">DR</span></button>' +
+    '</header>';
+
+  function foldersHtml(st) {
+    var unreadIn = function (f) { return DATA[f] ? (f === st.folder ? st.rows : DATA[f]).filter(function (c) { return c.unread; }).length : 0; };
+    var h = '<nav class="folders" aria-label="Folders">' +
+      '<div class="folder-section"><ul>' +
+        '<li><button type="button" class="folder">' + icon('i-inboxes') + '<span class="label">All Inboxes</span><span class="count unread">' + (unreadIn('inbox') + 3) + '</span></button></li>' +
+        '<li><button type="button" class="folder">' + icon('i-flag') + '<span class="label">Flagged</span><span class="count">4</span></button></li>' +
+      '</ul></div>' +
+      '<div class="folder-section"><button type="button" class="folder-heading" aria-expanded="true"><span class="acct-dot dot-1"></span><span class="acct-addr">' + ACCT + '</span></button><ul>';
+    FOLDERS.forEach(function (f) {
+      var cur = f.id === st.folder ? ' aria-current="page"' : '';
+      var cls = 'folder' + (f.parent ? ' indent' : '') + (f.quarantine ? ' quarantine' : '');
+      var right = '';
+      if (f.quarantine) right = '<span class="pill-warn">3 Held</span>';
+      else if (DATA[f.id]) { var n = unreadIn(f.id); if (n) right = '<span class="count unread">' + n + '</span>'; }
+      else if (f.count) right = '<span class="count">' + f.count + '</span>';
+      h += '<li><button type="button" class="' + cls + '"' + cur + '>' + icon(f.icon) + '<span class="label">' + esc(f.name) + '</span>' + right + '</button></li>';
+    });
+    h += '</ul></div>' +
+      '<div class="folder-section"><button type="button" class="folder-heading" aria-expanded="true"><span class="acct-dot dot-2"></span><span class="acct-addr">dana@example.org</span></button><ul>' +
+        '<li><button type="button" class="folder">' + icon('i-inbox') + '<span class="label">Inbox</span><span class="count unread">3</span></button></li>' +
+        '<li><button type="button" class="folder">' + icon('i-send') + '<span class="label">Sent</span></button></li>' +
+        '<li><button type="button" class="folder">' + icon('i-spam') + '<span class="label">Junk</span></button></li>' +
+        '<li><button type="button" class="folder">' + icon('i-trash') + '<span class="label">Trash</span></button></li>' +
+      '</ul></div></nav>';
+    return h;
+  }
+
+  function rowHtml(st, c) {
+    var on = st.sel.indexOf(c.id) >= 0;
+    var cls = 'msg acct-1' + (c.unread ? ' unread' : '') + (st.menu && st.menu.row === c.id && !on ? ' menu-target' : '');
+    var label = (c.unread ? 'Unread, ' : '') + c.from + ', ' + c.subj + ', ' + c.time;
+    return '<div role="option" class="' + cls + '" data-id="' + c.id + '" aria-selected="' + on + '" tabindex="' + (st.focusId === c.id ? '0' : '-1') + '" aria-label="' + esc(label) + '">' +
+      '<span class="row-check is-new" data-check="' + c.id + '" title="' + (on ? 'Unchoose' : 'Choose') + ' (X)"><span class="box' + (on ? ' on' : '') + '">' + icon('i-check') + '</span></span>' +
+      '<span class="avatar av-' + c.avc + '" aria-hidden="true">' + c.av + '</span>' +
+      '<span class="msg-line"><span class="unread-dot" aria-hidden="true"></span><span class="sender">' + esc(c.from) + '</span>' +
+        (c.n > 1 ? '<span class="thread-count" aria-hidden="true">' + c.n + '</span>' : '') + '<span class="time">' + esc(c.time) + '</span></span>' +
+      '<span class="msg-line"><span class="subject">' + esc(c.subj) + '</span>' +
+        ((c.clip || c.flag) ? '<span class="ind">' + (c.clip ? icon('i-clip', 'sm') : '') + (c.flag ? icon('i-flag', 'sm flag') : '') + '</span>' : '') + '</span>' +
+      '<span class="msg-line line-snippet"><span class="snippet">' + esc(c.snip) + '</span>' + (c.tag ? '<span class="tag tag-' + c.tag[0] + '">' + esc(c.tag[1]) + '</span>' : '') + '</span>' +
+    '</div>';
+  }
+
+  function listHtml(st) {
+    var multi = st.sel.length > 1;
+    var unread = st.rows.filter(function (c) { return c.unread; }).length;
+    var h = '<section class="list-pane" aria-label="Conversations List">' +
+      '<div class="list-header"><h2>' + folderName(st.folder) + '</h2><span class="meta">' + ACCT + ' · ' + unread + ' Unread</span></div>';
+    if (multi) {
+      var all = st.sel.length === st.rows.length;
+      h += '<div class="list-toolbar sel-bar is-new" role="toolbar" aria-label="Chosen Conversations">' +
+        '<button type="button" class="sel-box" data-act="toggle-all" aria-label="' + (all ? 'Unchoose All' : 'Choose All') + '" title="' + (all ? 'Unchoose All' : 'Choose All') + ' (Ctrl+A)"><span class="box ' + (all ? 'on' : 'mixed') + '">' + icon(all ? 'i-check' : 'i-minus') + '</span></button>' +
+        '<span class="sel-count" role="status">' + st.sel.length + ' Selected</span><span class="spacer"></span>' +
+        (all ? '' : '<button type="button" class="btn btn-ghost" data-act="select-all">Select All ' + st.rows.length + '</button>') +
+        '<button type="button" class="btn btn-ghost" data-act="clear" title="Clear (Escape)">Clear</button></div>';
+    } else {
+      h += '<div class="list-toolbar" role="toolbar" aria-label="Message List Tools">' +
+        '<button type="button" class="chip-filter" aria-pressed="true">All</button>' +
+        '<button type="button" class="chip-filter" aria-pressed="false">Unread</button>' +
+        '<button type="button" class="chip-filter" aria-pressed="false">' + icon('i-flag', 'sm') + 'Flagged</button>' +
+        '<button type="button" class="chip-filter" aria-pressed="false">' + icon('i-clip', 'sm') + 'Files</button>' +
+        '<span class="spacer"></span>' +
+        '<button type="button" class="btn btn-ghost sort-btn" aria-label="Sort: Newest First">' + icon('i-sort', 'sm') + 'Newest</button>' +
+        '<button type="button" class="icon-btn" aria-label="More Filters"' + NA + '>' + icon('i-filter') + '</button></div>';
+    }
+    h += '<div class="msg-scroll" role="listbox" aria-label="Conversations" aria-multiselectable="true" data-checking="' + multi + '">';
+    GROUPS.forEach(function (g) {
+      var rows = st.rows.filter(function (c) { return c.g === g; });
+      if (!rows.length) return;
+      h += '<div role="group" aria-label="' + g + '"><div class="date-group" role="presentation"><span>' + g + '</span><span class="n" aria-hidden="true">' + rows.length + '</span></div>';
+      rows.forEach(function (c) { h += rowHtml(st, c); });
+      h += '</div>';
+    });
+    if (!st.rows.length) h += '<div class="pane-empty">' + icon('i-inbox', 'lg') + '<h3>No Conversations</h3><p>This folder is empty.</p></div>';
+    return h + '</div></section>';
+  }
+
+  function toolbarHtml(st) {
+    var list = convs(st, st.sel), multi = list.length > 1, none = list.length === 0;
+    var inJunk = st.folder === 'junk';
+    var ra = readAction(list), fl = allFlagged(list);
+    var dis = none ? ' disabled' : '';
+    var h = '<div class="reader-toolbar" role="toolbar" aria-label="Message Actions">';
+    [['Reply', 'i-reply'], ['Reply All', 'i-reply-all'], ['Forward', 'i-forward']].forEach(function (b) {
+      h += '<button type="button" class="btn btn-ghost" aria-label="' + b[0] + '"' + (multi || none ? ' disabled title="' + b[0] + ' Works On One Conversation"' : '') + '>' + icon(b[1]) + '<span class="lbl-core">' + b[0] + '</span></button>';
+    });
+    h += '<span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn-ghost" data-act="archive" aria-label="Archive" title="Archive (E)" aria-keyshortcuts="E"' + dis + '>' + icon('i-archive') + '<span class="lbl-opt">Archive</span></button>' +
+      '<button type="button" class="btn btn-ghost btn-danger" data-act="delete" aria-label="Delete" title="Delete (Del)" aria-keyshortcuts="Delete"' + dis + '>' + icon('i-trash') + '<span class="lbl-opt">Delete</span></button>' +
+      (inJunk
+        ? '<button type="button" class="btn btn-ghost is-new" data-act="notjunk" aria-label="Not Junk" title="Not Junk: Move To Inbox (Ctrl+Alt+J)" aria-keyshortcuts="Control+Alt+J"' + dis + '>' + icon('i-not-junk') + '<span class="lbl-opt">Not Junk</span></button>'
+        : '<button type="button" class="btn btn-ghost is-new" data-act="junk" aria-label="Junk" title="Junk (Ctrl+Alt+J)" aria-keyshortcuts="Control+Alt+J"' + dis + '>' + icon('i-spam') + '<span class="lbl-opt">Junk</span></button>') +
+      '<button type="button" class="btn btn-ghost is-new" data-act="move" aria-label="Move To" title="Move To (V)" aria-keyshortcuts="V" aria-haspopup="dialog" aria-expanded="' + !!(st.picker && st.picker.from === 'toolbar') + '"' + dis + '>' + icon('i-folder-move') + '<span class="lbl-opt">Move To</span>' + icon('i-chevron-down', 'sm') + '</button>' +
+      '<button type="button" class="btn btn-ghost opt-narrow" aria-label="Tag"' + NA + '>' + icon('i-tag') + '<span class="lbl-opt">Tag</span></button>' +
+      '<span class="spacer"></span>' +
+      (ra === 'read'
+        ? '<button type="button" class="icon-btn is-new" data-act="read" aria-label="Mark Read" title="Mark Read (Shift+I)" aria-keyshortcuts="Shift+I"' + dis + '>' + icon('i-mail-open') + '</button>'
+        : '<button type="button" class="icon-btn is-new" data-act="unread" aria-label="Mark Unread" title="Mark Unread (Shift+U)" aria-keyshortcuts="Shift+U"' + dis + '>' + icon('i-mail-dot') + '</button>') +
+      '<button type="button" class="icon-btn" data-act="' + (fl ? 'unflag' : 'flag') + '" aria-label="Flag" title="' + (fl ? 'Remove Flag' : 'Flag') + '" aria-pressed="' + fl + '"' + dis + '>' + icon('i-flag') + '</button>' +
+      '<button type="button" class="icon-btn opt-narrow" aria-label="Open in New Window"' + NA + '>' + icon('i-expand') + '</button>' +
+      '<button type="button" class="btn btn-ghost" aria-label="More Actions"' + NA + '>' + icon('i-more') + '<span class="lbl-core">More</span></button>' +
+      '</div>';
+    return h;
+  }
+
+  function noticeHtml(st) {
+    var n = st.notice; if (!n) return '';
+    var body = '';
+    if (n.lines) body = n.lines.map(function (l) { return '<p>' + esc(l) + '</p>'; }).join('');
+    else body = '<p>' + esc(n.lead) + '</p><ul>' + n.items.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul><p>' + esc(n.tail) + '</p>';
+    return '<div class="action-error" role="alert"><div class="msgs">' + body + '</div>' +
+      '<button type="button" class="icon-btn" data-act="dismiss" aria-label="Dismiss" title="Dismiss">' + icon('i-x', 'sm') + '</button></div>';
+  }
+
+  function threadHtml(st, c) {
+    var msgs = THREADS[c.id] || [{ av: c.av, avc: c.avc, name: c.from, when: c.time, to: 'To Dana Reyes', body: [c.snip] }];
+    var h = '<div class="reader-scroll"><div class="reader-inner"><header class="conv-head"><h1 id="conv-title-' + c.id + '">' + esc(c.subj.replace(/^Re: /, '')) + '</h1>' +
+      '<div class="conv-meta"><span>' + esc(c.from) + (c.id === 't1' ? ', You' : '') + '</span><span aria-hidden="true">·</span><span>' + plural(c.n, 'Message', 'Messages') + '</span>' +
+      (c.tag ? '<span class="tag tag-' + c.tag[0] + '">' + esc(c.tag[1]) + '</span>' : '') + '</div></header><div class="thread">';
+    msgs.forEach(function (m) {
+      h += '<section class="card mail' + (m.collapsed ? ' collapsed' : '') + '" aria-label="Message from ' + esc(m.name) + '">' +
+        '<div class="mail-head"><span class="avatar av-' + m.avc + '">' + m.av + '</span><span class="who"><span class="name">' + esc(m.name) +
+        (m.addr ? ' <span class="addr">&lt;' + esc(m.addr) + '&gt;</span>' : '') + '</span>' +
+        (m.collapsed ? '<span class="preview">' + esc(m.preview) + '</span>' : '<span class="to">' + esc(m.to) + '</span>') +
+        '</span><span class="when">' + esc(m.when) + '</span></div>' +
+        (m.collapsed ? '' : '<div class="mail-body">' + m.body.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') + (m.sig ? '<p class="sig">' + esc(m.sig) + '</p>' : '') + '</div>') +
+        '</section>';
+    });
+    h += '</div></div></div>' +
+      '<div class="quick-reply" aria-label="Quick Reply"><div class="inner"><div class="qr-box"><div class="qr-to">Reply to ' + esc(c.from) + '</div><div class="qr-ph">Write a quick reply…</div></div></div></div>';
+    return h;
+  }
+
+  function summaryHtml(st) {
+    var list = convs(st, st.sel);
+    var msgs = list.reduce(function (s, c) { return s + c.n; }, 0);
+    var h = '<div class="reader-scroll"><div class="summary is-new">' +
+      '<div class="summary-icon">' + icon('i-stack', 'lg') + '</div>' +
+      '<h1>' + plural(list.length, 'Conversation', 'Conversations') + ' Selected</h1>' +
+      '<p class="summary-meta">' + plural(msgs, 'Message', 'Messages') + ' · ' + folderName(st.folder) + ' · ' + ACCT + '</p><ul class="summary-list card">';
+    list.slice(0, 5).forEach(function (c) {
+      h += '<li><span class="avatar sm av-' + c.avc + '" aria-hidden="true">' + c.av + '</span><span class="s">' + esc(c.subj) + '</span><span class="f">' + esc(c.from) + '</span></li>';
+    });
+    if (list.length > 5) h += '<li class="more">And ' + (list.length - 5) + ' More</li>';
+    h += '</ul><p class="summary-hint">The toolbar above and the right-click menu change all ' + list.length + '. Ctrl+click or Shift+click rows to change the choice.</p>' +
+      '<button type="button" class="btn btn-secondary" data-act="clear">Clear Selection</button></div></div>';
+    return h;
+  }
+
+  function readerHtml(st) {
+    var h = '<article class="reader" aria-label="Reading Pane">' + toolbarHtml(st) + noticeHtml(st);
+    if (st.sel.length > 1) h += summaryHtml(st);
+    else if (st.sel.length === 1 && conv(st, st.sel[0])) h += threadHtml(st, conv(st, st.sel[0]));
+    else h += '<div class="pane-empty">' + icon('i-mail', 'lg') + '<h3>No Conversation Open</h3><p>Choose a conversation in the list.</p></div>';
+    return h + '</article>';
+  }
+
+  function menuHtml(st) {
+    if (!st.menu) return '';
+    var ids = targetsOf(st, true), list = convs(st, ids), multi = list.length > 1;
+    var ra = readAction(list), fl = allFlagged(list), inJunk = st.folder === 'junk';
+    function item(act, ic, label, key, opts) {
+      opts = opts || {};
+      return '<button type="button" role="menuitem" class="menu-item' + (opts.danger ? ' danger' : '') + (opts.isNew ? ' is-new' : '') + '"' + (act ? ' data-act="' + act + '"' : '') + (opts.disabled ? ' disabled' : '') + '>' +
+        icon(ic) + '<span class="menu-item__label">' + label + '</span>' + (key ? '<span class="menu-kbd">' + key + '</span>' : '') + '</button>';
+    }
+    var h = '<div class="menu ctx-menu is-new" role="menu" aria-label="Conversation Actions" data-overlay="menu">';
+    if (multi) h += '<div class="menu-label" aria-hidden="true">' + list.length + ' Conversations</div>';
+    h += item(null, 'i-reply', 'Reply', '', { disabled: multi }) + item(null, 'i-reply-all', 'Reply All', '', { disabled: multi }) + item(null, 'i-forward', 'Forward', '', { disabled: multi }) +
+      '<div class="menu-sep" role="separator"></div>' +
+      (ra === 'read' ? item('read', 'i-mail-open', 'Mark Read', 'Shift+I', { isNew: true }) : item('unread', 'i-mail-dot', 'Mark Unread', 'Shift+U', { isNew: true })) +
+      item(fl ? 'unflag' : 'flag', 'i-flag', fl ? 'Remove Flag' : 'Flag', '') +
+      '<div class="menu-sep" role="separator"></div>' +
+      item('archive', 'i-archive', 'Archive', 'E') + item('delete', 'i-trash', 'Delete', 'Del', { danger: true }) +
+      (inJunk ? item('notjunk', 'i-not-junk', 'Not Junk', 'Ctrl+Alt+J', { isNew: true }) : item('junk', 'i-spam', 'Junk', 'Ctrl+Alt+J', { isNew: true })) +
+      item('move', 'i-folder-move', 'Move To…', 'V', { isNew: true }) +
+      '</div>';
+    return h;
+  }
+
+  function pickerOptions(st) {
+    var p = st.picker, q = p.filter.trim().toLowerCase();
+    var opts = FOLDERS.filter(function (f) {
+      if (f.quarantine) return false;
+      if (!q) return true;
+      return (f.name + ' ' + (f.parent || '')).toLowerCase().indexOf(q) >= 0;
+    });
+    var enabled = opts.filter(function (f) { return f.id !== st.folder; });
+    if (p.active >= enabled.length) p.active = Math.max(0, enabled.length - 1);
+    if (!opts.length) {
+      return { html: '<div class="picker-empty" role="status">No folder matches <b>“' + esc(p.filter) + '”</b>.<br>Check the spelling, or clear the filter.</div>', active: null, count: 0 };
+    }
+    function hl(text) {
+      if (!q) return esc(text);
+      var i = text.toLowerCase().indexOf(q);
+      if (i < 0) return esc(text);
+      return esc(text.slice(0, i)) + '<b>' + esc(text.slice(i, i + q.length)) + '</b>' + esc(text.slice(i + q.length));
+    }
+    var activeId = enabled.length ? enabled[p.active].id : null, h = '';
+    opts.forEach(function (f) {
+      var cur = f.id === st.folder, act = f.id === activeId;
+      var hint = cur ? 'Current Folder' : (st.folder === 'junk' && f.id === 'inbox' ? 'Same As Not Junk' : (f.hint || ''));
+      var nm = (f.parent && q ? '<span class="parent">' + hl(f.parent) + ' / </span>' : '') + hl(f.name);
+      h += '<button type="button" role="option" id="pk-' + f.id + '" class="picker-opt' + (f.parent && !q ? ' indent' : '') + '" data-folder="' + f.id + '" aria-selected="' + act + '"' + (cur ? ' disabled aria-disabled="true"' : '') + ' tabindex="-1">' +
+        icon(f.icon) + '<span class="nm">' + nm + '</span>' + (hint ? '<span class="hint">' + hint + '</span>' : '') + '</button>';
+    });
+    return { html: h, active: activeId, count: enabled.length };
+  }
+
+  function pickerHtml(st) {
+    if (!st.picker) return '';
+    var n = st.picker.ids ? st.picker.ids.length : st.sel.length;
+    var o = pickerOptions(st);
+    return '<div class="picker is-new" role="dialog" aria-label="Move To Folder" data-overlay="picker">' +
+      '<div class="picker-h">Move ' + plural(n, 'Conversation', 'Conversations') + ' To<span>' + ACCT + '</span></div>' +
+      '<div class="search">' + icon('i-search', 'sm') +
+        '<input type="text" class="pk-filter" role="combobox" aria-label="Filter Folders" placeholder="Filter Folders" aria-expanded="true" aria-autocomplete="list" aria-controls="pk-list"' +
+        (o.active ? ' aria-activedescendant="pk-' + o.active + '"' : '') + ' value="' + esc(st.picker.filter) + '" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="picker-list" id="pk-list" role="listbox" aria-label="Folders">' + o.html + '</div>' +
+      '<div class="picker-foot" aria-hidden="true"><span>↑↓ Choose</span><span>Enter Move</span><span>Esc Close</span></div>' +
+      '</div>';
+  }
+
+  function statusHtml(st) {
+    return '<footer class="statusbar" aria-label="Status"><span class="item"><span class="ok" aria-hidden="true"></span>' + ACCT + ' · Mailcow (IMAP)</span>' +
+      '<span class="spacer"></span><span class="item">' + st.sel.length + ' of ' + st.rows.length + ' Selected</span></footer>';
+  }
+
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v, focusSel) {
+    var st = V[v], host = hostOf(v); if (!host) return;
+    host.innerHTML = '<div class="shell">' + RAIL + TOPBAR +
+      '<div class="workspace">' + foldersHtml(st) + listHtml(st) + readerHtml(st) +
+      '<aside class="sidebar" aria-label="Contact"><button type="button" class="icon-btn" aria-label="Expand Sidebar" title="Expand Sidebar">' + icon('i-panel-right') + '</button></aside></div>' +
+      statusHtml(st) + menuHtml(st) + pickerHtml(st) + '</div>';
+    place(v);
+    if (focusSel) { var el = $(focusSel, host); if (el) el.focus({ preventScroll: true }); }
+  }
+
+  /* Overlays: placed inside the window frame, kept within it */
+  function place(v) {
+    var st = V[v], host = hostOf(v), shell = $('.shell', host); if (!shell) return;
+    var sr = shell.getBoundingClientRect();
+    function clamp(el, x, y) {
+      var w = el.offsetWidth, h = el.offsetHeight;
+      x = Math.max(0, Math.min(x, sr.width - w));
+      y = Math.max(0, Math.min(y, sr.height - h));
+      el.style.left = x + 'px'; el.style.top = y + 'px';
+    }
+    var menu = $('[data-overlay="menu"]', shell);
+    if (menu && st.menu) {
+      if (st.menu.x === undefined) {
+        var row = $('.msg[data-id="' + st.menu.row + '"]', shell);
+        if (row) { var rr = row.getBoundingClientRect(); st.menu.x = rr.left - sr.left + rr.width * 0.45; st.menu.y = rr.top - sr.top + rr.height * 0.6; }
+      }
+      clamp(menu, st.menu.x || 0, st.menu.y || 0);
+    }
+    var pk = $('[data-overlay="picker"]', shell);
+    if (pk && st.picker) {
+      if (st.picker.from === 'menu') clamp(pk, st.picker.x, st.picker.y);
+      else {
+        var b = $('[data-act="move"]', shell);
+        if (b) { var br = b.getBoundingClientRect(); clamp(pk, br.left - sr.left, br.bottom - sr.top); }
+      }
+      if (st.picker.focus) { var inp = $('.pk-filter', pk); if (inp) { inp.focus({ preventScroll: true }); inp.setSelectionRange(inp.value.length, inp.value.length); } }
+    }
+  }
+
+  /* ---------- Actions (mockup: change the sample data in memory) ---------- */
+  var dwell = null;
+  function openOne(v, id, userChose) {
+    var st = V[v];
+    st.sel = [id]; st.anchor = id; st.focusId = id; st.menu = null; st.picker = null; st.keepUnread = null;
+    clearTimeout(dwell);
+    var c = conv(st, id);
+    if (userChose && c && c.unread) {
+      dwell = setTimeout(function () { var s = V[v]; if (s.sel.length === 1 && s.sel[0] === id && s.keepUnread !== id) { c.unread = false; render(v); } }, 1000);
+    }
+  }
+  function removeRows(v, ids) {
+    var st = V[v];
+    var last = -1;
+    st.rows.forEach(function (c, i) { if (ids.indexOf(c.id) >= 0) last = i; });
+    var after = st.rows.slice(last + 1).filter(function (c) { return ids.indexOf(c.id) < 0; })[0];
+    var before = st.rows.slice(0, last).filter(function (c) { return ids.indexOf(c.id) < 0; }).pop();
+    var wasOpen = ids.some(function (id) { return st.sel.indexOf(id) >= 0; });
+    st.rows = st.rows.filter(function (c) { return ids.indexOf(c.id) < 0; });
+    if (wasOpen) { var next = after || before; openOne(v, next ? next.id : null, false); if (!next) st.sel = []; }
+    else if (ids.indexOf(st.focusId) >= 0) st.focusId = st.sel[0] || null;
+    st.menu = null; st.picker = null; st.notice = null;
+  }
+  function doAct(v, act, fromMenu) {
+    var st = V[v];
+    var ids = targetsOf(st, fromMenu);
+    var list = convs(st, ids);
+    switch (act) {
+      case 'archive': case 'delete': case 'junk': case 'notjunk':
+        if (!list.length) return;
+        removeRows(v, ids); render(v, '.msg[tabindex="0"]'); return;
+      case 'read': case 'unread':
+        list.forEach(function (c) { c.unread = act === 'unread'; });
+        if (act === 'unread' && st.sel.length === 1) st.keepUnread = st.sel[0];
+        st.menu = null; st.notice = null; render(v); return;
+      case 'flag': case 'unflag':
+        list.forEach(function (c) { c.flag = act === 'flag'; });
+        st.menu = null; st.notice = null; render(v); return;
+      case 'move':
+        if (!list.length) return;
+        if (fromMenu && st.menu) st.picker = { filter: '', active: 0, from: 'menu', x: st.menu.x, y: st.menu.y, focus: true, ids: ids };
+        else st.picker = st.picker ? null : { filter: '', active: 0, from: 'toolbar', focus: true };
+        st.menu = null; render(v, st.picker ? null : '[data-act="move"]'); return;
+      case 'select-all':
+        st.sel = st.rows.map(function (c) { return c.id; }); render(v); return;
+      case 'toggle-all':
+        if (st.sel.length === st.rows.length) openOne(v, st.anchor || st.rows[0].id, false);
+        else st.sel = st.rows.map(function (c) { return c.id; });
+        render(v); return;
+      case 'clear':
+        openOne(v, st.anchor && conv(st, st.anchor) ? st.anchor : st.sel[0], false); render(v, '.msg[tabindex="0"]'); return;
+      case 'dismiss':
+        st.notice = null; render(v); return;
+    }
+  }
+  function moveTo(v, folderId) {
+    var st = V[v];
+    var ids = st.picker && st.picker.ids ? st.picker.ids : st.sel.slice();
+    if (folderId === st.folder) return;
+    removeRows(v, ids); render(v, '.msg[tabindex="0"]');
+  }
+  function toggleCheck(v, id) {
+    var st = V[v], i = st.sel.indexOf(id);
+    if (i >= 0) { if (st.sel.length > 1) st.sel.splice(i, 1); }
+    else st.sel.push(id);
+    st.anchor = id; st.focusId = id; st.menu = null; st.picker = null;
+    clearTimeout(dwell);
+  }
+  function rangeTo(v, id) {
+    var st = V[v], ids = st.rows.map(function (c) { return c.id; });
+    var a = ids.indexOf(st.anchor), b = ids.indexOf(id);
+    if (a < 0) a = b;
+    st.sel = ids.slice(Math.min(a, b), Math.max(a, b) + 1); st.focusId = id; st.menu = null; st.picker = null;
+  }
+
+  /* ---------- Events (delegated) ---------- */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  var stage = $('#stage');
+  stage.addEventListener('click', function (e) {
+    var r = e.target.closest('[data-reset]');
+    if (r) { reset(r.getAttribute('data-reset')); return; }
+    var v = viewOf(e.target); if (!v) return;
+    var st = V[v];
+    var inMenu = e.target.closest('[data-overlay="menu"]'), inPicker = e.target.closest('[data-overlay="picker"]');
+    var opt = e.target.closest('[data-folder]');
+    if (opt && inPicker) { if (!opt.disabled) moveTo(v, opt.getAttribute('data-folder')); return; }
+    var a = e.target.closest('[data-act]');
+    if (a && !a.disabled) { doAct(v, a.getAttribute('data-act'), !!inMenu); return; }
+    if (inMenu || inPicker) return;
+    var closing = !!(st.menu || st.picker);
+    var chk = e.target.closest('[data-check]');
+    if (chk) { toggleCheck(v, chk.getAttribute('data-check')); render(v, '.msg[data-id="' + chk.getAttribute('data-check') + '"]'); return; }
+    var row = e.target.closest('.msg');
+    if (row) {
+      var id = row.getAttribute('data-id');
+      if (e.ctrlKey || e.metaKey) toggleCheck(v, id);
+      else if (e.shiftKey) rangeTo(v, id);
+      else openOne(v, id, true);
+      render(v, '.msg[data-id="' + id + '"]');
+      return;
+    }
+    if (closing) { st.menu = null; st.picker = null; render(v); }
+  });
+  stage.addEventListener('contextmenu', function (e) {
+    var row = e.target.closest('.msg'); if (!row) return;
+    var v = viewOf(row); if (!v) return;
+    e.preventDefault();
+    var st = V[v], sr = $('.shell', hostOf(v)).getBoundingClientRect();
+    st.picker = null;
+    st.menu = { row: row.getAttribute('data-id'), x: e.clientX - sr.left, y: e.clientY - sr.top };
+    render(v, '[data-overlay="menu"] .menu-item:not(:disabled)');
+  });
+  stage.addEventListener('input', function (e) {
+    if (!e.target.classList.contains('pk-filter')) return;
+    var v = viewOf(e.target), st = V[v];
+    st.picker.filter = e.target.value; st.picker.active = 0;
+    var o = pickerOptions(st);
+    $('#pk-list', hostOf(v)).innerHTML = o.html;
+    if (o.active) e.target.setAttribute('aria-activedescendant', 'pk-' + o.active); else e.target.removeAttribute('aria-activedescendant');
+  });
+  stage.addEventListener('keydown', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var st = V[v];
+    if (e.target.classList.contains('pk-filter')) {
+      var o = pickerOptions(st);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!o.count) return;
+        st.picker.active = (st.picker.active + (e.key === 'ArrowDown' ? 1 : o.count - 1)) % o.count;
+        o = pickerOptions(st);
+        $('#pk-list', hostOf(v)).innerHTML = o.html;
+        e.target.setAttribute('aria-activedescendant', 'pk-' + o.active);
+        var el = $('#pk-' + o.active, hostOf(v)); if (el) el.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') { e.preventDefault(); if (o.active) moveTo(v, o.active); }
+      else if (e.key === 'Escape') { e.preventDefault(); st.picker = null; render(v, '[data-act="move"]'); }
+      return;
+    }
+    if (e.target.closest('[data-overlay="menu"]')) {
+      var items = $$('[data-overlay="menu"] .menu-item:not(:disabled)', hostOf(v)), i = items.indexOf(e.target);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); var rid = st.menu.row; st.menu = null; render(v, '.msg[data-id="' + rid + '"]'); }
+      return;
+    }
+    var row = e.target.closest('.msg'); if (!row) return;
+    var id = row.getAttribute('data-id'), ids = st.rows.map(function (c) { return c.id; }), idx = ids.indexOf(id);
+    var k = e.key;
+    if ((k === 'ArrowDown' || k === 'ArrowUp' || k === 'j' || k === 'k') && !e.ctrlKey) {
+      e.preventDefault();
+      var n = ids[Math.max(0, Math.min(ids.length - 1, idx + (k === 'ArrowDown' || k === 'j' ? 1 : -1)))];
+      if (e.shiftKey && (k === 'ArrowDown' || k === 'ArrowUp')) { if (st.sel.indexOf(n) < 0) st.sel.push(n); st.focusId = n; render(v, '.msg[data-id="' + n + '"]'); }
+      else { st.focusId = n; $$('.msg', hostOf(v)).forEach(function (r) { r.tabIndex = r.getAttribute('data-id') === n ? 0 : -1; }); $('.msg[data-id="' + n + '"]', hostOf(v)).focus(); }
+    } else if (k === 'Enter' || k === ' ') { e.preventDefault(); openOne(v, id, true); render(v, '.msg[data-id="' + id + '"]'); }
+    else if (k === 'x' || k === 'X') { e.preventDefault(); toggleCheck(v, id); render(v, '.msg[data-id="' + id + '"]'); }
+    else if (k === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); st.sel = ids.slice(); render(v, '.msg[data-id="' + id + '"]'); }
+    else if (k === 'Escape' && st.sel.length > 1) { e.preventDefault(); doAct(v, 'clear'); }
+    else if (k === 'ContextMenu' || (k === 'F10' && e.shiftKey)) { e.preventDefault(); st.menu = { row: id }; render(v, '[data-overlay="menu"] .menu-item:not(:disabled)'); }
+    else if ((k === 'e' || k === 'E') && !e.shiftKey && !e.ctrlKey) { e.preventDefault(); if (st.sel.length > 1 && st.sel.indexOf(id) >= 0) doAct(v, 'archive'); else { removeRows(v, [id]); render(v, '.msg[tabindex="0"]'); } }
+    else if (k === 'Delete') { e.preventDefault(); if (st.sel.length > 1 && st.sel.indexOf(id) >= 0) doAct(v, 'delete'); else { removeRows(v, [id]); render(v, '.msg[tabindex="0"]'); } }
+    else if (k === 'U' && e.shiftKey) { e.preventDefault(); doAct(v, 'unread'); }
+    else if (k === 'I' && e.shiftKey) { e.preventDefault(); doAct(v, 'read'); }
+    else if ((k === 'v' || k === 'V') && !e.ctrlKey) { e.preventDefault(); doAct(v, 'move'); }
+    else if ((k === 'j' || k === 'J') && e.ctrlKey && e.altKey) { e.preventDefault(); doAct(v, st.folder === 'junk' ? 'notjunk' : 'junk'); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var v = viewOf(e.target) || currentView; var st = V[v]; if (!st || (!st.menu && !st.picker)) return;
+    st.menu = null; st.picker = null; render(v);
+  });
+  window.addEventListener('resize', function () { if (V[currentView]) place(currentView); });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-v]'); if (!b) return;
+      var name = g.getAttribute('data-ctl');
+      $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      CTL[name] = b.getAttribute('data-v');
+      reset(name);
+    });
+  });
+
+  /* ---------- View switch ---------- */
+  var currentView = 'toolbar';
+  function setView(v) {
+    currentView = v;
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    if (INIT[v]) reset(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'toolbar');
+})();
+</script>
+</body>
+</html>
