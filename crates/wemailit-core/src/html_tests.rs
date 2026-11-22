@@ -614,6 +614,44 @@ fn links_are_parsed_and_limited_to_three_schemes() {
 }
 
 #[test]
+fn link_hosts_are_plain_names_or_ip_addresses() {
+    for (href, kept) in [
+        ("https://example.org/", "https://example.org/"),
+        ("https://mail-1.example.org/", "https://mail-1.example.org/"),
+        ("https://bücher.example/", "https://xn--bcher-kva.example/"),
+        (
+            "https://xn--bcher-kva.example/",
+            "https://xn--bcher-kva.example/",
+        ),
+        ("https://192.0.2.1:8443/x", "https://192.0.2.1:8443/x"),
+        ("https://[2001:db8::1]/", "https://[2001:db8::1]/"),
+        ("http://example.org./", "http://example.org./"),
+    ] {
+        assert_eq!(safe_link(href).as_deref(), Some(kept), "{href}");
+    }
+    // Characters the URL standard lets through in a host name.
+    for bad in [
+        "https://a_b.example/",
+        "https://ex!ample.org/",
+        "https://a~b.example/",
+        "https://a$b.example/",
+        "https://a&b.example/",
+        "https://a'b.example/",
+        "https://a(b).example/",
+        "https://a*b.example/",
+        "https://a+b.example/",
+        "https://a,b.example/",
+        "https://a;b.example/",
+        "https://a=b.example/",
+        "https://a`b.example/",
+        "https://a{b}.example/",
+        "https://a\"b.example/",
+    ] {
+        assert_eq!(safe_link(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
 fn styles_keep_only_checked_declarations() {
     let cases = [
         ("color: red", "color:red"),

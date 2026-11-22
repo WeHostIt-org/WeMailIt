@@ -78,6 +78,13 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     AuthenticationFailed(String),
 
+    /// The IMAP server rejected the credentials with `NO [AUTHENTICATIONFAILED]`
+    /// (RFC 5530): it says plainly that the user name or password is wrong.
+    /// Reported exactly like [`Error::AuthenticationFailed`]; only
+    /// [`MailError::auth`] tells the two apart (see [`AuthDetail`]).
+    #[error("authentication failed: {0}")]
+    CredentialsRefused(String),
+
     /// The server could not check the credentials right now: a temporary outage or
     /// a problem on the server (IMAP `NO [UNAVAILABLE]`, `[SERVERBUG]`,
     /// `[CONTACTADMIN]`, `BAD`, `LOGINDISABLED` without a usable mechanism; SMTP
@@ -383,6 +390,25 @@ pub struct MailError {
     /// sanitised reason.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<RejectedRecipient>,
+    /// For [`ErrorCode::AuthenticationFailed`]: what exactly the mail server
+    /// said, when the engine knows. Never serialised: the server's responses
+    /// are the same for every authentication failure; the desktop app reads it
+    /// to decide whether a saved password is removed.
+    #[serde(skip)]
+    pub auth: Option<AuthDetail>,
+}
+
+/// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
+/// `None` there means a refusal that does not say why: an IMAP `NO` without a
+/// response code or with `[ALERT]`, or an SMTP `535`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthDetail {
+    /// The IMAP server answered `NO [AUTHENTICATIONFAILED]` (RFC 5530): the
+    /// user name or password is wrong.
+    CredentialsRefused,
+    /// No password is stored for the account; no server was asked.
+    NoSavedPassword,
 }
 
 /// The context of an [`Error::Io`] raised while resolving a server name.
@@ -479,6 +505,7 @@ impl MailError {
             message: message.into(),
             field: None,
             rejected: Vec::new(),
+            auth: None,
         }
     }
 
@@ -507,10 +534,20 @@ impl MailError {
             Error::NotFound { what, .. } => {
                 Self::new(C::NotFound, format!("The {what} was not found."))
             }
-            Error::MissingSecret(_) => Self::new(
-                C::AuthenticationFailed,
-                "No password is stored for this account. Enter it again.",
-            ),
+            Error::MissingSecret(_) => Self {
+                auth: Some(AuthDetail::NoSavedPassword),
+                ..Self::new(
+                    C::AuthenticationFailed,
+                    "No password is stored for this account. Enter it again.",
+                )
+            },
+            Error::CredentialsRefused(reason) => Self {
+                auth: Some(AuthDetail::CredentialsRefused),
+                ..Self::from_internal(
+                    &Error::AuthenticationFailed(reason.clone()),
+                    detailed_connect,
+                )
+            },
             Error::AuthenticationFailed(reason) => {
                 let reason = short_reason(reason);
                 Self::new(
@@ -663,6 +700,50 @@ mod tests {
         }
         let auth = MailError::from_internal(&Error::AuthenticationFailed(String::new()), true);
         assert_eq!(auth.connect_problem(), None);
+    }
+
+    /// `NO [AUTHENTICATIONFAILED]` reads exactly like any other refusal (code,
+    /// message, serialised form: the server's answers do not change); only the
+    /// unserialised `auth` detail tells it apart, as it does a missing password.
+    #[test]
+    fn the_authentication_detail_is_carried_but_never_serialised() {
+        let plain = MailError::from_internal(&Error::AuthenticationFailed("nope".into()), false);
+        let refused = MailError::from_internal(&Error::CredentialsRefused("nope".into()), false);
+        assert_eq!(plain.auth, None);
+        assert_eq!(refused.auth, Some(AuthDetail::CredentialsRefused));
+        assert_eq!(refused.code, plain.code);
+        assert_eq!(refused.message, plain.message);
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            serde_json::to_value(&plain).unwrap()
+        );
+        let missing = MailError::from_internal(&Error::MissingSecret(1), false);
+        assert_eq!(missing.code, ErrorCode::AuthenticationFailed);
+        assert_eq!(missing.auth, Some(AuthDetail::NoSavedPassword));
+        assert!(!serde_json::to_string(&missing).unwrap().contains("auth\""));
+        for other in [Error::Timeout("x"), Error::AuthUnavailable("x".into())] {
+            assert_eq!(MailError::from_internal(&other, false).auth, None);
+        }
+    }
+
+    /// Why logs of engine failures carry the client error's code and not the
+    /// internal error's `Display`: several variants show the mail server's own
+    /// words (here a mailbox name the server echoed).
+    #[test]
+    fn display_of_internal_errors_can_carry_server_text() {
+        for err in [
+            Error::AuthenticationFailed("mailbox Secret-Project is locked".into()),
+            Error::protocol("unexpected * LIST () \"/\" Secret-Project"),
+            Error::SmtpRejected {
+                stage: "DATA",
+                code: 554,
+                reason: "Secret-Project".into(),
+            },
+        ] {
+            assert!(err.to_string().contains("Secret-Project"), "{err}");
+            let client = MailError::from_internal(&err, true);
+            assert!(!client.code.as_str().contains("Secret-Project"));
+        }
     }
 
     #[test]

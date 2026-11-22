@@ -247,17 +247,24 @@ the mail accounts on this computer with their servers, when they last synced and
 the last sync found:
 
 - **Connected**: the last sync (or the check when it was added) worked.
-- **Password Needed**: the mail server refused the saved password. WeMailIt removes
-  that saved password so it does not keep trying it (which could lock the mailbox).
-  Mail already downloaded stays. Choose **Change Password**. In the mail window the
-  sync chip says **Password Needed** too; press it for **Change Password** or **Sync
-  Again**. Your other accounts keep syncing.
+- **Password Needed**: the mail server refused the saved password, or no password is
+  saved. Mail already downloaded stays. Choose **Change Password**. In the mail window
+  the sync chip says **Password Needed** too; press it for **Change Password** or
+  **Sync Again**. Your other accounts keep syncing.
 - **Cannot Connect**: the server could not be reached. It may be a short outage: press
   Sync again later.
 
-The status comes from the last sync or check and is kept when WeMailIt restarts. Only
-a clear "wrong password" answer counts as Password Needed: a timeout or a server that
-asks to wait shows Cannot Connect or nothing, and the saved password stays.
+The status comes from the last sync or check and is kept when WeMailIt restarts. A
+timeout or a server that asks to wait shows Cannot Connect or nothing, and the saved
+password stays.
+
+**When WeMailIt removes a saved password.** Only when the incoming mail server answers a
+sync with the standard "wrong user name or password" code (IMAP
+`NO [AUTHENTICATIONFAILED]`) does WeMailIt remove the saved password, so it does not keep
+trying it (which could lock the mailbox). Any other refusal (a plain `NO`, a notice such
+as `NO [ALERT]` about a locked or disabled mailbox) shows Password Needed but keeps the
+saved password, and so does finding no saved password. A refused password when sending,
+opening a message or checking Server Settings is never removed.
 
 - **Add Account** asks the same questions as First Time Setup. Nothing is saved until
   both mail servers accept the password; **Cancel** stops the check.
@@ -270,7 +277,8 @@ asks to wait shows Cannot Connect or nothing, and the saved password stays.
   its saved passwords from Windows Credential Manager. **Nothing is deleted on the mail
   server.** If WeMailIt cannot delete the saved password, nothing is removed and it
   says so. You can add the account again later; its mail is downloaded again when you
-  press Sync.
+  press Sync. Like adding accounts and changing passwords, removing is limited to 20
+  times in 15 minutes.
 - **Server Settings** changes an account's incoming and outgoing host, port and
   security. **Save And Check** signs in to the servers with the saved password (nothing
   is sent) before saving. Changing only the port or security, or only the outgoing
@@ -278,6 +286,15 @@ asks to wait shows Cannot Connect or nothing, and the saved password stays.
   removed from this computer, after the check worked, and downloaded again from the new
   server on the next Sync. If the check fails, nothing changes. If the server refuses
   the saved password, choose **Change Password**.
+
+  **A new host is confirmed in a Windows dialog.** When the IMAP host or the SMTP host
+  is not the one saved (a change of only the port or security does not count), Windows
+  shows **Sign In To A New Mail Server?** before WeMailIt connects anywhere. It names the
+  account and the new server and says WeMailIt will sign in there with the saved
+  password. **Cancel** is the default; only **Sign In** goes on. This question comes
+  from WeMailIt itself, outside the app window, so nothing shown in the window can send
+  your saved password to another server without you agreeing. If you choose Cancel,
+  nothing is contacted or changed, and Server Settings says so.
 - **Appearance** has the theme and density, as in First Time Setup.
 
 Passwords are never written to the mail database, to logs or to error messages, and

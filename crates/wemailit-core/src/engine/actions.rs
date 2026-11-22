@@ -690,10 +690,15 @@ impl Scope {
                 // Nothing changed on the server: a plain failure.
                 return Err(err);
             }
+            // The error code only, never the internal error's `Display`: that
+            // can carry the mail server's own words (`Error::Protocol`,
+            // `Error::AuthenticationFailed`, `Error::SmtpRejected`…; the test
+            // `display_of_internal_errors_can_carry_server_text` in `error.rs`
+            // shows it), which may name a mailbox or other mail data.
             tracing::warn!(
                 owner = %self.owner,
                 folder = %plan.source.folder.id,
-                error = %err,
+                code = self.client_error(&err).code.as_str(),
                 "a move was cut off part-way"
             );
             if batches.iter().any(|b| b.phase.may_be_marked()) {
@@ -711,7 +716,7 @@ impl Scope {
                     tracing::warn!(
                         owner = %self.owner,
                         folder = %plan.source.folder.id,
-                        error = %e,
+                        code = self.client_error(&e).code.as_str(),
                         "clearing \\Deleted after a cut-off move failed"
                     );
                 }

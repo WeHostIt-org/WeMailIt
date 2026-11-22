@@ -134,7 +134,9 @@ impl VerifyFailure {
     /// reached the server.
     fn of(err: &Error, sent: bool) -> VerifyFailureKind {
         match err {
-            Error::AuthenticationFailed(_) => VerifyFailureKind::Rejected,
+            Error::AuthenticationFailed(_) | Error::CredentialsRefused(_) => {
+                VerifyFailureKind::Rejected
+            }
             _ if !sent => VerifyFailureKind::BeforeCredentials,
             Error::AuthUnavailable(_) => VerifyFailureKind::Unavailable,
             _ => VerifyFailureKind::NoAnswer,
@@ -1507,9 +1509,12 @@ fn visible(only: Option<&str>, account: &Account) -> bool {
     only.is_none_or(|only| account.config.imap.fingerprint() == only)
 }
 
-/// Whether two IMAP host names name the same server: the same name, ignoring
-/// case and a trailing dot. A changed port or security is the same server.
-fn same_host(a: &str, b: &str) -> bool {
+/// Whether two host names name the same server: the same name, ignoring case
+/// and a trailing dot. A changed port or security is the same server. Server
+/// Settings ([`OwnerHandle::update_servers`]) removes the downloaded mail when
+/// the IMAP host is not the same; the desktop app asks before the saved
+/// passwords are offered to an IMAP or SMTP host that is not the same.
+pub fn same_host(a: &str, b: &str) -> bool {
     let clean = |h: &str| h.trim().trim_end_matches('.').to_ascii_lowercase();
     clean(a) == clean(b)
 }

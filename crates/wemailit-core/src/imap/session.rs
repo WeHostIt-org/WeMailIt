@@ -402,6 +402,16 @@ pub(crate) fn login_rejected(status: TaggedStatus, code: Option<&str>) -> bool {
     status == TaggedStatus::No && matches!(code, None | Some("AUTHENTICATIONFAILED" | "ALERT"))
 }
 
+/// Whether a failed `LOGIN`/`AUTHENTICATE` completion says plainly that the
+/// credentials are wrong: `NO [AUTHENTICATIONFAILED]` (RFC 5530) only
+/// ([`Error::CredentialsRefused`]). A bare `NO` or `NO [ALERT]` is still a
+/// refusal ([`login_rejected`]) but does not say why: it may be a locked or
+/// disabled mailbox, so the desktop app records "Password Needed" without
+/// removing the saved password.
+pub(crate) fn credentials_refused(status: TaggedStatus, code: Option<&str>) -> bool {
+    status == TaggedStatus::No && code == Some("AUTHENTICATIONFAILED")
+}
+
 /// Parses an untagged `SEARCH` or `ESEARCH` response that `imap-proto` rejected:
 /// `* SEARCH 2 5 (MODSEQ 917)` (CONDSTORE) and `* ESEARCH (TAG "W3") UID ALL 1:3,7`
 /// (RFC 4731). Returns `Ok(false)` if `raw` is not a search response.
@@ -632,7 +642,11 @@ impl Session {
                 done.text
             };
             return Err(if login_rejected(done.status, done.code.as_deref()) {
-                Error::AuthenticationFailed(text)
+                if credentials_refused(done.status, done.code.as_deref()) {
+                    Error::CredentialsRefused(text)
+                } else {
+                    Error::AuthenticationFailed(text)
+                }
             } else {
                 Error::AuthUnavailable(text)
             });
@@ -1554,6 +1568,33 @@ pub(crate) fn uid_set(uids: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only `NO [AUTHENTICATIONFAILED]` says plainly that the password is wrong;
+    /// a bare `NO` and `NO [ALERT]` are refusals that do not say why.
+    #[test]
+    fn only_authenticationfailed_refuses_the_credentials_plainly() {
+        use TaggedStatus::{Bad, No};
+        for (status, code, rejected, refused) in [
+            (No, Some("AUTHENTICATIONFAILED"), true, true),
+            (No, None, true, false),
+            (No, Some("ALERT"), true, false),
+            (No, Some("UNAVAILABLE"), false, false),
+            (No, Some("CONTACTADMIN"), false, false),
+            (Bad, Some("AUTHENTICATIONFAILED"), false, false),
+            (Bad, None, false, false),
+        ] {
+            assert_eq!(
+                login_rejected(status, code),
+                rejected,
+                "{status:?} {code:?}"
+            );
+            assert_eq!(
+                credentials_refused(status, code),
+                refused,
+                "{status:?} {code:?}"
+            );
+        }
+    }
 
     /// Escapes are removed from a quoted mailbox name only: a literal name is the
     /// name exactly as sent, backslashes and quotes included.

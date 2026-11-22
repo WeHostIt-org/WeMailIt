@@ -951,6 +951,46 @@ fn migration_6_gives_every_database_a_lasting_random_id() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Migration 7: an account from before it has no recorded sync outcome (the
+/// desktop's `account_list` shows `state: null` for it) until one is recorded.
+#[test]
+fn migration_7_leaves_existing_accounts_without_a_sync_outcome() {
+    let dir = std::env::temp_dir().join(format!("wemailit-outcome-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v6.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    {
+        let mut conn = Connection::open(&path).unwrap();
+        migrations::migrate_to(&mut conn, 6).unwrap();
+        let config = to_json(&AccountConfig::mailcow(
+            "Ada",
+            "ada@example.org",
+            "mail.example.org",
+        ))
+        .unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO accounts (id, config_json, created_at, owner) \
+               VALUES (1, '{config}', 0, 'local');"
+        ))
+        .unwrap();
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.accounts(&l()).unwrap().len(), 1, "data kept");
+    assert_eq!(store.sync_outcome(&l(), AccountId(1)).unwrap(), None);
+    assert!(store
+        .set_sync_outcome(&l(), AccountId(1), SyncOutcome::Connected)
+        .unwrap());
+    assert_eq!(
+        store
+            .sync_outcome(&l(), AccountId(1))
+            .unwrap()
+            .map(|r| r.outcome),
+        Some(SyncOutcome::Connected)
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn accounts_per_owner_are_capped() {
     let mut store = Store::open_in_memory().unwrap();

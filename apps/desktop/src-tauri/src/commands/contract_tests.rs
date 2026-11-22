@@ -692,6 +692,7 @@ fn errors() -> Vec<CommandError> {
             message: "x".into(),
             field: None,
             rejected: Vec::new(),
+            auth: None,
         };
         all.push(super::error::mail_error(&err));
         all.push(super::error::action_error(&err));

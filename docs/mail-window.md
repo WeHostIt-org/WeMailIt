@@ -156,8 +156,16 @@ web client, with your computer doing the server's part. The differences:
   new WeMailIt window. A web link (`http://` or `https://`) opens in your default
   browser; an email link (`mailto:`) opens a new message in your default mail program.
   Nothing else opens: links to files on your computer or a network share, scripts and
-  every other kind of link do nothing. Web links to your own computer (`localhost`) and
-  links with a user name or password in them do nothing either.
+  every other kind of link do nothing. Web links to your own computer (`localhost`),
+  links with a user name or password in them, and links with unusual characters (a
+  server name with anything but letters, digits, dots and dashes, or characters such
+  as `"`, `|`, `^`, `<`, `>` or spaces in the address) do nothing either. At most a few
+  links open at once, then about one a second; more clicks in a row are ignored. The
+  WeMailIt window itself never goes to another page, and is never sent to the browser.
+- **Odd server names in links** (in the web client too): a web link whose server name
+  has anything but letters, digits, dots and dashes (an underscore, `!`, `~`…) is
+  removed when the message is cleaned, and its text stays. International names are
+  kept in their `xn--` form.
 - **Attachments**: click one and WeMailIt's own **Save** dialog opens, usually in your
   **Downloads** folder, with the attachment's name filled in. Choose any folder and
   name and press Save; Windows asks first if a file of that name is already there. The
@@ -169,7 +177,12 @@ web client, with your computer doing the server's part. The differences:
   `.part`) and gives it your chosen name only once it is complete. If saving fails, the
   temporary file is removed, a file you already had under that name is left as it was,
   and the reason is shown under the attachments (for example "The attachment could not
-  be saved there. Choose another folder and try again.").
+  be saved there. Choose another folder and try again."). Closing the window while a
+  file is being written does not cut it off: WeMailIt finishes first.
+- **Saved attachments are marked as coming from the internet** (the "Mark of the Web",
+  as for a file your browser downloads), so Windows SmartScreen and Office's Protected
+  View treat them with the same care. On a drive that cannot hold the mark (for example
+  a USB stick formatted FAT32 or exFAT) the file is saved without it.
 - **Limits**: as on the server, an attachment can be at most **40 MB**, at most two are
   saved at once and at most 60 a minute, and saving an attachment does not mark its
   message as read. **Save All** and previews are not available yet.

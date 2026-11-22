@@ -45,7 +45,7 @@ impl FakeImap {
     ///
     /// If the listener cannot be bound or the certificate cannot be made.
     pub async fn start() -> Self {
-        let cert = TestCert::new(&["127.0.0.1"]);
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
         let config = FakeConfig {
             tls: FakeTls::Implicit(cert.server_config.clone()),
             // The configured pair is unusable; users come from `add_user`.
@@ -265,14 +265,14 @@ impl std::fmt::Debug for FakeSmtp {
 }
 
 impl FakeSmtp {
-    /// Starts a server with a fresh self-signed certificate for `127.0.0.1`.
+    /// Starts a server with a fresh self-signed certificate for `127.0.0.1` and `localhost`.
     ///
     /// # Panics
     ///
     /// If the listener cannot be bound or the certificate cannot be made.
     pub async fn start(options: FakeSmtpOptions) -> Self {
         use crate::smtp::fake::{FakeSmtpConfig, FakeSmtpServer};
-        let cert = TestCert::new(&["127.0.0.1"]);
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
         let hold = options
             .hold_after_data
             .then(|| crate::imap::fake::Hold::new("DATA"));

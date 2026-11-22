@@ -245,8 +245,15 @@ impl SecretStore for CredentialManagerStore {
         // Held across the read, the change and the write.
         let session = backend::session();
         // A failure to read is returned and nothing is written: only an entry
-        // that exists and cannot be decoded is replaced.
-        let mut entry = match session.read(&target)? {
+        // that exists and cannot be decoded is replaced. "Not found" is read
+        // once more before it is believed: Credential Manager has answered it
+        // for an entry that exists (see the module docs), and writing an empty
+        // entry then would drop the account's other kind of password.
+        let first = match session.read(&target)? {
+            Some(blob) => Some(blob),
+            None => session.read(&target)?,
+        };
+        let mut entry = match first {
             None => Entry::empty(),
             Some(blob) => match Entry::decode(&blob) {
                 Ok(entry) => entry,
@@ -318,6 +325,11 @@ mod backend {
         /// Credential Manager error would (no other way to provoke one).
         pub(super) static FAIL_NEXT_READ: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
+        /// Tests only: the next [`Session::read`] on this thread answers "not
+        /// found" without asking Windows, as Credential Manager sometimes does
+        /// for an entry that exists.
+        pub(super) static MISS_NEXT_READ: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
     }
 
     /// Exclusive use of Credential Manager within this process, for as long as
@@ -380,6 +392,10 @@ mod backend {
                 return Err(Error::SecretStore(
                     "Windows Credential Manager failed (test)".to_owned(),
                 ));
+            }
+            #[cfg(test)]
+            if MISS_NEXT_READ.with(|miss| miss.replace(false)) {
+                return Ok(None);
             }
             match entry(target)?.get_secret() {
                 Ok(blob) => Ok(Some(Zeroizing::new(blob))),
@@ -889,6 +905,25 @@ mod tests {
             assert_eq!(before.as_slice(), after.as_slice());
             assert_eq!(store.get(&imap).unwrap().unwrap().expose(), "kept");
             assert_eq!(store.get(&smtp).unwrap().unwrap().expose(), "kept too");
+        }
+
+        /// A false "not found" on the read inside `set` (Credential Manager
+        /// has answered it for an entry that exists) does not drop the other
+        /// kind of password stored in the same entry: `set` reads once more.
+        #[test]
+        fn a_false_not_found_inside_set_keeps_the_other_password() {
+            let (store, accounts) = setup(&[8]);
+            let _cleanup = Cleanup {
+                store: &store,
+                accounts,
+            };
+            let imap = key(8, SecretKind::ImapPassword);
+            let smtp = key(8, SecretKind::SmtpPassword);
+            store.set(&imap, Secret::from("mailbox")).unwrap();
+            backend::MISS_NEXT_READ.with(|miss| miss.set(true));
+            store.set(&smtp, Secret::from("sending")).unwrap();
+            assert_eq!(store.get(&imap).unwrap().unwrap().expose(), "mailbox");
+            assert_eq!(store.get(&smtp).unwrap().unwrap().expose(), "sending");
         }
 
         /// B1: two mail databases (two data directories) under one Windows

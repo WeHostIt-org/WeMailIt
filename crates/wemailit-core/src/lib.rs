@@ -67,9 +67,9 @@ mod tls;
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{
-    Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer, OwnerHandle,
-    SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation, TestHooks,
-    VerifyFailure, VerifyFailureKind,
+    same_host, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer,
+    OwnerHandle, SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation,
+    TestHooks, VerifyFailure, VerifyFailureKind,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -99,8 +99,8 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 /// release binary does not contain it.
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
-pub use error::{ConnectProblem, Error, ErrorCode, MailError, Result};
-pub use html::{HtmlProblem, SafeHtml};
+pub use error::{AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result};
+pub use html::{is_plain_link_host, HtmlProblem, SafeHtml};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,

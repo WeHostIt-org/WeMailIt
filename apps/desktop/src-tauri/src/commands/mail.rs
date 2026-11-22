@@ -25,12 +25,12 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use wemailit_core::{
-    AccountId, ActionSelection, ConversationId, DraftLink, Engine, ErrorCode as MailCode,
-    FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId, Paging, SearchQuery,
-    SecretKind,
+    AccountId, ActionSelection, AuthDetail, ConversationId, DraftLink, Engine,
+    ErrorCode as MailCode, FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId,
+    Paging, SearchQuery, SecretKind,
 };
 
-use super::accounts::AccountStatus;
+use super::accounts::{AccountStatus, ServerConfirm};
 use super::attachments::SaveDialog;
 use super::error::{action_error, mail_error, CommandError};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
@@ -88,6 +88,9 @@ struct Inner {
     in_flight: InFlight,
     /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
     save_dialog: OnceLock<Arc<dyn SaveDialog>>,
+    /// The confirmation of a new mail server in Server Settings
+    /// ([`MailHost::set_server_confirm`]).
+    server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
 }
 
 #[derive(Debug, Default)]
@@ -187,6 +190,7 @@ impl MailHost {
                 sent_copies: Mutex::new(Registry::default()),
                 in_flight: InFlight::default(),
                 save_dialog: OnceLock::new(),
+                server_confirm: OnceLock::new(),
             }),
         }
     }
@@ -311,6 +315,22 @@ impl MailHost {
 
 /// What the account commands use of the host.
 impl MailHost {
+    /// Sets the confirmation Server Settings shows before the saved passwords
+    /// go to a new host (the native dialog in the app, a stand-in in tests).
+    /// Only the first call counts; without one, such a change fails with
+    /// `internal` before anything is contacted.
+    pub fn set_server_confirm(&self, confirm: Arc<dyn ServerConfirm>) {
+        let _ = self.inner.server_confirm.set(confirm);
+    }
+
+    pub(super) fn server_confirm(&self) -> Result<Arc<dyn ServerConfirm>, CommandError> {
+        self.inner
+            .server_confirm
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
+    }
+
     /// The desktop's limits.
     pub(super) fn policy(&self) -> Policy {
         self.inner.policy
@@ -394,23 +414,34 @@ impl MailHost {
     }
 
     /// What a finished sync of `account` (started at password epoch `epoch`)
-    /// leaves: its status, and after a clear refusal of the saved password
-    /// (the engine's `authentication_failed`: an IMAP `NO` that is not
-    /// `[UNAVAILABLE]`, or no saved password) the IMAP password is removed so
-    /// it is not tried again and again (which could lock the mailbox). A
-    /// timeout, a network error or "try later" removes nothing. Nothing at all
-    /// when the account's passwords or servers changed since the sync started.
-    async fn after_sync(
+    /// leaves: its status ("Password Needed" for every refusal of the saved
+    /// password, and when none is saved), and the saved IMAP password is
+    /// removed, so it is not tried again and again (which could lock the
+    /// mailbox), **only** when the IMAP server answered
+    /// `NO [AUTHENTICATIONFAILED]` (RFC 5530: the password is wrong;
+    /// [`AuthDetail::CredentialsRefused`]). A bare `NO`, `NO [ALERT]` or any
+    /// other answer records "Password Needed" and keeps the password (it may be
+    /// a locked or disabled mailbox, not a wrong password). No saved password
+    /// ([`AuthDetail::NoSavedPassword`]) records the status and calls no
+    /// removal (Credential Manager has answered "not found" for an entry that
+    /// exists). A timeout, a network error or "try later" removes nothing.
+    /// Nothing at all when the account's passwords or servers changed since
+    /// the sync started.
+    pub(super) async fn after_sync(
         &self,
         mail: &OwnerHandle,
         account: AccountId,
         epoch: u64,
         result: Result<(), &wemailit_core::MailError>,
     ) {
-        let status = match result {
-            Ok(()) => AccountStatus::Connected,
+        let (status, remove) = match result {
+            Ok(()) => (AccountStatus::Connected, false),
             Err(e) => match AccountStatus::after_failure(e) {
-                Some(status) => status,
+                Some(status) => (
+                    status,
+                    status == AccountStatus::PasswordNeeded
+                        && e.auth == Some(AuthDetail::CredentialsRefused),
+                ),
                 None => return,
             },
         };
@@ -418,7 +449,7 @@ impl MailHost {
         if self.password_epoch(account) != epoch {
             return;
         }
-        if status == AccountStatus::PasswordNeeded {
+        if remove {
             if let Err(e) = mail
                 .remove_password(account, SecretKind::ImapPassword)
                 .await
@@ -717,10 +748,16 @@ async fn sync_account(host: &MailHost, args: AccountArgs) -> Result<SyncResultVi
     let mail = host.mail()?;
     let slot = host.slot(SlotKind::Sync)?;
     let task_host = host.clone();
-    // Read before the sync starts: a password saved while it runs changes it.
-    let epoch = host.password_epoch(account);
     let task = tokio::spawn(async move {
         let _slot = slot;
+        // Read before the sync starts, under the password lock: a password
+        // change or a Server Settings check holds it while it runs and bumps
+        // the epoch, so this sync either waits for it and reads the new epoch,
+        // or started before it and its outcome counts for nothing.
+        let epoch = {
+            let _passwords = task_host.lock_passwords().await;
+            task_host.password_epoch(account)
+        };
         let result = mail.sync_account(account).await;
         // Kept for the Accounts page and the main window (also when the
         // command stopped waiting).

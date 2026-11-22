@@ -45,8 +45,11 @@ tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
 zeroize = { version = "1", features = ["serde"] }
 # A link clicked in a mail opens in the person's browser or mail program, from
 # Rust only (src/links.rs; `http`, `https` and `mailto` only). No IPC command,
-# unlike Tauri's opener plugin.
-open = "5"
+# unlike Tauri's opener plugin. `shellexecute-on-windows`: on Windows the
+# address goes straight to `ShellExecuteExW` (the URL's registered handler)
+# instead of a PowerShell `Start-Process` with an Explorer fallback; no shell
+# or script interpreter is started.
+open = { version = "5", features = ["shellexecute-on-windows"] }
 # A saved attachment is written to a temporary file next to the chosen one and
 # renamed into place; the temporary file is removed on any failure
 # (src/commands/attachments.rs).
@@ -63,10 +66,14 @@ keyring = { version = "3.6", default-features = false, features = ["windows-nati
 #   wemailit-server. See src/main.rs.
 # - `rfd`: the native Save dialog for attachments, opened from Rust only (the
 #   window gets no dialog or file permission; src/commands/attachments.rs). The
-#   library Tauri's dialog plugin uses, without the plugin's IPC commands.
+#   library Tauri's dialog plugin uses, without the plugin's IPC commands. Also
+#   the confirmation before Server Settings signs in to a new host
+#   (src/commands/accounts.rs). `common-controls-v6`: on Windows that message
+#   is a Task Dialog, which shows the button labels (Cancel, Sign In) instead of
+#   OK/Cancel; the app's manifest (tauri-build's) asks for Common Controls 6.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 cap = "0.1"
-rfd = { version = "0.15", default-features = false }
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
 
 # `rfd` on Linux: through GTK, as Tauri itself.
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -88,6 +88,14 @@ pub fn startup_status(state: State<'_, EngineState>) -> StartupStatus {
 
 /// The JSON arguments of a mail command: `invoke(name, args)` sends an object;
 /// a raw (binary) body is refused.
+///
+/// The body is cloned: Tauri hands a command only a borrowed `Request` (its
+/// `body()` is `&InvokeBody`; no command argument type gives the body by
+/// value), so it cannot be taken. Tauri's own copy of the arguments, password
+/// fields included, stays in its IPC message until the command returns and is
+/// then freed **without being wiped**, as are the webview's copies. What is
+/// wiped is the clone's password strings, which move into
+/// [`accounts::Password`] when the arguments are parsed.
 fn arguments(request: &Request<'_>) -> Result<Value, CommandError> {
     match request.body() {
         InvokeBody::Json(value) => Ok(value.clone()),

@@ -957,8 +957,13 @@ the helper; the helper is the backstop, not a replacement.
   Never kept: event handlers, `id`, `name`, `class`, `srcdoc`, `srcset`, `ping`,
   `formaction`, `xlink:href`, `background`, and `title` on any element (a tooltip on an
   element inside or around a link shows over the link and could fake its destination).
-- Links: parsed with the `url` crate; only `http`/`https` with a host and no user name
-  or password, and `mailto` with one plain address only (`?subject=`, `body=`, `cc=`,
+- Links: parsed with the `url` crate; only `http`/`https` with a plain host and no
+  user name or password (`is_plain_link_host`: an IPv4 or IPv6 address, or a name of
+  ASCII letters, digits, `.` and `-` only, so international names are kept in their
+  `xn--` form and a host with `_`, `!`, `~`, `$`, `&`, quotes, brackets, `+`, `,`, `;`,
+  `=`, a backtick or braces drops the link, which the `url` crate would otherwise let
+  through and Windows' URL handlers could read differently; this is visible: such
+  links now show as plain text on the web too), and `mailto` with one plain address only (`?subject=`, `body=`, `cc=`,
   `bcc=` and other header fields are dropped; the percent-decoded address must be
   `local@domain` with a local part of ASCII letters, digits and `. ! ' * + _ ~ -` and
   dot-separated domain labels of letters, digits and `-`, so several recipients, a
@@ -1216,16 +1221,22 @@ from a server or the `asset:` protocol:
   permission check.
 - **Links and windows** (`links.rs`). The main window is opened by `lib.rs` from its
   configuration (`create: false` in `tauri.conf.json`) with two handlers. Navigation:
-  the window may load only the app's own origin; an `http`, `https` or `mailto`
-  address it is asked to load opens outside instead, anything else is refused (the mail
-  scheme too: the document is shown only inside the frame). New windows: never created.
-  Every mail link has `target="_blank"` (the sanitiser's), so a click asks for a new
-  window; the handler refuses it and, for `http` and `https` with a host that is not
-  this computer (`localhost`, `*.localhost`) and without a user name or password, or a
-  `mailto` address, opens it in the default browser or mail program with the `open`
-  crate, from Rust, on a thread of its own. `file:`, `javascript:`, `data:`, UNC paths
-  and every other scheme are refused, and nothing opens. The window has no opener,
-  shell or dialog permission. Logs name the decision only, never the address.
+  the window may load only the app's own origin; every other address is refused and
+  nothing opens (the mail scheme too: the document is shown only inside the frame), so
+  a script in the window cannot open outside programs by navigating. New windows: never
+  created. Every mail link has `target="_blank"` (the sanitiser's), so a click asks for
+  a new window; only this handler can open something outside. It refuses the window
+  and, for `http` and `https` with a plain host (`is_plain_link_host`, as the
+  sanitiser) that is not this computer (`localhost`, `*.localhost`) and without a user
+  name or password, or a `mailto` address of one plain address, and with no `"`, `^`,
+  `|`, `<`, `>`, backtick, whitespace, control character or stray `%` in the address,
+  opens it in the default browser or mail program with the `open` crate
+  (`shellexecute-on-windows`: `ShellExecuteExW` directly, never PowerShell or an
+  Explorer fallback), from Rust, on a thread of its own. At most 3 open at once, then
+  one a second (`OutsideLimiter`); more are dropped quietly (`link_rate_limited` in the
+  log). `file:`, `javascript:`, `data:`, UNC paths and every other scheme are refused,
+  and nothing opens. The window has no opener, shell or dialog permission. Logs name
+  the decision only, never the address.
 - **Remote images** stay blocked exactly as on the web (the same sanitiser and policy);
   there is no Load Images control.
 
@@ -1459,7 +1470,9 @@ shared by background sync of all accounts, opening bodies, sending and the Sent 
 Everything else keeps the default.
 
 **One instance.** `tauri-plugin-single-instance` makes a second launch focus the
-running window and exit. Behind it, the engine host holds an exclusive OS lock on
+running window and exit; if the window was closed while work was still finishing
+(see **Sends survive closing the window**), the running instance opens it again and
+does not exit when that work ends. Behind it, the engine host holds an exclusive OS lock on
 `wemailit.lock` (`File::try_lock`, released when the process ends, also after a
 crash) while the engine is open; a second process on the same data directory gets
 `already_running`. The engine alone would not stop it: SQLite in WAL mode lets two
@@ -1583,8 +1596,13 @@ HTML mail is not a command: the frame loads it from the app's `wemailit-mail` sc
   in 64 KiB pieces, at most the engine's limit and within the server's sending deadline
   (60 seconds plus one second per 64 KiB), flushed to disk, then renamed over the chosen
   name; on any failure the temporary file is removed and an existing file of that name
-  is left as it was (`500` with a fixed text, or `413`, `504`). Only the chosen folder
-  is written to. The file is never opened or run. The window has no dialog or file
+  is left as it was (`500` with a fixed text, or `413`, `504`). The saved file is then
+  marked as coming from the internet: an NTFS `Zone.Identifier` stream with
+  `ZoneId=3` (`mark_from_internet`), so `SmartScreen` and Office's Protected View treat
+  it as a download; a volume without streams (FAT32, exFAT) keeps the file unmarked,
+  logged at debug level. The write holds an in-flight guard, so closing the window
+  does not cut a file off. Only the chosen folder is written to. The file is never
+  opened or run. The window has no dialog or file
   system permission; logs carry the command and the error code only.
 
 - **Arguments.** Ids are JSON integers (in results they stay strings, as on the
@@ -1638,9 +1656,11 @@ HTML mail is not a command: the frame loads it from the app's `wemailit-mail` sc
   2 at once. A refusal is `429 rate_limited` with `retryAfterSeconds`.
 - **Sends survive closing the window.** A send, the saving of its Sent copy, a flag
   change and a move each run in a Tokio task of their own holding an in-flight guard;
-  dropping the command (the window closed) does not stop them. Closing the last window
-  asks to exit (`RunEvent::ExitRequested`); while work is in flight, `lib.rs` prevents
-  the exit and exits once it has finished, at most 2 minutes later. The Sent-copy
+  dropping the command (the window closed) does not stop them. Writing a saved
+  attachment holds the same guard. Closing the last window asks to exit
+  (`RunEvent::ExitRequested`); while work is in flight, `lib.rs` prevents the exit and
+  exits once it has finished, at most 2 minutes later, unless a second launch opened
+  the window again meanwhile (then it keeps running). The Sent-copy
   outcome is kept in memory by account and idempotency key for an hour, at most
   10 000, as on the server; after a restart `mail_sent_copy` answers `not_found`.
 - **Logging.** A failed command logs its name and error code only (`warn` for 5xx,
@@ -1665,7 +1685,7 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 | `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
 | `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
 | `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
-| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`). |
+| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`). |
 
 `AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
 `kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
@@ -1717,10 +1737,26 @@ seconds, or null) and `state` (`{status, at}` or null).
   transaction, only after both checks worked; the mail is downloaded again on the next
   Sync. The web client asks first ("Changing The Incoming Server Removes Downloaded Mail
   For This Account"). A failed check changes nothing.
+- **New server confirmation.** The saved passwords would be sent to whatever server
+  the arguments name, and the window's content is not trusted. So when the IMAP or
+  SMTP host name differs from the saved one (`HostChange::between`, the same
+  comparison), Rust asks first in a native warning dialog over the main window, before
+  any connection: "Sign In To A New Mail Server?", naming the account and the new
+  host(s), with Cancel and Sign In buttons (`NativeServerConfirm`, `rfd` with
+  `common-controls-v6` so the buttons carry these labels). Cancel is the first button,
+  so it is the default and Enter declines; any answer but Sign In (closing the dialog
+  too) declines. Declined is
+  `409 conflict` ("WeMailIt did not sign in to the new server. Nothing was changed.").
+  A port or security change on the same hosts asks nothing. The page cannot answer
+  the dialog: it is a Windows dialog, not part of the web content. Tests replace it
+  through the `ServerConfirm` trait.
 - **Passwords.** They travel only in the arguments of `account_add` and
   `account_change_password`, are held as `Secret` (wiped when dropped, `[redacted]`
   when printed) and go to the engine, which writes them to Windows Credential Manager.
-  No result and no error contains one, and nothing logs one. The web client passes them
+  No result and no error contains one, and nothing logs one. Not every copy is wiped:
+  Tauri lends a command only a reference to the IPC body, so the arguments are parsed
+  from a clone and Tauri's own copy of the JSON (and the webview's) is freed without
+  wiping; the size check reads the borrowed body without making another copy. The web client passes them
   straight to the command and clears them from its state as soon as the call settles
   (also when it fails). `smtpPassword` absent or null removes a separate sending
   password saved before (`account_change_password`) or saves none (`account_add`).
@@ -1729,22 +1765,35 @@ seconds, or null) and `state` (`{status, at}` or null).
   store checks that each delete worked) and only then the account and its downloaded
   mail from `mail.db`. If a password cannot be deleted, nothing is removed and the
   command fails. Nothing on the mail server is touched. A sync of the account that is
-  running is stopped by the engine.
+  running is stopped by the engine. Removing counts as an account check (the limit
+  below) and holds the password lock, so it cannot interleave with a password change or
+  a sync's password removal.
+- **A half-finished add.** If the sending password cannot be saved after the account
+  was added, the add removes the account again. If that removal fails too, the command
+  answers `500 internal` with "The sending password could not be saved, and the
+  account may still be listed. Remove it in Settings, then add it again." (logged as
+  `account_add` with the code only).
 - **Status** (`connected`, `password_needed`, `cannot_connect`) is what the last
   sync, add, password change or Server Settings check found. The engine keeps it with
   the account in `mail.db` (`OwnerHandle::record_sync_outcome`, migration 7), so it
   survives a restart; an account never synced or checked has none.
-- **A refused saved password is removed.** When a sync is answered with a clear
-  refusal of the saved password (IMAP `NO` without `[UNAVAILABLE]`, or no password
-  saved: the engine's `authentication_failed`), the desktop removes the saved IMAP
+- **A refused saved password is removed only when the server says so plainly.** When a
+  sync's IMAP sign-in is answered `NO [AUTHENTICATIONFAILED]` (RFC 5530; the engine's
+  `Error::CredentialsRefused`, carried to the desktop as `MailError::auth =
+  CredentialsRefused`, which is never serialised), the desktop removes the saved IMAP
   password (`OwnerHandle::remove_password`, the store's checked delete) and records
-  Password Needed, so WeMailIt does not keep trying it and lock the mailbox. A timeout,
-  a network error or a "try later" answer never removes it. A password saved while that
-  sync ran is never removed by it: password changes and the removal take one lock, and
-  a per-account counter bumped by every password or server change makes the outcome of
-  an older sync count for nothing. Refused sends, body downloads and Server Settings
-  checks remove nothing.
-- **Limits.** Add, detect, change password and Server Settings count as account checks: 20 per
+  Password Needed, so WeMailIt does not keep trying it and lock the mailbox. A bare
+  `NO`, `NO [ALERT]` or other refusal records Password Needed but keeps the password
+  (such answers are also used for a locked or disabled mailbox). No password saved
+  (`MissingSecret`) records Password Needed and removes nothing. A timeout, a network
+  error or a "try later" answer never removes it. A password saved while that sync ran
+  is never removed by it: the sync reads the per-account counter under the password
+  lock when it starts; password changes, Server Settings and Remove hold that lock for
+  their whole run and bump the counter before and after saving; and the removal takes
+  the lock and compares the counter, so the outcome of an older sync, or of one that
+  started during a check, counts for nothing. Refused sends, body downloads and Server
+  Settings checks remove nothing.
+- **Limits.** Add, detect, change password, Server Settings and Remove count as account checks: 20 per
   15 minutes (`429 rate_limited`; the server's sign-in budget is 20 checks, one more
   every 3 minutes), on top of the engine's own limit on adding accounts (5 checks, then
   one more each minute) and its cap of 20 accounts. One check runs at a time

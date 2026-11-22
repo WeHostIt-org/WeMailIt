@@ -10,7 +10,7 @@
 //! | `account_add_cancel` | Stops the check `account_add` is running, while it can still be stopped. |
 //! | `account_change_password` | Signs in to both servers with the new password(s), then saves them (and the separate sending password, or removes it). |
 //! | `account_remove` | Removes the account, its saved passwords and its downloaded mail from this computer. |
-//! | `account_update_servers` | Server Settings: signs in to the new servers with the saved passwords, then saves them; a new IMAP host removes the downloaded mail. |
+//! | `account_update_servers` | Server Settings: asks outside the window before a new host gets the saved passwords; signs in to the new servers with them, then saves them; a new IMAP host removes the downloaded mail. |
 //!
 //! The server has no routes for these (its mail accounts are added by Mailbox
 //! Login), so these follow its rules where it has them: its `Endpoint` and
@@ -23,10 +23,19 @@
 //! **Passwords** arrive only in the arguments of `account_add` and
 //! `account_change_password`, as [`Password`] (`[redacted]` when printed, wiped
 //! when dropped), and go to the engine, which keeps them in the secret store
-//! (Windows Credential Manager in the app). `account_update_servers` uses the
-//! saved ones and never sees them. No result and no error contains one; errors
-//! are fixed texts, never the mail server's words; the log gets the command name
-//! and the error code only ([`dispatch`]).
+//! (Windows Credential Manager in the app). Only that copy is wiped: the
+//! webview's and Tauri's own copies of the IPC message are freed without
+//! being wiped (Tauri lends the command its body and does not let it take it;
+//! see `commands::arguments`). `account_update_servers` uses the saved ones and
+//! never sees them. No result and no error contains one; errors are fixed
+//! texts, never the mail server's words; the log gets the command name and the
+//! error code only ([`dispatch`]).
+//!
+//! **A new server is confirmed outside the window.** Server Settings with an
+//! IMAP or SMTP host that is not the saved one asks first, in a native dialog
+//! shown from Rust ([`ServerConfirm`], [`HostChange`]), before the saved
+//! passwords are offered to it; declining is `409 conflict` and changes
+//! nothing. A new port or security on the same hosts asks nothing.
 //!
 //! **The sending check** signs in to the SMTP submission server and quits
 //! (`Engine::verify_smtp_login_within`): nothing is sent. Only an SMTP `535` is
@@ -41,11 +50,13 @@
 //! **Status.** "Connected", "Password Needed" and "Cannot Connect" come from the
 //! last sync or check of the account ([`AccountStatus`]), which the engine keeps
 //! in the mail database (`OwnerHandle::record_sync_outcome`), so they survive a
-//! restart. A sync the mail server answers with a clear refusal of the saved
-//! password (IMAP `NO` without `[UNAVAILABLE]`, or no saved password) removes
-//! that password (`OwnerHandle::remove_password`) and records "Password
-//! Needed"; a timeout, a network error or "try later" never removes it (see
-//! `mail::sync_account`).
+//! restart. A sync the mail server refuses (an IMAP `NO` without
+//! `[UNAVAILABLE]` or a similar code), or that finds no saved password, records
+//! "Password Needed". The saved IMAP password is removed
+//! (`OwnerHandle::remove_password`) only when the server answered
+//! `NO [AUTHENTICATIONFAILED]`; a bare `NO`, `NO [ALERT]`, a missing password,
+//! a timeout, a network error or "try later" never removes it (see
+//! `MailHost::after_sync`).
 
 use std::fmt;
 use std::net::IpAddr;
@@ -340,7 +351,9 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
 }
 
 async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    if json_size(&args) > MAX_ARGS_BYTES {
+    // Measured without serialising: a serialised copy would hold the password
+    // in one more buffer that is never wiped.
+    if super::mail::json_size(&args, MAX_ARGS_BYTES) > MAX_ARGS_BYTES {
         return Err(CommandError::payload_too_large());
     }
     match name {
@@ -357,12 +370,6 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "account_update_servers" => to_json(update_servers(host, parse(args)?).await),
         _ => Err(CommandError::not_found()),
     }
-}
-
-/// The size of `value` as JSON.
-fn json_size(value: &Value) -> usize {
-    // Account arguments are small and flat: the serialised length is exact.
-    serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, CommandError> {
@@ -611,6 +618,17 @@ pub fn check_stopped() -> CommandError {
         409,
         ErrorCode::Conflict,
         "The check was stopped. Nothing was saved.",
+    )
+}
+
+/// `500 internal`: the sending password could not be saved after the account
+/// was added, and removing the account again failed too.
+pub fn half_added() -> CommandError {
+    CommandError::new(
+        500,
+        ErrorCode::Internal,
+        "The sending password could not be saved, and the account may still be listed. Remove \
+         it in Settings, then add it again.",
     )
 }
 
@@ -946,7 +964,14 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
         if let Some(sending) = smtp_password {
             if let Err(e) = mail.set_smtp_password(account.id, Some(sending)).await {
                 // Do not leave an account without its sending password behind.
-                let _ = mail.remove_account(account.id).await;
+                if let Err(undo) = mail.remove_account(account.id).await {
+                    tracing::warn!(
+                        command = "account_add",
+                        code = undo.code.as_str(),
+                        "removing a half-added account failed"
+                    );
+                    return Err(half_added());
+                }
                 return Err(mail_error(&e));
             }
         }
@@ -1005,6 +1030,10 @@ async fn change_password(
         task_host.bump_password_epoch(account_id);
         mail.set_password(account_id, new_password).await?;
         mail.set_smtp_password(account_id, smtp_password).await?;
+        // And again now that the last password is saved, still under the
+        // lock: no sync whose epoch was read while the passwords were being
+        // written counts either.
+        task_host.bump_password_epoch(account_id);
         task_host
             .record_status(account_id, AccountStatus::Connected)
             .await;
@@ -1018,11 +1047,153 @@ async fn change_password(
     view_of(host, account).await
 }
 
+/// What Server Settings asks before the saved passwords go to a host they
+/// were not saved for ([`ServerConfirm`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostChange {
+    /// The account's email address.
+    pub email: String,
+    /// The new incoming host, if it is not the saved one.
+    pub imap: Option<String>,
+    /// The new outgoing host, if it is not the saved one.
+    pub smtp: Option<String>,
+}
+
+impl HostChange {
+    /// The change from `saved` to the new `imap` and `smtp` endpoints, when a
+    /// host differs (compared as the engine's [`wemailit_core::same_host`]:
+    /// without case or a trailing dot); `None` for a change of only ports or
+    /// security.
+    pub fn between(saved: &AccountConfig, imap: &Endpoint, smtp: &Endpoint) -> Option<Self> {
+        let changed =
+            |old: &str, new: &str| (!wemailit_core::same_host(old, new)).then(|| new.to_owned());
+        let change = Self {
+            email: saved.email.clone(),
+            imap: changed(&saved.imap.host, &imap.host),
+            smtp: changed(&saved.smtp.host, &smtp.host),
+        };
+        (change.imap.is_some() || change.smtp.is_some()).then_some(change)
+    }
+
+    /// The dialog's title.
+    pub fn title(&self) -> &'static str {
+        "Sign In To A New Mail Server?"
+    }
+
+    /// The dialog's text: the address, the new host(s), and that the saved
+    /// password goes there.
+    pub fn text(&self) -> String {
+        let hosts = match (&self.imap, &self.smtp) {
+            (Some(imap), Some(smtp)) if imap == smtp => format!("{imap} (incoming and outgoing)"),
+            (Some(imap), Some(smtp)) => format!("{imap} (incoming) and {smtp} (outgoing)"),
+            (Some(imap), None) => format!("{imap} (incoming)"),
+            (None, Some(smtp)) => format!("{smtp} (outgoing)"),
+            (None, None) => String::new(),
+        };
+        format!(
+            "The Server Settings for {} now name a new mail server: {hosts}.\n\nWeMailIt will \
+             sign in there with the password saved for this account. Go on only if you made \
+             this change yourself and trust this server.",
+            self.email
+        )
+    }
+}
+
+/// Asks the person, outside the app window, whether the saved passwords may be
+/// offered to a new host ([`HostChange`]). The native dialog in the app; tests
+/// supply the answer.
+pub trait ServerConfirm: Send + Sync + fmt::Debug {
+    /// Shows the question and waits for the answer: `true` only when the
+    /// person chose to sign in to the new server. Blocks; called on a blocking
+    /// thread.
+    fn confirm(&self, change: &HostChange) -> bool;
+}
+
+/// The label of the button that goes on in [`NativeServerConfirm`].
+pub const SIGN_IN_BUTTON: &str = "Sign In";
+
+/// The label of the button that does not.
+pub const CANCEL_BUTTON: &str = "Cancel";
+
+/// The native confirmation (`rfd`), over the app's main window, as a warning
+/// with the buttons Cancel and Sign In. Cancel is the default button (Enter),
+/// and Escape or closing the dialog also answer no.
+///
+/// `rfd` offers no choice of default button: the first one is the default. So
+/// Cancel is passed as `rfd`'s first ("ok") button and Sign In as its second,
+/// and only the answer "Sign In" counts as yes. On Windows this is a Task
+/// Dialog (`rfd`'s `common-controls-v6`; the app's manifest asks for Common
+/// Controls 6), which shows the two labels.
+pub struct NativeServerConfirm<R: tauri::Runtime> {
+    app: tauri::AppHandle<R>,
+}
+
+impl<R: tauri::Runtime> NativeServerConfirm<R> {
+    /// The dialog for `app`'s main window.
+    pub fn new(app: tauri::AppHandle<R>) -> Self {
+        Self { app }
+    }
+}
+
+impl<R: tauri::Runtime> fmt::Debug for NativeServerConfirm<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NativeServerConfirm")
+    }
+}
+
+impl<R: tauri::Runtime> ServerConfirm for NativeServerConfirm<R> {
+    fn confirm(&self, change: &HostChange) -> bool {
+        use tauri::Manager as _;
+        let mut dialog = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(change.title())
+            .set_description(change.text())
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                CANCEL_BUTTON.to_owned(),
+                SIGN_IN_BUTTON.to_owned(),
+            ));
+        if let Some(window) = self.app.get_webview_window(crate::MAIN_WINDOW) {
+            dialog = dialog.set_parent(&window);
+        }
+        is_sign_in(&dialog.show())
+    }
+}
+
+/// Whether the native dialog's answer is the Sign In button (and nothing else:
+/// Cancel, Escape, closing it, or a failure to show it are all no).
+pub fn is_sign_in(answer: &rfd::MessageDialogResult) -> bool {
+    matches!(answer, rfd::MessageDialogResult::Custom(label) if label == SIGN_IN_BUTTON)
+}
+
+/// `409 conflict`: the person did not agree to sign in to the new server.
+/// Nothing was contacted or changed.
+pub fn server_change_declined() -> CommandError {
+    CommandError::new(
+        409,
+        ErrorCode::Conflict,
+        "WeMailIt did not sign in to the new server. Nothing was changed.",
+    )
+}
+
 /// Server Settings: checks the new servers with the saved passwords (the
 /// engine's `update_servers`: IMAP sign-in and folder list, then SMTP sign-in,
 /// nothing sent), then saves them; a new IMAP host name removes the downloaded
 /// mail. In a task of its own that neither a closed window nor app exit cuts
 /// off. A refused saved password is reported and kept (see [`saved_rejected`]).
+///
+/// When the IMAP or the SMTP host is not the saved one, the person is asked
+/// first, outside the window ([`ServerConfirm`], from Rust), before any
+/// connection is made: a hostile page in the window cannot send the saved
+/// passwords to a server of its choosing. Declining is `409 conflict`
+/// ([`server_change_declined`]) and changes nothing.
+///
+/// The password lock is held for the whole task: a sync that starts meanwhile
+/// waits for it and then reads the new epoch, and one that ends meanwhile finds
+/// the epoch changed. No deadlock: the engine's `update_servers` waits for a
+/// running sync's engine work (its sync lock), but a sync takes the password
+/// lock only before that work starts (to read the epoch) and after it has
+/// ended and released the engine's lock (`MailHost::after_sync`), never while
+/// holding it; and nothing the engine does here waits for the desktop's locks.
 async fn update_servers(
     host: &MailHost,
     args: UpdateServersArgs,
@@ -1033,26 +1204,32 @@ async fn update_servers(
     let imap = endpoint(&mut problems, "imap", &args.imap);
     let smtp = endpoint(&mut problems, "smtp", &args.smtp);
     problems.finish()?;
-    own_account(host, account_id).await?;
+    let account = own_account(host, account_id).await?;
     let mail = host.mail()?;
     let (slot, _cancel) = host.check_slot()?;
     // Not stoppable: the dialog's Cancel is off while it checks.
     host.keep_check();
+    if let Some(change) = HostChange::between(&account.config, &imap, &smtp) {
+        let confirm = host.server_confirm()?;
+        let agreed = tokio::task::spawn_blocking(move || confirm.confirm(&change))
+            .await
+            .map_err(|_| CommandError::internal())?;
+        if !agreed {
+            return Err(server_change_declined());
+        }
+    }
     let limit = host.policy().check_timeout;
     let guard = host.in_flight().start();
     let task_host = host.clone();
     let task = tokio::spawn(async move {
         let _held = (slot, guard);
-        {
-            // A sync of the old servers that ends meanwhile no longer counts.
-            let _passwords = task_host.lock_passwords().await;
-            task_host.bump_password_epoch(account_id);
-        }
+        let _passwords = task_host.lock_passwords().await;
+        // A sync of the old servers that ends meanwhile no longer counts.
+        task_host.bump_password_epoch(account_id);
         let result = mail
             .update_servers(account_id, imap.to_core(), smtp.to_core(), limit)
             .await;
         if let Ok(ServerUpdate::Saved { .. }) = &result {
-            let _passwords = task_host.lock_passwords().await;
             task_host.bump_password_epoch(account_id);
             task_host
                 .record_status(account_id, AccountStatus::Connected)
@@ -1079,19 +1256,29 @@ async fn update_servers(
 /// Credential Manager store checks each delete) and the downloaded mail only
 /// after that; if a password cannot be deleted, nothing is removed and this
 /// fails.
+///
+/// Counted like the other account commands ([`MailHost::hit_check`]). The
+/// removal holds the password lock, so a password change or Server Settings
+/// save in progress finishes first and cannot write a password after the
+/// account's passwords were deleted; the account is forgotten (its epoch
+/// bumped) under the same lock.
 async fn remove(host: &MailHost, args: AccountArgs) -> Result<(), CommandError> {
+    host.hit_check()?;
     let account = id(args.account_id)?;
     let mail = host.mail()?;
     let guard = host.in_flight().start();
+    let task_host = host.clone();
     let task = tokio::spawn(async move {
         let _guard = guard;
-        mail.remove_account(account).await
+        let _passwords = task_host.lock_passwords().await;
+        let result = mail.remove_account(account).await;
+        if result.is_ok() {
+            task_host.forget_account(account);
+        }
+        result
     });
     match task.await {
-        Ok(Ok(())) => {
-            host.forget_account(account);
-            Ok(())
-        }
+        Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(mail_error(&e)),
         Err(_) => Err(CommandError::internal()),
     }
@@ -1105,9 +1292,12 @@ pub(super) fn example_errors() -> Vec<CommandError> {
         message: message.to_owned(),
         field: Some("imap.host"),
         rejected: Vec::new(),
+        auth: None,
     };
     let mut all = vec![
         check_stopped(),
+        server_change_declined(),
+        half_added(),
         rejected(Purpose::Add),
         rejected(Purpose::ChangePassword),
         smtp_rejected(Purpose::Add, false),
@@ -1272,6 +1462,7 @@ mod tests {
             message: "x".into(),
             field: None,
             rejected: Vec::new(),
+            auth: None,
         };
         assert_eq!(
             AccountStatus::after_failure(&err(MailCode::AuthenticationFailed)),
@@ -1292,6 +1483,7 @@ mod tests {
                 message: message.to_owned(),
                 field: None,
                 rejected: Vec::new(),
+                auth: None,
             },
             kind,
         };
@@ -1348,6 +1540,7 @@ mod tests {
             message: "Could not connect to the mail server.".into(),
             field: None,
             rejected: Vec::new(),
+            auth: None,
         });
         assert_eq!(smtp.fields.unwrap()[0].field, "smtp.host");
     }

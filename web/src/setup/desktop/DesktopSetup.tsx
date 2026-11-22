@@ -201,7 +201,7 @@ export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupPr
                 <Icon name="lock" />
                 <div>
                   <b>Private By Default</b>
-                  <span>Your passwords stay in the system keychain on this computer.</span>
+                  <span>Your passwords stay in Windows Credential Manager on this computer.</span>
                 </div>
               </li>
             </ul>

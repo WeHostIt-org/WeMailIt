@@ -27,7 +27,9 @@
 //! - **Links** (`a href`): only `http:`, `https:` and `mailto:` after parsing
 //!   with the WHATWG URL parser (which also strips the tab, newline and control
 //!   characters browsers ignore, so `java\tscript:` is `javascript:` and is
-//!   refused); `http(s)` links need a host and may not carry a user name or
+//!   refused); `http(s)` links need a host that is an IP address or a name of
+//!   ASCII letters, digits, `.` and `-` only ([`is_plain_link_host`]; Punycode
+//!   is fine, `_` or `!` is not) and may not carry a user name or
 //!   password (`https://bank.example@evil.example`); `mailto:` links keep one
 //!   plain address only ([`mail_address`]; no `?subject=`, `body=`, `cc=`,
 //!   `bcc=`). The href is
@@ -818,8 +820,7 @@ pub(crate) fn safe_link(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
     let kept = match url.scheme() {
         "http" | "https" => {
-            let host = url.host_str()?;
-            if host.is_empty() || !url.username().is_empty() || url.password().is_some() {
+            if !is_plain_link_host(&url) || !url.username().is_empty() || url.password().is_some() {
                 return None;
             }
             url.as_str().to_owned()
@@ -828,6 +829,27 @@ pub(crate) fn safe_link(value: &str) -> Option<String> {
         _ => return None,
     };
     (kept.len() <= MAX_HREF_BYTES).then_some(kept)
+}
+
+/// Whether `url` has a host a link may point to: an IP address, or a name of
+/// ASCII letters, digits, `.` and `-` only (after the parser's IDNA step, so an
+/// international name is kept in its Punycode form). A name with `_`, `~`, `!`,
+/// `$`, `&`, `*`, `+`, `,`, `;`, `=` or another character the URL standard lets
+/// through in a host is refused: no mail server or web site needs one, and such
+/// a name only serves to confuse whatever later receives the address. Used by
+/// the sanitiser for every `http`/`https` link and by the desktop app before it
+/// hands an address to the default browser.
+pub fn is_plain_link_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        }
+        Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)) => true,
+        None => false,
+    }
 }
 
 /// The one address of a `mailto:` link's path (percent-decoded), when it is a

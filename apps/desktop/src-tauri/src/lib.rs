@@ -40,6 +40,7 @@ use tauri::{Manager, RunEvent};
 #[link(name = "resource", kind = "static", modifiers = "+whole-archive")]
 extern "C" {}
 
+use crate::commands::accounts::NativeServerConfirm;
 use crate::commands::attachments::NativeSaveDialog;
 use crate::commands::MailHost;
 use crate::engine_host::EngineState;
@@ -83,10 +84,12 @@ fn serve_mail_frame(
 
 /// Opens the main window from its configuration (`tauri.conf.json` has it with
 /// `create: false`, so Tauri does not open it itself) with the navigation and
-/// new-window handlers of [`links`]: it loads only the app's own origin, opens no
-/// other window, and hands `http`, `https` and `mailto` links to the default
-/// browser or mail program.
-fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
+/// new-window handlers of [`links`]: it loads only the app's own origin (any
+/// other navigation is refused, never handed to the browser), opens no other
+/// window, and hands clicked `http`, `https` and `mailto` links to the default
+/// browser or mail program. Also used to bring the window back when the app is
+/// launched again while it finishes work after its window closed.
+fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let Some(config) = app
         .config()
         .app
@@ -107,15 +110,12 @@ fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
         None
     };
     let origin = links::app_origin(dev_url.as_ref(), cfg!(windows), config.use_https_scheme);
+    // Kept from the first window on (the same value every time).
     app.manage(AppOrigin(origin.clone()));
-    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
         .on_navigation(move |url| match links::navigation(url, &origin) {
             LinkDecision::Allow => true,
-            LinkDecision::OpenOutside => {
-                links::open_outside(url);
-                false
-            }
-            LinkDecision::Refuse => {
+            LinkDecision::OpenOutside | LinkDecision::Refuse => {
                 tracing::debug!(code = "navigation_refused", "a navigation was refused");
                 false
             }
@@ -150,12 +150,19 @@ pub fn run() -> ExitCode {
     }
     let app = tauri::Builder::default()
         // First: a second launch focuses this window and exits, before it opens
-        // anything (see engine_host for the lock that backs this up).
+        // anything (see engine_host for the lock that backs this up). If the
+        // window was closed and the app is still finishing work (see the exit
+        // hold below), the window is opened again instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
+            } else if open_main_window(app).is_err() {
+                tracing::error!(
+                    code = "window_reopen_failed",
+                    "the window could not be opened again"
+                );
             }
         }))
         // HTML mail for the reading pane's sandboxed frame (see `mail_frame`).
@@ -165,9 +172,10 @@ pub fn run() -> ExitCode {
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
             let mail = MailHost::new(state.engine().cloned());
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
+            mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
             app.manage(mail);
             app.manage(state);
-            open_main_window(app)?;
+            open_main_window(app.handle())?;
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let EngineState::Running(host) = handle.state::<EngineState>().inner() {
@@ -224,8 +232,15 @@ pub fn run() -> ExitCode {
             }
             tracing::info!(running = work.count(), "waiting for mail work before exit");
             let app = app.clone();
+            let waiting = waiting.clone();
             tauri::async_runtime::spawn(async move {
                 let idle = work.wait_idle(EXIT_GRACE).await;
+                // A second launch meanwhile opened the window again: the app
+                // goes on, and closing that window asks to exit once more.
+                if app.get_webview_window(MAIN_WINDOW).is_some() {
+                    waiting.store(false, Ordering::Release);
+                    return;
+                }
                 if !idle {
                     tracing::warn!(running = work.count(), "exiting with mail work running");
                 }

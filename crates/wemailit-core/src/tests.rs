@@ -484,7 +484,13 @@ async fn wrong_password_fails_without_leaking_it() {
         )
         .await
         .unwrap_err();
-    assert!(matches!(err, Error::AuthenticationFailed(_)), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::AuthenticationFailed(_) | Error::CredentialsRefused(_)
+        ),
+        "{err:?}"
+    );
     assert!(!err.to_string().contains(wrong));
     assert!(!format!("{err:?}").contains(wrong));
     assert_eq!(
@@ -539,7 +545,13 @@ async fn set_password_and_remove_account() {
         .await
         .unwrap();
     let err = f.engine.sync_account(f.account.id).await.unwrap_err();
-    assert!(matches!(err, Error::AuthenticationFailed(_)), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            Error::AuthenticationFailed(_) | Error::CredentialsRefused(_)
+        ),
+        "{err:?}"
+    );
     f.engine.remove_account(f.account.id).await.unwrap();
     assert_eq!(f.engine.accounts().await.unwrap(), Vec::<Account>::new());
     assert!(matches!(

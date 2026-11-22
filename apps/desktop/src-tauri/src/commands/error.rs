@@ -294,6 +294,7 @@ mod tests {
             message: message.to_owned(),
             field: None,
             rejected: Vec::new(),
+            auth: None,
         }
     }
 

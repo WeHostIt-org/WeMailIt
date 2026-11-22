@@ -17,7 +17,11 @@
 //!    temporary file in the same folder, renamed over the chosen name only when
 //!    everything was written, within the server's sending deadline (60 seconds
 //!    plus one second per 64 KiB). On any failure the temporary file is removed,
-//!    and nothing is left behind. The file is never opened or run.
+//!    and nothing is left behind. The file is never opened or run. On Windows it
+//!    is then marked as coming from the internet ([`mark_from_internet`], the
+//!    `Zone.Identifier` stream with `ZoneId=3`), where the volume allows it. The
+//!    write counts as work in flight, so the app does not exit in the middle of
+//!    it when the window closes.
 //!
 //! Errors have the server's shape and codes; logs carry the command name and
 //! the error code only, never a file name or a path.
@@ -197,7 +201,40 @@ where
     }
     // On failure the error holds the temporary file, which is removed with it.
     part.persist(target).map_err(|_| WriteError::Io)?;
+    mark_from_internet(target);
     Ok(u64::try_from(written).unwrap_or(u64::MAX))
+}
+
+/// The Mark of the Web: the `Zone.Identifier` stream Windows reads to know a
+/// file came from the internet (zone 3), so Windows (`SmartScreen`, Office's
+/// Protected View, the "unblock" check) treats a saved attachment as it treats
+/// a downloaded file.
+pub const ZONE_IDENTIFIER: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// Writes [`ZONE_IDENTIFIER`] to `target`'s `Zone.Identifier` alternate data
+/// stream (Windows only). Returns whether it was written. A volume without
+/// alternate data streams (FAT32, exFAT, many network shares) cannot take it;
+/// that is not an error, the file is still saved.
+pub fn mark_from_internet(target: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let mut stream = target.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let written = std::fs::write(PathBuf::from(stream), ZONE_IDENTIFIER).is_ok();
+        if !written {
+            tracing::debug!(
+                command = "mail_save_attachment",
+                code = "zone_identifier_not_written",
+                "the saved attachment could not be marked as coming from the internet"
+            );
+        }
+        written
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        false
+    }
 }
 
 /// How long writing `length` bytes may take: `base` plus one second per `rate`
@@ -309,9 +346,12 @@ async fn save(host: &MailHost, args: SaveAttachmentArgs) -> Result<SaveResultVie
             policy.download_min_rate,
             data.len(),
         );
+    // From here the write counts as work in flight: closing the window does
+    // not let the app exit before the file is written (or removed).
+    let guard = host.in_flight().start();
     let written = tokio::task::spawn_blocking(move || {
         // The save counts until its file is written or removed.
-        let _slot = slot;
+        let _held = (slot, guard);
         write_file(
             &target,
             data.chunks(WRITE_CHUNK_BYTES).map(Ok::<_, WriteError>),
@@ -496,6 +536,34 @@ mod tests {
         write_file(&target, [Ok::<_, WriteError>(b"new")], 10, later()).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"new");
         assert_eq!(entries(&dir), ["out.bin"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A saved file carries the Mark of the Web where the volume has alternate
+    /// data streams (NTFS; the test directory is on one in CI and on G:).
+    #[cfg(windows)]
+    #[test]
+    fn a_saved_file_is_marked_as_coming_from_the_internet() {
+        let dir = test_dir("zone");
+        let target = dir.join("invoice.pdf");
+        write_file(&target, [Ok::<_, WriteError>(b"%PDF")], 10, later()).unwrap();
+        let mut stream = target.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        if let Ok(mark) = std::fs::read(PathBuf::from(&stream)) {
+            assert_eq!(mark, ZONE_IDENTIFIER);
+            assert_eq!(
+                std::str::from_utf8(&mark).unwrap(),
+                "[ZoneTransfer]\r\nZoneId=3\r\n"
+            );
+            // The file itself is unchanged and alone in the folder.
+            assert_eq!(std::fs::read(&target).unwrap(), b"%PDF");
+            assert_eq!(entries(&dir), ["invoice.pdf"]);
+        } else {
+            // No alternate data streams on this volume: the save worked, and
+            // the mark is simply not there.
+            assert!(!mark_from_internet(&target));
+            eprintln!("skipped: the test directory's volume has no alternate data streams");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

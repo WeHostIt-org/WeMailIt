@@ -7,22 +7,34 @@
 //! webview for a new window; [`new_window`] decides instead:
 //!
 //! - **Never a new app window.** Every new-window request is refused.
-//! - `http`, `https` (with a host that is not this computer: not `localhost` or a
-//!   `*.localhost` name, which on Windows are the app's own origins) and `mailto`
-//!   addresses open in the person's default browser or mail program
-//!   ([`open_outside`]), from Rust; the window has no opener permission.
+//! - `http` and `https` addresses whose host is not this computer (not
+//!   `localhost` or a `*.localhost` name, which on Windows are the app's own
+//!   origins) and is an IP address or a name of ASCII letters, digits, `.` and `-`
+//!   only, and `mailto` addresses of one plausible address, open in the person's
+//!   default browser or mail program ([`open_outside`]), from Rust; the window
+//!   has no opener permission. Any address with `"`, `^`, `|`, `<`, `>`, a
+//!   backtick, whitespace, a control character or a `%` not followed by two hex
+//!   digits is refused first. On Windows the address goes to `ShellExecuteExW`
+//!   (`open`'s `shellexecute-on-windows`): no shell or PowerShell is started.
+//! - [`open_outside`] opens at most [`OUTSIDE_BURST`] addresses in a row, then
+//!   one per [`OUTSIDE_EVERY`]; beyond that it quietly opens nothing.
 //! - Everything else (`file:`, `javascript:`, `data:`, UNC paths, other schemes,
 //!   addresses with a user name or password) is refused and nothing opens.
 //!
 //! [`navigation`] guards the app window itself: it may load only the app's own
-//! origin ([`app_origin`]). An external address it is asked to load opens outside
-//! as above (the app never does that itself; the mail frame cannot navigate it, as
-//! its sandbox has no `allow-top-navigation`), anything else is refused. The mail
-//! frame's own scheme is not allowed as the window's page either: the mail document
-//! is shown only inside the frame. (The frame's own loads are not top-level
-//! navigations, so they do not pass through here.)
+//! origin ([`app_origin`]); every other address is refused outright and is
+//! **not** handed to the browser. The app never navigates its window away, and
+//! the mail frame cannot (its sandbox has no `allow-top-navigation`), so such a
+//! navigation can only come from content that should not run in the window, and
+//! opening its address outside would let it carry data out through the browser.
+//! The mail frame's own scheme is not allowed as the window's page either: the
+//! mail document is shown only inside the frame. (The frame's own loads are not
+//! top-level navigations, so they do not pass through here.)
 //!
 //! Logs name the decision only, never the address.
+
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use tauri::Url;
 
@@ -65,12 +77,18 @@ pub fn origin_of(url: &Url) -> String {
     }
 }
 
-/// A top-level navigation of the app window to `url`.
+/// A top-level navigation of the app window to `url`: [`LinkDecision::Allow`]
+/// for the app's own origin, else [`LinkDecision::Refuse`]. Never
+/// [`LinkDecision::OpenOutside`]: the app never navigates its window away, so
+/// such a navigation can only come from content that should not be there (a
+/// script that escaped the sanitiser, a compromised dependency), and handing
+/// its address to the browser would let it carry data out of the app.
 pub fn navigation(url: &Url, app_origin: &str) -> LinkDecision {
     if origin_of(url) == app_origin && matches!(url.scheme(), "http" | "https" | "tauri") {
-        return LinkDecision::Allow;
+        LinkDecision::Allow
+    } else {
+        LinkDecision::Refuse
     }
-    outside(url)
 }
 
 /// A request for a new window (a clicked mail link): never [`LinkDecision::Allow`].
@@ -78,22 +96,91 @@ pub fn new_window(url: &Url) -> LinkDecision {
     outside(url)
 }
 
+/// Whether `address` is free of what a program receiving it might read as
+/// something other than an address: `"`, `^`, `|`, `<`, `>`, a backtick,
+/// whitespace, control characters, and a `%` not followed by two hex digits.
+/// (The URL parser percent-encodes most of these in a path, but not `^` or `|`,
+/// and keeps a stray `%` as it is.)
+fn plain_characters(address: &str) -> bool {
+    let bytes = address.as_bytes();
+    bytes.iter().enumerate().all(|(i, &b)| match b {
+        b'"' | b'^' | b'|' | b'<' | b'>' | b'`' => false,
+        b'%' => {
+            bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit)
+        }
+        _ => b.is_ascii_graphic() || b >= 0x80,
+    }) && !address.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Whether the path of a `mailto:` address is one plausible address:
+/// `local@domain` after percent-decoding, the local part of ASCII letters,
+/// digits and `. ! ' * + _ ~ -`, the domain of dot-separated labels of ASCII
+/// letters, digits and `-` (the sanitiser's rule for the links it keeps).
+fn plausible_mail_address(path: &str) -> bool {
+    let Some(decoded) = percent_decode(path) else {
+        return false;
+    };
+    let Some((local, domain)) = decoded.split_once('@') else {
+        return false;
+    };
+    let local_ok = !local.is_empty()
+        && local.len() <= 64
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".!'*+_~-".contains(&b));
+    let domain_ok = !domain.is_empty()
+        && domain.len() <= 255
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    local_ok && domain_ok
+}
+
+/// `%XX` sequences decoded; `None` for a malformed one or text that is not
+/// UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Whether `url` may be opened in the default browser or mail program.
 fn outside(url: &Url) -> LinkDecision {
-    if url.as_str().len() > MAX_OUTSIDE_URL_BYTES {
+    let address = url.as_str();
+    if address.len() > MAX_OUTSIDE_URL_BYTES || !plain_characters(address) {
         return LinkDecision::Refuse;
     }
     let allowed = match url.scheme() {
         "http" | "https" => {
             url.username().is_empty()
                 && url.password().is_none()
+                // An IP address or a name of letters, digits, `.` and `-` (the
+                // sanitiser's rule; Punycode is fine).
+                && wemailit_core::is_plain_link_host(url)
                 && url.host_str().is_some_and(|host| {
                     let host = host.trim_end_matches('.').to_ascii_lowercase();
                     !host.is_empty() && host != "localhost" && !host.ends_with(".localhost")
                 })
         }
-        // An address (`mailto:` with nothing else would only open an empty message).
-        "mailto" => !url.path().is_empty() && !url.path().starts_with('/'),
+        // One plausible address (`mailto:` with nothing else would only open an
+        // empty message).
+        "mailto" => plausible_mail_address(url.path()),
         _ => false,
     };
     if allowed {
@@ -103,12 +190,68 @@ fn outside(url: &Url) -> LinkDecision {
     }
 }
 
+/// How many addresses [`open_outside`] opens in a row before it waits for
+/// [`OUTSIDE_EVERY`] per further one.
+pub const OUTSIDE_BURST: u32 = 3;
+
+/// The pace of [`open_outside`] beyond [`OUTSIDE_BURST`]: one address per this.
+pub const OUTSIDE_EVERY: Duration = Duration::from_secs(1);
+
+/// At most `burst` at once, then one per `every` (a token bucket, kept as the
+/// time the bucket is full again). Content that keeps asking to open addresses
+/// cannot use the browser as a channel faster than a person clicks.
+#[derive(Debug)]
+pub struct OutsideLimiter {
+    burst: u32,
+    every: Duration,
+    /// When every token is back; `None` while the bucket is full.
+    full_at: Option<Instant>,
+}
+
+impl OutsideLimiter {
+    /// A full bucket of `burst`.
+    pub const fn new(burst: u32, every: Duration) -> Self {
+        Self {
+            burst,
+            every,
+            full_at: None,
+        }
+    }
+
+    /// Whether one more address may be opened at `now` (and counts it if so).
+    pub fn allow(&mut self, now: Instant) -> bool {
+        let full_at = self.full_at.filter(|t| *t > now).unwrap_or(now);
+        // Each address used moves "full again" one `every` later; at most
+        // `burst` of them may be outstanding.
+        let next = full_at + self.every;
+        if next.saturating_duration_since(now) > self.every * self.burst {
+            return false;
+        }
+        self.full_at = Some(next);
+        true
+    }
+}
+
+/// The process's [`OutsideLimiter`] for [`open_outside`].
+static OUTSIDE: Mutex<OutsideLimiter> =
+    Mutex::new(OutsideLimiter::new(OUTSIDE_BURST, OUTSIDE_EVERY));
+
 /// Opens `url` in the default browser or mail program, on a thread of its own
-/// (the webview's thread does not wait). Only for addresses [`navigation`] or
-/// [`new_window`] decided [`LinkDecision::OpenOutside`] for; checked again here.
+/// (the webview's thread does not wait). Only for addresses [`new_window`]
+/// decided [`LinkDecision::OpenOutside`] for; checked again here. At most
+/// [`OUTSIDE_BURST`] in a row, then one per [`OUTSIDE_EVERY`]; beyond that the
+/// address is quietly not opened.
 pub fn open_outside(url: &Url) {
     if outside(url) != LinkDecision::OpenOutside {
         tracing::warn!(code = "link_refused", "a link was not opened");
+        return;
+    }
+    let allowed = OUTSIDE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .allow(Instant::now());
+    if !allowed {
+        tracing::debug!(code = "link_rate_limited", "a link was not opened");
         return;
     }
     let address = url.as_str().to_owned();
@@ -148,17 +291,52 @@ mod tests {
     /// Every address a mail can hold, and more.
     const TABLE: &[(&str, LinkDecision, LinkDecision)] = &[
         // (address, as a new window (a clicked link), as the window's page)
-        ("https://example.org/a?b=c#d", OpenOutside, OpenOutside),
-        ("http://example.org", OpenOutside, OpenOutside),
-        ("HTTPS://EXAMPLE.ORG/", OpenOutside, OpenOutside),
-        ("https://192.0.2.1:8443/x", OpenOutside, OpenOutside),
-        ("https://[2001:db8::1]/", OpenOutside, OpenOutside),
-        ("mailto:ada@example.org", OpenOutside, OpenOutside),
-        (
-            "mailto:ada@example.org?subject=Hi",
-            OpenOutside,
-            OpenOutside,
-        ),
+        // An outside address is never the window's page, and is not opened
+        // outside either when the window itself is sent there.
+        ("https://example.org/a?b=c#d", OpenOutside, Refuse),
+        ("http://example.org", OpenOutside, Refuse),
+        ("HTTPS://EXAMPLE.ORG/", OpenOutside, Refuse),
+        ("https://192.0.2.1:8443/x", OpenOutside, Refuse),
+        ("https://[2001:db8::1]/", OpenOutside, Refuse),
+        ("https://xn--bcher-kva.example/", OpenOutside, Refuse),
+        ("https://bücher.example/", OpenOutside, Refuse),
+        ("https://example.org/a%20b%2F", OpenOutside, Refuse),
+        ("mailto:ada@example.org", OpenOutside, Refuse),
+        ("mailto:ada@example.org?subject=Hi", OpenOutside, Refuse),
+        ("mailto:ada%40example.org", OpenOutside, Refuse),
+        // Characters a receiving program might read as more than an address.
+        ("https://example.org/a^b", Refuse, Refuse),
+        ("https://example.org/a|b", Refuse, Refuse),
+        ("https://example.org/?q=a|calc", Refuse, Refuse),
+        ("https://example.org/#a^b", Refuse, Refuse),
+        ("https://example.org/%zz", Refuse, Refuse),
+        ("https://example.org/%4", Refuse, Refuse),
+        ("https://example.org/a%", Refuse, Refuse),
+        // The parser percent-encodes a backtick in the fragment (`%60`).
+        ("https://example.org/#a`b", OpenOutside, Refuse),
+        ("mailto:ada@example.org?subject=a|b", Refuse, Refuse),
+        ("mailto:ada@example.org?subject=%zz", Refuse, Refuse),
+        // Host names with characters a name never needs.
+        ("https://a_b.example/", Refuse, Refuse),
+        ("https://ex!ample.org/", Refuse, Refuse),
+        ("https://a~b.example/", Refuse, Refuse),
+        ("https://a$b.example/", Refuse, Refuse),
+        ("https://a&b.example/", Refuse, Refuse),
+        ("https://a*b.example/", Refuse, Refuse),
+        ("https://a,b.example/", Refuse, Refuse),
+        ("https://a;b.example/", Refuse, Refuse),
+        ("https://a=b.example/", Refuse, Refuse),
+        ("https://a`b.example/", Refuse, Refuse),
+        // `mailto:` needs one plausible address.
+        ("mailto:ada", Refuse, Refuse),
+        ("mailto:ada@", Refuse, Refuse),
+        ("mailto:@example.org", Refuse, Refuse),
+        ("mailto:ada@example.org,bob@example.org", Refuse, Refuse),
+        ("mailto:ada@example.org%2Cbob@example.org", Refuse, Refuse),
+        ("mailto:%22a%20b%22@example.org", Refuse, Refuse),
+        ("mailto:ada%0A@example.org", Refuse, Refuse),
+        ("mailto:ada@exa%C3%A4mple.org", Refuse, Refuse),
+        ("mailto:ada@example..org", Refuse, Refuse),
         // The app's own origin: the window's page, never a new window.
         ("http://tauri.localhost/index.html", Refuse, Allow),
         ("http://tauri.localhost/", Refuse, Allow),
@@ -215,6 +393,49 @@ mod tests {
         let url = parse(r"https:\\example.org\x").unwrap();
         assert_eq!(url.host_str(), Some("example.org"));
         assert_eq!(new_window(&url), OpenOutside);
+    }
+
+    #[test]
+    fn opening_outside_is_rate_limited() {
+        let start = Instant::now();
+        let mut limiter = OutsideLimiter::new(3, Duration::from_secs(1));
+        // A small burst, then nothing...
+        assert!(limiter.allow(start));
+        assert!(limiter.allow(start));
+        assert!(limiter.allow(start));
+        for _ in 0..100 {
+            assert!(!limiter.allow(start));
+        }
+        assert!(!limiter.allow(start + Duration::from_millis(900)));
+        // ...then one per second.
+        let later = start + Duration::from_secs(1);
+        assert!(limiter.allow(later));
+        assert!(!limiter.allow(later));
+        assert!(limiter.allow(later + Duration::from_secs(1)));
+        // A long pause refills the burst, never more.
+        let rested = start + Duration::from_secs(60);
+        for _ in 0..3 {
+            assert!(limiter.allow(rested));
+        }
+        assert!(!limiter.allow(rested));
+    }
+
+    #[test]
+    fn plain_characters_and_mail_addresses() {
+        assert!(plain_characters("https://example.org/a%20b?c=d#e"));
+        for bad in [
+            "https://example.org/\"",
+            "https://example.org/ a",
+            "https://example.org/\u{7f}",
+            "https://example.org/\u{85}",
+            "https://example.org/\u{a0}",
+            "https://example.org/%g0",
+        ] {
+            assert!(!plain_characters(bad), "{bad:?}");
+        }
+        assert!(plausible_mail_address("ada.l+x@mail.example.org"));
+        assert!(!plausible_mail_address("ada@example.org%"));
+        assert!(!plausible_mail_address("ada@example.org?x"));
     }
 
     #[test]
