@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use wemailit_core::{HtmlWorker, WorkerCommand};
-use wemailit_desktop_lib::engine_host::{self, StartupErrorKind};
+use wemailit_desktop_lib::engine_host::{self, HostSecrets, StartupErrorKind};
 #[cfg(windows)]
 use wemailit_desktop_lib::engine_host::{EngineState, StartupStatus};
 use wemailit_desktop_lib::paths;
@@ -44,7 +44,22 @@ async fn the_engine_opens_on_a_data_directory_with_credential_manager_and_closes
     let data = paths::prepare(dir.clone()).unwrap();
     let store = test_store();
     store.check_available().unwrap();
-    let host = engine_host::open(data.clone(), Arc::new(store), HtmlWorker::InProcess).unwrap();
+    let store = Arc::new(store);
+    let host = engine_host::open(
+        data.clone(),
+        HostSecrets::CredentialManager(store.clone()),
+        HtmlWorker::InProcess,
+    )
+    .unwrap();
+    // The store was bound to this database: its entries carry the store id.
+    let store_id = host.engine().store_id().unwrap();
+    assert!(store
+        .target(
+            &wemailit_core::OwnerId::local(),
+            wemailit_core::AccountId(1)
+        )
+        .unwrap()
+        .contains(&format!("/{store_id}/local/1")));
     assert!(data.database().is_file());
     let state = EngineState::Running(host);
     assert_eq!(
@@ -65,7 +80,14 @@ async fn the_engine_opens_on_a_data_directory_with_credential_manager_and_closes
     // Shutting down: dropping the host closes the engine and releases the lock,
     // so the same directory opens again.
     drop(state);
-    let again = engine_host::open(data, Arc::new(test_store()), HtmlWorker::InProcess).unwrap();
+    let again = engine_host::open(
+        data,
+        HostSecrets::CredentialManager(Arc::new(test_store())),
+        HtmlWorker::InProcess,
+    )
+    .unwrap();
+    // Reopened, the database keeps its identifier.
+    assert_eq!(again.engine().store_id().unwrap(), store_id);
     drop(again);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -76,13 +98,13 @@ fn a_second_engine_on_the_same_directory_is_refused() {
     let data = paths::prepare(dir.clone()).unwrap();
     let first = engine_host::open(
         data.clone(),
-        Arc::new(wemailit_core::MemorySecretStore::new()),
+        HostSecrets::Other(Arc::new(wemailit_core::MemorySecretStore::new())),
         HtmlWorker::InProcess,
     )
     .unwrap();
     let err = engine_host::open(
         data,
-        Arc::new(wemailit_core::MemorySecretStore::new()),
+        HostSecrets::Other(Arc::new(wemailit_core::MemorySecretStore::new())),
         HtmlWorker::InProcess,
     )
     .unwrap_err();

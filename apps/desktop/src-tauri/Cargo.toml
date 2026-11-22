@@ -21,8 +21,18 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build.workspace = true
 
+[features]
+# Turned on by the Tauri CLI for a production build: the bundled web client
+# instead of the development server. Without it a release build is in
+# development mode and refuses to start (src/build_guard.rs).
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 wemailit-core.workspace = true
+# Attachment content in `mail_send` arrives base64-encoded, as on the server.
+base64 = "0.23"
+# Spawned sends, syncs and actions; waits; the in-flight count.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
@@ -47,7 +57,10 @@ keyring = { version = "3.6", default-features = false, features = ["windows-nati
 cap = "0.1"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+# The fake IMAP and SMTP servers for the mail command tests. A dev-dependency
+# only: the app itself never links the test support (`build_guard` refuses it).
+wemailit-core = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

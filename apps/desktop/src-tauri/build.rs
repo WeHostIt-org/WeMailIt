@@ -5,12 +5,48 @@
 //! capability grants (`capabilities/default.json`). Keep this list equal to
 //! `commands::COMMANDS` (a test checks it).
 
+//!
+//! It also warns about a release build that would load the development server:
+//! without the `custom-protocol` feature (which the Tauri CLI turns on) Tauri
+//! builds in development mode even in release. Such an executable refuses to
+//! start (`build_guard`), so it cannot be shipped by mistake.
+
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&["engine_info", "startup_status"]),
+        tauri_build::AppManifest::new().commands(&[
+            "engine_info",
+            "startup_status",
+            "mail_accounts",
+            "mail_folders",
+            "mail_conversations",
+            "mail_conversation",
+            "mail_search",
+            "mail_body",
+            "mail_limits",
+            "mail_sync_account",
+            "mail_set_flags",
+            "mail_move",
+            "mail_send",
+            "mail_sent_copy",
+        ]),
     ))
     .expect("failed to run the Tauri build script");
+    warn_about_development_release();
     link_windows_resource_into_tests();
+}
+
+/// A release build in development mode loads `devUrl`; `build_guard` makes
+/// it refuse to start, and this says so at build time.
+fn warn_about_development_release() {
+    println!("cargo:rerun-if-env-changed=PROFILE");
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    if release && tauri_build::is_dev() {
+        println!(
+            "cargo:warning=This release build has no `custom-protocol` feature: it is in \
+             development mode and refuses to start. Build the app with the Tauri CLI (or \
+             `--features custom-protocol`)."
+        );
+    }
 }
 
 /// `tauri-build` links its Windows resource (which carries the application

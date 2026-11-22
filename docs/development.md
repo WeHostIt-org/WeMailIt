@@ -1253,9 +1253,9 @@ WeManageIt's palette changes, update both files.
 
 ## Desktop App
 
-The desktop app embeds the engine and loads the same UI. Its `engine_info` command is
-what the UI calls when it detects Tauri; `startup_status` says whether the engine
-started (no UI uses it yet).
+The desktop app embeds the engine and loads the same UI. When the UI detects Tauri it
+calls `engine_info`, asks `startup_status` whether the engine started, and reads mail
+through the mail commands (see [Desktop Mail Commands](#desktop-mail-commands)).
 
 ```sh
 cd web && pnpm install && pnpm build && cd ..   # the shell bundles web/dist
@@ -1295,7 +1295,15 @@ warning.
 | `secrets.rs` | `CredentialManagerStore`, the Windows Credential Manager `SecretStore`. |
 | `logging.rs` | The size-capped log file (and standard error in debug builds). |
 | `worker.rs` | The `html-worker` argument and the worker body. |
-| `commands.rs` | The commands the webview may call. |
+| `build_guard.rs` | Builds that refuse to start as the app (see **Release builds**). |
+| `commands/mod.rs` | The commands the webview may call, and their Tauri wrappers. |
+| `commands/mail.rs` | `MailHost` and `dispatch`: every mail command, its checks and limits. |
+| `commands/wire.rs` | Argument and result types, field for field the server's. |
+| `commands/error.rs` | The server's error shape and codes, and the engine-error mapping. |
+| `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
+| `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
+| `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
+| `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
 
 ### Desktop Data And Passwords
 
@@ -1310,10 +1318,24 @@ warning.
 - **`WEMAILIT_LOG`**: the log filter (default `info`). The log holds paths, ids,
   counts and error codes, never passwords or mail content.
 - **Passwords**: in Windows Credential Manager, one generic credential per account,
-  target name `WeMailIt/<owner>/<account id>` (the desktop owner is `local`, so
-  `WeMailIt/local/7`), user name `WeMailIt`. The blob is JSON holding every secret
+  target name `WeMailIt/<store id>/<owner>/<account id>` (the desktop owner is
+  `local`, so `WeMailIt/3f…9a/local/7`), user name `WeMailIt`. The store id is the
+  mail database's own identifier (`Engine::store_id`, 32 hex digits, kept in
+  `mail.db`): two data directories (`WEMAILIT_DESKTOP_DATA_DIR`, a restored backup next
+  to a new database) both have an account 1, and without it they would read, overwrite
+  and on removal delete each other's password. The store is created unbound and refuses
+  every call until `engine_host` binds it, right after `Engine::open` (which reads no
+  secret) and before the engine is handed to anything; binding a second, different id is
+  refused. The entry is not bound to the IMAP host and login: the engine's
+  `SecretStore` trait passes only the owner, account and kind, so the store cannot see
+  them (see [Secret Store Contract](#secret-store-contract)). **No migration**: entries in the
+  older `WeMailIt/<owner>/<account id>` form, written by development builds before
+  this change, are not read; add the account again (and delete the old entry with
+  `cmdkey` if you like). No release ever wrote them. The blob is JSON holding every secret
   kind of the account (`{"v":1,"secrets":{"imap-password":"…"}}`), so removing an
-  account is one delete; it may be at most 2560 bytes (Credential Manager's limit for
+  account is one delete. Writing over an entry that exists but cannot be decoded
+  (another program's blob under our name) replaces it; any other failure to read it is
+  returned and nothing is written. It may be at most 2560 bytes (Credential Manager's limit for
   a generic credential), and a password that would not fit is refused with an error
   that says so. You can see the entries in Control Panel, Credential Manager, Windows
   Credentials, or with `cmdkey /list:WeMailIt*`.
@@ -1386,9 +1408,26 @@ repeat those few lines.
 
 **Webview permissions.** `build.rs` declares the app's commands in an app manifest,
 so each gets an `allow-<command>` permission and is callable only when
-`capabilities/default.json` grants it (today: `core:default`, `allow-engine-info`,
-`allow-startup-status`; a test keeps the lists in step). A new command goes into
-`commands::COMMANDS`, `build.rs`, `generate_handler!` and the capability. The CSP
+`capabilities/default.json` grants it. The capability lists exactly one
+`allow-<command>` per command and nothing else: no `core:default` (the UI uses no
+window, event, path or other core API), the window `main` only, and no `remote` URLs.
+A test keeps `commands::COMMANDS`, `build.rs`, `generate_handler!` in `lib.rs` and
+the capability in step, and checks the window and the absence of `remote`. A new command
+goes into all four.
+
+**Release builds.** Tauri decides at compile time whether the window loads the
+embedded UI or `build.devUrl` (`http://localhost:5173`): without its `custom-protocol`
+feature, `tauri::is_dev()` is true. The Tauri CLI turns that feature on for
+`cargo tauri build`; a plain `cargo build --release -p wemailit-desktop` does not, so
+that binary would load whatever answers on `localhost:5173` and hand it the app's
+commands. Such a build (not a debug build, in development mode) refuses to start:
+`build_guard` checks before Tauri opens anything, prints why and exits with failure, and
+`build.rs` prints a `cargo:warning` when it compiles one. Build a release that embeds
+the UI with `cargo build --release -p wemailit-desktop --features custom-protocol` (the
+crate's feature, which turns on Tauri's) or with the Tauri CLI. A build with the
+engine's `test-support` feature (a dev-dependency only) refuses to start too, in every
+profile; the `html-worker` mode is not affected. `cargo tree -p wemailit-desktop -e
+normal,features | grep test-support` prints nothing: the app never links it. The CSP
 adds `object-src 'none'; base-uri 'none'; form-action 'none'`.
 
 **Desktop tests.** `cargo test -p wemailit-desktop` writes real entries to your
@@ -1417,7 +1456,10 @@ cmdkey /list | Select-String 'target=(WeMailIt-Test-\S+)' |
   ForEach-Object { cmdkey "/delete:$($_.Matches[0].Groups[1].Value)" }
 ```
 
-Test data directories go
+`tests/mail_commands.rs` runs every mail command against the engine's fake IMAP and
+SMTP servers (TLS on `127.0.0.1`, passwords in a memory store); its last test checks
+the store-id binding end to end with two data directories and Credential Manager,
+under the same test prefix. Test data directories go
 under `WEMAILIT_DESKTOP_TEST_DIR` (or the system temp directory), never your profile.
 `tests/engine_start.rs` also starts the built `wemailit-desktop` executable as an HTML
 worker (`cargo test --release` does the same with the GUI-subsystem release build).
@@ -1425,6 +1467,90 @@ On Windows a test executable that links Tauri does not start without the applica
 manifest (`STATUS_ENTRYPOINT_NOT_FOUND`), which `tauri-build` links into the app
 binary only; `build.rs` links the same compiled resource into the integration tests
 and `lib.rs` into the library's unit tests.
+
+### Desktop Mail Commands
+
+The mail window of the desktop app reads the embedded engine through these commands,
+for the local owner only (`OwnerId::local()`, through its `OwnerHandle`). Each stands
+for one route of the server and returns that route's result shape:
+
+| Command | Arguments | Result | Server route |
+|---|---|---|---|
+| `mail_accounts` | `{}` | `MailAccountView[]` | `GET /mail/accounts` |
+| `mail_folders` | `{accountId}` | `MailFolderView[]` | `GET /mail/accounts/{id}/folders` |
+| `mail_conversations` | `{folderId, offset?, limit?}` (limit 1 to 500, default 50) | `ConversationPageView` | `GET /mail/folders/{id}/conversations` |
+| `mail_conversation` | `{conversationId}` | `ConversationView` | `GET /mail/conversations/{id}` |
+| `mail_search` | `{request: SearchRequest}` | `SearchPageView` | `POST /mail/search` |
+| `mail_body` | `{messageId}` | `MessageBodyView` (text and the HTML status, never HTML) | `GET /mail/messages/{id}/body` |
+| `mail_limits` | `{}` | `MailLimitsView` | `GET /mail/limits` |
+| `mail_sync_account` | `{accountId}` | `SyncResultView` (`running` after 20 s; the sync goes on) | `POST /mail/accounts/{id}/sync` |
+| `mail_set_flags` | `{folderId, request: FlagsRequest}` | `ActionReportView` | `POST /mail/folders/{id}/flags` |
+| `mail_move` | `{folderId, request: MoveRequest}` | `ActionReportView` | `POST /mail/folders/{id}/move` |
+| `mail_send` | `{accountId, request: SendMessageRequest}` | `SendResultView` | `POST /mail/accounts/{id}/send` |
+| `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
+
+- **Arguments.** Ids are JSON integers (in results they stay strings, as on the
+  server). Every argument type refuses unknown fields; a wrong type, a missing field or
+  an unknown field is `400 invalid_body`, and the parser's detail is not echoed. An id
+  that is zero, negative, unknown or another owner's is `404 not_found`. Arguments are
+  at most 64 KiB of JSON, those of `mail_send` at most twice the largest message plus
+  1 MiB (`413 payload_too_large`). No command takes a path, URL, host name or SQL. The
+  folder of a flag change or move is checked to be the owner's before the request is
+  read, and the server's caps from `EngineLimits` apply: at most 1000 ids of each kind
+  and `max_action_messages` messages per action, 100 search results per page, 200
+  characters and 10 words per search, 100 recipients, 50 attachments of 20 MiB, 25 MiB
+  per message. The checks and texts are the server's (`selection`, `prepare` and the
+  search checks, ported).
+- **Contract.** The argument and result types are defined again in the desktop crate
+  (`commands/wire.rs`; it cannot depend on the server crate). `contract_tests.rs`
+  reads `api/openapi.json` and checks that every mail command maps to one operation;
+  serialised results of every command, with every optional field filled and with them
+  empty, against the operation's response schema at the server's status (a field
+  missing on either side fails); every error the commands build, without `status`,
+  against `ApiError` with a status the mail routes list (or 500); and every argument,
+  ids turned into strings, against the request body schema and the path and query
+  parameters, no more and no fewer. The checker is a port of
+  `web/src/api/contract.test.ts`'s.
+- **Errors.** A failure rejects `invoke` with `{status, code, message, fields?,
+  retryAfterSeconds?}`: the server's `ApiError` body with the HTTP status the server
+  would have used, and the same codes (`not_found`, `invalid_body`,
+  `payload_too_large`, `validation_failed`, `rate_limited`, `sync_in_progress`,
+  `mail_busy`, `mail_authentication_failed`, `mail_server_unavailable`,
+  `mail_server_timeout`, `message_too_large`, `recipients_refused`,
+  `mail_action_refused`, `send_outcome_unknown`, `send_sign_in_rejected`, `internal`),
+  mapped from engine errors as the server maps them. An engine that did not start
+  answers every mail command with `500 internal`.
+- **Web client.** `web/src/api/tauri.ts` turns each answer into the same `Reply`
+  (status and body) the HTTP client gets, and `ReplyMailClient` in `http.ts` reads
+  both, so the texts and decisions (busy, throttled, retry a send with the same key)
+  are the same. Only two texts differ: a refused password says the password saved on
+  this computer is no longer accepted, instead of asking to sign in again. An id the
+  client cannot read is answered `404` without calling the app. A rejection that is
+  not a command's error is a 500 for reads and changes, and `ambiguous` for a send.
+- **Start.** The UI asks `startup_status` first: an error shows "WeMailIt Could Not
+  Start" with the engine's fixed message. Started with at least one account, the mail
+  window reads the engine (Sync, reading, search, Flag, Archive, Delete and sending);
+  with none, the first run and the sample data as before.
+- **Limits.** The server's per-person numbers, against a runaway UI loop: 20 syncs per
+  5 minutes, one sync at a time (`409 sync_in_progress`); 20 sent messages per 10
+  minutes and 200 recipients per hour, one send at a time (`429 mail_busy`, retry after
+  5 s), and a repeat of a recorded send is never refused; 120 searches per minute, 2 at
+  once; 120 flag changes and moves per minute (counted before anything is looked at),
+  2 at once. A refusal is `429 rate_limited` with `retryAfterSeconds`.
+- **Sends survive closing the window.** A send, the saving of its Sent copy, a flag
+  change and a move each run in a Tokio task of their own holding an in-flight guard;
+  dropping the command (the window closed) does not stop them. Closing the last window
+  asks to exit (`RunEvent::ExitRequested`); while work is in flight, `lib.rs` prevents
+  the exit and exits once it has finished, at most 2 minutes later. The Sent-copy
+  outcome is kept in memory by account and idempotency key for an hour, at most
+  10 000, as on the server; after a restart `mail_sent_copy` answers `not_found`.
+- **Logging.** A failed command logs its name and error code only (`warn` for 5xx,
+  `debug` otherwise), never arguments or mail content.
+- **Not connected yet.** The HTML frame (`htmlUrl` is null, so HTML mail shows its
+  text), saving attachments (listed, "Not Available Yet"), and adding or removing
+  accounts and changing their passwords. The app has no way to add an account yet, so
+  the real mail window appears only for a data directory that already has one. The
+  app is not usable end to end yet.
 
 ## Checks
 

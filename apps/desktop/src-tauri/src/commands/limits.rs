@@ -1,0 +1,274 @@
+//! The desktop's own limits on mail commands, and the count of work that must
+//! not be cut off when the app exits.
+//!
+//! The local owner is the only person, but a runaway UI loop (a bug that syncs,
+//! sends or changes mail over and over) must not hammer the mail server. The
+//! numbers are the server's per-person limits (`crates/wemailit-server/src/
+//! throttle.rs` and `mail.rs`), see [`Policy::desktop`].
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
+
+/// At most `max` events per sliding `window`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowLimit {
+    /// Events allowed in the window.
+    pub max: u32,
+    /// The window.
+    pub window: Duration,
+}
+
+/// The desktop's limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    /// Sync requests (`mail_sync_account`). Server: 20 per 5 minutes.
+    pub syncs: WindowLimit,
+    /// Messages sent (or whose outcome is unknown). Server: 20 per 10 minutes.
+    pub sends: WindowLimit,
+    /// Recipients of messages sent. Server: 200 per hour.
+    pub send_recipients: WindowLimit,
+    /// Searches. Server: 120 per minute.
+    pub searches: WindowLimit,
+    /// Flag changes and moves, counted before anything is looked at. Server: 120
+    /// per minute.
+    pub actions: WindowLimit,
+    /// Searches running at once. Server: 2 per person.
+    pub searches_at_once: usize,
+    /// Flag changes and moves running at once. Server: 2 per person.
+    pub actions_at_once: usize,
+    /// How long a sync command waits before answering "still running" (the sync
+    /// goes on). Server: 20 seconds.
+    pub sync_wait: Duration,
+    /// How long a send waits for its Sent copy before answering `pending`.
+    /// Server: 5 seconds.
+    pub sent_copy_wait: Duration,
+}
+
+impl Policy {
+    /// The server's per-person numbers (one sync and one send at a time are not
+    /// listed: they are always one).
+    pub fn desktop() -> Self {
+        Self {
+            syncs: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
+            },
+            sends: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(10),
+            },
+            send_recipients: WindowLimit {
+                max: 200,
+                window: Duration::from_hours(1),
+            },
+            searches: WindowLimit {
+                max: 120,
+                window: Duration::from_secs(60),
+            },
+            actions: WindowLimit {
+                max: 120,
+                window: Duration::from_secs(60),
+            },
+            searches_at_once: 2,
+            actions_at_once: 2,
+            sync_wait: Duration::from_secs(20),
+            sent_copy_wait: Duration::from_secs(5),
+        }
+    }
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self::desktop()
+    }
+}
+
+/// The events of one [`WindowLimit`] (each with a weight, for recipients).
+#[derive(Debug, Default)]
+pub struct Window {
+    events: VecDeque<(Instant, u32)>,
+}
+
+impl Window {
+    fn prune(&mut self, limit: WindowLimit, now: Instant) {
+        while let Some((at, _)) = self.events.front() {
+            if now.saturating_duration_since(*at) < limit.window {
+                break;
+            }
+            self.events.pop_front();
+        }
+    }
+
+    fn used(&self) -> u64 {
+        self.events.iter().map(|(_, n)| u64::from(*n)).sum()
+    }
+
+    /// Seconds until enough room for `n` more, if there is none now.
+    fn wait_for(&self, limit: WindowLimit, n: u32, now: Instant) -> Option<u64> {
+        let used = self.used();
+        if used + u64::from(n) <= u64::from(limit.max) {
+            return None;
+        }
+        // The oldest events must leave the window until `n` fit.
+        let mut freed = 0u64;
+        let need = used + u64::from(n) - u64::from(limit.max);
+        for (at, weight) in &self.events {
+            freed += u64::from(*weight);
+            if freed >= need {
+                let leaves = *at + limit.window;
+                return Some(leaves.saturating_duration_since(now).as_secs().max(1));
+            }
+        }
+        // More than the whole window allows.
+        Some(limit.window.as_secs().max(1))
+    }
+
+    /// Checks that `n` more fit, without counting them.
+    ///
+    /// # Errors
+    ///
+    /// Seconds to wait.
+    pub fn check(&mut self, limit: WindowLimit, n: u32, now: Instant) -> Result<(), u64> {
+        self.prune(limit, now);
+        self.wait_for(limit, n, now).map_or(Ok(()), Err)
+    }
+
+    /// Counts `n` more (after a successful [`Self::check`], or unconditionally
+    /// for something that already happened).
+    pub fn add(&mut self, limit: WindowLimit, n: u32, now: Instant) {
+        self.prune(limit, now);
+        self.events.push_back((now, n));
+    }
+
+    /// Checks and counts one event.
+    ///
+    /// # Errors
+    ///
+    /// Seconds to wait; nothing is counted then.
+    pub fn hit(&mut self, limit: WindowLimit, now: Instant) -> Result<(), u64> {
+        self.check(limit, 1, now)?;
+        self.add(limit, 1, now);
+        Ok(())
+    }
+}
+
+/// Work that must finish before the app exits (sends and their Sent copies,
+/// flag changes and moves): a count, and a way to wait until it is zero.
+#[derive(Debug, Clone, Default)]
+pub struct InFlight {
+    inner: Arc<InFlightInner>,
+}
+
+#[derive(Debug, Default)]
+struct InFlightInner {
+    count: AtomicUsize,
+    idle: Notify,
+}
+
+/// One unit of [`InFlight`] work; dropping it ends it.
+#[derive(Debug)]
+pub struct InFlightGuard {
+    inner: Arc<InFlightInner>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.inner.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.inner.idle.notify_waiters();
+        }
+    }
+}
+
+impl InFlight {
+    /// Starts one unit of work.
+    pub fn start(&self) -> InFlightGuard {
+        self.inner.count.fetch_add(1, Ordering::AcqRel);
+        InFlightGuard {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Units of work running.
+    pub fn count(&self) -> usize {
+        self.inner.count.load(Ordering::Acquire)
+    }
+
+    /// Waits until no work runs, at most `limit`. Returns whether it is idle.
+    pub async fn wait_idle(&self, limit: Duration) -> bool {
+        let wait = async {
+            loop {
+                let notified = self.inner.idle.notified();
+                tokio::pin!(notified);
+                // Registered before the check, so a drop in between is not missed.
+                notified.as_mut().enable();
+                if self.count() == 0 {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(limit, wait).await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_refuses_past_its_maximum_and_frees_up_over_time() {
+        let limit = WindowLimit {
+            max: 3,
+            window: Duration::from_secs(60),
+        };
+        let mut w = Window::default();
+        let t0 = Instant::now();
+        for i in 0..3 {
+            w.hit(limit, t0 + Duration::from_secs(i)).unwrap();
+        }
+        let wait = w.hit(limit, t0 + Duration::from_secs(10)).unwrap_err();
+        assert_eq!(wait, 50, "until the first event leaves the window");
+        // A refusal counts nothing.
+        assert_eq!(w.used(), 3);
+        w.hit(limit, t0 + Duration::from_secs(60)).unwrap();
+    }
+
+    #[test]
+    fn weighted_events_count_their_weight() {
+        let limit = WindowLimit {
+            max: 200,
+            window: Duration::from_secs(3600),
+        };
+        let mut w = Window::default();
+        let t0 = Instant::now();
+        w.check(limit, 150, t0).unwrap();
+        w.add(limit, 150, t0);
+        assert!(w.check(limit, 51, t0).is_err());
+        w.check(limit, 50, t0).unwrap();
+        // More than the window ever allows waits a whole window.
+        assert_eq!(Window::default().check(limit, 201, t0), Err(3600));
+    }
+
+    #[tokio::test]
+    async fn in_flight_work_is_counted_until_its_guards_drop() {
+        let work = InFlight::default();
+        assert!(work.wait_idle(Duration::from_millis(10)).await);
+        let a = work.start();
+        let b = work.start();
+        assert_eq!(work.count(), 2);
+        assert!(!work.wait_idle(Duration::from_millis(20)).await);
+        let waiter = {
+            let work = work.clone();
+            tokio::spawn(async move { work.wait_idle(Duration::from_secs(5)).await })
+        };
+        drop(a);
+        tokio::task::yield_now().await;
+        drop(b);
+        assert!(waiter.await.unwrap());
+        assert_eq!(work.count(), 0);
+    }
+}

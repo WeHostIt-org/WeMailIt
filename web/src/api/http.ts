@@ -103,7 +103,8 @@ type Csrf = "setup" | "session" | "pending" | "none";
 
 type Method = "GET" | "POST" | "PUT" | "DELETE";
 
-interface Reply {
+/** One answer: the HTTP status and the parsed JSON body (desktop: see `api/tauri.ts`). */
+export interface Reply {
   status: number;
   headers: Headers;
   body: unknown;
@@ -1188,7 +1189,25 @@ function parseSingleSignOn(body: unknown): SingleSignOnAdmin {
  * server's own texts are not shown: they are fixed, but the client keeps its wording in
  * one place.
  */
-function mailFailure(reply: Reply, what: string): ApiError {
+/**
+ * The texts that differ between the server and the desktop app (which has no sign-in:
+ * a refused password is fixed in the account settings, not by signing in again).
+ */
+export interface MailTexts {
+  /** A read, sync or action refused with `mail_authentication_failed`. */
+  authenticationFailed: string;
+  /** A send refused with `mail_authentication_failed`. */
+  sendAuthenticationFailed: string;
+}
+
+export const SERVER_MAIL_TEXTS: MailTexts = {
+  authenticationFailed:
+    "The mail server no longer accepts the saved password. Sign out and sign in with your Mail Account again.",
+  sendAuthenticationFailed:
+    "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
+};
+
+function mailFailure(reply: Reply, what: string, texts: MailTexts = SERVER_MAIL_TEXTS): ApiError {
   const code = errorCode(reply.body);
   const text = ((): string => {
     switch (reply.status) {
@@ -1202,7 +1221,7 @@ function mailFailure(reply: Reply, what: string): ApiError {
         return "This message is too large to show.";
       case 422:
         return code === "mail_authentication_failed"
-          ? "The mail server no longer accepts the saved password. Sign out and sign in with your Mail Account again."
+          ? texts.authenticationFailed
           : `${what} failed: the server refused the request.`;
       case 429:
         return "Too many requests. Wait a moment and try again.";
@@ -1238,7 +1257,7 @@ function sentCopyOf(body: unknown): SentCopyWire | null {
 }
 
 /** The answer to a send request, by status and error code (see `send`). */
-function sendResult(reply: Reply): SendResult {
+function sendResult(reply: Reply, texts: MailTexts): SendResult {
   const code = errorCode(reply.body);
   const body = isObject(reply.body) ? reply.body : null;
   if (reply.status === 200 && body) {
@@ -1294,11 +1313,7 @@ function sendResult(reply: Reply): SendResult {
         };
       if (code === "send_sign_in_rejected") return { kind: "signInRejected" };
       if (code === "mail_authentication_failed")
-        return {
-          kind: "failed",
-          message:
-            "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
-        };
+        return { kind: "failed", message: texts.sendAuthenticationFailed };
       return { kind: "invalid", fields: errorFields(reply.body) };
     case 429:
       return code === "mail_busy"
@@ -1309,11 +1324,11 @@ function sendResult(reply: Reply): SendResult {
     case 502:
       if (code === "send_outcome_unknown") return { kind: "unknown" };
       if (code === "mail_server_unavailable")
-        return { kind: "unavailable", message: mailFailure(reply, "Sending").message };
+        return { kind: "unavailable", message: mailFailure(reply, "Sending", texts).message };
       return { kind: "ambiguous" };
     case 504:
       if (code === "mail_server_timeout")
-        return { kind: "unavailable", message: mailFailure(reply, "Sending").message };
+        return { kind: "unavailable", message: mailFailure(reply, "Sending", texts).message };
       return { kind: "ambiguous" };
     default:
       // 408, other 5xx and proxy pages: the request may have been carried out.
@@ -1325,22 +1340,151 @@ function sendResult(reply: Reply): SendResult {
   }
 }
 
-class HttpMailClient implements MailClient {
-  private readonly http: Transport;
+/**
+ * How each mail operation reaches the engine, as a `Reply`: over HTTP here
+ * (`HttpMailExchange`), through Tauri's `invoke` in the desktop app (`api/tauri.ts`).
+ * `ReplyMailClient` reads the replies, so both clients show the same texts.
+ */
+export interface MailExchange {
+  accounts(): Promise<Reply>;
+  folders(accountId: string): Promise<Reply>;
+  conversations(folderId: string, page: { offset: number; limit: number }): Promise<Reply>;
+  search(request: SearchParamsWire): Promise<Reply>;
+  conversation(conversationId: string): Promise<Reply>;
+  body(messageId: string): Promise<Reply>;
+  attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }>;
+  setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
+  moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
+  limits(): Promise<Reply>;
+  /** Throws when the request may or may not have reached the engine. */
+  send(accountId: string, request: SendRequestWire): Promise<Reply>;
+  sentCopy(accountId: string, idempotencyKey: string): Promise<Reply>;
+  syncAccount(accountId: string): Promise<Reply>;
+}
 
-  constructor(http: Transport) {
-    this.http = http;
+class HttpMailExchange implements MailExchange {
+  constructor(private readonly http: Transport) {}
+
+  accounts(): Promise<Reply> {
+    return this.http.request("GET", "/mail/accounts", "none");
   }
 
-  private async get(path: string, what: string): Promise<unknown> {
-    const reply = await this.http.request("GET", path, "none");
-    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, what);
+  folders(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/folders`,
+      "none",
+    );
+  }
+
+  conversations(folderId: string, page: { offset: number; limit: number }): Promise<Reply> {
+    const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
+    return this.http.request(
+      "GET",
+      `/mail/folders/${encodeURIComponent(folderId)}/conversations?${query}`,
+      "none",
+    );
+  }
+
+  search(request: SearchParamsWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/search", "session", request);
+  }
+
+  conversation(conversationId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/conversations/${encodeURIComponent(conversationId)}`,
+      "none",
+    );
+  }
+
+  body(messageId: string): Promise<Reply> {
+    return this.http.request("GET", `/mail/messages/${encodeURIComponent(messageId)}/body`, "none");
+  }
+
+  attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
+    return this.http.download(
+      `/mail/messages/${encodeURIComponent(messageId)}/attachments/${String(index)}`,
+    );
+  }
+
+  setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/folders/${encodeURIComponent(folderId)}/flags`,
+      "session",
+      request,
+    );
+  }
+
+  moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/folders/${encodeURIComponent(folderId)}/move`,
+      "session",
+      request,
+    );
+  }
+
+  limits(): Promise<Reply> {
+    return this.http.request("GET", "/mail/limits", "none");
+  }
+
+  send(accountId: string, request: SendRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/send`,
+      "session",
+      request,
+    );
+  }
+
+  sentCopy(accountId: string, idempotencyKey: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/sent-copies/${encodeURIComponent(idempotencyKey)}`,
+      "none",
+    );
+  }
+
+  syncAccount(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/sync`,
+      "session",
+    );
+  }
+}
+
+export interface ReplyMailClientOptions {
+  /** The frame document's address; null when the client cannot serve one (text is shown). */
+  htmlUrl: (messageId: string) => string | null;
+  texts?: MailTexts;
+}
+
+/**
+ * The mail client over a `MailExchange`: reads every reply, and turns failures into an
+ * `ApiError` (or a `SendResult` / `SyncResult`) whose message can be shown as it is.
+ */
+export class ReplyMailClient implements MailClient {
+  private readonly texts: MailTexts;
+
+  constructor(
+    private readonly exchange: MailExchange,
+    private readonly options: ReplyMailClientOptions,
+  ) {
+    this.texts = options.texts ?? SERVER_MAIL_TEXTS;
+  }
+
+  private async get(request: Promise<Reply>, what: string): Promise<unknown> {
+    const reply = await request;
+    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, what, this.texts);
     return reply.body;
   }
 
   /** GET /mail/accounts → 200 `MailAccountView[]`. */
   async accounts(): Promise<MailAccountWire[]> {
-    const list = objects(await this.get("/mail/accounts", "Loading accounts")) as
+    const list = objects(await this.get(this.exchange.accounts(), "Loading accounts")) as
       MailAccountWire[] | null;
     if (!list) throw new ApiError("Unexpected accounts from the server", 200);
     return list;
@@ -1348,10 +1492,7 @@ class HttpMailClient implements MailClient {
 
   /** GET /mail/accounts/{id}/folders → 200 `MailFolderView[]`; 404 not yours or gone. */
   async folders(accountId: string): Promise<MailFolderWire[]> {
-    const body = await this.get(
-      `/mail/accounts/${encodeURIComponent(accountId)}/folders`,
-      "Loading folders",
-    );
+    const body = await this.get(this.exchange.folders(accountId), "Loading folders");
     const list = objects(body) as MailFolderWire[] | null;
     if (!list) throw new ApiError("Unexpected folders from the server", 200);
     return list;
@@ -1362,9 +1503,8 @@ class HttpMailClient implements MailClient {
     folderId: string,
     page: { offset: number; limit: number },
   ): Promise<ConversationPageWire> {
-    const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
     const body = await this.get(
-      `/mail/folders/${encodeURIComponent(folderId)}/conversations?${query}`,
+      this.exchange.conversations(folderId, page),
       "Loading conversations",
     );
     if (!isObject(body) || objects(body.items) === null)
@@ -1380,7 +1520,7 @@ class HttpMailClient implements MailClient {
     const request: SearchParamsWire = { q: params.q, offset: params.offset, limit: params.limit };
     if (params.accountId !== undefined) request.accountId = params.accountId;
     if (params.folderId !== undefined) request.folderId = params.folderId;
-    const reply = await this.http.request("POST", "/mail/search", "session", request);
+    const reply = await this.exchange.search(request);
     if (reply.status === 422) {
       const code = errorFields(reply.body)[0]?.code;
       const text =
@@ -1409,7 +1549,8 @@ class HttpMailClient implements MailClient {
         404,
         errorCode(reply.body),
       );
-    if (reply.status !== 200 || reply.body === null) throw mailFailure(reply, "Searching");
+    if (reply.status !== 200 || reply.body === null)
+      throw mailFailure(reply, "Searching", this.texts);
     const body = reply.body;
     if (!isObject(body) || objects(body.items) === null || typeof body.total !== "number")
       throw new ApiError("Unexpected search results from the server", 200);
@@ -1419,7 +1560,7 @@ class HttpMailClient implements MailClient {
   /** GET /mail/conversations/{id} → 200 `ConversationView`. */
   async conversation(conversationId: string): Promise<ConversationWire> {
     const body = await this.get(
-      `/mail/conversations/${encodeURIComponent(conversationId)}`,
+      this.exchange.conversation(conversationId),
       "Loading the conversation",
     );
     if (!isObject(body) || objects(body.messages) === null)
@@ -1432,18 +1573,15 @@ class HttpMailClient implements MailClient {
    * HTML). An `html` field that is not as described is dropped, so the text is shown.
    */
   async body(messageId: string): Promise<MessageBodyWire> {
-    const body = await this.get(
-      `/mail/messages/${encodeURIComponent(messageId)}/body`,
-      "Loading the message",
-    );
+    const body = await this.get(this.exchange.body(messageId), "Loading the message");
     if (!isObject(body) || typeof body.hasHtml !== "boolean")
       throw new ApiError("Unexpected message from the server", 200);
     return { ...(body as unknown as MessageBodyWire), html: parseHtmlStatus(body.html) };
   }
 
   /** GET /mail/messages/{id}/html: the frame document, loaded only by the sandboxed frame. */
-  htmlUrl(messageId: string): string {
-    return `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html`;
+  htmlUrl(messageId: string): string | null {
+    return this.options.htmlUrl(messageId);
   }
 
   /**
@@ -1452,9 +1590,7 @@ class HttpMailClient implements MailClient {
    * downloads at once; 404 gone or not yours.
    */
   async attachment(messageId: string, index: number): Promise<Blob> {
-    const reply = await this.http.download(
-      `/mail/messages/${encodeURIComponent(messageId)}/attachments/${String(index)}`,
-    );
+    const reply = await this.exchange.attachment(messageId, index);
     if (reply.file) return reply.file;
     if (reply.status === 413)
       throw new ApiError(
@@ -1468,7 +1604,7 @@ class HttpMailClient implements MailClient {
         429,
         "mail_busy",
       );
-    throw mailFailure(reply, "Downloading the attachment");
+    throw mailFailure(reply, "Downloading the attachment", this.texts);
   }
 
   /**
@@ -1476,11 +1612,7 @@ class HttpMailClient implements MailClient {
    * Throws an `ApiError` whose message can be shown as it is.
    */
   async setFlags(folderId: string, request: FlagsRequestWire): Promise<ActionReportWire> {
-    return this.action(
-      `/mail/folders/${encodeURIComponent(folderId)}/flags`,
-      request,
-      "Changing the messages",
-    );
+    return this.action(this.exchange.setFlags(folderId, request), "Changing the messages");
   }
 
   /**
@@ -1488,11 +1620,7 @@ class HttpMailClient implements MailClient {
    * ever deleted permanently: "Delete" is a move to Trash.
    */
   async moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire> {
-    return this.action(
-      `/mail/folders/${encodeURIComponent(folderId)}/move`,
-      request,
-      "Moving the messages",
-    );
+    return this.action(this.exchange.moveMessages(folderId, request), "Moving the messages");
   }
 
   /**
@@ -1501,12 +1629,8 @@ class HttpMailClient implements MailClient {
    * archive folder, a read-only folder, a server that cannot move safely), shown as
    * they are; 429 busy or too many.
    */
-  private async action(
-    path: string,
-    request: FlagsRequestWire | MoveRequestWire,
-    what: string,
-  ): Promise<ActionReportWire> {
-    const reply = await this.http.request("POST", path, "session", request);
+  private async action(request: Promise<Reply>, what: string): Promise<ActionReportWire> {
+    const reply = await request;
     const code = errorCode(reply.body);
     if (reply.status === 200) {
       const body = reply.body;
@@ -1542,12 +1666,12 @@ class HttpMailClient implements MailClient {
         429,
         code,
       );
-    throw mailFailure(reply, what);
+    throw mailFailure(reply, what, this.texts);
   }
 
   /** GET /mail/limits → 200 `MailLimitsView`. */
   async limits(): Promise<MailLimits> {
-    const body = await this.get("/mail/limits", "Loading the message limits");
+    const body = await this.get(this.exchange.limits(), "Loading the message limits");
     const keys = [
       "maxMessageBytes",
       "maxAttachmentBytes",
@@ -1571,28 +1695,19 @@ class HttpMailClient implements MailClient {
   async send(accountId: string, request: SendRequestWire): Promise<SendResult> {
     let reply: Reply;
     try {
-      reply = await this.http.request(
-        "POST",
-        `/mail/accounts/${encodeURIComponent(accountId)}/send`,
-        "session",
-        request,
-      );
+      reply = await this.exchange.send(accountId, request);
     } catch {
       return { kind: "ambiguous" };
     }
-    return sendResult(reply);
+    return sendResult(reply, this.texts);
   }
 
   /** GET /mail/accounts/{id}/sent-copies/{key} → 200 `SentCopyView`; 404 unknown. */
   async sentCopy(accountId: string, idempotencyKey: string): Promise<SentCopyWire | null> {
-    const reply = await this.http.request(
-      "GET",
-      `/mail/accounts/${encodeURIComponent(accountId)}/sent-copies/${encodeURIComponent(idempotencyKey)}`,
-      "none",
-    );
+    const reply = await this.exchange.sentCopy(accountId, idempotencyKey);
     if (reply.status === 404) return null;
     const copy = reply.status === 200 ? sentCopyOf(reply.body) : null;
-    if (!copy) throw mailFailure(reply, "Checking the Sent copy");
+    if (!copy) throw mailFailure(reply, "Checking the Sent copy", this.texts);
     return copy;
   }
 
@@ -1601,11 +1716,7 @@ class HttpMailClient implements MailClient {
    * running); 409 `sync_in_progress`; 429; 422/502/504 the mail server's answer.
    */
   async syncAccount(accountId: string): Promise<SyncResult> {
-    const reply = await this.http.request(
-      "POST",
-      `/mail/accounts/${encodeURIComponent(accountId)}/sync`,
-      "session",
-    );
+    const reply = await this.exchange.syncAccount(accountId);
     const body = isObject(reply.body) ? reply.body : {};
     if (reply.status === 202 || (reply.status === 200 && body.status === "running"))
       return { kind: "running" };
@@ -1620,8 +1731,8 @@ class HttpMailClient implements MailClient {
       return { kind: "busy" };
     if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
     if ([422, 502, 504].includes(reply.status))
-      return { kind: "failed", message: mailFailure(reply, "Syncing").message };
-    throw mailFailure(reply, "Syncing");
+      return { kind: "failed", message: mailFailure(reply, "Syncing", this.texts).message };
+    throw mailFailure(reply, "Syncing", this.texts);
   }
 }
 
@@ -1636,7 +1747,9 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
           window.location.assign(url);
         }),
     ),
-    mail: new HttpMailClient(transport),
+    mail: new ReplyMailClient(new HttpMailExchange(transport), {
+      htmlUrl: (messageId) => `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html`,
+    }),
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),
     admin: new HttpAdminClient(transport),

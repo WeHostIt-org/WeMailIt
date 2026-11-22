@@ -4,6 +4,7 @@ import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
 import { SingleSignOnPage } from "./admin/SingleSignOnPage.tsx";
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
+import { createDesktopHost, type DesktopHost } from "./api/tauri.ts";
 import type { ApiClients, PendingSignIn, SessionUser } from "./api/types.ts";
 import type { ComposeServices } from "./compose/composeApi.ts";
 import { PeopleBook } from "./compose/peopleBook.ts";
@@ -63,6 +64,8 @@ export interface AppProps {
   firstRun?: FirstRunStore;
   /** The address path at start (`/recovery` opens the recovery sign-in). Defaults to the page's. */
   path?: string;
+  /** The desktop app's engine. Injected in tests; defaults to Tauri's inside the desktop app. */
+  desktop?: DesktopHost;
 }
 
 /**
@@ -77,10 +80,14 @@ export function App({
   runtime: runtimeProp,
   firstRun = localFirstRunStore,
   path: pathProp,
+  desktop: desktopProp,
 }: AppProps) {
   const prefs = usePreferences();
   const [clients] = useState<ApiClients>(() => clientsProp ?? createHttpClients());
   const [runtime] = useState<Runtime>(() => runtimeProp ?? (isTauri() ? "desktop" : "web"));
+  const [desktop] = useState<DesktopHost | undefined>(
+    () => desktopProp ?? (runtime === "desktop" && isTauri() ? createDesktopHost() : undefined),
+  );
   const [path, setPath] = useState(() => pathProp ?? window.location.pathname);
   const [engine, setEngine] = useState<EngineStatus>({ kind: "loading" });
   // Bumped by "Check Again" to re-run the lookup effect.
@@ -108,13 +115,13 @@ export function App({
 
   useEffect(() => {
     let cancelled = false;
-    void resolveStart(runtime, clients, firstRun, path).then((next) => {
+    void resolveStart(runtime, clients, firstRun, path, desktop).then((next) => {
       if (!cancelled) setStart(next);
     });
     return () => {
       cancelled = true;
     };
-  }, [runtime, clients, firstRun, path, startAttempt]);
+  }, [runtime, clients, firstRun, path, desktop, startAttempt]);
 
   const retryEngine = useCallback(() => {
     setEngine({ kind: "loading" });
@@ -153,29 +160,39 @@ export function App({
   // each sync makes every view reload.
   const [syncRevision, setSyncRevision] = useState(0);
   const signedInUser = start.kind === "mail" ? start.user : null;
+  // The desktop app's own engine, when it has accounts (else the sample data).
+  const localMail =
+    runtime === "desktop" && start.kind === "mail" && start.local === true && desktop
+      ? desktop.mail
+      : null;
   // Recipient suggestions: addresses from this person's loaded mail, in memory only.
-  const people = useMemo(() => (signedInUser ? new PeopleBook() : null), [signedInUser]);
+  const people = useMemo(
+    () => (signedInUser || localMail ? new PeopleBook() : null),
+    [signedInUser, localMail],
+  );
   const serverSource = useMemo(
     () =>
       runtime === "web" && signedInUser
         ? new ServerMailSource(clients.mail, signedInUser, syncRevision, people ?? undefined)
-        : null,
-    [runtime, signedInUser, clients, syncRevision, people],
+        : localMail
+          ? new ServerMailSource(localMail, null, syncRevision, people ?? undefined, true)
+          : null,
+    [runtime, signedInUser, localMail, clients, syncRevision, people],
   );
   const source = sourceProp ?? serverSource ?? sampleSource;
-  // Sending works with the server's mail only; the sample data keeps it "Not Available Yet".
+  // Sending works with real mail only; the sample data keeps it "Not Available Yet".
   const composeServices = useMemo<ComposeServices | undefined>(
     () =>
       source === serverSource && people
         ? {
-            client: clients.mail,
+            client: localMail ?? clients.mail,
             people,
             onSent: () => {
               setSyncRevision((n) => n + 1);
             },
           }
         : undefined,
-    [source, serverSource, people, clients],
+    [source, serverSource, people, clients, localMail],
   );
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
@@ -204,6 +221,11 @@ export function App({
       break;
     case "unreachable":
       screen = <StartUnreachable detail={start.detail} onRetry={recheck} />;
+      break;
+    case "desktopError":
+      screen = (
+        <StartUnreachable title="WeMailIt Could Not Start" text={start.message} onRetry={recheck} />
+      );
       break;
     case "webSetup":
       screen = (

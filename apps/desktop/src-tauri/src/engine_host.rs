@@ -23,9 +23,11 @@ use std::sync::Arc;
 use serde::Serialize;
 use wemailit_core::{
     ConnectPolicy, Engine, EngineLimits, EngineOptions, HtmlWorker, SecretStore, StoreLocation,
+    TestHooks,
 };
 
 use crate::paths::{DataDirError, DataPaths};
+use crate::secrets::CredentialManagerStore;
 
 /// What the app manages: the running engine, or why it is not running.
 #[derive(Debug)]
@@ -247,18 +249,46 @@ pub fn desktop_limits() -> EngineLimits {
     limits
 }
 
+/// The password store the engine opens with.
+#[derive(Debug, Clone)]
+pub enum HostSecrets {
+    /// Windows Credential Manager: bound to the database's store id
+    /// ([`Engine::store_id`]) right after the engine opened, before anything else
+    /// can reach the engine (see [`crate::secrets`]).
+    CredentialManager(Arc<CredentialManagerStore>),
+    /// Any other store, used as it is (tests).
+    Other(Arc<dyn SecretStore>),
+}
+
 /// Opens the engine in `paths` with `secrets` and `html_worker`: takes the
 /// instance lock, then opens `mail.db` with the desktop connect policy and
-/// [`desktop_limits`].
+/// [`desktop_limits`], then binds a Credential Manager store to the database.
 ///
 /// # Errors
 ///
 /// [`StartupErrorKind::AlreadyRunning`], [`StartupErrorKind::DataDirectory`] (the
-/// lock file cannot be created) or [`StartupErrorKind::Database`].
+/// lock file cannot be created), [`StartupErrorKind::Database`] (also when the
+/// database's identifier cannot be read) or [`StartupErrorKind::CredentialManager`]
+/// (the store refuses the identifier).
 pub fn open(
     paths: DataPaths,
-    secrets: Arc<dyn SecretStore>,
+    secrets: HostSecrets,
     html_worker: HtmlWorker,
+) -> Result<EngineHost, StartupError> {
+    open_with_hooks(paths, secrets, html_worker, TestHooks::default())
+}
+
+/// [`open`] with engine test hooks. Without the core's `test-support` feature
+/// (every build but tests) [`TestHooks`] is empty and changes nothing.
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_with_hooks(
+    paths: DataPaths,
+    secrets: HostSecrets,
+    html_worker: HtmlWorker,
+    test_hooks: TestHooks,
 ) -> Result<EngineHost, StartupError> {
     let dir = paths.dir().to_owned();
     let lock = InstanceLock::acquire(&paths.lock_file()).map_err(|err| match err {
@@ -273,10 +303,16 @@ pub fn open(
             format!("could not open the instance lock: {err}"),
         ),
     })?;
-    let mut options = EngineOptions::new(StoreLocation::File(paths.database()), secrets);
+    let (store, to_bind): (Arc<dyn SecretStore>, _) = match secrets {
+        HostSecrets::CredentialManager(store) => (store.clone(), Some(store)),
+        HostSecrets::Other(store) => (store, None),
+    };
+    let mut options = EngineOptions::new(StoreLocation::File(paths.database()), store);
     options.policy = ConnectPolicy::desktop();
     options.limits = desktop_limits();
     options.html_worker = html_worker.clone();
+    options.test_hooks = test_hooks;
+    // Opening reads no secret: the store may still be unbound here.
     let engine = Engine::open(options).map_err(|err| {
         StartupError::new(
             StartupErrorKind::Database,
@@ -284,6 +320,24 @@ pub fn open(
             format!("could not open the mail database: {err}"),
         )
     })?;
+    if let Some(store) = to_bind {
+        // Bound before the engine is handed to anyone: no operation can reach
+        // the store unbound (it would refuse anyway).
+        let store_id = engine.store_id().map_err(|err| {
+            StartupError::new(
+                StartupErrorKind::Database,
+                Some(&dir),
+                format!("could not read the mail database's identifier: {err}"),
+            )
+        })?;
+        store.bind_store(&store_id).map_err(|err| {
+            StartupError::new(
+                StartupErrorKind::CredentialManager,
+                Some(&dir),
+                format!("could not bind the password store to the mail database: {err}"),
+            )
+        })?;
+    }
     Ok(EngineHost {
         engine,
         paths,
@@ -328,7 +382,11 @@ pub fn start(default_dir: impl FnOnce() -> Option<PathBuf>) -> EngineState {
             ))
         }
     };
-    match open(paths, Arc::new(secrets), html_worker) {
+    match open(
+        paths,
+        HostSecrets::CredentialManager(Arc::new(secrets)),
+        html_worker,
+    ) {
         Ok(host) => {
             tracing::info!("mail engine open");
             EngineState::Running(host)
@@ -410,13 +468,13 @@ mod tests {
         let paths = crate::paths::prepare(dir.clone()).unwrap();
         let first = open(
             paths.clone(),
-            Arc::new(MemorySecretStore::new()),
+            HostSecrets::Other(Arc::new(MemorySecretStore::new())),
             HtmlWorker::InProcess,
         )
         .unwrap();
         let err = open(
             paths.clone(),
-            Arc::new(MemorySecretStore::new()),
+            HostSecrets::Other(Arc::new(MemorySecretStore::new())),
             HtmlWorker::InProcess,
         )
         .unwrap_err();
@@ -432,7 +490,7 @@ mod tests {
         drop(first);
         let again = open(
             paths,
-            Arc::new(MemorySecretStore::new()),
+            HostSecrets::Other(Arc::new(MemorySecretStore::new())),
             HtmlWorker::InProcess,
         )
         .unwrap();
@@ -448,7 +506,7 @@ mod tests {
         std::fs::create_dir_all(paths.database()).unwrap();
         let err = open(
             paths,
-            Arc::new(MemorySecretStore::new()),
+            HostSecrets::Other(Arc::new(MemorySecretStore::new())),
             HtmlWorker::InProcess,
         )
         .unwrap_err();

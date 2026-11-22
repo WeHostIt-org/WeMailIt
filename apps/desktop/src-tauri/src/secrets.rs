@@ -7,8 +7,26 @@
 //!   (IMAP password, SMTP password, any kind added later) as one serialised map,
 //!   so [`SecretStore::delete_account`] is a single Credential Manager delete.
 //! - The entry is a *generic* credential whose target name is
-//!   `<prefix>/<owner>/<account id>`, with the prefix [`PRODUCT_PREFIX`]
-//!   (`WeMailIt/local/7`). Tests use their own prefix.
+//!   `<prefix>/<store id>/<owner>/<account id>`, with the prefix
+//!   [`PRODUCT_PREFIX`] (`WeMailIt/3f…9a/local/7`). Tests use their own prefix.
+//! - **The store id binds every entry to one mail database.** Account ids restart
+//!   at 1 in every `mail.db`, so without it two databases under one Windows
+//!   profile (a development data directory beside the installed app, a restored
+//!   backup, a roaming profile whose credentials roam but whose database does
+//!   not) would share `WeMailIt/local/1`, and one account would log in to its
+//!   mail server with another's password. The store id is the engine's random
+//!   128-bit per-database identifier ([`wemailit_core::Engine::store_id`]). The
+//!   store needs it before it is used, and the engine needs the store to open, so
+//!   a store starts **unbound**: every operation fails until
+//!   [`CredentialManagerStore::bind_store`] has set the id once, which the host
+//!   does right after the engine opened and before anything else can reach the
+//!   engine (see `engine_host::open`). Opening the engine never touches secrets.
+//! - The entry does **not** carry the account's mail server or login name to
+//!   check in [`SecretStore::get`]: the trait passes only the owner, account id
+//!   and kind, so the store has nothing to compare such a binding with. The store
+//!   id in the target name is what keeps databases apart.
+//! - No migration: entries named `WeMailIt/<owner>/<account id>` (before the
+//!   store id) are never read; no released version wrote any.
 //! - The blob is JSON, `{"v":1,"secrets":{"imap-password":"…"}}`, at most
 //!   [`MAX_ENTRY_BYTES`] (Credential Manager's limit for a generic credential's
 //!   blob, `CRED_MAX_CREDENTIAL_BLOB_SIZE`). A value that would not fit is refused
@@ -42,6 +60,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use wemailit_core::model::AccountId;
@@ -61,6 +80,8 @@ const ENTRY_VERSION: u8 = 1;
 /// Account passwords in Windows Credential Manager (see the module docs).
 pub struct CredentialManagerStore {
     prefix: String,
+    /// The mail database's identifier, set once by [`Self::bind_store`].
+    store_id: OnceLock<String>,
 }
 
 impl fmt::Debug for CredentialManagerStore {
@@ -131,17 +152,58 @@ impl CredentialManagerStore {
         Self::with_prefix(PRODUCT_PREFIX)
     }
 
-    /// A store whose entries are named `<prefix>/<owner>/<account>`. Tests use a
-    /// prefix of their own so they never touch the app's entries.
+    /// An unbound store whose entries will be named
+    /// `<prefix>/<store id>/<owner>/<account>`. Tests use a prefix of their own so
+    /// they never touch the app's entries.
     pub fn with_prefix(prefix: impl Into<String>) -> Self {
         Self {
             prefix: prefix.into(),
+            store_id: OnceLock::new(),
+        }
+    }
+
+    /// Binds the store to one mail database: `store_id` is
+    /// [`wemailit_core::Engine::store_id`], 32 lower-case hex digits. Until this is
+    /// called every [`SecretStore`] operation fails. Binding again to the same id
+    /// is allowed; to another id it is refused (a store serves one database).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] for an id of another form, or a second, different id.
+    pub fn bind_store(&self, store_id: &str) -> Result<()> {
+        if store_id.len() != 32
+            || !store_id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(store_error(
+                "the mail database's identifier has an unexpected form",
+            ));
+        }
+        if self.store_id.get_or_init(|| store_id.to_owned()) == store_id {
+            Ok(())
+        } else {
+            Err(store_error(
+                "the password store is already bound to another mail database",
+            ))
         }
     }
 
     /// The target name of `account`'s entry.
-    pub fn target(&self, owner: &OwnerId, account: AccountId) -> String {
-        format!("{}/{}/{}", self.prefix, owner.as_str(), account.0)
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] while the store is not bound to a database yet.
+    pub fn target(&self, owner: &OwnerId, account: AccountId) -> Result<String> {
+        let store = self.store_id.get().ok_or_else(|| {
+            store_error("the password store is not ready yet (no mail database is open)")
+        })?;
+        Ok(format!(
+            "{}/{store}/{}/{}",
+            self.prefix,
+            owner.as_str(),
+            account.0
+        ))
     }
 
     /// Checks that Credential Manager can be used, by looking up an entry that
@@ -167,7 +229,7 @@ impl CredentialManagerStore {
 
 impl SecretStore for CredentialManagerStore {
     fn get(&self, key: &SecretKey) -> Result<Option<Secret>> {
-        let target = self.target(key.owner(), key.account());
+        let target = self.target(key.owner(), key.account())?;
         let session = backend::session();
         let Some(mut entry) = Self::read_entry(&session, &target)? else {
             return Ok(None);
@@ -179,23 +241,28 @@ impl SecretStore for CredentialManagerStore {
     }
 
     fn set(&self, key: &SecretKey, secret: Secret) -> Result<()> {
-        let target = self.target(key.owner(), key.account());
+        let target = self.target(key.owner(), key.account())?;
         // Held across the read, the change and the write.
         let session = backend::session();
-        let mut entry = match Self::read_entry(&session, &target) {
-            Ok(entry) => entry.unwrap_or_else(Entry::empty),
-            Err(err) => {
-                // An entry this version cannot read (damaged, or written by a
-                // newer version) is replaced: otherwise the password could never
-                // be stored again. Its other kinds are lost; the person enters
-                // them again.
-                tracing::warn!(
-                    account = key.account().0,
-                    %err,
-                    "replacing an unreadable Credential Manager entry"
-                );
-                Entry::empty()
-            }
+        // A failure to read is returned and nothing is written: only an entry
+        // that exists and cannot be decoded is replaced.
+        let mut entry = match session.read(&target)? {
+            None => Entry::empty(),
+            Some(blob) => match Entry::decode(&blob) {
+                Ok(entry) => entry,
+                Err(err) => {
+                    // An entry this version cannot read (damaged, or written by
+                    // a newer version) is replaced: otherwise the password could
+                    // never be stored again. Its other kinds are lost; the
+                    // person enters them again.
+                    tracing::warn!(
+                        account = key.account().0,
+                        %err,
+                        "replacing an unreadable Credential Manager entry"
+                    );
+                    Entry::empty()
+                }
+            },
         };
         entry.secrets.insert(
             key.kind().as_str().to_owned(),
@@ -206,7 +273,7 @@ impl SecretStore for CredentialManagerStore {
     }
 
     fn delete(&self, key: &SecretKey) -> Result<()> {
-        let target = self.target(key.owner(), key.account());
+        let target = self.target(key.owner(), key.account())?;
         let session = backend::session();
         let Some(mut entry) = Self::read_entry(&session, &target)? else {
             return Ok(());
@@ -222,7 +289,7 @@ impl SecretStore for CredentialManagerStore {
     }
 
     fn delete_account(&self, owner: &OwnerId, account: AccountId) -> Result<()> {
-        let target = self.target(owner, account);
+        let target = self.target(owner, account)?;
         // One entry per account: one (verified) delete removes every kind at once.
         backend::session().delete(&target)
     }
@@ -244,6 +311,14 @@ mod backend {
     /// One Credential Manager call at a time in this process (see the module
     /// docs of `secrets`): concurrent calls lose writes and undo deletes.
     static CREDENTIAL_MANAGER: Mutex<()> = Mutex::new(());
+
+    #[cfg(test)]
+    thread_local! {
+        /// Tests only: the next [`Session::read`] on this thread fails as a
+        /// Credential Manager error would (no other way to provoke one).
+        pub(super) static FAIL_NEXT_READ: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
 
     /// Exclusive use of Credential Manager within this process, for as long as
     /// it lives. Every call goes through one, so a read-change-write holding a
@@ -300,6 +375,12 @@ mod backend {
         /// (`keyring`'s `NoEntry`) means it does not; every other failure is an
         /// error.
         pub(super) fn read(&self, target: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            #[cfg(test)]
+            if FAIL_NEXT_READ.with(|fail| fail.replace(false)) {
+                return Err(Error::SecretStore(
+                    "Windows Credential Manager failed (test)".to_owned(),
+                ));
+            }
             match entry(target)?.get_secret() {
                 Ok(blob) => Ok(Some(Zeroizing::new(blob))),
                 Err(keyring::Error::NoEntry) => Ok(None),
@@ -387,19 +468,73 @@ mod tests {
         assert!(shown.contains("CredentialManagerStore"));
     }
 
+    const STORE_A: &str = "0123456789abcdef0123456789abcdef";
+    const STORE_B: &str = "fedcba9876543210fedcba9876543210";
+
     #[test]
-    fn target_names() {
+    fn target_names_carry_the_store_id() {
         let store = CredentialManagerStore::new();
+        assert!(store.target(&OwnerId::local(), AccountId(7)).is_err());
+        store.bind_store(STORE_A).unwrap();
         assert_eq!(
-            store.target(&OwnerId::local(), AccountId(7)),
-            "WeMailIt/local/7"
+            store.target(&OwnerId::local(), AccountId(7)).unwrap(),
+            format!("WeMailIt/{STORE_A}/local/7")
         );
         // Account 1 is not a prefix of account 10's entry name in a way that
         // matters: entries are looked up by exact name.
         assert_ne!(
-            store.target(&OwnerId::local(), AccountId(1)),
-            store.target(&OwnerId::local(), AccountId(10))
+            store.target(&OwnerId::local(), AccountId(1)).unwrap(),
+            store.target(&OwnerId::local(), AccountId(10)).unwrap()
         );
+        // The same account of another database has another name.
+        let other = CredentialManagerStore::new();
+        other.bind_store(STORE_B).unwrap();
+        assert_ne!(
+            store.target(&OwnerId::local(), AccountId(1)).unwrap(),
+            other.target(&OwnerId::local(), AccountId(1)).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_store_binds_once_to_a_well_formed_id() {
+        let store = CredentialManagerStore::with_prefix("WeMailIt-Test-bind");
+        for bad in [
+            "",
+            "0123456789abcdef",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "0123456789abcdef0123456789abcde/",
+            "0123456789abcdef0123456789abcdef0",
+        ] {
+            assert!(store.bind_store(bad).is_err(), "{bad:?}");
+        }
+        // Still unbound after the refusals.
+        assert!(store.target(&OwnerId::local(), AccountId(1)).is_err());
+        store.bind_store(STORE_A).unwrap();
+        store.bind_store(STORE_A).unwrap();
+        assert!(store.bind_store(STORE_B).is_err());
+        assert!(store
+            .target(&OwnerId::local(), AccountId(1))
+            .unwrap()
+            .contains(STORE_A));
+    }
+
+    /// An unbound store refuses every operation before it reaches Credential
+    /// Manager (so this runs on every platform).
+    #[test]
+    fn an_unbound_store_refuses_every_operation() {
+        use wemailit_core::SecretKind;
+        let store = CredentialManagerStore::with_prefix("WeMailIt-Test-unbound");
+        let key = SecretKey::new(OwnerId::local(), AccountId(1), SecretKind::ImapPassword);
+        for err in [
+            store.get(&key).map(drop).unwrap_err(),
+            store.set(&key, Secret::from("pw")).unwrap_err(),
+            store.delete(&key).unwrap_err(),
+            store
+                .delete_account(&OwnerId::local(), AccountId(1))
+                .unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("not ready"), "{err}");
+        }
     }
 
     #[test]
@@ -484,7 +619,7 @@ mod tests {
                 {
                     let session = backend::session();
                     for (owner, account) in &self.accounts {
-                        let target = self.store.target(owner, *account);
+                        let target = self.store.target(owner, *account).unwrap();
                         if let Err(err) = session.delete(&target) {
                             problems.push(format!("{target}: {err}"));
                         }
@@ -505,8 +640,29 @@ mod tests {
             }
         }
 
+        /// A random store id, as `Engine::store_id` makes them.
+        fn store_id() -> String {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static N: AtomicU64 = AtomicU64::new(0);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let n = u128::from(N.fetch_add(1, Ordering::Relaxed));
+            format!(
+                "{:032x}",
+                nanos ^ (n << 96) ^ (u128::from(std::process::id()) << 64)
+            )
+        }
+
+        /// A store with a fresh test prefix, bound to a fresh store id.
+        fn bound_store(prefix: &str) -> CredentialManagerStore {
+            let store = CredentialManagerStore::with_prefix(prefix);
+            store.bind_store(&store_id()).unwrap();
+            store
+        }
+
         fn setup(accounts: &[i64]) -> (CredentialManagerStore, Vec<(OwnerId, AccountId)>) {
-            let store = CredentialManagerStore::with_prefix(test_prefix());
+            let store = bound_store(&test_prefix());
             let list = accounts
                 .iter()
                 .map(|id| (OwnerId::local(), AccountId(*id)))
@@ -520,7 +676,7 @@ mod tests {
 
         fn exists(store: &CredentialManagerStore, account: i64) -> bool {
             backend::session()
-                .read(&store.target(&OwnerId::local(), AccountId(account)))
+                .read(&store.target(&OwnerId::local(), AccountId(account)).unwrap())
                 .unwrap()
                 .is_some()
         }
@@ -551,7 +707,7 @@ mod tests {
             );
             // Both kinds live in the one entry of the account.
             let blob = backend::session()
-                .read(&store.target(&OwnerId::local(), AccountId(1)))
+                .read(&store.target(&OwnerId::local(), AccountId(1)).unwrap())
                 .unwrap()
                 .unwrap();
             let entry = Entry::decode(&blob).unwrap();
@@ -641,7 +797,7 @@ mod tests {
                 );
             }
             // Another prefix (another store) sees none of them.
-            let other = CredentialManagerStore::with_prefix(test_prefix());
+            let other = bound_store(&test_prefix());
             assert!(other
                 .get(&key(10, SecretKind::ImapPassword))
                 .unwrap()
@@ -694,7 +850,7 @@ mod tests {
                 store: &store,
                 accounts,
             };
-            let target = store.target(&OwnerId::local(), AccountId(5));
+            let target = store.target(&OwnerId::local(), AccountId(5)).unwrap();
             backend::session()
                 .write(
                     &target,
@@ -707,6 +863,68 @@ mod tests {
             assert!(!text.contains("hunter2"), "{text}");
             store.set(&imap, Secret::from("fresh")).unwrap();
             assert_eq!(store.get(&imap).unwrap().unwrap().expose(), "fresh");
+        }
+
+        /// B2: a Credential Manager error while reading the entry is returned,
+        /// and the stored entry is left exactly as it was (only an entry that
+        /// exists and cannot be decoded is ever replaced).
+        #[test]
+        fn a_read_error_is_returned_and_nothing_is_written() {
+            let (store, accounts) = setup(&[6]);
+            let _cleanup = Cleanup {
+                store: &store,
+                accounts,
+            };
+            let imap = key(6, SecretKind::ImapPassword);
+            let smtp = key(6, SecretKind::SmtpPassword);
+            store.set(&imap, Secret::from("kept")).unwrap();
+            store.set(&smtp, Secret::from("kept too")).unwrap();
+            let target = store.target(&OwnerId::local(), AccountId(6)).unwrap();
+            let before = backend::session().read(&target).unwrap().unwrap();
+
+            backend::FAIL_NEXT_READ.with(|fail| fail.set(true));
+            let err = store.set(&imap, Secret::from("new")).unwrap_err();
+            assert!(err.to_string().contains("failed"), "{err}");
+            let after = backend::session().read(&target).unwrap().unwrap();
+            assert_eq!(before.as_slice(), after.as_slice());
+            assert_eq!(store.get(&imap).unwrap().unwrap().expose(), "kept");
+            assert_eq!(store.get(&smtp).unwrap().unwrap().expose(), "kept too");
+        }
+
+        /// B1: two mail databases (two data directories) under one Windows
+        /// profile and one prefix: the same account id in each has its own
+        /// entry, neither sees the other's, and removing the account in one
+        /// leaves the other's.
+        #[test]
+        fn two_databases_never_see_each_others_entries() {
+            let prefix = test_prefix();
+            let first = bound_store(&prefix);
+            let second = bound_store(&prefix);
+            let accounts = vec![(OwnerId::local(), AccountId(1))];
+            let _first_cleanup = Cleanup {
+                store: &first,
+                accounts: accounts.clone(),
+            };
+            let _second_cleanup = Cleanup {
+                store: &second,
+                accounts,
+            };
+            let imap = key(1, SecretKind::ImapPassword);
+            assert!(second.get(&imap).unwrap().is_none());
+            first.set(&imap, Secret::from("first-db")).unwrap();
+            assert!(
+                second.get(&imap).unwrap().is_none(),
+                "the other database sees nothing"
+            );
+            second.set(&imap, Secret::from("second-db")).unwrap();
+            assert_eq!(first.get(&imap).unwrap().unwrap().expose(), "first-db");
+            assert_eq!(second.get(&imap).unwrap().unwrap().expose(), "second-db");
+
+            first
+                .delete_account(&OwnerId::local(), AccountId(1))
+                .unwrap();
+            assert!(first.get(&imap).unwrap().is_none());
+            assert_eq!(second.get(&imap).unwrap().unwrap().expose(), "second-db");
         }
 
         /// Regression test for leaked and resurrected entries: concurrent calls
@@ -724,10 +942,15 @@ mod tests {
             const SHARED: i64 = 100;
             const NEVER_WRITTEN: i64 = 101;
             let prefix = test_prefix();
-            let stores: Vec<CredentialManagerStore> = (0..3)
-                .map(|_| CredentialManagerStore::with_prefix(prefix.clone()))
-                .collect();
-            let guard_store = CredentialManagerStore::with_prefix(prefix.clone());
+            // Several instances for the same database: the same prefix and id.
+            let id = store_id();
+            let same_database = || {
+                let store = CredentialManagerStore::with_prefix(prefix.clone());
+                store.bind_store(&id).unwrap();
+                store
+            };
+            let stores: Vec<CredentialManagerStore> = (0..3).map(|_| same_database()).collect();
+            let guard_store = same_database();
             let _cleanup = Cleanup {
                 store: &guard_store,
                 accounts: (1..=OWN_ACCOUNTS)

@@ -36,10 +36,7 @@ fn main() -> ExitCode {
     // Before anything else, and before Tauri: the worker does nothing but its
     // one request.
     match worker::classify(std::env::args_os()) {
-        Invocation::App => {
-            wemailit_desktop_lib::run();
-            ExitCode::SUCCESS
-        }
+        Invocation::App => wemailit_desktop_lib::run(),
         invocation => worker::run(invocation, HEAP_LIMIT),
     }
 }

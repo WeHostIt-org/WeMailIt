@@ -8,8 +8,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 > with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server when they press Sync,
 > they can **search it**, **download attachments**, **write, reply to and forward messages**,
-> and **archive, delete (move to Trash) and flag** conversations. The desktop app still
-> shows built-in sample mail and cannot send.
+> and **archive, delete (move to Trash) and flag** conversations. The desktop app's mail
+> window is connected to its embedded engine (reading, search, sync, flags, moves and
+> sending), but the app cannot add an account yet, so it still shows built-in sample mail.
 
 ## Pages
 
@@ -50,12 +51,12 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
 | Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
 | Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server; desktop app planned |
-| Reading real mail in the desktop app | Planned |
+| Reading real mail in the desktop app | Engine connected (see [Development](development.md#desktop-mail-commands)); adding accounts in the app planned |
 | Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |
 | Writing, replying and forwarding in the web client (see [The Mail Window](mail-window.md#writing-and-sending)) | Available |
 | Archive, Delete (move to Trash; nothing is deleted permanently), Flag and marking read in the web client (see [The Mail Window](mail-window.md#changing-mail)) | Available; Move To, Mark Unread, Junk and choosing several conversations planned (the server API can already move to any folder, mark unread and mark as junk) |
 | Drafts saved on the server, forwarding the original's attachments | Planned |
-| Writing and sending in the desktop app | Planned |
+| Writing and sending in the desktop app | Engine connected; adding accounts in the app planned |
 | Filters and vacation replies (ManageSieve) | Planned |
 | Calendars and contacts (SOGo CalDAV/CardDAV) | Planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

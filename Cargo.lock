@@ -5329,6 +5329,7 @@ dependencies = [
 name = "wemailit-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "cap",
  "keyring",
  "serde",

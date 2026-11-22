@@ -120,18 +120,31 @@ function attachment(a: MailAttachmentWire): Attachment {
  * loaded one message at a time, as plain text.
  *
  * `App` makes a new instance after every sync (`revision`), so every view reloads.
+ *
+ * The desktop app uses the same source over its embedded engine (`api/tauri.ts`):
+ * there is no signed-in person (`user` is null; the first account names the owner),
+ * the status says "This Computer", and attachments are listed but cannot be saved yet
+ * (`desktop`), so `downloadAttachment` is left out and they stay "Not Available Yet".
  */
 export class ServerMailSource implements MailSource {
   readonly kind = "engine";
 
+  /** Absent on the desktop, which cannot save attachments yet. */
+  readonly downloadAttachment?: (messageId: string, attachmentId: string) => Promise<Blob>;
+
   constructor(
     private readonly client: MailClient,
-    private readonly user: SessionUser,
+    /** The signed-in person; null in the desktop app. */
+    private readonly user: SessionUser | null,
     /** Bumped after each sync or send; views reload when the source changes. */
     readonly revision = 0,
     /** Collects the addresses of loaded mail for recipient suggestions. */
     private readonly people?: PeopleBook,
-  ) {}
+    /** The embedded engine of the desktop app rather than a WeMailIt server. */
+    private readonly desktop = false,
+  ) {
+    if (!desktop) this.downloadAttachment = (m, a) => this.download(m, a);
+  }
 
   now(): Date {
     return new Date();
@@ -178,7 +191,9 @@ export class ServerMailSource implements MailSource {
       .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
     const synced = wire.map((f) => f.lastSyncedAt ?? 0).filter((s) => s > 0);
     return {
-      owner: { name: this.user.name, address: this.user.email, avatarColor: 6 },
+      owner: this.user
+        ? { name: this.user.name, address: this.user.email, avatarColor: 6 }
+        : { name: accounts[0]?.name ?? "", address: accounts[0]?.address ?? "", avatarColor: 6 },
       accounts,
       folders,
       tags: [],
@@ -186,7 +201,7 @@ export class ServerMailSource implements MailSource {
       flaggedCount: 0,
       status: {
         state: "server",
-        server: "WeMailIt Server",
+        server: this.desktop ? "This Computer" : "WeMailIt Server",
         serverKind: "imap",
         protocolDetail: "Read And Send",
         tls: "",
@@ -298,7 +313,7 @@ export class ServerMailSource implements MailSource {
     };
   }
 
-  downloadAttachment(messageId: string, attachmentId: string): Promise<Blob> {
+  private download(messageId: string, attachmentId: string): Promise<Blob> {
     const index = Number(attachmentId);
     if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index))
       return Promise.reject(new Error("This attachment cannot be downloaded."));

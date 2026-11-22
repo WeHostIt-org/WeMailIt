@@ -1,7 +1,10 @@
 /**
  * What the app shows when it starts.
  *
- * - Desktop app (Tauri): First Time Setup on the first run, then the mail window.
+ * - Desktop app (Tauri): asks its engine whether it started. Not started → the engine's
+ *   fixed message ("WeMailIt Could Not Start"). Started with at least one account → the
+ *   mail window on the engine's mail. No account yet → as before: First Time Setup on the
+ *   first run, then the mail window with the built-in sample data.
  * - Web (browser): asks the server. Setup required → First Time Setup; signed in → mail
  *   window; a sign-in waiting for its second step → two-step verification; otherwise →
  *   sign-in page, or the administrator recovery sign-in when the
@@ -19,6 +22,7 @@ import {
   type SessionUser,
   type SignInMethods,
 } from "../api/types.ts";
+import type { DesktopHost } from "../api/tauri.ts";
 import type { FirstRunStore } from "./firstRun.ts";
 
 export type Runtime = "desktop" | "web";
@@ -26,6 +30,8 @@ export type Runtime = "desktop" | "web";
 export type StartState =
   | { kind: "checking" }
   | { kind: "unreachable"; detail: string }
+  /** The desktop app's engine did not start; `message` is its fixed text. */
+  | { kind: "desktopError"; message: string }
   | { kind: "webSetup" }
   | { kind: "desktopSetup" }
   | { kind: "signIn"; methods: SignInMethods }
@@ -33,8 +39,11 @@ export type StartState =
   | { kind: "twoStep"; pending: PendingSignIn }
   /** The administrator recovery sign-in (`/recovery`). */
   | { kind: "recovery" }
-  /** `user` is null in the desktop app, which has no server session. */
-  | { kind: "mail"; user: SessionUser | null };
+  /**
+   * `user` is null in the desktop app, which has no server session. `local`: the
+   * desktop app's own engine has accounts, so its mail is shown (else the sample data).
+   */
+  | { kind: "mail"; user: SessionUser | null; local?: boolean };
 
 function describe(err: unknown): string {
   if (err instanceof ApiError) {
@@ -53,8 +62,22 @@ export async function resolveStart(
   clients: ApiClients,
   firstRun: FirstRunStore,
   path = "/",
+  desktop?: DesktopHost,
 ): Promise<StartState> {
   if (runtime === "desktop") {
+    if (desktop) {
+      const status = await desktop.startupStatus();
+      if (status.status === "error") return { kind: "desktopError", message: status.message };
+      try {
+        const accounts = await desktop.mail.accounts();
+        if (accounts.length > 0) return { kind: "mail", user: null, local: true };
+      } catch (err: unknown) {
+        return {
+          kind: "desktopError",
+          message: err instanceof Error ? err.message : "WeMailIt could not read its accounts.",
+        };
+      }
+    }
     return firstRun.isDone() ? { kind: "mail", user: null } : { kind: "desktopSetup" };
   }
   try {
