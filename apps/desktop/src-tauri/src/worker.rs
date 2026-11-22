@@ -132,9 +132,17 @@ mod tests {
         );
     }
 
+    /// On Linux the engine starts the running image (`/proc/self/exe`), not the
+    /// path the app was started from; elsewhere that path.
     #[test]
     fn the_command_is_this_executable_with_the_argument() {
         let command = command().unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            command.program,
+            std::path::PathBuf::from(wemailit_core::html_worker::LINUX_RUNNING_IMAGE)
+        );
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(command.program, std::env::current_exe().unwrap());
         assert_eq!(command.args, vec![OsString::from(HTML_WORKER)]);
     }
