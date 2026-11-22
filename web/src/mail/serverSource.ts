@@ -358,7 +358,11 @@ export class ServerMailSource implements MailSource {
     return Promise.resolve([]);
   }
 
-  /** Syncs every account, one after the other, and sums up what happened. */
+  /**
+   * Syncs every account, one after the other, and sums up what happened. On the desktop an
+   * account whose saved password is refused is skipped and the others still sync; the sync
+   * chip then says "Password Needed" (from the account list).
+   */
   async sync(): Promise<SyncReport> {
     const { accounts } = await this.loadAccounts();
     let newMessages = 0;
@@ -383,6 +387,7 @@ export class ServerMailSource implements MailSource {
             message: `Synced too often. Try again in ${String(result.retryAfterSeconds)} seconds.`,
           };
         case "failed":
+          if (this.desktop && result.passwordRefused === true) break;
           return { kind: "failed", message: result.message };
       }
     }

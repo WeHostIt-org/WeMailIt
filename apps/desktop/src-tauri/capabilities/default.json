@@ -23,6 +23,7 @@
     "allow-account-add",
     "allow-account-add-cancel",
     "allow-account-change-password",
-    "allow-account-remove"
+    "allow-account-remove",
+    "allow-account-update-servers"
   ]
 }

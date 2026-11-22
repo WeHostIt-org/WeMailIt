@@ -27,6 +27,7 @@ use serde_json::Value;
 use wemailit_core::{
     AccountId, ActionSelection, ConversationId, DraftLink, Engine, ErrorCode as MailCode,
     FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId, Paging, SearchQuery,
+    SecretKind,
 };
 
 use super::accounts::AccountStatus;
@@ -78,6 +79,9 @@ pub struct MailHost {
 struct Inner {
     engine: Option<Engine>,
     policy: Policy,
+    /// Held while a password is saved, and while a refused one is removed after
+    /// a sync: the two never interleave ([`MailHost::lock_passwords`]).
+    passwords: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     sent_copies: Mutex<Registry>,
     in_flight: InFlight,
@@ -98,9 +102,10 @@ struct State {
     acting: usize,
     /// Stops the account check that is running (`account_add_cancel`).
     cancel_check: Option<tokio::sync::oneshot::Sender<()>>,
-    /// What the last sync or check of each account found, with when (Unix
-    /// seconds). In memory only: empty after a restart.
-    account_states: HashMap<i64, (AccountStatus, i64)>,
+    /// Per account, bumped whenever its passwords or servers change (and when it
+    /// is removed): a sync that started before answers about the old ones, so
+    /// its outcome is not recorded and its refusal removes nothing.
+    password_epochs: HashMap<i64, u64>,
 }
 
 /// Which counter a [`Slot`] releases.
@@ -169,6 +174,7 @@ impl MailHost {
             inner: Arc::new(Inner {
                 engine,
                 policy,
+                passwords: tokio::sync::Mutex::new(()),
                 state: Mutex::new(State::default()),
                 sent_copies: Mutex::new(Registry::default()),
                 in_flight: InFlight::default(),
@@ -292,25 +298,91 @@ impl MailHost {
         }
     }
 
-    /// Records what a sync or check of `account` found.
-    pub(super) fn record_status(&self, account: AccountId, status: AccountStatus) {
+    /// Records what a sync or check of `account` found, in the mail database
+    /// (it survives a restart). A failure is logged by its code only: the
+    /// status is a convenience, never a reason to fail the command.
+    pub(super) async fn record_status(&self, account: AccountId, status: AccountStatus) {
+        let Ok(mail) = self.mail() else { return };
+        if let Err(e) = mail.record_sync_outcome(account, status.to_core()).await {
+            if e.code != MailCode::NotFound {
+                tracing::warn!(
+                    code = e.code.as_str(),
+                    "recording the account status failed"
+                );
+            }
+        }
+    }
+
+    /// The password lock: password changes and the removal of a refused
+    /// password take it, so a sync that ran with the old password can never
+    /// remove a new one saved meanwhile (with [`Self::password_epoch`]).
+    pub(super) async fn lock_passwords(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.passwords.lock().await
+    }
+
+    /// The account's password epoch (see `State::password_epochs`).
+    pub(super) fn password_epoch(&self, account: AccountId) -> u64 {
         self.inner
             .lock_state()
-            .account_states
-            .insert(account.0, (status, unix_now()));
+            .password_epochs
+            .get(&account.0)
+            .copied()
+            .unwrap_or(0)
     }
 
-    /// What the last sync or check of each account found.
-    pub(super) fn account_states(&self) -> HashMap<i64, (AccountStatus, i64)> {
-        self.inner.lock_state().account_states.clone()
+    /// Its passwords or servers change now: syncs that started before no
+    /// longer count.
+    pub(super) fn bump_password_epoch(&self, account: AccountId) {
+        let mut state = self.inner.lock_state();
+        let epoch = state.password_epochs.entry(account.0).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
     }
 
-    /// Forgets everything kept in memory about a removed account (its status
-    /// and its Sent-copy outcomes), so an account added later under the same id
-    /// inherits nothing.
+    /// Forgets everything kept in memory about a removed account (its
+    /// Sent-copy outcomes), so an account added later under the same id
+    /// inherits nothing; a sync of it still running no longer counts. Its
+    /// status went with it from the mail database.
     pub(super) fn forget_account(&self, account: AccountId) {
-        self.inner.lock_state().account_states.remove(&account.0);
+        self.bump_password_epoch(account);
         self.inner.lock_copies().forget_account(account.0);
+    }
+
+    /// What a finished sync of `account` (started at password epoch `epoch`)
+    /// leaves: its status, and after a clear refusal of the saved password
+    /// (the engine's `authentication_failed`: an IMAP `NO` that is not
+    /// `[UNAVAILABLE]`, or no saved password) the IMAP password is removed so
+    /// it is not tried again and again (which could lock the mailbox). A
+    /// timeout, a network error or "try later" removes nothing. Nothing at all
+    /// when the account's passwords or servers changed since the sync started.
+    async fn after_sync(
+        &self,
+        mail: &OwnerHandle,
+        account: AccountId,
+        epoch: u64,
+        result: Result<(), &wemailit_core::MailError>,
+    ) {
+        let status = match result {
+            Ok(()) => AccountStatus::Connected,
+            Err(e) => match AccountStatus::after_failure(e) {
+                Some(status) => status,
+                None => return,
+            },
+        };
+        let _passwords = self.lock_passwords().await;
+        if self.password_epoch(account) != epoch {
+            return;
+        }
+        if status == AccountStatus::PasswordNeeded {
+            if let Err(e) = mail
+                .remove_password(account, SecretKind::ImapPassword)
+                .await
+            {
+                if e.code != MailCode::NotFound {
+                    tracing::warn!(code = e.code.as_str(), "removing a refused password failed");
+                }
+            }
+        }
+        self.record_status(account, status).await;
     }
 }
 
@@ -596,18 +668,16 @@ async fn sync_account(host: &MailHost, args: AccountArgs) -> Result<SyncResultVi
     let mail = host.mail()?;
     let slot = host.slot(SlotKind::Sync)?;
     let task_host = host.clone();
+    // Read before the sync starts: a password saved while it runs changes it.
+    let epoch = host.password_epoch(account);
     let task = tokio::spawn(async move {
         let _slot = slot;
         let result = mail.sync_account(account).await;
-        // Kept for the Accounts page (also when the command stopped waiting).
-        match &result {
-            Ok(_) => task_host.record_status(account, AccountStatus::Connected),
-            Err(e) => {
-                if let Some(status) = AccountStatus::after_failure(e) {
-                    task_host.record_status(account, status);
-                }
-            }
-        }
+        // Kept for the Accounts page and the main window (also when the
+        // command stopped waiting).
+        task_host
+            .after_sync(&mail, account, epoch, result.as_ref().map(|_| ()))
+            .await;
         result.map(SyncResultView::from).map_err(|e| mail_error(&e))
     });
     match tokio::time::timeout(host.inner.policy.sync_wait, task).await {

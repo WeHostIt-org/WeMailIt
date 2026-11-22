@@ -62,8 +62,9 @@ mod tls;
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{
-    Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, OwnerHandle, SendOutcome,
-    SentCopyHandle, StoreLocation, TestHooks, VerifyFailure, VerifyFailureKind,
+    Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer, OwnerHandle,
+    SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation, TestHooks,
+    VerifyFailure, VerifyFailureKind,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -101,8 +102,8 @@ pub use model::{
     ActionSelection, Attachment, AttachmentContent, Conversation, ConversationId, ConversationPage,
     ConversationSummary, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
     FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
-    MessageSummary, MoveTarget, Paging, RejectedRecipient, SearchControl, SearchPage, SearchQuery,
-    SearchResult, SendReport, SentCopy, SyncStrategy,
+    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
+    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
@@ -110,6 +111,8 @@ pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 
 pub(crate) use engine::Db;
 
+#[cfg(test)]
+mod account_tests;
 #[cfg(test)]
 mod action_tests;
 #[cfg(test)]

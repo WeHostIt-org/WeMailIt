@@ -215,9 +215,12 @@ The first time the desktop app starts it shows five steps:
    (IMAP on port 993 with TLS, SMTP on port 587 with STARTTLS). Choose **Enter Settings
    Manually** to type the IMAP and SMTP servers yourself; only TLS and STARTTLS are
    offered, and the server's certificate is always checked. **Continue** signs in to
-   your incoming mail server with the password. Only when that works is the account
-   added and the password saved in Windows Credential Manager; otherwise nothing is
-   saved and the form says what to fix.
+   your incoming mail server with the password, then to your outgoing server to check
+   that it can send (nothing is sent). Only when both work is the account added and the
+   password saved in Windows Credential Manager; otherwise nothing is saved and the form
+   says what to fix. If reading mail works but the outgoing server refuses the password,
+   an **Outgoing Password** field appears: enter the separate sending password there if
+   your mail server uses one.
 3. **WeMailIt Server (Optional)**: connect to your organisation's WeMailIt server, or
    skip to work on this computer only.
 4. **Appearance**: theme (Match System, Light, Dark) and density (Comfortable,
@@ -235,8 +238,7 @@ accounts, change a password or remove an account later in **Settings → Account
 
 Still not available in the desktop app: connecting to a WeMailIt server (**Check
 Server**), calendars and contacts, and the notification and start-up options (shown
-off; they cannot be changed yet). Only the incoming (IMAP) server is checked when you
-add an account: a wrong sending password shows up when you first send.
+off; they cannot be changed yet).
 
 ## Desktop App: Accounts
 
@@ -245,18 +247,23 @@ the mail accounts on this computer with their servers, when they last synced and
 the last sync found:
 
 - **Connected**: the last sync (or the check when it was added) worked.
-- **Password Needed**: the mail server refused the saved password. Mail already
-  downloaded stays. Choose **Change Password**.
+- **Password Needed**: the mail server refused the saved password. WeMailIt removes
+  that saved password so it does not keep trying it (which could lock the mailbox).
+  Mail already downloaded stays. Choose **Change Password**. In the mail window the
+  sync chip says **Password Needed** too; press it for **Change Password** or **Sync
+  Again**. Your other accounts keep syncing.
 - **Cannot Connect**: the server could not be reached. It may be a short outage: press
   Sync again later.
 
-The status comes from syncs since WeMailIt started; after a restart an account shows
-none until you press Sync.
+The status comes from the last sync or check and is kept when WeMailIt restarts. Only
+a clear "wrong password" answer counts as Password Needed: a timeout or a server that
+asks to wait shows Cannot Connect or nothing, and the saved password stays.
 
 - **Add Account** asks the same questions as First Time Setup. Nothing is saved until
-  the mail server accepts the password; **Cancel** stops the check.
-- **Change Password** signs in with the new password before saving it, in place of the
-  old one in Windows Credential Manager. Tick **Use A Different Password For Sending**
+  both mail servers accept the password; **Cancel** stops the check.
+- **Change Password** signs in with the new password, and checks that the outgoing
+  server accepts it for sending, before saving it in place of the old one in Windows
+  Credential Manager. Tick **Use A Different Password For Sending**
   if your mail server uses a separate password for sending. If the check fails, the
   saved password stays as it was.
 - **Remove Account** removes the account from this computer: its downloaded mail, and
@@ -264,8 +271,13 @@ none until you press Sync.
   server.** If WeMailIt cannot delete the saved password, nothing is removed and it
   says so. You can add the account again later; its mail is downloaded again when you
   press Sync.
-- **Server Settings** (changing an account's servers) is not available yet: remove the
-  account and add it again with the new settings.
+- **Server Settings** changes an account's incoming and outgoing host, port and
+  security. **Save And Check** signs in to the servers with the saved password (nothing
+  is sent) before saving. Changing only the port or security, or only the outgoing
+  server, keeps the downloaded mail. A new IMAP host asks first: its downloaded mail is
+  removed from this computer, after the check worked, and downloaded again from the new
+  server on the next Sync. If the check fails, nothing changes. If the server refuses
+  the saved password, choose **Change Password**.
 - **Appearance** has the theme and density, as in First Time Setup.
 
 Passwords are never written to the mail database, to logs or to error messages, and
@@ -284,7 +296,7 @@ WeMailIt never shows a saved password.
 | Mailcow Detect Settings, single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
 | Connecting to the mail server | Not available yet; the mail window shows sample mail |
 | Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync |
-| Desktop Settings → Accounts: add, change password, remove | Works; Server Settings not available yet |
+| Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |
 | Desktop Detect Settings | Works (looks for the Mailcow layout) |
 | Desktop Check Server (WeMailIt server) | Not available yet |
 

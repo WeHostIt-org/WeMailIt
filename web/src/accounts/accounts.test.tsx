@@ -187,15 +187,14 @@ describe("desktop settings: accounts", () => {
     expect(within(down).getByText("Port 465 · TLS")).toBeInTheDocument();
     expect(within(down).getByText("Sent As Dana Reyes · IMAP")).toBeInTheDocument();
 
-    // No sync since the app started: no status, no last sync.
+    // Never synced or checked: no status, no last sync.
     const fresh = card("new@example.com");
     expect(within(fresh).queryByText(/Connected|Password Needed|Cannot Connect/)).toBeNull();
     expect(within(fresh).getByText("Not Synced Yet")).toBeInTheDocument();
 
-    // Server Settings is not available yet.
     expect(
       within(fresh).getByRole("button", { name: "Server Settings For new@example.com" }),
-    ).toHaveAttribute("aria-disabled", "true");
+    ).not.toHaveAttribute("aria-disabled");
 
     click("Back To Mail");
     expect(await screen.findByRole("search")).toBeInTheDocument();
@@ -399,6 +398,7 @@ describe("desktop settings: add account", () => {
       displayName: "Dana Reyes",
       email: "dana@example.com",
       password: PASSWORD,
+      smtpPassword: null,
       ...mailcow("mail.example.com"),
     });
   });
@@ -431,7 +431,9 @@ describe("desktop settings: add account", () => {
     click("Add Account");
     expect(await screen.findByRole("button", { name: /Checking The Mail Server/ })).toBeDisabled();
     expect(
-      screen.getByText("Signing in to mail.example.com. Nothing is saved yet."),
+      screen.getByText(
+        "Signing in to mail.example.com, then checking that it can send. Nothing is saved yet.",
+      ),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Your Name")).toBeDisabled();
 
@@ -474,19 +476,24 @@ describe("desktop settings: add account", () => {
     type("Email Address", "dup@example.com");
     type("Password", PASSWORD);
     click("Add Account");
+    const slow = { timeout: 5000 };
     expect(
-      await screen.findByText("This account is already on this computer."),
+      await screen.findByText("This account is already on this computer.", {}, slow),
     ).toBeInTheDocument();
-    expect(screen.getByLabelText("Email Address")).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Email Address")).toHaveFocus();
+    }, slow);
 
     type("Email Address", "busy@example.com");
     type("Password", PASSWORD);
     click("Add Account");
     expect(
-      await screen.findByText("The Mail Server Is Asking WeMailIt To Wait."),
+      await screen.findByText("The Mail Server Is Asking WeMailIt To Wait.", {}, slow),
     ).toBeInTheDocument();
     click("Cancel");
-    expect(await screen.findByRole("heading", { level: 1, name: "Accounts" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Accounts" }, slow),
+    ).toBeInTheDocument();
   });
 });
 
@@ -522,7 +529,12 @@ describe("desktop first run with the engine", () => {
 
     await screen.findByRole("heading", { level: 1, name: "Connect To A WeMailIt Server" });
     expect(calls(engine.invoke, "account_add")).toEqual([
-      { displayName: "Ada Person", email: "ada@example.com", password: PASSWORD },
+      {
+        displayName: "Ada Person",
+        email: "ada@example.com",
+        password: PASSWORD,
+        smtpPassword: null,
+      },
     ]);
     // Back, then Continue: not added twice.
     click("Back");
@@ -581,5 +593,278 @@ describe("desktop first run with the engine", () => {
     expect(
       screen.getByRole("heading", { level: 1, name: "Add Your Mail Account" }),
     ).toBeInTheDocument();
+  });
+});
+
+const SMTP_REFUSED =
+  "Reading mail works with your password, but the outgoing server (SMTP) did not accept it. If your mail server uses a separate password for sending, enter it here.";
+
+describe("the sending password", () => {
+  it("shows Outgoing Password after the outgoing server refused the password", async () => {
+    let attempt = 0;
+    const engine = desktop([], {
+      account_add: (args) => {
+        attempt += 1;
+        if (attempt === 1)
+          return reject({
+            status: 422,
+            code: "mail_authentication_failed",
+            message: SMTP_REFUSED,
+            fields: [{ field: "smtpPassword", code: "rejected", message: SMTP_REFUSED }],
+          });
+        const added = account("5", args.email as string);
+        engine.setList([added]);
+        return added;
+      },
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    click("Add Account");
+    await screen.findByRole("heading", { level: 1, name: "Add Account" });
+    expect(screen.queryByLabelText("Outgoing Password")).toBeNull();
+    type("Your Name", "Dana Reyes");
+    type("Email Address", "dana@example.com");
+    type("Password", PASSWORD);
+    click("Add Account");
+
+    expect(await screen.findByText(SMTP_REFUSED)).toBeInTheDocument();
+    const outgoing = screen.getByLabelText("Outgoing Password");
+    expect(outgoing).toHaveFocus();
+    expect(outgoing).toHaveAttribute("aria-invalid", "true");
+    expect(
+      screen.getByText("Only for sending. Also stored in Windows Credential Manager."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Nothing was saved.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+
+    type("Password", PASSWORD);
+    type("Outgoing Password", "sending-password");
+    click("Add Account");
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "dana@example.com" }),
+    ).toBeInTheDocument();
+    expect(calls(engine.invoke, "account_add")[1]).toEqual({
+      displayName: "Dana Reyes",
+      email: "dana@example.com",
+      password: PASSWORD,
+      smtpPassword: "sending-password",
+    });
+  });
+
+  it("ticks the separate sending password when Change Password is refused for sending", async () => {
+    const message =
+      "Reading mail works with the new password, but the outgoing server (SMTP) did not accept it. Enter the password for sending below.";
+    const engine = desktop([account("2", "dana@example.org")], {
+      account_change_password: () =>
+        reject({
+          status: 422,
+          code: "mail_authentication_failed",
+          message,
+          fields: [{ field: "smtpPassword", code: "rejected", message }],
+        }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change Password For dana@example.org" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Change Password" });
+    type("New Password", NEW_PASSWORD);
+    click("Save And Check");
+    expect(await within(dialog).findByText(message)).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Use A Different Password For Sending")).toBeChecked();
+    expect(within(dialog).queryByText(/Only if your mail server uses/)).toBeNull();
+    expect(screen.getByLabelText("Outgoing Password")).toHaveFocus();
+    expect(within(dialog).getByText(/Nothing was changed/)).toBeInTheDocument();
+  });
+});
+
+describe("server settings", () => {
+  const dana = account("4", "dana@example.org", {
+    lastSyncedAt: Math.floor(Date.now() / 1000),
+  });
+
+  it("keeps the downloaded mail when only the port changes", async () => {
+    const engine = desktop([dana], {
+      account_update_servers: (args) => ({
+        account: { ...dana, imap: args.imap, smtp: args.smtp },
+        mailRemoved: false,
+      }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Server Settings For dana@example.org" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Server Settings" });
+    expect(within(dialog).getByLabelText("IMAP Host")).toHaveValue("mail.example.org");
+    fireEvent.change(within(dialog).getByLabelText("IMAP Port And Security"), {
+      target: { value: "143-starttls" },
+    });
+    click("Save And Check");
+    expect(
+      await screen.findByText(
+        "Server settings saved for dana@example.org. The downloaded mail was kept.",
+      ),
+    ).toBeInTheDocument();
+    expect(calls(engine.invoke, "account_update_servers")).toEqual([
+      {
+        accountId: 4,
+        imap: { host: "mail.example.org", port: 143, security: "starttls" },
+        smtp: { host: "mail.example.org", port: 587, security: "starttls" },
+      },
+    ]);
+    // No password anywhere in the arguments.
+    expect(JSON.stringify(calls(engine.invoke, "account_update_servers"))).not.toMatch(/password/i);
+  });
+
+  it("asks before a new incoming server, and changes nothing when the check fails", async () => {
+    let refuse = true;
+    const engine = desktop([dana], {
+      account_update_servers: (args) =>
+        refuse
+          ? reject({
+              status: 422,
+              code: "mail_authentication_failed",
+              message: "The mail server no longer accepts the saved password.",
+              fields: [
+                {
+                  field: "password",
+                  code: "saved_rejected",
+                  message: "The mail server no longer accepts the saved password.",
+                },
+              ],
+            })
+          : { account: { ...dana, imap: args.imap }, mailRemoved: true },
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Server Settings For dana@example.org" }),
+    );
+    expect(await screen.findByRole("dialog", { name: "Server Settings" })).toBeInTheDocument();
+    type("IMAP Host", "imap.example.com");
+    click("Save And Check");
+    const confirm = await screen.findByRole("alertdialog", {
+      name: "Changing The Incoming Server Removes Downloaded Mail For This Account",
+    });
+    expect(within(confirm).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(calls(engine.invoke, "account_update_servers")).toEqual([]);
+
+    // Cancel: back to Server Settings, the new host still typed in.
+    click("Cancel");
+    let dialog = await screen.findByRole("dialog", { name: "Server Settings" });
+    expect(within(dialog).getByLabelText("IMAP Host")).toHaveValue("imap.example.com");
+
+    click("Save And Check");
+    click("Change Server And Check");
+    dialog = await screen.findByRole("dialog", { name: "Server Settings" });
+    expect(
+      await within(dialog).findByText("The mail server no longer accepts the saved password."),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Nothing was changed. The downloaded mail is still here."),
+    ).toBeInTheDocument();
+
+    // Change Password from there.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Change Password" }));
+    expect(await screen.findByRole("dialog", { name: "Change Password" })).toBeInTheDocument();
+    click("Cancel");
+
+    fireEvent.click(screen.getByRole("button", { name: "Server Settings For dana@example.org" }));
+    await screen.findByRole("dialog", { name: "Server Settings" });
+    refuse = false;
+    type("IMAP Host", "imap.example.com");
+    click("Save And Check");
+    click("Change Server And Check");
+    expect(
+      await screen.findByText(
+        "Server settings saved for dana@example.org. Its downloaded mail was removed; press Sync to download it from imap.example.com.",
+      ),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("main window: password needed", () => {
+  it("says Password Needed and opens Change Password over the mail window", async () => {
+    const synced = Math.floor(new Date(2026, 10, 22, 10, 32).getTime() / 1000);
+    const engine = desktop(
+      [
+        account("1", "dana@example.com", {
+          lastSyncedAt: synced,
+          state: { status: "connected", at: synced },
+        }),
+        account("2", "dana.reyes@example.org", {
+          state: { status: "password_needed", at: synced },
+        }),
+      ],
+      {
+        mail_sync_account: () => ({
+          status: "completed",
+          newMessages: 0,
+          failedFolders: 0,
+          partial: false,
+        }),
+      },
+    );
+    renderDesktop(engine.host);
+    const chip = await screen.findByRole("button", { name: "Password Needed" });
+    expect(chip).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(chip);
+    const notice = screen.getByRole("region", { name: "Password Needed" });
+    expect(notice).toHaveTextContent(
+      "The mail server no longer accepts the saved password for dana.reyes@example.org. Your other accounts synced at 10:32. Mail already downloaded is still here.",
+    );
+
+    // Escape closes the notice.
+    fireEvent.keyDown(notice, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Password Needed" })).toBeNull();
+    expect(chip).toHaveFocus();
+
+    fireEvent.click(chip);
+    click("Change Password");
+    const dialog = await screen.findByRole("dialog", { name: "Change Password" });
+    expect(within(dialog).getByText("dana.reyes@example.org")).toBeInTheDocument();
+    click("Cancel");
+
+    fireEvent.click(screen.getByRole("button", { name: "Password Needed" }));
+    click("Sync Again");
+    await waitFor(() => {
+      expect(calls(engine.invoke, "mail_sync_account")).toHaveLength(2);
+    });
+  });
+});
+
+describe("desktop sync with a refused password", () => {
+  it("syncs the other accounts and says Password Needed", async () => {
+    let refused = false;
+    const engine = desktop(
+      [account("2", "dana.reyes@example.org"), account("1", "dana@example.com")],
+      {
+        mail_sync_account: (args) => {
+          if (args.accountId === 2) {
+            refused = true;
+            engine.setList([
+              account("2", "dana.reyes@example.org", {
+                state: { status: "password_needed", at: 1_700_000_000 },
+              }),
+              account("1", "dana@example.com"),
+            ]);
+            return reject({
+              status: 422,
+              code: "mail_authentication_failed",
+              message: "The mail server did not accept the saved password.",
+            });
+          }
+          return { status: "completed", newMessages: 0, failedFolders: 0, partial: false };
+        },
+      },
+    );
+    renderDesktop(engine.host);
+    fireEvent.click(await screen.findByRole("button", { name: /^Sync Now/ }));
+    expect(await screen.findByRole("button", { name: "Password Needed" })).toBeInTheDocument();
+    expect(refused).toBe(true);
+    expect(calls(engine.invoke, "mail_sync_account")).toEqual([{ accountId: 2 }, { accountId: 1 }]);
+    expect(screen.queryByText("Sync Failed")).toBeNull();
   });
 });

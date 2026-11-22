@@ -185,6 +185,66 @@
   cursor: progress;
 }
 
+/* Desktop: an account needs its password (design/mockups/desktop-accounts.html, view 4). */
+.chip-wrap {
+  position: relative;
+}
+
+.sync-chip--warn,
+.sync-chip--warn:hover:not(:disabled) {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.sync-chip--warn svg.icon {
+  color: var(--color-warning-text);
+}
+
+.sync-popover {
+  position: absolute;
+  z-index: var(--z-menu);
+  top: calc(100% + var(--space-3));
+  right: var(--space-0);
+  width: var(--popover-w);
+  max-width: calc(100vw - var(--space-8));
+  padding: var(--space-6) var(--space-7) var(--space-7);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+  white-space: normal;
+}
+
+.sync-popover h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-warning-text);
+}
+
+.sync-popover p {
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  color: var(--color-text-muted);
+}
+
+.sync-popover p b {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.sync-popover .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-6);
+}
+
 .segmented {
   display: inline-flex;
   padding: var(--space-1);

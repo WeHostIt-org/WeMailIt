@@ -46,6 +46,7 @@ background yet, so press Sync to see new mail. The chip says so when:
 | Partly Synced · Sync Again for More | The sync stopped at its time or message limit; the next one continues. |
 | Some Folders Not Synced | Some folders failed; they are tried again next time. Point at the chip for details. |
 | Sync Failed | Point at the chip for the reason: too many syncs in a short time (wait), the mail server cannot be reached, or the mail server no longer accepts your saved password (sign in with your Mail Account again). |
+| Password Needed | Desktop app: the mail server no longer accepts the saved password of one of your accounts (also after a restart). Press the chip for **Change Password**, which opens over the mail window, or **Sync Again**. The other accounts keep syncing. |
 
 A person can sync at most 20 times in 5 minutes, one sync at a time.
 

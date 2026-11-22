@@ -11,7 +11,7 @@ import { MAX_SEARCH_CHARS } from "../mail/searchText.ts";
 import { useCompose } from "../compose/composeApi.ts";
 import { AccountMenu, type AccountPage } from "./AccountMenu.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
-import { SyncChip, type SyncControl } from "./SyncChip.tsx";
+import { SyncChip, type PasswordNeeded, type SyncControl } from "./SyncChip.tsx";
 
 interface TopBarProps {
   overview: MailboxOverview | undefined;
@@ -23,6 +23,8 @@ interface TopBarProps {
   account?: AccountProps | undefined;
   /** The server's mail: the sync chip is then the Sync button. */
   sync?: SyncControl | undefined;
+  /** Desktop: an account needs its password; the chip says so. */
+  password?: PasswordNeeded | undefined;
 }
 
 export interface SearchBox {
@@ -41,7 +43,15 @@ export interface AccountProps {
   onOpenPage?: ((page: AccountPage) => void) | undefined;
 }
 
-export function TopBar({ overview, prefs, searchRef, search, account, sync }: TopBarProps) {
+export function TopBar({
+  overview,
+  prefs,
+  searchRef,
+  search,
+  account,
+  sync,
+  password,
+}: TopBarProps) {
   const compose = useCompose();
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (!search || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
@@ -105,7 +115,9 @@ export function TopBar({ overview, prefs, searchRef, search, account, sync }: To
 
       <div className="topbar-spacer" />
 
-      {overview && <SyncChip status={overview.status} {...(sync ? { sync } : {})} />}
+      {overview && (
+        <SyncChip status={overview.status} {...(sync ? { sync } : {})} password={password} />
+      )}
 
       <div className="segmented" role="group" aria-label="Density">
         {(["comfortable", "compact"] as const).map((d) => (

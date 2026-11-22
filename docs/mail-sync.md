@@ -194,13 +194,15 @@ stored encrypted with the server's master key, bound to you and that mailbox (se
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
 stops accepting it (only a clear "wrong password" answer counts; a temporary failure
 does not), it is deleted and you are asked to sign in again. The desktop app saves
-each account's password in Windows Credential Manager. If the mail server refuses it,
-the account shows **Password Needed** in Settings → Accounts; the saved password is not
-removed yet, so each Sync tries it again until you change it with **Change Password**.
+each account's password in Windows Credential Manager. If the mail server clearly
+refuses it on a sync, the saved password is removed (a timeout, a network error or a
+"try later" answer never removes it) and the account shows **Password Needed**, in
+Settings → Accounts and on the sync chip in the mail window, also after a restart.
+Sync skips it, so the mailbox is not locked by repeated wrong passwords, and the other
+accounts keep syncing. Enter the new one with **Change Password**.
 
 ## Not Supported Yet
 
-- Changing an account's servers in the desktop app (remove the account and add it again).
 - Syncing automatically in the background; press Sync in the web client.
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
 - Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.

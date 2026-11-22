@@ -50,6 +50,50 @@ pub struct Account {
     pub config: AccountConfig,
 }
 
+/// What the last sync (or check) of an account found, as a host records it with
+/// [`OwnerHandle::record_sync_outcome`](crate::OwnerHandle::record_sync_outcome).
+/// Kept in the store, so it survives a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncOutcome {
+    /// It worked.
+    Connected,
+    /// The mail server refused the saved password (or none is saved).
+    PasswordNeeded,
+    /// The mail server could not be reached or did not answer.
+    CannotConnect,
+}
+
+impl SyncOutcome {
+    /// Stable name, for storage.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::PasswordNeeded => "password_needed",
+            Self::CannotConnect => "cannot_connect",
+        }
+    }
+
+    /// The outcome named `name` ([`SyncOutcome::as_str`]).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "connected" => Some(Self::Connected),
+            "password_needed" => Some(Self::PasswordNeeded),
+            "cannot_connect" => Some(Self::CannotConnect),
+            _ => None,
+        }
+    }
+}
+
+/// A recorded [`SyncOutcome`] with when it was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RecordedSyncOutcome {
+    /// What was found.
+    pub outcome: SyncOutcome,
+    /// When it was recorded (Unix seconds).
+    pub at: i64,
+}
+
 /// The special purpose of a folder (RFC 6154 SPECIAL-USE, or `INBOX`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

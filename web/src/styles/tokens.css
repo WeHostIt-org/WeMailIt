@@ -252,6 +252,7 @@
   /* Desktop Settings and Accounts (design/mockups/desktop-accounts.html) */
   --settings-nav-w: 184px; /* Settings side navigation */
   --account-kv-label-w: 140px; /* account details label column */
+  --popover-w: 320px; /* sync chip notice ("Password Needed") */
 
   /* Motion and states */
   --transition-fast: 120ms ease;

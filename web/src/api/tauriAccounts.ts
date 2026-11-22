@@ -3,7 +3,8 @@
  * the Accounts screens and First Time Setup add, change the password of and remove the
  * mail accounts on this computer.
  *
- * Passwords go into the arguments of `add` and `changePassword` only. They are never
+ * Passwords go into the arguments of `add` and `changePassword` only (`updateServers`
+ * uses the saved ones). They are never
  * kept here, never returned and never part of an error; callers clear them from their
  * own state as soon as the call settles.
  *
@@ -26,7 +27,7 @@ export interface Endpoint {
   security: Security;
 }
 
-/** What the last sync or check of an account found (since the app started). */
+/** What the last sync or check of an account found (kept across restarts). */
 export type AccountStatus = "connected" | "password_needed" | "cannot_connect";
 
 export interface DesktopAccount {
@@ -39,7 +40,7 @@ export interface DesktopAccount {
   smtp: Endpoint;
   /** Latest successful sync (Unix seconds), or null. */
   lastSyncedAt: number | null;
-  /** Null until the account syncs or is checked after the app started. */
+  /** Null until the account is first synced or checked. */
   state: { status: AccountStatus; at: number } | null;
 }
 
@@ -54,6 +55,11 @@ export interface AddAccountRequest {
   displayName: string;
   email: string;
   password: string;
+  /**
+   * A separate password for sending (the Outgoing Password field); null or absent: the
+   * mailbox password is used for sending too.
+   */
+  smtpPassword?: string | null | undefined;
   /** Both or neither: without them the Mailcow layout of the address's domain is used. */
   servers?: { imap: Endpoint; smtp: Endpoint } | undefined;
 }
@@ -95,6 +101,15 @@ export interface DesktopAccountsClient {
     smtpPassword: string | null,
   ): Promise<DesktopAccount>;
   remove(accountId: string): Promise<void>;
+  /**
+   * Server Settings: checks the new servers with the saved passwords, then saves them.
+   * `mailRemoved`: the IMAP host changed, so the downloaded mail was removed.
+   */
+  updateServers(
+    accountId: string,
+    imap: Endpoint,
+    smtp: Endpoint,
+  ): Promise<{ account: DesktopAccount; mailRemoved: boolean }>;
 }
 
 const NO_ANSWER = "The desktop app did not answer.";
@@ -219,6 +234,7 @@ export class TauriAccountsClient implements DesktopAccountsClient {
         displayName: request.displayName,
         email: request.email,
         password: request.password,
+        smtpPassword: request.smtpPassword ?? null,
         ...(request.servers ? { imap: request.servers.imap, smtp: request.servers.smtp } : {}),
       }),
     );
@@ -244,5 +260,19 @@ export class TauriAccountsClient implements DesktopAccountsClient {
 
   async remove(id: string): Promise<void> {
     await this.call("account_remove", { accountId: accountId(id) });
+  }
+
+  async updateServers(
+    id: string,
+    imap: Endpoint,
+    smtp: Endpoint,
+  ): Promise<{ account: DesktopAccount; mailRemoved: boolean }> {
+    const value = await this.call("account_update_servers", {
+      accountId: accountId(id),
+      imap: { host: imap.host, port: imap.port, security: imap.security },
+      smtp: { host: smtp.host, port: smtp.port, security: smtp.security },
+    });
+    if (!isObject(value) || typeof value.mailRemoved !== "boolean") throw malformed();
+    return { account: account(value.account), mailRemoved: value.mailRemoved };
   }
 }

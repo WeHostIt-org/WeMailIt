@@ -1731,7 +1731,13 @@ export class ReplyMailClient implements MailClient {
       return { kind: "busy" };
     if (reply.status === 429) return { kind: "throttled", retryAfterSeconds: retryAfter(reply) };
     if ([422, 502, 504].includes(reply.status))
-      return { kind: "failed", message: mailFailure(reply, "Syncing", this.texts).message };
+      return {
+        kind: "failed",
+        message: mailFailure(reply, "Syncing", this.texts).message,
+        ...(reply.status === 422 && errorCode(reply.body) === "mail_authentication_failed"
+          ? { passwordRefused: true }
+          : {}),
+      };
     throw mailFailure(reply, "Syncing", this.texts);
   }
 }

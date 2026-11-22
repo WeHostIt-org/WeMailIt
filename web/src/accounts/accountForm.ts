@@ -3,8 +3,8 @@
  * step of the desktop First Time Setup: its state, its checks, the request it sends and
  * how a command's error is shown on it.
  *
- * The password is in the draft only until the call that uses it settles; callers then
- * clear it (`withoutPassword`).
+ * The passwords are in the draft only until the call that uses them settles; callers then
+ * clear them (`withoutPassword`).
  */
 
 import { AccountError, type AddAccountRequest, type Endpoint } from "../api/tauriAccounts.ts";
@@ -21,6 +21,13 @@ export interface AccountDraft {
   name: string;
   email: string;
   password: string;
+  /**
+   * The Outgoing Password field is shown: the outgoing server refused the mailbox password
+   * while the incoming server took it.
+   */
+  outgoing: boolean;
+  /** A separate password for sending; empty: the mailbox password is used. */
+  smtpPassword: string;
   manual: boolean;
   imapHost: string;
   imapSecurity: ImapSecurity;
@@ -34,6 +41,8 @@ export function emptyDraft(): AccountDraft {
     name: "",
     email: "",
     password: "",
+    outgoing: false,
+    smtpPassword: "",
     manual: false,
     imapHost: "",
     imapSecurity: "993-tls",
@@ -43,7 +52,7 @@ export function emptyDraft(): AccountDraft {
 }
 
 export function withoutPassword(d: AccountDraft): AccountDraft {
-  return { ...d, password: "" };
+  return { ...d, password: "", smtpPassword: "" };
 }
 
 /** Detect Settings. */
@@ -59,6 +68,8 @@ export interface FormProblems {
   name?: string | undefined;
   email?: string | undefined;
   password?: string | undefined;
+  /** Under the Outgoing Password field. */
+  smtpPassword?: string | undefined;
   imapHost?: string | undefined;
   smtpHost?: string | undefined;
   /** A connection problem, under the incoming or the outgoing server. */
@@ -120,6 +131,7 @@ export function addRequest(d: AccountDraft): AddAccountRequest {
     displayName: d.name.trim(),
     email: d.email.trim(),
     password: d.password,
+    smtpPassword: d.outgoing && d.smtpPassword ? d.smtpPassword : null,
     ...(d.manual ? { servers: { imap: imapEndpoint(d), smtp: smtpEndpoint(d) } } : {}),
   };
 }
@@ -137,22 +149,25 @@ export function withDetected(d: AccountDraft, host: string): AccountDraft {
 
 /**
  * A failed `account_add` on the form. `stopped`: Cancel stopped the check. `manual`: the
- * server settings must be opened to show the problem.
+ * server settings must be opened to show the problem. `outgoing`: the Outgoing Password
+ * field must be shown.
  */
 export function problemsFromError(
   err: unknown,
   d: AccountDraft,
-): { problems: FormProblems; stopped: boolean; manual: boolean } {
+): { problems: FormProblems; stopped: boolean; manual: boolean; outgoing: boolean } {
   if (!(err instanceof AccountError))
     return {
       problems: { general: "The desktop app did not answer." },
       stopped: false,
       manual: false,
+      outgoing: false,
     };
   if (err.status === 409 && err.code === "conflict")
-    return { problems: {}, stopped: true, manual: false };
+    return { problems: {}, stopped: true, manual: false, outgoing: false };
   const p: FormProblems = {};
   let manual = false;
+  let outgoing = false;
   // The settings that were used, to name the server in the message.
   const used = d.manual
     ? { imap: imapEndpoint(d), smtp: smtpEndpoint(d) }
@@ -164,7 +179,10 @@ export function problemsFromError(
     if (f.field === "displayName") p.name = f.message;
     else if (f.field === "email") p.email = f.message;
     else if (f.field === "password") p.password = f.message;
-    else if (f.field === "form") p.wait = f.message;
+    else if (f.field === "smtpPassword") {
+      outgoing = true;
+      p.smtpPassword = f.message;
+    } else if (f.field === "form") p.wait = f.message;
     else if (f.field === "imap.host" || f.field === "smtp.host") {
       const where = f.field === "imap.host" ? "imap" : "smtp";
       manual = true;
@@ -181,5 +199,5 @@ export function problemsFromError(
     }
   }
   if (!hasProblems(p)) p.general = err.message;
-  return { problems: p, stopped: false, manual };
+  return { problems: p, stopped: false, manual, outgoing };
 }

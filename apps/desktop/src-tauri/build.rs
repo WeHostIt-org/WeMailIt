@@ -34,6 +34,7 @@ fn main() {
             "account_add_cancel",
             "account_change_password",
             "account_remove",
+            "account_update_servers",
         ]),
     ))
     .expect("failed to run the Tauri build script");

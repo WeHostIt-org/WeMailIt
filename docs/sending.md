@@ -16,7 +16,9 @@ sends with the same engine on your computer.
   before signing in instead of falling back to an unencrypted connection.
 - **Signs in** with the same login name and password as for reading mail (Mailcow uses
   one password for both). A separate sending password can be set if your server needs
-  one.
+  one. In the desktop app, adding an account, changing its password and Server Settings
+  sign in to the sending server to check the password, without sending anything; only a
+  clear "wrong password" answer (SMTP 535) asks for a separate sending password.
 - **Writes standard messages**: plain text, optionally with an HTML version, and any
   number of attachments. Subjects, names and file names in any language work, and
   messages display correctly in other mail programs.
@@ -100,7 +102,6 @@ store, to logs or to error messages.
 
 ## Not Supported Yet
 
-- Checking the sending (SMTP) password when an account is added in the desktop app: only the incoming server is checked, so a wrong sending password shows up on the first send. Use **Change Password** with **Use A Different Password For Sending** to fix it.
 - Drafts saved on the server, and editing a message over several sessions. The web
   client keeps a draft only in the open browser tab.
 - Including the original's attachments when forwarding (only its text is forwarded).

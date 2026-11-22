@@ -117,12 +117,35 @@ fn desktop_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_wemailit-desktop"))
 }
 
+/// The slowest of three starts of the desktop executable as an HTML helper that
+/// exits at once (refusing an extra argument).
+fn worker_start_up() -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            let _ = Command::new(desktop_exe())
+                .args(["html-worker", "extra"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            started.elapsed()
+        })
+        .max()
+        .unwrap_or_default()
+}
+
 /// The desktop executable started as the engine starts it: the start-up self
-/// check sanitises a message through it.
+/// check sanitises a message through it. The display budget is the desktop's
+/// plus four times the measured start-up: on a machine busy with the whole
+/// workspace's tests a debug build can take more than a second to start, and
+/// what this checks is that the executable works as a helper, not how fast it
+/// starts.
 #[tokio::test]
 async fn the_desktop_executable_is_a_working_html_worker() {
     let worker = HtmlWorker::Process(WorkerCommand::new(desktop_exe(), ["html-worker"]));
-    let limits = engine_host::desktop_limits();
+    let mut limits = engine_host::desktop_limits();
+    limits.html_time_budget += worker_start_up() * 4;
     wemailit_core::html_worker::self_check(&worker, &limits)
         .await
         .unwrap();

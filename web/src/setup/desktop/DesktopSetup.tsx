@@ -45,6 +45,7 @@ const NO_ACCOUNTS: DesktopAccountsClient = {
   cancelAdd: () => Promise.resolve(),
   changePassword: () => Promise.reject(new Error("No desktop engine.")),
   remove: () => Promise.reject(new Error("No desktop engine.")),
+  updateServers: () => Promise.reject(new Error("No desktop engine.")),
 };
 
 /**

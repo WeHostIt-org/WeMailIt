@@ -55,6 +55,7 @@ pub const COMMANDS: &[&str] = &[
     "account_add_cancel",
     "account_change_password",
     "account_remove",
+    "account_update_servers",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -157,6 +158,7 @@ account_commands!(
     account_add_cancel,
     account_change_password,
     account_remove,
+    account_update_servers,
 );
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 /**
  * The account form's behaviour, shared by Add Account and First Time Setup: Detect
- * Settings, the check on Add Account, Cancel, and clearing the password once the call
- * settles.
+ * Settings, the check on Add Account (the incoming server, then the outgoing one), Cancel,
+ * and clearing the passwords once the call settles.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -32,6 +32,7 @@ export function firstProblemField(idPrefix: string, p: FormProblems): string | n
   if (p.name) return `${idPrefix}-name`;
   if (p.email) return `${idPrefix}-email`;
   if (p.password) return `${idPrefix}-password`;
+  if (p.smtpPassword) return `${idPrefix}-outgoing-password`;
   if (p.imapHost || p.server?.where === "imap") return `${idPrefix}-imap`;
   if (p.smtpHost || p.server?.where === "smtp") return `${idPrefix}-smtp`;
   return null;
@@ -144,9 +145,13 @@ export function useAccountForm(
       if (alive.current) setDraft(withoutPassword);
       return { account };
     } catch (err) {
-      const { problems: shown, stopped, manual } = problemsFromError(err, draft);
+      const { problems: shown, stopped, manual, outgoing } = problemsFromError(err, draft);
       if (alive.current) {
-        setDraft((d) => ({ ...withoutPassword(d), manual: d.manual || manual }));
+        setDraft((d) => ({
+          ...withoutPassword(d),
+          manual: d.manual || manual,
+          outgoing: d.outgoing || outgoing,
+        }));
         setProblems(shown);
         setFailed(!stopped);
         focusNext.current = firstProblemField(idPrefix, shown);
@@ -178,7 +183,7 @@ export function useAccountForm(
   return { draft, change, problems, detect, runDetect, busy, failed, submit, cancel, check, reset };
 }
 
-/** "Signing in to mail.example.com. Nothing is saved yet." */
+/** "Signing in to mail.example.com, then checking that it can send. Nothing is saved yet." */
 export function checkingText(draft: AccountDraft): string {
-  return `Signing in to ${incomingHost(draft)}. Nothing is saved yet.`;
+  return `Signing in to ${incomingHost(draft)}, then checking that it can send. Nothing is saved yet.`;
 }

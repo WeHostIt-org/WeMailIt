@@ -1,6 +1,9 @@
 /**
  * Change Password (design/mockups/desktop-accounts.html, view 4): the new password is
- * checked with the incoming server before it is saved. The passwords are cleared from
+ * checked with the incoming server, and the sending password with the outgoing server
+ * (nothing is sent), before they are saved. When the outgoing server refuses the new
+ * password, "Use A Different Password For Sending" is ticked and the message replaces its
+ * help line. The passwords are cleared from
  * this dialog as soon as the check settles.
  */
 
@@ -117,6 +120,7 @@ export function ChangePasswordDialog({
         setBusy(false);
         setFailed(true);
         setProblems(shown);
+        if (shown.smtpPassword) setDifferent(true);
         focusNext.current = shown.smtpPassword && !shown.password ? "cp-opw" : "cp-npw";
       },
     );
@@ -152,16 +156,20 @@ export function ChangePasswordDialog({
               id="cp-diff"
               checked={different}
               disabled={busy}
-              aria-describedby="cp-diff-help"
+              aria-describedby={problems.smtpPassword ? "cp-diff-err" : "cp-diff-help"}
               onChange={(e) => {
                 setDifferent(e.target.checked);
                 if (!e.target.checked) setSmtpPassword("");
               }}
             />
             <label htmlFor="cp-diff">Use A Different Password For Sending</label>
-            <p className="help" id="cp-diff-help">
-              Only if your mail server uses a separate password for sending.
-            </p>
+            {problems.smtpPassword ? (
+              <FieldError id="cp-diff-err" message={problems.smtpPassword} />
+            ) : (
+              <p className="help" id="cp-diff-help">
+                Only if your mail server uses a separate password for sending.
+              </p>
+            )}
           </div>
           {different && (
             <div className="field">
@@ -173,10 +181,9 @@ export function ChangePasswordDialog({
                 value={smtpPassword}
                 disabled={busy}
                 invalid={Boolean(problems.smtpPassword)}
-                describedBy={describedBy(problems.smtpPassword && "cp-opw-err")}
+                describedBy={describedBy(problems.smtpPassword && "cp-diff-err")}
                 onChange={setSmtpPassword}
               />
-              <FieldError id="cp-opw-err" message={problems.smtpPassword} />
             </div>
           )}
           {problems.server && (
@@ -202,7 +209,7 @@ export function ChangePasswordDialog({
         {busy && (
           <p className="dlg-meta" role="status">
             <Icon name="loader" size="sm" className="spin" />
-            <span>Signing in to {host}.</span>
+            <span>Signing in to {host}, then checking that it can send.</span>
           </p>
         )}
         {failed && !busy && (

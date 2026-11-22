@@ -140,6 +140,29 @@ async fn attempt(
                 .await,
             handle.set_smtp_password(ids.account, None).await,
         ],
+        Operation::RemovePassword => vec![
+            handle
+                .remove_password(ids.account, SecretKind::ImapPassword)
+                .await,
+            handle
+                .remove_password(ids.account, SecretKind::SmtpPassword)
+                .await,
+        ],
+        Operation::UpdateServers => vec![handle
+            .update_servers(
+                ids.account,
+                ServerEndpoint::new("imap.example.org", 993, TransportSecurity::Tls),
+                ServerEndpoint::new("smtp.example.org", 465, TransportSecurity::Tls),
+                Duration::from_secs(5),
+            )
+            .await
+            .map(drop)],
+        Operation::RecordSyncOutcome => vec![
+            handle
+                .record_sync_outcome(ids.account, crate::model::SyncOutcome::PasswordNeeded)
+                .await,
+        ],
+        Operation::SyncOutcomeOf => vec![handle.sync_outcome(ids.account).await.map(drop)],
         Operation::ListFolders => vec![handle.list_folders(ids.account).await.map(drop)],
         Operation::SyncAccount => vec![handle.sync_account(ids.account).await.map(drop)],
         Operation::SyncFolder => vec![handle.sync_folder(ids.folder).await.map(drop)],

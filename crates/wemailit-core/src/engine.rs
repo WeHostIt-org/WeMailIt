@@ -43,7 +43,7 @@ use tokio::sync::{oneshot, watch, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock,
 use tokio::time::Instant;
 
 use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, ServerEndpoint};
 use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::html::{HtmlLimits, HtmlProblem};
 use crate::html_cache::{HtmlCache, Remembered};
@@ -59,8 +59,8 @@ use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
     Conversation, ConversationId, ConversationPage, EmailAddress, FlagChange, Folder,
     FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody,
-    MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, SearchPage, SearchQuery,
-    SendReport, SentCopy,
+    MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage,
+    SearchQuery, SendReport, SentCopy, SyncOutcome,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -127,6 +127,63 @@ pub struct VerifyFailure {
     pub error: MailError,
     /// How far the check got.
     pub kind: VerifyFailureKind,
+}
+
+impl VerifyFailure {
+    /// How far a failed check got: `sent` says whether the password may have
+    /// reached the server.
+    fn of(err: &Error, sent: bool) -> VerifyFailureKind {
+        match err {
+            Error::AuthenticationFailed(_) => VerifyFailureKind::Rejected,
+            _ if !sent => VerifyFailureKind::BeforeCredentials,
+            Error::AuthUnavailable(_) => VerifyFailureKind::Unavailable,
+            _ => VerifyFailureKind::NoAnswer,
+        }
+    }
+}
+
+/// One of an account's two mail servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailServer {
+    /// The incoming (IMAP) server.
+    Imap,
+    /// The outgoing (SMTP submission) server.
+    Smtp,
+}
+
+impl MailServer {
+    /// A short name for logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Imap => "imap",
+            Self::Smtp => "smtp",
+        }
+    }
+}
+
+/// A check of [`OwnerHandle::update_servers`] that failed: which server, and
+/// how far the check got.
+#[derive(Debug, Clone)]
+pub struct ServerCheckFailure {
+    /// The server whose check failed.
+    pub server: MailServer,
+    /// The client-safe error and how far the check got.
+    pub failure: VerifyFailure,
+}
+
+/// What [`OwnerHandle::update_servers`] did.
+#[derive(Debug, Clone)]
+pub enum ServerUpdate {
+    /// Both checks worked and the new settings are saved.
+    Saved {
+        /// The account with its new settings.
+        account: Account,
+        /// Whether the downloaded mail was removed (the IMAP host changed).
+        mail_removed: bool,
+    },
+    /// A check failed: nothing was changed.
+    CheckFailed(ServerCheckFailure),
 }
 
 /// Where the local mail store lives.
@@ -1450,6 +1507,13 @@ fn visible(only: Option<&str>, account: &Account) -> bool {
     only.is_none_or(|only| account.config.imap.fingerprint() == only)
 }
 
+/// Whether two IMAP host names name the same server: the same name, ignoring
+/// case and a trailing dot. A changed port or security is the same server.
+fn same_host(a: &str, b: &str) -> bool {
+    let clean = |h: &str| h.trim().trim_end_matches('.').to_ascii_lowercase();
+    clean(a) == clean(b)
+}
+
 fn account_not_found(id: AccountId) -> Error {
     Error::NotFound {
         what: "account",
@@ -1847,12 +1911,7 @@ impl Engine {
             return Ok(());
         };
         let sent = sent.load(std::sync::atomic::Ordering::SeqCst);
-        let kind = match &err {
-            Error::AuthenticationFailed(_) => VerifyFailureKind::Rejected,
-            _ if !sent => VerifyFailureKind::BeforeCredentials,
-            Error::AuthUnavailable(_) => VerifyFailureKind::Unavailable,
-            _ => VerifyFailureKind::NoAnswer,
-        };
+        let kind = VerifyFailure::of(&err, sent);
         let error = MailError::from_internal(&err, self.inner.detailed_connect_errors);
         tracing::info!(
             operation = "verify_login",
@@ -1913,6 +1972,63 @@ impl Engine {
             );
             error
         })
+    }
+
+    /// Checks a sending password by signing in to the SMTP submission server
+    /// `smtp` and saying `QUIT`: **nothing is sent** (no `MAIL FROM`, no
+    /// recipient), nothing is stored and no account is created. Connects under
+    /// the [`ConnectPolicy`] and the verification connection limit like
+    /// [`Engine::verify_login_within`], over TLS or STARTTLS only (credentials
+    /// never travel unencrypted), and is given up after `limit` (if any).
+    ///
+    /// Only an SMTP `535` counts as a rejected password; `454`, other `4xx` and
+    /// `534` mean the server could not check it now
+    /// ([`VerifyFailureKind::Unavailable`]).
+    ///
+    /// # Errors
+    ///
+    /// A [`VerifyFailure`] with the client-safe error and its
+    /// [`VerifyFailureKind`], as for [`Engine::verify_login_within`].
+    pub async fn verify_smtp_login_within(
+        &self,
+        smtp: &crate::config::ServerEndpoint,
+        login: &str,
+        password: &Secret,
+        limit: Option<Duration>,
+    ) -> Result<(), VerifyFailure> {
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let check = async {
+            self.inner.smtp.check_transport(smtp)?;
+            if password.is_empty() || login.is_empty() {
+                return Err(Error::invalid_config("smtp_password", "must not be empty"));
+            }
+            let owner = OwnerId::new(VERIFY_OWNER)?;
+            let permit = self.inner.verify_connections.acquire(&owner).await?;
+            smtp_sign_in(&self.inner.smtp, smtp, login, password, permit, &sent).await
+        };
+        let result = match limit {
+            Some(limit) => tokio::time::timeout(limit, check)
+                .await
+                .unwrap_or(Err(Error::Timeout("checking the sending password"))),
+            None => check.await,
+        };
+        let Err(err) = result else {
+            return Ok(());
+        };
+        let kind = VerifyFailure::of(&err, sent.load(std::sync::atomic::Ordering::SeqCst));
+        let error = MailError::from_internal(&err, self.inner.detailed_connect_errors);
+        tracing::info!(
+            operation = "verify_smtp_login",
+            code = error.code.as_str(),
+            stage = kind.as_str(),
+            "sending password check failed"
+        );
+        tracing::debug!(
+            operation = "verify_smtp_login",
+            detail = %crate::error::server_text(&err.to_string()),
+            "sending password check failure detail"
+        );
+        Err(VerifyFailure { error, kind })
     }
 
     async fn verify_login_inner(
@@ -1982,6 +2098,29 @@ impl Engine {
             .await
             .map_err(|_| Error::Timeout("synchronising the account (time limit reached)"))?
     }
+}
+
+/// Signs in to the SMTP submission server `smtp` with `password` and says
+/// `QUIT`: nothing is sent. `sent` is set once the password may reach the
+/// server. The connection holds `permit` until it ends.
+async fn smtp_sign_in(
+    connector: &SmtpConnector,
+    smtp: &crate::config::ServerEndpoint,
+    login: &str,
+    password: &Secret,
+    permit: crate::net::ConnectionPermit,
+    sent: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    let mut session = connector
+        .connect(smtp)
+        .await
+        .map_err(Error::connect("SMTP"))?;
+    session.hold(permit);
+    // From here the password may reach the server.
+    sent.store(true, std::sync::atomic::Ordering::SeqCst);
+    session.authenticate(login, password).await?;
+    session.quit().await;
+    Ok(())
 }
 
 /// Test-only constructors and accessors.
@@ -2353,6 +2492,223 @@ impl Scope {
                 }
             })
             .await
+    }
+
+    pub(crate) async fn remove_password(&self, account: AccountId, kind: SecretKind) -> Result<()> {
+        let access = self.access(account, Access::Shared).await?;
+        access
+            .interruptible(async {
+                self.secret_delete(account, kind).await?;
+                // The store checks its own deletes; read back once more so a store
+                // that does not cannot leave the password behind unnoticed.
+                if self.secret_get(account, kind).await?.is_some() {
+                    return Err(Error::SecretStore(
+                        "the password is still saved after removing it".into(),
+                    ));
+                }
+                tracing::info!(
+                    owner = %self.owner,
+                    account = %account,
+                    kind = kind.as_str(),
+                    "saved password removed"
+                );
+                Ok(())
+            })
+            .await
+    }
+
+    pub(crate) async fn record_sync_outcome(
+        &self,
+        account: AccountId,
+        outcome: SyncOutcome,
+    ) -> Result<()> {
+        // The scope's restriction first: an account it does not see is not found.
+        self.account(account).await?;
+        let owner = self.owner.clone();
+        if self
+            .db()
+            .call(move |s| s.set_sync_outcome(&owner, account, outcome))
+            .await?
+        {
+            Ok(())
+        } else {
+            Err(account_not_found(account))
+        }
+    }
+
+    pub(crate) async fn sync_outcome(
+        &self,
+        account: AccountId,
+    ) -> Result<Option<RecordedSyncOutcome>> {
+        self.account(account).await?;
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.sync_outcome(&owner, account))
+            .await
+    }
+
+    /// Checks `config` (an account's settings with new servers) with the saved
+    /// passwords: signs in to the IMAP server and reads its folder list, then
+    /// signs in to the SMTP server (nothing is sent). Returns the folder list.
+    async fn check_servers(
+        &self,
+        account: AccountId,
+        config: &AccountConfig,
+        limit: Duration,
+    ) -> Result<std::result::Result<Vec<RemoteFolder>, ServerCheckFailure>> {
+        let failed = |server: MailServer, err: &Error, sent: bool| {
+            let failure = VerifyFailure {
+                error: self.client_error(err),
+                kind: VerifyFailure::of(err, sent),
+            };
+            tracing::info!(
+                owner = %self.owner,
+                account = %account,
+                server = server.as_str(),
+                code = failure.error.code.as_str(),
+                stage = failure.kind.as_str(),
+                "server check failed"
+            );
+            tracing::debug!(
+                detail = %crate::error::server_text(&err.to_string()),
+                "server check failure detail"
+            );
+            Ok(Err(ServerCheckFailure { server, failure }))
+        };
+
+        // Incoming: the saved password, then the folder list.
+        let Some(password) = self.secret_get(account, SecretKind::ImapPassword).await? else {
+            return failed(MailServer::Imap, &Error::MissingSecret(account.0), false);
+        };
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let imap = async {
+            let probe = Account {
+                id: account,
+                config: config.clone(),
+            };
+            let mut session = self.connect_imap(&probe).await?;
+            sent.store(true, std::sync::atomic::Ordering::SeqCst);
+            session.login(config.login_name(), &password).await?;
+            let folders = session.list().await?;
+            session.logout().await;
+            check_folder_list(&folders)?;
+            Ok(folders)
+        };
+        let folders = match tokio::time::timeout(limit, imap)
+            .await
+            .unwrap_or(Err(Error::Timeout("checking the incoming server")))
+        {
+            Ok(folders) => folders,
+            Err(err) => {
+                return failed(
+                    MailServer::Imap,
+                    &err,
+                    sent.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            }
+        };
+        drop(password);
+
+        // Outgoing: the separate sending password, else the mailbox password.
+        let password = match self.secret_get(account, SecretKind::SmtpPassword).await? {
+            Some(p) => p,
+            None => match self.secret_get(account, SecretKind::ImapPassword).await? {
+                Some(p) => p,
+                None => {
+                    return failed(MailServer::Smtp, &Error::MissingSecret(account.0), false);
+                }
+            },
+        };
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        let smtp = async {
+            let permit = self.inner().connections.acquire(&self.owner).await?;
+            smtp_sign_in(
+                &self.inner().smtp,
+                &config.smtp,
+                config.login_name(),
+                &password,
+                permit,
+                &sent,
+            )
+            .await
+        };
+        match tokio::time::timeout(limit, smtp)
+            .await
+            .unwrap_or(Err(Error::Timeout("checking the outgoing server")))
+        {
+            Ok(()) => Ok(Ok(folders)),
+            Err(err) => failed(
+                MailServer::Smtp,
+                &err,
+                sent.load(std::sync::atomic::Ordering::SeqCst),
+            ),
+        }
+    }
+
+    pub(crate) async fn update_servers(
+        &self,
+        account: AccountId,
+        imap: crate::config::ServerEndpoint,
+        smtp: crate::config::ServerEndpoint,
+        limit: Duration,
+    ) -> Result<ServerUpdate> {
+        let current = self.account(account).await?;
+        let mut config = current.config.clone();
+        config.imap = imap;
+        config.smtp = smtp;
+        config.validate()?;
+        if self
+            .imap_only
+            .as_deref()
+            .is_some_and(|only| config.imap.fingerprint() != only)
+        {
+            return Err(Error::invalid_config(
+                "imap",
+                "must be the mail server this sign-in was checked against",
+            ));
+        }
+        self.inner().connector.check_transport(&config.imap)?;
+        self.inner().smtp.check_transport(&config.smtp)?;
+        self.take_check()?;
+        let folders = match Box::pin(self.check_servers(account, &config, limit)).await? {
+            Ok(folders) => folders,
+            Err(failure) => return Ok(ServerUpdate::CheckFailed(failure)),
+        };
+
+        // Saved with no sync running: a sync of the old server must not store
+        // its mail under the new one.
+        let wait = self.inner().limits.sync_timeout;
+        let access = self.access(account, Access::SyncWaitFor(wait)).await?;
+        let before = &access.account.config;
+        let mail_removed = !same_host(&before.imap.host, &config.imap.host);
+        let owner = self.owner.clone();
+        let stored = config.clone();
+        let fresh = mail_removed.then_some(folders);
+        let saved = access
+            .interruptible(self.db().call(move |s| {
+                s.update_account_servers(&owner, account, &stored, fresh.as_deref())
+            }))
+            .await?;
+        drop(access);
+        if !saved {
+            return Err(account_not_found(account));
+        }
+        if mail_removed {
+            self.inner().html_cache.forget_owner(&self.owner);
+        }
+        tracing::info!(
+            owner = %self.owner,
+            account = %account,
+            mail_removed,
+            "account servers changed"
+        );
+        Ok(ServerUpdate::Saved {
+            account: Account {
+                id: account,
+                config,
+            },
+            mail_removed,
+        })
     }
 
     pub(crate) async fn remove_account(&self, account: AccountId) -> Result<()> {
@@ -3555,6 +3911,65 @@ owner_operations! {
     /// [`ErrorCode::InvalidInput`] for an empty password, [`ErrorCode::Internal`]
     /// if the secret store fails.
     SetSmtpPassword => fn set_smtp_password(account: AccountId, password: Option<Secret>) -> ();
+
+    /// Removes one saved password of an account (the IMAP or the separate SMTP
+    /// password), leaving the other and the account as they are. Does not contact
+    /// the server. The secret store checks its delete, and the engine reads the
+    /// key back: the call fails unless the password is gone. Removing a password
+    /// that is not saved is not an error.
+    ///
+    /// For a host that stops using a password the mail server clearly refused,
+    /// so it is not tried again and again (which could lock the mailbox). Until
+    /// a new IMAP password is set, syncs fail with
+    /// [`ErrorCode::AuthenticationFailed`] without contacting the server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the secret store fails or the password is still there.
+    RemovePassword => fn remove_password(account: AccountId, kind: SecretKind) -> ();
+
+    /// Changes an account's IMAP and SMTP servers (host, port, security), checked
+    /// like [`OwnerHandle::add_account`]: the settings are validated, both
+    /// transports must be encrypted, the credential-check rate applies, then the
+    /// engine signs in to the new IMAP server with the **saved** password and
+    /// reads its folder list, and signs in to the new SMTP server with the saved
+    /// sending password (nothing is sent). Each check is given up after `limit`.
+    ///
+    /// Only when both checks work is anything changed, and then without a sync
+    /// of the account running. When the IMAP host name changes (ignoring case),
+    /// the mail stored for the account is removed and the new server's folder
+    /// list stored; the next sync downloads the mail again. A changed port or
+    /// security, or a changed SMTP server, keeps the stored mail. Nothing is
+    /// changed on any mail server.
+    ///
+    /// # Errors
+    ///
+    /// [`ServerUpdate::CheckFailed`] (not an error) when a check failed;
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::InvalidInput`]
+    /// for invalid settings or an unencrypted transport, [`ErrorCode::Busy`] at
+    /// the credential-check rate or while a sync runs past the sync timeout,
+    /// [`ErrorCode::Internal`] if the store fails.
+    UpdateServers => fn update_servers(account: AccountId, imap: ServerEndpoint, smtp: ServerEndpoint, limit: Duration) -> ServerUpdate;
+
+    /// Records what the host found on the last sync or check of an account, with
+    /// the time, in the store: it survives a restart, and goes with the account
+    /// when the account is removed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the store fails.
+    RecordSyncOutcome => fn record_sync_outcome(account: AccountId, outcome: SyncOutcome) -> ();
+
+    /// The outcome last recorded with [`OwnerHandle::record_sync_outcome`], if
+    /// any.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::Internal`] if
+    /// the store fails.
+    SyncOutcomeOf => fn sync_outcome(account: AccountId) -> Option<RecordedSyncOutcome>;
 
     /// Folders of an account as stored locally (refreshed by
     /// [`OwnerHandle::sync_account`]).

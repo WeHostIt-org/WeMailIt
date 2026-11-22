@@ -35,7 +35,7 @@ use crate::error::{Error, Result};
 use crate::model::{
     Account, AccountId, Conversation, ConversationId, ConversationPage, ConversationSummary,
     EmailAddress, Folder, FolderId, FolderRole, MessageFlags, MessageId, MessageSummary, Paging,
-    SearchPage, SearchResult,
+    RecordedSyncOutcome, SearchPage, SearchResult, SyncOutcome,
 };
 use crate::owner::OwnerId;
 use crate::thread::{normalize_subject, ThreadScope};
@@ -559,6 +559,93 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(n > 0)
+    }
+
+    /// Records `outcome` (now) as the last sync outcome of account `id` of
+    /// `owner`. Returns whether the account exists (and belongs to `owner`).
+    pub fn set_sync_outcome(
+        &mut self,
+        owner: &OwnerId,
+        id: AccountId,
+        outcome: SyncOutcome,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE accounts SET sync_outcome = ?3, sync_outcome_at = ?4 \
+             WHERE id = ?1 AND owner = ?2",
+            params![id.0, owner.as_str(), outcome.as_str(), now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The last sync outcome recorded for account `id` of `owner`, if any. An
+    /// unknown stored value reads as none.
+    pub fn sync_outcome(
+        &self,
+        owner: &OwnerId,
+        id: AccountId,
+    ) -> Result<Option<RecordedSyncOutcome>> {
+        let row: Option<(Option<String>, Option<i64>)> = self
+            .conn
+            .prepare_cached(
+                "SELECT sync_outcome, sync_outcome_at FROM accounts WHERE id = ?1 AND owner = ?2",
+            )?
+            .query_row(params![id.0, owner.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        Ok(match row {
+            Some((Some(name), Some(at))) => {
+                SyncOutcome::parse(&name).map(|outcome| RecordedSyncOutcome { outcome, at })
+            }
+            _ => None,
+        })
+    }
+
+    /// Saves new settings for account `id` of `owner` (validated already). With
+    /// `fresh_folders`, the account's stored mail (folders, messages, cached
+    /// bodies, conversations) is removed first and these folders stored instead,
+    /// all in one transaction. Returns whether the account exists.
+    pub fn update_account_servers(
+        &mut self,
+        owner: &OwnerId,
+        id: AccountId,
+        config: &AccountConfig,
+        fresh_folders: Option<&[RemoteFolder]>,
+    ) -> Result<bool> {
+        if fresh_folders.is_some_and(|f| f.len() > MAX_FOLDERS) {
+            return Err(crate::imap::session::too_many_folders());
+        }
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE accounts SET config_json = ?3 WHERE id = ?1 AND owner = ?2",
+            params![id.0, owner.as_str(), to_json(config)?],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if let Some(folders) = fresh_folders {
+            tx.execute("DELETE FROM message_bodies WHERE account_id = ?1", [id.0])?;
+            tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
+            tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
+            tx.execute("DELETE FROM folders WHERE account_id = ?1", [id.0])?;
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO folders (account_id, path, name, delimiter, role, selectable) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for f in folders {
+                insert.execute(params![
+                    id.0,
+                    f.path,
+                    f.name,
+                    f.delimiter,
+                    f.role.map(FolderRole::as_str),
+                    f.selectable
+                ])?;
+            }
+            drop(insert);
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// How many more messages the account of `folder` may store under `cap`.

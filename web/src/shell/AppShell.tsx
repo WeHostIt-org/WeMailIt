@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { ChangePasswordDialog } from "../accounts/ChangePasswordDialog.tsx";
+import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
 import type { ComposeServices } from "../compose/composeApi.ts";
 import { ComposeProvider } from "../compose/ComposeContext.tsx";
 import { PopOut } from "../compose/PopOut.tsx";
@@ -14,7 +16,8 @@ import { ModuleRail } from "./ModuleRail.tsx";
 import { MODULES, type ModuleId } from "./modules.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
 import { StatusBar, type ListInfo } from "./StatusBar.tsx";
-import type { SyncState } from "./SyncChip.tsx";
+import { passwordNeeded } from "./passwordNeeded.ts";
+import type { PasswordNeeded, SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps, type SearchBox } from "./TopBar.tsx";
 
 /** How long typing must pause before the search runs. */
@@ -38,6 +41,16 @@ interface AppShellProps {
    * "planned" message.
    */
   settings?: ((frame: SettingsFrame) => ReactNode) | undefined;
+  /**
+   * The desktop app's accounts: read again after every sync, so the sync chip can say
+   * "Password Needed" (kept across restarts) and open Change Password over the mail window.
+   */
+  desktopAccounts?: DesktopAccountsControl | undefined;
+}
+
+export interface DesktopAccountsControl {
+  client: DesktopAccountsClient;
+  toast: (message: string) => void;
 }
 
 export interface SettingsFrame {
@@ -59,8 +72,38 @@ export function AppShell({
   onSync,
   compose,
   settings,
+  desktopAccounts,
 }: AppShellProps) {
   const source = useMailSource();
+  // Desktop: the accounts, read again whenever the source changes (after every sync).
+  const [accountsRevision, setAccountsRevision] = useState(0);
+  const [accountList, setAccountList] = useState<DesktopAccount[]>([]);
+  const [changingPassword, setChangingPassword] = useState<DesktopAccount | null>(null);
+  const accountsClient = desktopAccounts?.client;
+  useEffect(() => {
+    if (!accountsClient) return;
+    let live = true;
+    accountsClient.list().then(
+      (list) => {
+        if (live) setAccountList(list);
+      },
+      // The chip simply shows no notice when the accounts cannot be read.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [accountsClient, source, accountsRevision]);
+  const needed = desktopAccounts ? passwordNeeded(accountList) : null;
+  const password: PasswordNeeded | undefined = needed
+    ? {
+        email: needed.account.email,
+        othersSyncedAt: needed.othersSyncedAt,
+        onChangePassword: () => {
+          setChangingPassword(needed.account);
+        },
+      }
+    : undefined;
   const [module, setModule] = useState<ModuleId>("mail");
   const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" });
   const runSync = useCallback(() => {
@@ -168,6 +211,7 @@ export function AppShell({
               search={searchBox}
               account={account}
               sync={onSync ? { state: syncState, onSync: runSync } : undefined}
+              password={password}
             />
 
             {module === "mail" ? (
@@ -205,6 +249,22 @@ export function AppShell({
               engine={engine}
             />
           </div>
+        )}
+        {changingPassword && desktopAccounts && (
+          <ChangePasswordDialog
+            client={desktopAccounts.client}
+            account={changingPassword}
+            onClose={() => {
+              setChangingPassword(null);
+            }}
+            onSaved={(saved) => {
+              setChangingPassword(null);
+              setAccountsRevision((n) => n + 1);
+              desktopAccounts.toast(
+                `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+              );
+            }}
+          />
         )}
       </PopOut>
     </ComposeProvider>

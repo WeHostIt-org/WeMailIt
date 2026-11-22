@@ -3,17 +3,17 @@
  * on this computer, each with its servers, last sync and status, and Change Password,
  * Server Settings and Remove Account.
  *
- * The status comes from the last sync or check since the app started; an account that
- * has not synced since then shows none. Server Settings is not available yet.
+ * The status comes from the last sync or check of the account, kept by the desktop app
+ * across restarts; an account that was never synced or checked shows none.
  */
 
 import { useEffect, useRef, useState } from "react";
 
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { InertButton } from "../ui/Inert.tsx";
 import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { RemoveAccountDialog } from "./RemoveAccountDialog.tsx";
+import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
 import { failedSyncLine, portLabel, syncedLabel, syncWhen } from "./text.ts";
 
 interface AccountsPageProps {
@@ -30,7 +30,7 @@ interface AccountsPageProps {
   now?: () => Date;
 }
 
-type Dialog = { kind: "password" | "remove"; account: DesktopAccount } | null;
+type Dialog = { kind: "password" | "server" | "remove"; account: DesktopAccount } | null;
 
 function StatusTag({ account }: { account: DesktopAccount }) {
   switch (account.state?.status) {
@@ -64,11 +64,13 @@ function AccountCard({
   account: a,
   now,
   onPassword,
+  onServer,
   onRemove,
 }: {
   account: DesktopAccount;
   now: Date;
   onPassword: () => void;
+  onServer: () => void;
   onRemove: () => void;
 }) {
   const h = `acct-${a.id}`;
@@ -159,10 +161,16 @@ function AccountCard({
           <Icon name="key" size="sm" />
           Change Password
         </button>
-        <InertButton label={`Server Settings For ${a.email}`} className="btn btn-secondary">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          id={`${h}-srv`}
+          aria-label={`Server Settings For ${a.email}`}
+          onClick={onServer}
+        >
           <Icon name="server" size="sm" />
           Server Settings
-        </InertButton>
+        </button>
         <span className="acct-spacer" />
         <button
           type="button"
@@ -254,6 +262,9 @@ export function AccountsPage({
         onPassword={() => {
           setDialog({ kind: "password", account: a });
         }}
+        onServer={() => {
+          setDialog({ kind: "server", account: a });
+        }}
         onRemove={() => {
           setDialog({ kind: "remove", account: a });
         }}
@@ -297,6 +308,28 @@ export function AccountsPage({
               `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
             );
             onChanged();
+          }}
+        />
+      )}
+      {dialog?.kind === "server" && (
+        <ServerSettingsDialog
+          client={client}
+          account={dialog.account}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onSaved={(saved, mailRemoved) => {
+            setDialog(null);
+            focusNext.current = `acct-${saved.id}-srv`;
+            toast(
+              mailRemoved
+                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Sync to download it from ${saved.imap.host}.`
+                : `Server settings saved for ${saved.email}. The downloaded mail was kept.`,
+            );
+            onChanged();
+          }}
+          onChangePassword={(account) => {
+            setDialog({ kind: "password", account });
           }}
         />
       )}

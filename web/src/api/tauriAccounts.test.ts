@@ -44,6 +44,7 @@ describe("TauriAccountsClient", () => {
       account_add_cancel: null,
       account_change_password: ada,
       account_remove: null,
+      account_update_servers: { account: ada, mailRemoved: true },
     });
     const accounts = new TauriAccountsClient(invoke);
 
@@ -58,21 +59,55 @@ describe("TauriAccountsClient", () => {
       password: "pw-2",
       servers: { imap: { ...imap, security: "tls" }, smtp: { ...smtp, security: "starttls" } },
     });
+    await accounts.add({
+      displayName: "Ada",
+      email: "ada@example.com",
+      password: "pw-3",
+      smtpPassword: "send-3",
+    });
     await accounts.cancelAdd();
     await accounts.changePassword("7", "new-pw", null);
     await accounts.changePassword("7", "new-pw", "send-pw");
     await accounts.remove("7");
+    expect(
+      await accounts.updateServers(
+        "7",
+        { host: "imap.example.org", port: 143, security: "starttls" },
+        smtp as { host: string; port: number; security: "starttls" },
+      ),
+    ).toEqual({ account: ada, mailRemoved: true });
 
     expect(calls).toEqual([
       { command: "account_list", args: {} },
       { command: "account_detect", args: { email: "ada@example.com" } },
       {
         command: "account_add",
-        args: { displayName: "Ada", email: "ada@example.com", password: "pw-1" },
+        args: {
+          displayName: "Ada",
+          email: "ada@example.com",
+          password: "pw-1",
+          smtpPassword: null,
+        },
       },
       {
         command: "account_add",
-        args: { displayName: "Ada", email: "ada@example.com", password: "pw-2", imap, smtp },
+        args: {
+          displayName: "Ada",
+          email: "ada@example.com",
+          password: "pw-2",
+          smtpPassword: null,
+          imap,
+          smtp,
+        },
+      },
+      {
+        command: "account_add",
+        args: {
+          displayName: "Ada",
+          email: "ada@example.com",
+          password: "pw-3",
+          smtpPassword: "send-3",
+        },
       },
       { command: "account_add_cancel", args: {} },
       {
@@ -84,6 +119,14 @@ describe("TauriAccountsClient", () => {
         args: { accountId: 7, password: "new-pw", smtpPassword: "send-pw" },
       },
       { command: "account_remove", args: { accountId: 7 } },
+      {
+        command: "account_update_servers",
+        args: {
+          accountId: 7,
+          imap: { host: "imap.example.org", port: 143, security: "starttls" },
+          smtp,
+        },
+      },
     ]);
   });
 
@@ -131,12 +174,23 @@ describe("TauriAccountsClient", () => {
       account_remove: reject(new Error("closing")),
       account_list: [{ id: 7 }],
       account_detect: { found: "yes" },
+      account_update_servers: { account: ada },
     });
     const accounts = new TauriAccountsClient(invoke);
     for (const call of [
       () => accounts.remove("7"),
       () => accounts.list(),
       () => accounts.detect("a@example.com"),
+      () =>
+        accounts.updateServers(
+          "7",
+          { host: "a", port: 993, security: "tls" },
+          {
+            host: "a",
+            port: 587,
+            security: "starttls",
+          },
+        ),
     ]) {
       await expect(call()).rejects.toMatchObject({ status: 500, code: "internal" });
     }

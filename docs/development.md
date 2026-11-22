@@ -438,6 +438,13 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   come out of the route exactly as out of the sanitiser; the UI policy has `frame-src
   'self'`. The table-driven sweeps in `mail.rs` and `mail_security.rs` cover the route
   for ownership, recovery and single sign-on sessions, and withdrawn trust.
+- **Helper start-up in tests.** A debug build of an HTML helper process can take more
+  than a second to start while the whole workspace's tests run. Tests whose display
+  must finish (`html_mail.rs` through `mailfake::process_worker`, the self-checks in
+  `html_worker.rs` and the desktop's `engine_start.rs`, and the answering and failing
+  modes of `a_misbehaving_worker_is_mapped_to_an_outcome`) add four times the helper's
+  measured start-up to their display budget; the modes that must time out keep the
+  short 500 ms budget. Production limits are unchanged.
 - **The mail-path security review** (`tests/mail_security.rs`) runs the review's
   attacks against two fake server pairs, the real one and one an administrator
   controls: re-pointing Mailbox Login or the Mail Server opens none of the victim's
@@ -1565,10 +1572,11 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 |---|---|---|---|
 | `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
 | `account_detect` | `{email}` | `{found, imap, smtp}` | Connects to `mail.<domain>` port 993 with TLS, without signing in. |
-| `account_add` | `{displayName, email, password, imap?, smtp?}` | `AccountView` | Signs in to the incoming server; only then adds the account and saves the password. |
-| `account_add_cancel` | `{}` | `null` | Stops the sign-in check of a running `account_add`. |
-| `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in with the new password; only then saves it. |
+| `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). |
+| `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
+| `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
 | `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
+| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`). |
 
 `AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
 `kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
@@ -1596,33 +1604,58 @@ seconds, or null) and `state` (`{status, at}` or null).
   names that resolve to private networks are allowed, and so is any port. Cloud
   metadata addresses are still refused. Certificates are always checked.
 - **Errors of a check.** A refused password is `422 mail_authentication_failed` on
-  `password` (`rejected`). A connection problem is on `imap.host` (or `smtp.host`, see
+  `password` (`rejected`). A sending password the outgoing server refused (after the
+  incoming server took the mailbox password) is the same code on `smtpPassword`
+  (`rejected`). In Server Settings a refused saved password is on `password` (incoming)
+  or `smtpPassword` (outgoing) with the code `saved_rejected`; the saved password is
+  kept, since a new server refusing it says nothing about the one in use. A connection problem is on `imap.host` (or `smtp.host`, see
   below) with the engine's reason as the code: `name_not_found`, `unreachable`,
   `certificate`, `not_encrypted`, `not_allowed`, `no_answer`, `not_mail_server`
   (`ConnectProblem` in the engine). A server that asks to wait is `502
   mail_server_unavailable` on `form` (`try_later`). Texts are fixed, never the mail
   server's words.
-- **What is checked.** Only the incoming server: the engine signs in to IMAP and lists
-  the folders. The engine has no SMTP sign-in check, so the outgoing server is checked
-  only for its name and the connect policy, and a wrong sending password shows up on
-  the first send. A connection problem while saving (after the IMAP check worked) is
-  reported on `smtp.host`.
+- **What is checked.** The engine signs in to IMAP and lists the folders, then signs in
+  to the SMTP submission server and quits (`Engine::verify_smtp_login_within`): nothing
+  is sent. Only an SMTP `535` is a refused sending password; a `454` or other "try
+  later" answer is `try_later`. Server Settings does the same with the saved passwords
+  (`OwnerHandle::update_servers`; the sending password is the separate one if saved,
+  else the mailbox password). A connection problem while saving (after the checks
+  worked) is reported on `smtp.host`.
+- **Server Settings.** The same IMAP host name (compared without case or a trailing
+  dot) counts as the same server: changing only the port or security, or only the
+  outgoing server, keeps the downloaded mail. A new IMAP host replaces the account's
+  folders and downloaded mail with the new server's folder list, in one store
+  transaction, only after both checks worked; the mail is downloaded again on the next
+  Sync. The web client asks first ("Changing The Incoming Server Removes Downloaded Mail
+  For This Account"). A failed check changes nothing.
 - **Passwords.** They travel only in the arguments of `account_add` and
   `account_change_password`, are held as `Secret` (wiped when dropped, `[redacted]`
   when printed) and go to the engine, which writes them to Windows Credential Manager.
   No result and no error contains one, and nothing logs one. The web client passes them
   straight to the command and clears them from its state as soon as the call settles
   (also when it fails). `smtpPassword` absent or null removes a separate sending
-  password saved before.
+  password saved before (`account_change_password`) or saves none (`account_add`).
+  `account_update_servers` takes no password: it uses the saved ones.
 - **Removing** deletes the account's saved passwords from Credential Manager first (the
   store checks that each delete worked) and only then the account and its downloaded
   mail from `mail.db`. If a password cannot be deleted, nothing is removed and the
   command fails. Nothing on the mail server is touched. A sync of the account that is
   running is stopped by the engine.
 - **Status** (`connected`, `password_needed`, `cannot_connect`) is what the last
-  sync, add or password change since the app started found. It is kept in memory only:
-  after a restart an account has no status until it syncs.
-- **Limits.** Add, detect and change password count as account checks: 20 per
+  sync, add, password change or Server Settings check found. The engine keeps it with
+  the account in `mail.db` (`OwnerHandle::record_sync_outcome`, migration 7), so it
+  survives a restart; an account never synced or checked has none.
+- **A refused saved password is removed.** When a sync is answered with a clear
+  refusal of the saved password (IMAP `NO` without `[UNAVAILABLE]`, or no password
+  saved: the engine's `authentication_failed`), the desktop removes the saved IMAP
+  password (`OwnerHandle::remove_password`, the store's checked delete) and records
+  Password Needed, so WeMailIt does not keep trying it and lock the mailbox. A timeout,
+  a network error or a "try later" answer never removes it. A password saved while that
+  sync ran is never removed by it: password changes and the removal take one lock, and
+  a per-account counter bumped by every password or server change makes the outcome of
+  an older sync count for nothing. Refused sends, body downloads and Server Settings
+  checks remove nothing.
+- **Limits.** Add, detect, change password and Server Settings count as account checks: 20 per
   15 minutes (`429 rate_limited`; the server's sign-in budget is 20 checks, one more
   every 3 minutes), on top of the engine's own limit on adding accounts (5 checks, then
   one more each minute) and its cap of 20 accounts. One check runs at a time
@@ -1634,14 +1667,12 @@ seconds, or null) and `state` (`{status, at}` or null).
 - **Logging.** A failed command logs its name and error code only.
 - **Web client.** `web/src/api/tauriAccounts.ts` (`TauriAccountsClient`, part of
   `DesktopHost`) calls the commands and turns their errors into `AccountError` with the
-  fields. The screens are in `web/src/accounts/`.
-- **Not available yet.** Server Settings (changing an account's servers: the engine
-  has no operation for it, so the button is "Not Available Yet"), changing the name an
-  account sends as, the sending (SMTP) check, removing a saved password after the mail
-  server refused it (the engine has no operation that deletes only the password; the
-  account shows Password Needed and syncs keep failing until the password is changed),
-  the "Password Needed" notice under the sync chip in the mail window, and background
-  sync.
+  fields. The screens are in `web/src/accounts/` (`ServerSettingsDialog.tsx` for
+  Server Settings). In the mail window `AppShell` reads `account_list` again after every
+  sync; an account with `password_needed` turns the sync chip into "Password Needed"
+  with a notice (Change Password over the mail window, Sync Again). A desktop sync skips
+  an account whose saved password is refused and syncs the others.
+- **Not available yet.** Changing the name an account sends as, and background sync.
 
 ## Checks
 

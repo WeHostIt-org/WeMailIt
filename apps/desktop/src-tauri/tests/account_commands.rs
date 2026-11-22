@@ -29,6 +29,10 @@ use wemailit_desktop_lib::paths;
 const ADA: &str = "ada@example.com";
 const ADA_PASSWORD: &str = "Ada-Mailbox-Secret-1";
 const NEW_PASSWORD: &str = "Ada-Mailbox-Secret-2";
+/// A mailbox password the outgoing server does not take.
+const IMAP_ONLY: &str = "Ada-Reading-Only-3";
+/// A separate sending password (only the outgoing server takes it).
+const SENDING: &str = "Ada-Sending-Secret-4";
 
 fn test_dir(name: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -45,7 +49,10 @@ fn test_dir(name: &str) -> PathBuf {
 
 struct Fixture {
     imap: FakeImap,
+    /// A second incoming server on another port (Server Settings).
+    imap2: FakeImap,
     smtp: FakeSmtp,
+    hooks: TestHooks,
     mail: MailHost,
     secrets: Arc<dyn SecretStore>,
     host: Option<EngineHost>,
@@ -59,21 +66,29 @@ impl Drop for Fixture {
     }
 }
 
-async fn fakes() -> (FakeImap, FakeSmtp, TestHooks) {
+async fn fakes() -> (FakeImap, FakeImap, FakeSmtp, TestHooks) {
     let imap = FakeImap::start().await;
     imap.add_user(ADA, ADA_PASSWORD);
     imap.add_message("INBOX", "m1@example.net", "Welcome", "Hello.");
+    let imap2 = FakeImap::start().await;
+    imap2.add_user(ADA, ADA_PASSWORD);
+    imap2.add_message("INBOX", "m1@example.net", "Welcome", "Hello.");
+    // The outgoing server takes every password the tests save except IMAP_ONLY.
     let smtp = FakeSmtp::start(FakeSmtpOptions {
-        users: vec![(ADA.to_owned(), ADA_PASSWORD.to_owned())],
+        users: [ADA_PASSWORD, NEW_PASSWORD, SENDING]
+            .into_iter()
+            .map(|p| (ADA.to_owned(), p.to_owned()))
+            .collect(),
         ..FakeSmtpOptions::default()
     })
     .await;
     let hooks = TestHooks::trust_roots(&[
         imap.certificate_der().to_vec(),
+        imap2.certificate_der().to_vec(),
         smtp.certificate_der().to_vec(),
     ])
     .unwrap();
-    (imap, smtp, hooks)
+    (imap, imap2, smtp, hooks)
 }
 
 async fn fixture_with(
@@ -81,19 +96,21 @@ async fn fixture_with(
     secrets: HostSecrets,
     store: Arc<dyn SecretStore>,
 ) -> Fixture {
-    let (imap, smtp, hooks) = fakes().await;
+    let (imap, imap2, smtp, hooks) = fakes().await;
     let dir = test_dir("account-commands");
     let host = engine_host::open_with_hooks(
         paths::prepare(dir.clone()).unwrap(),
         secrets,
         HtmlWorker::InProcess,
-        hooks,
+        hooks.clone(),
     )
     .unwrap();
     let engine = host.engine().clone();
     Fixture {
         imap,
+        imap2,
         smtp,
+        hooks,
         mail: MailHost::with_policy(Some(engine), policy),
         secrets: store,
         host: Some(host),
@@ -150,6 +167,30 @@ impl Fixture {
             "imap": { "host": "127.0.0.1", "port": self.imap.port(), "security": "tls" },
             "smtp": { "host": "127.0.0.1", "port": self.smtp.port(), "security": "tls" },
         })
+    }
+
+    /// Closes the engine and opens the same data directory again, as a restart
+    /// of the app does (same secret store).
+    fn reopen(&mut self) {
+        self.mail = MailHost::new(None);
+        drop(self.host.take());
+        let host = engine_host::open_with_hooks(
+            paths::prepare(self.dir.clone()).unwrap(),
+            HostSecrets::Other(self.secrets.clone()),
+            HtmlWorker::InProcess,
+            self.hooks.clone(),
+        )
+        .unwrap();
+        self.mail = MailHost::with_policy(Some(host.engine().clone()), Policy::desktop());
+        self.host = Some(host);
+    }
+
+    fn saved(&self, id: i64, kind: SecretKind) -> Option<String> {
+        let key = SecretKey::new(OwnerId::local(), AccountId(id), kind);
+        self.secrets
+            .get(&key)
+            .unwrap()
+            .map(|s| s.expose().to_owned())
     }
 
     async fn list(&self) -> Vec<Value> {
@@ -286,6 +327,18 @@ async fn changing_the_password_checks_it_first() {
         .await;
     assert_eq!(code(&e), "mail_authentication_failed");
     assert_eq!(f.list().await[0]["state"]["status"], "password_needed");
+    // A clear refusal removes the saved password, so it is not tried again.
+    assert_eq!(f.saved(id, SecretKind::ImapPassword), None);
+    let offered = f.imap.passwords_offered().len();
+    let e = f
+        .fail("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(code(&e), "mail_authentication_failed");
+    assert_eq!(
+        f.imap.passwords_offered().len(),
+        offered,
+        "nothing was tried"
+    );
 
     let e = f
         .fail(
@@ -294,26 +347,27 @@ async fn changing_the_password_checks_it_first() {
         )
         .await;
     assert_eq!(field(&e), ("password".to_owned(), "rejected".to_owned()));
-    let key = SecretKey::new(OwnerId::local(), AccountId(id), SecretKind::ImapPassword);
     assert_eq!(
-        f.secrets.get(&key).unwrap().unwrap().expose(),
-        ADA_PASSWORD,
+        f.saved(id, SecretKind::ImapPassword),
+        None,
         "a refused password is not saved"
     );
 
     let changed = f
         .call(
             "account_change_password",
-            json!({ "accountId": id, "password": NEW_PASSWORD, "smtpPassword": "Sending-1" }),
+            json!({ "accountId": id, "password": NEW_PASSWORD, "smtpPassword": SENDING }),
         )
         .await;
     assert!(!changed.to_string().contains(NEW_PASSWORD));
     assert_eq!(changed["state"]["status"], "connected");
-    assert_eq!(f.secrets.get(&key).unwrap().unwrap().expose(), NEW_PASSWORD);
-    let smtp_key = SecretKey::new(OwnerId::local(), AccountId(id), SecretKind::SmtpPassword);
     assert_eq!(
-        f.secrets.get(&smtp_key).unwrap().unwrap().expose(),
-        "Sending-1"
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(NEW_PASSWORD)
+    );
+    assert_eq!(
+        f.saved(id, SecretKind::SmtpPassword).as_deref(),
+        Some(SENDING)
     );
     let sync = f
         .call("mail_sync_account", json!({ "accountId": id }))
@@ -326,7 +380,9 @@ async fn changing_the_password_checks_it_first() {
         json!({ "accountId": id, "password": NEW_PASSWORD }),
     )
     .await;
-    assert!(f.secrets.get(&smtp_key).unwrap().is_none());
+    assert_eq!(f.saved(id, SecretKind::SmtpPassword), None);
+    // Nothing was ever sent by the checks.
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
 
     // Unknown and malformed ids are not found.
     for bad in [0, -1, 999] {
@@ -338,6 +394,207 @@ async fn changing_the_password_checks_it_first() {
             .await;
         assert_eq!(code(&e), "not_found");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sending_password_is_checked_without_sending() {
+    let f = fixture().await;
+    // The incoming server takes a password the outgoing server refuses.
+    f.imap.remove_user(ADA);
+    f.imap.add_user(ADA, IMAP_ONLY);
+    let e = f.fail("account_add", f.add_args(IMAP_ONLY)).await;
+    assert_eq!((code(&e), e.status), ("mail_authentication_failed", 422));
+    assert_eq!(
+        field(&e),
+        ("smtpPassword".to_owned(), "rejected".to_owned())
+    );
+    assert!(e.message.starts_with("Reading mail works"), "{}", e.message);
+    assert!(!format!("{e:?}").contains(IMAP_ONLY));
+    assert_eq!(f.list().await, Vec::<Value>::new());
+
+    // A wrong Outgoing Password: refused on its own field.
+    let mut args = f.add_args(IMAP_ONLY);
+    args["smtpPassword"] = json!("also-wrong");
+    let e = f.fail("account_add", args).await;
+    assert_eq!(
+        field(&e),
+        ("smtpPassword".to_owned(), "rejected".to_owned())
+    );
+    assert_eq!(
+        e.message,
+        "The outgoing server (SMTP) did not accept this password."
+    );
+    assert_eq!(f.list().await, Vec::<Value>::new());
+
+    // The right one: both saved, each under its own kind.
+    let mut args = f.add_args(IMAP_ONLY);
+    args["smtpPassword"] = json!(SENDING);
+    let added = f.call("account_add", args).await;
+    assert!(!added.to_string().contains(SENDING));
+    let id = num(&added["id"]);
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(IMAP_ONLY)
+    );
+    assert_eq!(
+        f.saved(id, SecretKind::SmtpPassword).as_deref(),
+        Some(SENDING)
+    );
+
+    // Change Password without the separate one: the outgoing server refuses
+    // the mailbox password, nothing changes.
+    let e = f
+        .fail(
+            "account_change_password",
+            json!({ "accountId": id, "password": IMAP_ONLY }),
+        )
+        .await;
+    assert_eq!(
+        field(&e),
+        ("smtpPassword".to_owned(), "rejected".to_owned())
+    );
+    assert!(e.message.contains("Enter the password for sending below"));
+    assert_eq!(
+        f.saved(id, SecretKind::SmtpPassword).as_deref(),
+        Some(SENDING)
+    );
+
+    // Signed in, never sent anything.
+    assert!(f.smtp.logins() >= 1);
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_temporary_refusal_keeps_the_password() {
+    let f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.imap
+        .set_login_reply(Some("NO [UNAVAILABLE] Try again later"));
+    let e = f
+        .fail("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_ne!(code(&e), "mail_authentication_failed");
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(ADA_PASSWORD)
+    );
+    // "Try later" says nothing about the account: the status stays.
+    assert_eq!(f.list().await[0]["state"]["status"], "connected");
+    f.imap.set_login_reply(None);
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_status_survives_a_restart() {
+    let mut f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.imap.remove_user(ADA);
+    f.imap.add_user(ADA, NEW_PASSWORD);
+    f.fail("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    let before = f.list().await[0]["state"].clone();
+    assert_eq!(before["status"], "password_needed");
+    f.reopen();
+    let after = f.list().await;
+    assert_eq!(after[0]["state"], before);
+    assert_eq!(f.saved(id, SecretKind::ImapPassword), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_settings_are_checked_with_the_saved_passwords_first() {
+    let f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    let folders = f.call("mail_folders", json!({ "accountId": id })).await;
+    let servers = |imap_port: u16, smtp_port: u16| {
+        json!({
+            "accountId": id,
+            "imap": { "host": "127.0.0.1", "port": imap_port, "security": "tls" },
+            "smtp": { "host": "127.0.0.1", "port": smtp_port, "security": "tls" },
+        })
+    };
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+
+    // Invalid settings and unknown ids: nothing is contacted.
+    let connections = (f.imap2.connections(), f.smtp.connections());
+    let mut bad = servers(f.imap2.port(), f.smtp.port());
+    bad["imap"]["host"] = json!("https://mail.example.com/");
+    bad["smtp"]["port"] = json!(0);
+    let e = f.fail("account_update_servers", bad).await;
+    let fields: Vec<String> = e.fields.unwrap().into_iter().map(|p| p.field).collect();
+    assert_eq!(fields, ["imap.host", "smtp.port"]);
+    let mut extra = servers(f.imap2.port(), f.smtp.port());
+    extra["password"] = json!("x");
+    assert_eq!(
+        code(&f.fail("account_update_servers", extra).await),
+        "invalid_body"
+    );
+    for bad in [0, -1, 999] {
+        let mut args = servers(f.imap2.port(), f.smtp.port());
+        args["accountId"] = json!(bad);
+        assert_eq!(
+            code(&f.fail("account_update_servers", args).await),
+            "not_found"
+        );
+    }
+    assert_eq!((f.imap2.connections(), f.smtp.connections()), connections);
+
+    // The outgoing server cannot be reached: nothing changes.
+    let e = f
+        .fail("account_update_servers", servers(f.imap2.port(), closed))
+        .await;
+    assert_eq!(field(&e).0, "smtp.host");
+    assert_eq!(f.list().await[0]["imap"]["port"], json!(f.imap.port()));
+
+    // The new incoming server refuses the saved password: reported, nothing
+    // changes, and the saved password is kept.
+    f.imap2.remove_user(ADA);
+    f.imap2.add_user(ADA, NEW_PASSWORD);
+    let e = f
+        .fail(
+            "account_update_servers",
+            servers(f.imap2.port(), f.smtp.port()),
+        )
+        .await;
+    assert_eq!(
+        field(&e),
+        ("password".to_owned(), "saved_rejected".to_owned())
+    );
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(ADA_PASSWORD)
+    );
+    assert_eq!(f.list().await[0]["imap"]["port"], json!(f.imap.port()));
+
+    // Another port on the same host: saved, the downloaded mail kept.
+    f.imap2.remove_user(ADA);
+    f.imap2.add_user(ADA, ADA_PASSWORD);
+    let saved = f
+        .call(
+            "account_update_servers",
+            servers(f.imap2.port(), f.smtp.port()),
+        )
+        .await;
+    assert_eq!(saved["mailRemoved"], false);
+    assert_eq!(saved["account"]["imap"]["port"], json!(f.imap2.port()));
+    assert_eq!(saved["account"]["state"]["status"], "connected");
+    assert!(!saved.to_string().contains(ADA_PASSWORD));
+    assert_eq!(
+        f.call("mail_folders", json!({ "accountId": id })).await,
+        folders
+    );
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -389,11 +646,23 @@ async fn checks_are_rate_limited() {
         )
         .await;
     assert_eq!(code(&e), "rate_limited");
+    let e = f
+        .fail(
+            "account_update_servers",
+            json!({
+                "accountId": 1,
+                "imap": { "host": "127.0.0.1", "port": f.imap.port(), "security": "tls" },
+                "smtp": { "host": "127.0.0.1", "port": f.smtp.port(), "security": "tls" },
+            }),
+        )
+        .await;
+    assert_eq!(code(&e), "rate_limited");
     assert_eq!(
         f.imap.passwords_offered().len(),
         logins,
         "nothing was tried"
     );
+    assert_eq!(f.smtp.connections(), 0);
 }
 
 #[tokio::test]
@@ -427,7 +696,7 @@ async fn removing_leaves_nothing_in_credential_manager() {
     let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
     f.call(
         "account_change_password",
-        json!({ "accountId": id, "password": ADA_PASSWORD, "smtpPassword": "Sending-1" }),
+        json!({ "accountId": id, "password": ADA_PASSWORD, "smtpPassword": SENDING }),
     )
     .await;
     let key = SecretKey::new(OwnerId::local(), AccountId(id), SecretKind::ImapPassword);

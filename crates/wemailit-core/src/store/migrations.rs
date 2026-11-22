@@ -393,6 +393,14 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 );
 ",
+    // 7: the last sync outcome of each account, as the host recorded it
+    //    (`connected`, `password_needed`, `cannot_connect`), with when (Unix
+    //    seconds), so "Password Needed" survives a restart. NULL until recorded;
+    //    removed with the account.
+    r"
+ALTER TABLE accounts ADD COLUMN sync_outcome TEXT;
+ALTER TABLE accounts ADD COLUMN sync_outcome_at INTEGER;
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

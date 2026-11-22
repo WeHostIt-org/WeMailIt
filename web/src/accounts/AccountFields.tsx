@@ -20,6 +20,11 @@ interface AccountFieldsProps {
   problems: FormProblems;
   /** The password help line: where the password is kept. */
   passwordHelp: string;
+  /**
+   * The Outgoing Password help line (the field is shown after the outgoing server refused
+   * the mailbox password).
+   */
+  outgoingHelp?: string | undefined;
   /** Detect Settings: the button (or an inert one) and what it found. */
   detect: { state: DetectState; onDetect: () => void } | { inert: ReactNode };
   /** A check is running: the fields are locked. */
@@ -97,6 +102,7 @@ export function AccountFields({
   onChange,
   problems,
   passwordHelp,
+  outgoingHelp = "Only for sending. Also stored in Windows Credential Manager.",
   detect,
   busy,
 }: AccountFieldsProps) {
@@ -197,6 +203,30 @@ export function AccountFields({
           {passwordHelp}
         </p>
       </div>
+      {d.outgoing && (
+        <div className="field narrow">
+          <label htmlFor={id("outgoing-password")}>Outgoing Password</label>
+          <SecretInput
+            id={id("outgoing-password")}
+            label="Outgoing Password"
+            autoComplete="off"
+            value={d.smtpPassword}
+            disabled={busy}
+            invalid={Boolean(problems.smtpPassword)}
+            describedBy={describedBy(
+              problems.smtpPassword && id("outgoing-password-err"),
+              id("outgoing-password-help"),
+            )}
+            onChange={(smtpPassword) => {
+              onChange({ smtpPassword });
+            }}
+          />
+          <FieldError id={id("outgoing-password-err")} message={problems.smtpPassword} />
+          <p className="help" id={id("outgoing-password-help")}>
+            {outgoingHelp}
+          </p>
+        </div>
+      )}
       <div>
         <button
           type="button"

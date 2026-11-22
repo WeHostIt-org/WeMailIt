@@ -6,10 +6,11 @@
 //! | --- | --- |
 //! | `account_list` | The accounts with their servers, last sync and status. |
 //! | `account_detect` | Looks for an IMAP server at `mail.<domain>`:993 (the Mailcow layout), without signing in. |
-//! | `account_add` | Signs in to the incoming server, then adds the account and saves its password. |
+//! | `account_add` | Signs in to the incoming server, then to the outgoing server (nothing is sent), then adds the account and saves its passwords. |
 //! | `account_add_cancel` | Stops the check `account_add` is running, while it can still be stopped. |
-//! | `account_change_password` | Signs in with the new password, then saves it (and the separate sending password, or removes it). |
+//! | `account_change_password` | Signs in to both servers with the new password(s), then saves them (and the separate sending password, or removes it). |
 //! | `account_remove` | Removes the account, its saved passwords and its downloaded mail from this computer. |
+//! | `account_update_servers` | Server Settings: signs in to the new servers with the saved passwords, then saves them; a new IMAP host removes the downloaded mail. |
 //!
 //! The server has no routes for these (its mail accounts are added by Mailbox
 //! Login), so these follow its rules where it has them: its `Endpoint` and
@@ -22,9 +23,15 @@
 //! **Passwords** arrive only in the arguments of `account_add` and
 //! `account_change_password`, as [`Password`] (`[redacted]` when printed, wiped
 //! when dropped), and go to the engine, which keeps them in the secret store
-//! (Windows Credential Manager in the app). No result and no error contains one;
-//! errors are fixed texts, never the mail server's words; the log gets the
-//! command name and the error code only ([`dispatch`]).
+//! (Windows Credential Manager in the app). `account_update_servers` uses the
+//! saved ones and never sees them. No result and no error contains one; errors
+//! are fixed texts, never the mail server's words; the log gets the command name
+//! and the error code only ([`dispatch`]).
+//!
+//! **The sending check** signs in to the SMTP submission server and quits
+//! (`Engine::verify_smtp_login_within`): nothing is sent. Only an SMTP `535` is
+//! a refused sending password ("Sending Password" on the form); a server that
+//! cannot check passwords now is "try later".
 //!
 //! **Connect policy.** The desktop engine runs with the permissive desktop
 //! policy (it is the person's own computer): host names that resolve to private
@@ -32,9 +39,13 @@
 //! refused, as by the server's validation.
 //!
 //! **Status.** "Connected", "Password Needed" and "Cannot Connect" come from the
-//! last sync or check of the account since the app started ([`AccountStatus`]);
-//! nothing is stored, so after a restart an account has no status until it
-//! syncs.
+//! last sync or check of the account ([`AccountStatus`]), which the engine keeps
+//! in the mail database (`OwnerHandle::record_sync_outcome`), so they survive a
+//! restart. A sync the mail server answers with a clear refusal of the saved
+//! password (IMAP `NO` without `[UNAVAILABLE]`, or no saved password) removes
+//! that password (`OwnerHandle::remove_password`) and records "Password
+//! Needed"; a timeout, a network error or "try later" never removes it (see
+//! `mail::sync_account`).
 
 use std::fmt;
 use std::net::IpAddr;
@@ -42,8 +53,9 @@ use std::net::IpAddr;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use wemailit_core::{
-    Account, AccountConfig, AccountId, ConnectProblem, ErrorCode as MailCode, MailError, Secret,
-    ServerEndpoint, TransportSecurity, VerifyFailure, VerifyFailureKind,
+    Account, AccountConfig, AccountId, ConnectProblem, ErrorCode as MailCode, MailError,
+    MailServer, Secret, ServerEndpoint, ServerUpdate, SyncOutcome, TransportSecurity,
+    VerifyFailure, VerifyFailureKind,
 };
 
 use super::error::{mail_error, CommandError, ErrorCode, FieldError};
@@ -58,6 +70,7 @@ pub const ACCOUNT_COMMANDS: &[&str] = &[
     "account_add_cancel",
     "account_change_password",
     "account_remove",
+    "account_update_servers",
 ];
 
 /// Longest name shown to recipients (the server's limit on sender names).
@@ -136,11 +149,32 @@ pub enum AccountStatus {
 
 impl AccountStatus {
     /// The status a failed sync leaves, if it says anything about the account.
+    /// `PasswordNeeded` only for a clear refusal of the saved password (or none
+    /// saved): the engine's `authentication_failed`. A timeout or network error
+    /// is `CannotConnect`; "try later" (`server_rejected`) says nothing.
     pub fn after_failure(err: &MailError) -> Option<Self> {
         match err.code {
             MailCode::AuthenticationFailed => Some(Self::PasswordNeeded),
             MailCode::ConnectionFailed | MailCode::Timeout => Some(Self::CannotConnect),
             _ => None,
+        }
+    }
+
+    /// The engine's stored form.
+    pub fn to_core(self) -> SyncOutcome {
+        match self {
+            Self::Connected => SyncOutcome::Connected,
+            Self::PasswordNeeded => SyncOutcome::PasswordNeeded,
+            Self::CannotConnect => SyncOutcome::CannotConnect,
+        }
+    }
+
+    /// From the engine's stored form.
+    pub fn of(outcome: SyncOutcome) -> Self {
+        match outcome {
+            SyncOutcome::Connected => Self::Connected,
+            SyncOutcome::PasswordNeeded => Self::PasswordNeeded,
+            SyncOutcome::CannotConnect => Self::CannotConnect,
         }
     }
 }
@@ -183,8 +217,18 @@ pub struct AccountView {
     pub smtp: Endpoint,
     /// Latest successful sync of any of its folders (Unix seconds).
     pub last_synced_at: Option<i64>,
-    /// What the last sync or check since the app started found.
+    /// What the last sync or check found (kept across restarts).
     pub state: Option<AccountStateView>,
+}
+
+/// What `account_update_servers` saved.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerUpdateView {
+    /// The account with its new servers.
+    pub account: AccountView,
+    /// Whether the downloaded mail was removed (the IMAP host changed).
+    pub mail_removed: bool,
 }
 
 /// The settings `account_detect` looked for.
@@ -234,12 +278,29 @@ pub struct AddArgs {
     pub email: String,
     /// Mailbox password or app password.
     pub password: Password,
+    /// A separate password for sending (the Outgoing Password field, shown after
+    /// the outgoing server refused the mailbox password); absent or `null`: the
+    /// mailbox password is used for sending too.
+    #[serde(default)]
+    pub smtp_password: Option<Password>,
     /// Incoming server.
     #[serde(default)]
     pub imap: Option<Endpoint>,
     /// Outgoing server.
     #[serde(default)]
     pub smtp: Option<Endpoint>,
+}
+
+/// `account_update_servers` (Server Settings): both servers, always.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateServersArgs {
+    /// The account.
+    pub account_id: i64,
+    /// Incoming server.
+    pub imap: Endpoint,
+    /// Outgoing server.
+    pub smtp: Endpoint,
 }
 
 /// `account_change_password`.
@@ -293,6 +354,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         "account_change_password" => to_json(change_password(host, parse(args)?).await),
         "account_remove" => to_json(remove(host, parse(args)?).await),
+        "account_update_servers" => to_json(update_servers(host, parse(args)?).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -498,6 +560,9 @@ fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
     }
     let email = email(&mut problems, &args.email);
     password(&mut problems, "password", &args.password);
+    if let Some(smtp) = &args.smtp_password {
+        password(&mut problems, "smtpPassword", smtp);
+    }
     let servers = match (&args.imap, &args.smtp) {
         (Some(imap), Some(smtp)) => Some((
             endpoint(&mut problems, "imap", imap),
@@ -581,6 +646,50 @@ fn rejected(purpose: Purpose) -> CommandError {
     )
 }
 
+/// The outgoing server refused the sending password. `separate`: it was the
+/// Outgoing Password (else the mailbox password, used for sending too).
+fn smtp_rejected(purpose: Purpose, separate: bool) -> CommandError {
+    let message = match (purpose, separate) {
+        (_, true) => "The outgoing server (SMTP) did not accept this password.",
+        (Purpose::Add, false) => {
+            "Reading mail works with your password, but the outgoing server (SMTP) did not \
+             accept it. If your mail server uses a separate password for sending, enter it here."
+        }
+        (Purpose::ChangePassword, false) => {
+            "Reading mail works with the new password, but the outgoing server (SMTP) did not \
+             accept it. Enter the password for sending below."
+        }
+    };
+    with_field(
+        CommandError::new(422, ErrorCode::MailAuthenticationFailed, message),
+        "smtpPassword",
+        "rejected",
+        message,
+    )
+}
+
+/// Server Settings: the new server refused the saved password (or none is
+/// saved). Nothing was changed, and the saved password is kept: a new server
+/// refusing it says nothing about the one in use.
+fn saved_rejected(server: MailServer) -> CommandError {
+    let (message, field) = match server {
+        MailServer::Imap => (
+            "The mail server no longer accepts the saved password.",
+            "password",
+        ),
+        MailServer::Smtp => (
+            "The outgoing server (SMTP) did not accept the saved password for sending.",
+            "smtpPassword",
+        ),
+    };
+    with_field(
+        CommandError::new(422, ErrorCode::MailAuthenticationFailed, message),
+        field,
+        "saved_rejected",
+        message,
+    )
+}
+
 /// The mail server asked to wait, or cannot check passwords now.
 fn try_later() -> CommandError {
     let message = "The mail server cannot check the password right now. Wait a few minutes, then \
@@ -628,25 +737,51 @@ fn unreachable(err: &MailError, server: Server) -> CommandError {
     )
 }
 
-/// Maps a failed password check (always against the incoming server).
-fn verify_error(failure: &VerifyFailure, purpose: Purpose) -> CommandError {
+/// Maps a failed check of `server` with the password `refused` stands for:
+/// everything but the refusal itself is the same for every check.
+fn check_error(
+    failure: &VerifyFailure,
+    server: Server,
+    refused: impl FnOnce() -> CommandError,
+) -> CommandError {
     let err = &failure.error;
     match (failure.kind, err.code) {
-        (VerifyFailureKind::Rejected, _) | (_, MailCode::AuthenticationFailed) => rejected(purpose),
+        (VerifyFailureKind::Rejected, _) | (_, MailCode::AuthenticationFailed) => refused(),
         (VerifyFailureKind::Unavailable, _) => try_later(),
-        (_, MailCode::ConnectionFailed | MailCode::Timeout) => unreachable(err, Server::Imap),
-        (_, MailCode::ServerRejected) => with_field(
-            CommandError::new(
-                502,
-                ErrorCode::MailServerUnavailable,
-                "The server did not answer like a mail server.",
-            ),
-            "imap.host",
-            ConnectProblem::NotMailServer.as_str(),
-            "The server did not answer like a mail server.",
-        ),
+        (_, MailCode::ConnectionFailed | MailCode::Timeout) => unreachable(err, server),
+        (_, MailCode::ServerRejected) => {
+            let message = "The server did not answer like a mail server.";
+            with_field(
+                CommandError::new(502, ErrorCode::MailServerUnavailable, message),
+                match server {
+                    Server::Imap => "imap.host",
+                    Server::Smtp => "smtp.host",
+                },
+                ConnectProblem::NotMailServer.as_str(),
+                message,
+            )
+        }
         _ => field_or_mail_error(err),
     }
+}
+
+/// Maps a failed password check against the incoming server.
+fn verify_error(failure: &VerifyFailure, purpose: Purpose) -> CommandError {
+    check_error(failure, Server::Imap, || rejected(purpose))
+}
+
+/// Maps a failed sending check. `separate`: the Outgoing Password was checked.
+fn smtp_verify_error(failure: &VerifyFailure, purpose: Purpose, separate: bool) -> CommandError {
+    check_error(failure, Server::Smtp, || smtp_rejected(purpose, separate))
+}
+
+/// Maps a failed check of Server Settings (with the saved passwords).
+fn server_check_error(server: MailServer, failure: &VerifyFailure) -> CommandError {
+    let which = match server {
+        MailServer::Imap => Server::Imap,
+        MailServer::Smtp => Server::Smtp,
+    };
+    check_error(failure, which, || saved_rejected(server))
 }
 
 /// Maps a failed save (`add_account`): it checks the outgoing server's name
@@ -688,17 +823,18 @@ fn kind_of(config: &AccountConfig) -> AccountKind {
 }
 
 async fn view_of(host: &MailHost, account: Account) -> Result<AccountView, CommandError> {
-    let folders = host
-        .mail()?
+    let mail = host.mail()?;
+    let folders = mail
         .list_folders(account.id)
         .await
         .map_err(|e| mail_error(&e))?;
-    let state = host
-        .account_states()
-        .get(&account.id.0)
-        .map(|(status, at)| AccountStateView {
-            status: *status,
-            at: *at,
+    let state = mail
+        .sync_outcome(account.id)
+        .await
+        .map_err(|e| mail_error(&e))?
+        .map(|recorded| AccountStateView {
+            status: AccountStatus::of(recorded.outcome),
+            at: recorded.at,
         });
     Ok(AccountView {
         id: account.id.0.to_string(),
@@ -759,13 +895,16 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
     })
 }
 
-/// Checks the password with the incoming server (stoppable with
-/// `account_add_cancel`), then adds the account in a task of its own that
-/// neither a closed window nor app exit cuts off.
+/// Checks the password with the incoming server, then the sending password with
+/// the outgoing server (both stoppable with `account_add_cancel`), then adds
+/// the account in a task of its own that neither a closed window nor app exit
+/// cuts off. A separate sending password is saved right after the account; if
+/// it cannot be, the account is removed again: nothing is left half added.
 async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError> {
     host.hit_check()?;
     let config = add_config(&args)?;
     let Password(password) = args.password;
+    let smtp_password = args.smtp_password.map(|Password(p)| p);
     let mail = host.mail()?;
     let existing = mail.accounts().await.map_err(|e| mail_error(&e))?;
     if existing
@@ -781,29 +920,52 @@ async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError
     let engine = host.engine()?.clone();
     let (slot, cancel) = host.check_slot()?;
     let limit = host.policy().check_timeout;
+    let checks = async {
+        engine
+            .verify_login_within(&config.imap, config.login_name(), &password, Some(limit))
+            .await
+            .map_err(|f| verify_error(&f, Purpose::Add))?;
+        let sending = smtp_password.as_ref().unwrap_or(&password);
+        engine
+            .verify_smtp_login_within(&config.smtp, config.login_name(), sending, Some(limit))
+            .await
+            .map_err(|f| smtp_verify_error(&f, Purpose::Add, smtp_password.is_some()))
+    };
     tokio::select! {
         Ok(()) = cancel => return Err(check_stopped()),
-        checked = engine.verify_login_within(&config.imap, config.login_name(), &password, Some(limit)) => {
-            checked.map_err(|f| verify_error(&f, Purpose::Add))?;
-        }
+        checked = checks => checked?,
     }
     host.keep_check();
     let guard = host.in_flight().start();
     let task = tokio::spawn(async move {
         let _held = (slot, guard);
-        mail.add_account(config, password).await
+        let account = mail
+            .add_account(config, password)
+            .await
+            .map_err(|e| save_error(&e))?;
+        if let Some(sending) = smtp_password {
+            if let Err(e) = mail.set_smtp_password(account.id, Some(sending)).await {
+                // Do not leave an account without its sending password behind.
+                let _ = mail.remove_account(account.id).await;
+                return Err(mail_error(&e));
+            }
+        }
+        Ok(account)
     });
     let account = match task.await {
-        Ok(Ok(account)) => account,
-        Ok(Err(e)) => return Err(save_error(&e)),
+        Ok(result) => result?,
         Err(_) => return Err(CommandError::internal()),
     };
-    host.record_status(account.id, AccountStatus::Connected);
+    host.record_status(account.id, AccountStatus::Connected)
+        .await;
     view_of(host, account).await
 }
 
-/// Signs in with the new password; only then saves it, and the sending
-/// password (or removes a separate one).
+/// Signs in to the incoming server with the new password and to the outgoing
+/// server with the sending password (the separate one, or the new one); only
+/// then saves them (or removes a separate one). Saved under the password lock,
+/// so a sync that started with the old password cannot remove the new one
+/// ([`MailHost::lock_passwords`]).
 async fn change_password(
     host: &MailHost,
     args: ChangePasswordArgs,
@@ -823,29 +985,93 @@ async fn change_password(
     let mail = host.mail()?;
     let (slot, _cancel) = host.check_slot()?;
     let limit = host.policy().check_timeout;
+    let login = account.config.login_name();
     engine
-        .verify_login_within(
-            &account.config.imap,
-            account.config.login_name(),
-            &new_password,
-            Some(limit),
-        )
+        .verify_login_within(&account.config.imap, login, &new_password, Some(limit))
         .await
         .map_err(|f| verify_error(&f, Purpose::ChangePassword))?;
+    let sending = smtp_password.as_ref().unwrap_or(&new_password);
+    engine
+        .verify_smtp_login_within(&account.config.smtp, login, sending, Some(limit))
+        .await
+        .map_err(|f| smtp_verify_error(&f, Purpose::ChangePassword, smtp_password.is_some()))?;
     host.keep_check();
     let guard = host.in_flight().start();
+    let task_host = host.clone();
     let task = tokio::spawn(async move {
         let _held = (slot, guard);
+        let _passwords = task_host.lock_passwords().await;
+        // From here a sync that started earlier no longer counts.
+        task_host.bump_password_epoch(account_id);
         mail.set_password(account_id, new_password).await?;
-        mail.set_smtp_password(account_id, smtp_password).await
+        mail.set_smtp_password(account_id, smtp_password).await?;
+        task_host
+            .record_status(account_id, AccountStatus::Connected)
+            .await;
+        Ok::<(), MailError>(())
     });
     match task.await {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Err(mail_error(&e)),
         Err(_) => return Err(CommandError::internal()),
     }
-    host.record_status(account_id, AccountStatus::Connected);
     view_of(host, account).await
+}
+
+/// Server Settings: checks the new servers with the saved passwords (the
+/// engine's `update_servers`: IMAP sign-in and folder list, then SMTP sign-in,
+/// nothing sent), then saves them; a new IMAP host name removes the downloaded
+/// mail. In a task of its own that neither a closed window nor app exit cuts
+/// off. A refused saved password is reported and kept (see [`saved_rejected`]).
+async fn update_servers(
+    host: &MailHost,
+    args: UpdateServersArgs,
+) -> Result<ServerUpdateView, CommandError> {
+    host.hit_check()?;
+    let account_id = id(args.account_id)?;
+    let mut problems = Problems::default();
+    let imap = endpoint(&mut problems, "imap", &args.imap);
+    let smtp = endpoint(&mut problems, "smtp", &args.smtp);
+    problems.finish()?;
+    own_account(host, account_id).await?;
+    let mail = host.mail()?;
+    let (slot, _cancel) = host.check_slot()?;
+    // Not stoppable: the dialog's Cancel is off while it checks.
+    host.keep_check();
+    let limit = host.policy().check_timeout;
+    let guard = host.in_flight().start();
+    let task_host = host.clone();
+    let task = tokio::spawn(async move {
+        let _held = (slot, guard);
+        {
+            // A sync of the old servers that ends meanwhile no longer counts.
+            let _passwords = task_host.lock_passwords().await;
+            task_host.bump_password_epoch(account_id);
+        }
+        let result = mail
+            .update_servers(account_id, imap.to_core(), smtp.to_core(), limit)
+            .await;
+        if let Ok(ServerUpdate::Saved { .. }) = &result {
+            let _passwords = task_host.lock_passwords().await;
+            task_host.bump_password_epoch(account_id);
+            task_host
+                .record_status(account_id, AccountStatus::Connected)
+                .await;
+        }
+        result
+    });
+    match task.await {
+        Ok(Ok(ServerUpdate::Saved {
+            account,
+            mail_removed,
+        })) => Ok(ServerUpdateView {
+            account: view_of(host, account).await?,
+            mail_removed,
+        }),
+        Ok(Ok(ServerUpdate::CheckFailed(f))) => Err(server_check_error(f.server, &f.failure)),
+        Ok(Err(e)) => Err(field_or_mail_error(&e)),
+        Err(_) => Err(CommandError::internal()),
+    }
 }
 
 /// Removes the account in a task of its own that neither a closed window nor
@@ -884,6 +1110,11 @@ pub(super) fn example_errors() -> Vec<CommandError> {
         check_stopped(),
         rejected(Purpose::Add),
         rejected(Purpose::ChangePassword),
+        smtp_rejected(Purpose::Add, false),
+        smtp_rejected(Purpose::ChangePassword, false),
+        smtp_rejected(Purpose::Add, true),
+        saved_rejected(MailServer::Imap),
+        saved_rejected(MailServer::Smtp),
         try_later(),
         CommandError::problem("email", "duplicate", "x"),
     ];
@@ -908,6 +1139,9 @@ pub(super) fn example_errors() -> Vec<CommandError> {
                 kind,
             };
             all.push(verify_error(&failure, Purpose::Add));
+            all.push(smtp_verify_error(&failure, Purpose::ChangePassword, false));
+            all.push(server_check_error(MailServer::Imap, &failure));
+            all.push(server_check_error(MailServer::Smtp, &failure));
         }
     }
     all

@@ -790,8 +790,11 @@ export type SyncResult =
   | { kind: "busy" }
   /** Too many syncs; wait. */
   | { kind: "throttled"; retryAfterSeconds: number }
-  /** The mail server refused or could not be reached; `message` says which, in plain words. */
-  | { kind: "failed"; message: string };
+  /**
+   * The mail server refused or could not be reached; `message` says which, in plain words.
+   * `passwordRefused`: the mail server refused the saved password (or none is saved).
+   */
+  | { kind: "failed"; message: string; passwordRefused?: boolean };
 
 /** Wire: `MailLimitsView`. All sizes are bytes. */
 export interface MailLimits {
