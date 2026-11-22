@@ -14,12 +14,28 @@ export function StartChecking() {
 }
 
 interface UnreachableProps {
-  detail: string;
+  /** Shown under the text; omitted when empty. */
+  detail?: string;
   onRetry: () => void;
+  /** Defaults to "Cannot Reach The Server". */
+  title?: string;
+  /** Defaults to the text about the WeMailIt server. */
+  text?: string;
 }
 
-/** The server could not be asked; never fall through to the mail window. */
-export function StartUnreachable({ detail, onRetry }: UnreachableProps) {
+const SERVER_TEXT =
+  "WeMailIt could not ask this server whether it is set up and who is signed in, so it shows nothing else until it can. Check that the WeMailIt server is running and that this computer can reach it, then try again.";
+
+/**
+ * The server could not be asked; never fall through to the mail window. The desktop app
+ * uses the same card when its engine did not start (`title` and `text` are then its own).
+ */
+export function StartUnreachable({
+  detail,
+  onRetry,
+  title = "Cannot Reach The Server",
+  text = SERVER_TEXT,
+}: UnreachableProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     headingRef.current?.focus();
@@ -32,14 +48,10 @@ export function StartUnreachable({ detail, onRetry }: UnreachableProps) {
           <Icon name="alert" size="lg" />
         </span>
         <h1 id="start-unreachable-title" ref={headingRef} tabIndex={-1}>
-          Cannot Reach The Server
+          {title}
         </h1>
-        <p className="start-card__text">
-          WeMailIt could not ask this server whether it is set up and who is signed in, so it shows
-          nothing else until it can. Check that the WeMailIt server is running and that this
-          computer can reach it, then try again.
-        </p>
-        <p className="start-card__detail">{detail}</p>
+        <p className="start-card__text">{text}</p>
+        {detail ? <p className="start-card__detail">{detail}</p> : null}
         <button type="button" className="btn btn-primary" onClick={onRetry}>
           Try Again
         </button>

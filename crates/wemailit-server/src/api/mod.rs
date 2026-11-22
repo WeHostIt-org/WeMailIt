@@ -48,6 +48,7 @@ pub mod download;
 pub mod error;
 pub mod extract;
 pub mod mail;
+pub mod mail_actions;
 pub mod mail_html;
 pub mod mailbox_login;
 pub mod oidc;
@@ -545,6 +546,18 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
             send::sent_copy,
         )
+        // Changing mail (see `mail_actions`). Last in the table: the route sweep in
+        // `tests/mail.rs` moves a message with the move route.
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/flags",
+            mail_actions::set_flags,
+        )
+        .mail(
+            Method::POST,
+            "/mail/folders/{folderId}/move",
+            mail_actions::move_messages,
+        )
         .finish()
 }
 
@@ -888,6 +901,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::body,
         mail_html::message_document,
         mail::search,
+        mail_actions::set_flags,
+        mail_actions::move_messages,
         download::attachment,
         send::limits,
         send::send,
@@ -901,7 +916,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync and sending). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; nothing is deleted permanently). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

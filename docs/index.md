@@ -7,17 +7,21 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 > with single sign-on (which does not open mail yet),
 > with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server when they press Sync,
-> they can **search it**, **download attachments** and **write, reply to and forward messages**. Changing mail (moving,
-> deleting, flags) is not available yet. The desktop app still shows built-in sample
-> mail and cannot send.
+> they can **search it**, **download attachments**, **write, reply to and forward messages**,
+> and **archive, delete (move to Trash) and flag** conversations. The desktop app adds your
+> mail account in First Time Setup or in Settings → Accounts, and its mail window reads
+> (formatted messages included), searches, syncs (when you press Sync), flags, moves and
+> sends with its embedded engine, and saves attachments where you choose. Links in
+> messages open in your default browser or mail program.
 
 ## Pages
 
 - [The Mail Window](mail-window.md): layout, reading and searching your mail, Sync,
-  writing and sending messages, theme and density, keyboard shortcuts.
+  archiving, deleting and flagging, writing and sending messages, theme and density,
+  keyboard shortcuts.
 - [Install](install.md): run the web client with Docker, or build the desktop app.
 - [First Time Setup](first-time-setup.md): the setup code, the web setup wizard for a new
-  server, and the desktop app's first run.
+  server, the desktop app's first run, and its Settings → Accounts.
 - [Signing In](signing-in.md): the web client's sign-in page, signing out, and the
   administrator recovery page; two-step verification and Account Security.
 - [Sign-In Administration](sign-in.md): sign-in methods, sessions, the administrator
@@ -41,19 +45,23 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Passkeys and security keys | Planned |
 | Self-registration | Planned (settings can be saved) |
 | Single Sign-On (OpenID Connect) sign-in (see [Sign-In](sign-in.md#single-sign-on)); mail for single sign-on sessions | Sign-in available; mail planned |
-| Desktop app on Windows (first run, mail window with sample data) | Builds from source |
+| Desktop app on Windows (first run, accounts, mail window) | Builds from source |
 | Desktop app on Linux | Not yet tested |
 | Mail window: folders, threaded list, reading pane, theme, density | Available |
 | Reading your own mail in the web client (manual Sync; see [The Mail Window](mail-window.md)) | Available |
 | Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; loading remote images and a plain-text switch planned |
+| Formatted (HTML) messages in the desktop app, sanitised on your computer, same frame and blocked remote images; links open in your default browser or mail program (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available |
+| Saving attachments in the desktop app with its Save dialog, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available; Save All and previews planned |
 | Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
 | Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
-| Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server; desktop app planned |
-| Reading real mail in the desktop app | Planned |
+| Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server and the desktop app (when you press Sync) |
+| Reading real mail in the desktop app | Available: add the account in First Time Setup or Settings → Accounts (see [First Time Setup](first-time-setup.md#desktop-app-accounts)) |
+| Desktop accounts: add (both servers checked, nothing sent), change password, Server Settings, remove; Password Needed kept across restarts and shown on the sync chip | Available |
 | Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |
 | Writing, replying and forwarding in the web client (see [The Mail Window](mail-window.md#writing-and-sending)) | Available |
+| Archive, Delete (move to Trash; nothing is deleted permanently), Flag and marking read in the web client (see [The Mail Window](mail-window.md#changing-mail)) | Available; Move To, Mark Unread, Junk and choosing several conversations planned (the server API can already move to any folder, mark unread and mark as junk) |
 | Drafts saved on the server, forwarding the original's attachments | Planned |
-| Writing and sending in the desktop app | Planned |
+| Writing and sending in the desktop app | Available |
 | Filters and vacation replies (ManageSieve) | Planned |
 | Calendars and contacts (SOGo CalDAV/CardDAV) | Planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

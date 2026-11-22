@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { App } from "../App.tsx";
 import { FakeServer, type FakeStart } from "../api/fake.ts";
 import { createHttpClients } from "../api/http.ts";
+import { createDesktopHost, type Invoke } from "../api/tauri.ts";
 import { engineOk } from "../test/renderApp.tsx";
 import { memoryFirstRunStore, type FirstRunStore } from "./firstRun.ts";
 import { resolveStart } from "./resolveStart.ts";
@@ -107,6 +108,147 @@ describe("start gating (desktop)", () => {
       await screen.findByRole("heading", { level: 1, name: "Welcome To WeMailIt" }),
     ).toBeInTheDocument();
     expect(getStatus).not.toHaveBeenCalled();
+  });
+
+  /** The desktop engine over a fake `invoke`: `accounts` decides what the app shows. */
+  function desktopHost(status: unknown, accounts: unknown[] | Error) {
+    const invoke = vi.fn<Invoke>((command) => {
+      switch (command) {
+        case "startup_status":
+          return Promise.resolve(status);
+        case "mail_accounts":
+          return accounts instanceof Error ? Promise.reject(accounts) : Promise.resolve(accounts);
+        case "mail_folders":
+          return Promise.resolve([
+            {
+              id: "2",
+              accountId: "1",
+              name: "INBOX",
+              delimiter: "/",
+              role: "inbox",
+              selectable: true,
+              totalCount: 1,
+              unreadCount: 1,
+              lastSyncedAt: 1_700_000_000,
+            },
+          ]);
+        case "mail_conversations":
+          return Promise.resolve({
+            items: [
+              {
+                id: "9",
+                subject: "Quarterly Invoice From The Engine",
+                participants: [{ name: "Bea", address: "bea@example.net" }],
+                messageCount: 1,
+                unreadCount: 1,
+                flagged: false,
+                hasAttachments: false,
+                latestDate: 1_700_000_000,
+                snippet: "Please pay soon.",
+              },
+            ],
+            total: 1,
+            offset: 0,
+            limit: 100,
+          });
+        default:
+          // Tauri rejects with the command's error value, not an Error.
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+          return Promise.reject({ status: 404, code: "not_found", message: "Not found." });
+      }
+    });
+    return { host: createDesktopHost(invoke), invoke };
+  }
+
+  const ada = { id: "1", email: "ada@example.com", displayName: "Ada" };
+  const ok = { status: "ok", dataDir: "G:/data" };
+
+  it("decides from the engine: error, its mail, or the first run", async () => {
+    const firstRun = memoryFirstRunStore(false);
+    const fake = new FakeServer({ start: "unreachable" });
+    const failed = desktopHost(
+      {
+        status: "error",
+        kind: "already_running",
+        message: "WeMailIt is already open.",
+        dataDir: null,
+      },
+      [],
+    );
+    await expect(resolveStart("desktop", fake, firstRun, "/", failed.host)).resolves.toEqual({
+      kind: "desktopError",
+      message: "WeMailIt is already open.",
+    });
+    expect(failed.invoke).not.toHaveBeenCalledWith("mail_accounts", {});
+
+    await expect(
+      resolveStart("desktop", fake, firstRun, "/", desktopHost(ok, [ada]).host),
+    ).resolves.toEqual({ kind: "mail", user: null, local: true });
+    // No account yet: as before.
+    await expect(
+      resolveStart("desktop", fake, firstRun, "/", desktopHost(ok, []).host),
+    ).resolves.toEqual({ kind: "desktopSetup" });
+    await expect(
+      resolveStart("desktop", fake, memoryFirstRunStore(true), "/", desktopHost(ok, []).host),
+    ).resolves.toEqual({ kind: "mail", user: null });
+    // The accounts cannot be read: an error, never the sample data.
+    await expect(
+      resolveStart(
+        "desktop",
+        fake,
+        firstRun,
+        "/",
+        desktopHost(ok, { status: 500, code: "internal", message: "x" } as unknown as Error).host,
+      ),
+    ).resolves.toMatchObject({ kind: "desktopError" });
+  });
+
+  it("shows the engine's fixed message when it did not start", async () => {
+    const { host } = desktopHost(
+      {
+        status: "error",
+        kind: "database",
+        message: "The mail database cannot be opened.",
+        dataDir: null,
+      },
+      [],
+    );
+    render(
+      <App
+        clients={new FakeServer({ start: "unreachable" })}
+        runtime="desktop"
+        desktop={host}
+        firstRun={memoryFirstRunStore(true)}
+        loadEngineInfo={engineOk}
+      />,
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "WeMailIt Could Not Start" }),
+    ).toHaveFocus();
+    expect(screen.getByText("The mail database cannot be opened.")).toBeInTheDocument();
+    expect(screen.queryByRole("listbox", { name: "Conversations" })).not.toBeInTheDocument();
+  });
+
+  it("shows the engine's mail when it has an account", async () => {
+    const { host, invoke } = desktopHost(ok, [ada]);
+    render(
+      <App
+        clients={new FakeServer({ start: "unreachable" })}
+        runtime="desktop"
+        desktop={host}
+        firstRun={memoryFirstRunStore(false)}
+        loadEngineInfo={engineOk}
+        initialSidebarOpen
+      />,
+    );
+    expect(
+      (await screen.findAllByText("Quarterly Invoice From The Engine")).length,
+    ).toBeGreaterThan(0);
+    expect(invoke).toHaveBeenCalledWith("mail_conversations", {
+      folderId: 2,
+      offset: 0,
+      limit: 100,
+    });
   });
 
   it("opens the mail window after the first run", async () => {

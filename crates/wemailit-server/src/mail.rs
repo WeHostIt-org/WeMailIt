@@ -52,6 +52,18 @@ pub const SEARCHES_PER_PERSON: usize = 2;
 /// everyone's mail reads keep a connection.
 pub const SEARCHES_SERVER_WIDE: usize = 2;
 
+/// Mail actions (flags, moves) one person may have running at once. Each holds
+/// one IMAP connection while it runs; the engine's per-owner connection limit
+/// leaves room for a sync and a download beside them.
+pub const ACTIONS_PER_PERSON: usize = 2;
+
+/// Mail actions that may run at once on the whole server: 24, so it takes
+/// twelve people (each at [`ACTIONS_PER_PERSON`]) on a slow mail server to fill
+/// it, and they hold a slot at most 20 s per flag change and 2 min per move
+/// (the engine's `flag_action_timeout` and `action_timeout`). Well below the
+/// engine's 64 connections, so syncs, downloads and sends keep theirs.
+pub const ACTIONS_SERVER_WIDE: usize = 24;
+
 /// Prefix of a mail secret's associated data.
 const SECRET_NAME_PREFIX: &str = "mail_account_secret/";
 

@@ -1,0 +1,919 @@
+//! The mail commands against `api/openapi.json`.
+//!
+//! Each mail command stands for one server operation (`OPERATIONS`). For each
+//! one, serialised examples of its results are checked against that
+//! operation's response schema at the status the server would use, with every
+//! optional field filled (so a field missing on either side is caught, not only
+//! extra ones), and with the optional fields empty. Every error the commands
+//! build is checked against `ApiError` (without `status`, which the desktop adds
+//! so the web client can map it exactly like an HTTP status).
+//!
+//! Arguments: ids are integers here and strings on the server (see
+//! `wire.rs`), so arguments are compared after turning ids into strings. The
+//! `request` object must match the operation's request body schema exactly, and
+//! the other top-level arguments must be the operation's path and query
+//! parameters, no more and no fewer.
+//!
+//! The account commands have no server operation (the server adds mail
+//! accounts through Mailbox Login): their errors are checked like the mail
+//! commands', and the shapes they share with the server (`MailAccountView`,
+//! `Endpoint`) against those schemas.
+//!
+//! The checker is a port of `web/src/api/contract.test.ts`'s.
+
+use std::collections::BTreeSet;
+
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+use super::error::{CommandError, FieldError};
+use super::mail::MAIL_COMMANDS;
+use super::wire::*;
+
+const SPEC: &str = include_str!("../../../../../api/openapi.json");
+
+fn spec() -> Value {
+    serde_json::from_str(SPEC).expect("api/openapi.json is JSON")
+}
+
+/// Command, method, server path, and the success status.
+const OPERATIONS: &[(&str, &str, &str, u16)] = &[
+    ("mail_accounts", "get", "/mail/accounts", 200),
+    (
+        "mail_folders",
+        "get",
+        "/mail/accounts/{accountId}/folders",
+        200,
+    ),
+    (
+        "mail_conversations",
+        "get",
+        "/mail/folders/{folderId}/conversations",
+        200,
+    ),
+    (
+        "mail_conversation",
+        "get",
+        "/mail/conversations/{conversationId}",
+        200,
+    ),
+    ("mail_search", "post", "/mail/search", 200),
+    ("mail_body", "get", "/mail/messages/{messageId}/body", 200),
+    ("mail_limits", "get", "/mail/limits", 200),
+    (
+        "mail_sync_account",
+        "post",
+        "/mail/accounts/{accountId}/sync",
+        200,
+    ),
+    (
+        "mail_set_flags",
+        "post",
+        "/mail/folders/{folderId}/flags",
+        200,
+    ),
+    ("mail_move", "post", "/mail/folders/{folderId}/move", 200),
+    ("mail_send", "post", "/mail/accounts/{accountId}/send", 200),
+    (
+        "mail_sent_copy",
+        "get",
+        "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+        200,
+    ),
+];
+
+struct Checker {
+    spec: Value,
+}
+
+impl Checker {
+    fn new() -> Self {
+        Self { spec: spec() }
+    }
+
+    fn resolve<'a>(&'a self, schema: &'a Value) -> &'a Value {
+        match schema.get("$ref").and_then(Value::as_str) {
+            Some(r) => {
+                let name = r.trim_start_matches("#/components/schemas/");
+                let target = &self.spec["components"]["schemas"][name];
+                assert!(!target.is_null(), "unknown schema {r}");
+                self.resolve(target)
+            }
+            None => schema,
+        }
+    }
+
+    fn operation(&self, method: &str, path: &str) -> &Value {
+        let op = &self.spec["paths"][path][method];
+        assert!(!op.is_null(), "{method} {path} is not in api/openapi.json");
+        op
+    }
+
+    /// Problems with `value` against `schema`. `strict`: properties outside the
+    /// schema are problems. `complete`: so are properties of the schema that
+    /// the value leaves out.
+    fn check(&self, value: &Value, schema: &Value, path: &str, complete: bool) -> Vec<String> {
+        let schema = self.resolve(schema);
+        if let Some(options) = schema.get("oneOf").and_then(Value::as_array) {
+            let matching = options
+                .iter()
+                .filter(|s| self.check(value, s, path, complete).is_empty())
+                .count();
+            return if matching == 1 {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "{path}: matches {matching} of the oneOf alternatives"
+                )]
+            };
+        }
+        let mut problems = Vec::new();
+        if let Some(ty) = schema.get("type") {
+            let allowed: Vec<&str> = match ty {
+                Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+                Value::String(s) => vec![s.as_str()],
+                _ => Vec::new(),
+            };
+            let actual = type_of(value);
+            let integer_as_number = actual == "integer" && allowed.contains(&"number");
+            if !allowed.contains(&actual) && !integer_as_number {
+                return vec![format!(
+                    "{path}: expected {}, got {actual}",
+                    allowed.join("|")
+                )];
+            }
+        }
+        if let Some(options) = schema.get("enum").and_then(Value::as_array) {
+            if !options.contains(value) {
+                problems.push(format!("{path}: {value} is not one of {options:?}"));
+            }
+        }
+        if let Some(n) = value.as_f64() {
+            if schema
+                .get("minimum")
+                .and_then(Value::as_f64)
+                .is_some_and(|m| n < m)
+            {
+                problems.push(format!("{path}: below minimum"));
+            }
+            if schema
+                .get("maximum")
+                .and_then(Value::as_f64)
+                .is_some_and(|m| n > m)
+            {
+                problems.push(format!("{path}: above maximum"));
+            }
+        }
+        if let (Value::Array(items), Some(item_schema)) = (value, schema.get("items")) {
+            for (i, item) in items.iter().enumerate() {
+                problems.extend(self.check(item, item_schema, &format!("{path}[{i}]"), complete));
+            }
+        }
+        if let Value::Object(object) = value {
+            let empty = Map::new();
+            let properties = schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
+            for name in schema
+                .get("required")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if !object.contains_key(name) {
+                    problems.push(format!("{path}.{name}: required"));
+                }
+            }
+            for (name, v) in object {
+                match properties.get(name) {
+                    Some(property) => {
+                        problems.extend(self.check(
+                            v,
+                            property,
+                            &format!("{path}.{name}"),
+                            complete,
+                        ));
+                    }
+                    None => problems.push(format!("{path}.{name}: not in the contract")),
+                }
+            }
+            if complete {
+                for name in properties.keys() {
+                    if !object.contains_key(name) {
+                        problems.push(format!("{path}.{name}: in the contract, never sent"));
+                    }
+                }
+            }
+        }
+        problems
+    }
+
+    /// Problems with a result of `command` at `status`.
+    fn result(&self, command: &str, status: u16, value: &Value, complete: bool) -> Vec<String> {
+        let (_, method, path, _) = op_of(command);
+        let op = self.operation(method, path);
+        let response = &op["responses"][status.to_string()];
+        if response.is_null() {
+            return vec![format!("{command}: status {status} not listed for {path}")];
+        }
+        let schema = &response["content"]["application/json"]["schema"];
+        if schema.is_null() {
+            return vec![format!("{command}: {path} {status} has no JSON body")];
+        }
+        self.check(value, schema, &format!("{command} {status}"), complete)
+    }
+
+    /// Problems with arguments of `command` (ids already made strings).
+    fn arguments(&self, command: &str, args: &Value, complete: bool) -> Vec<String> {
+        let (_, method, path, _) = op_of(command);
+        let op = self.operation(method, path);
+        let mut problems = Vec::new();
+        let Value::Object(object) = args else {
+            return vec![format!("{command}: arguments are not an object")];
+        };
+        let params: Vec<&Value> = op
+            .get("parameters")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |list| list.iter().collect());
+        let body_schema = &op["requestBody"]["content"]["application/json"]["schema"];
+        match (object.get("request"), body_schema.is_null()) {
+            (Some(request), false) => problems.extend(self.check(
+                request,
+                body_schema,
+                &format!("{command} request"),
+                complete,
+            )),
+            (None, true) => {}
+            (Some(_), true) => problems.push(format!("{command}: takes a body {path} does not")),
+            (None, false) => problems.push(format!("{command}: lacks the body {path} takes")),
+        }
+        for (name, value) in object {
+            if name == "request" {
+                continue;
+            }
+            let Some(param) = params.iter().find(|p| p["name"] == name.as_str()) else {
+                problems.push(format!("{command}.{name}: not a parameter of {path}"));
+                continue;
+            };
+            // An absent query parameter is sent as null.
+            if value.is_null() && param["required"] != true {
+                continue;
+            }
+            problems.extend(self.check(
+                value,
+                &param["schema"],
+                &format!("{command}.{name}"),
+                false,
+            ));
+        }
+        for param in params {
+            let name = param["name"].as_str().unwrap_or_default();
+            let given = object.get(name).is_some_and(|v| !v.is_null());
+            if !given && (param["required"] == true || complete) {
+                problems.push(format!("{command}.{name}: parameter of {path} not given"));
+            }
+        }
+        problems
+    }
+}
+
+fn op_of(command: &str) -> (&'static str, &'static str, &'static str, u16) {
+    *OPERATIONS
+        .iter()
+        .find(|(c, ..)| *c == command)
+        .unwrap_or_else(|| panic!("{command} has no operation"))
+}
+
+fn type_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(n) if n.is_i64() || n.is_u64() => "integer",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Ids as the server takes them: every integer under a key ending in `Id` or
+/// `Ids` becomes a string.
+fn ids_as_strings(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                if key.ends_with("Id") || key.ends_with("Ids") {
+                    stringify_ints(v);
+                } else {
+                    ids_as_strings(v);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(ids_as_strings),
+        _ => {}
+    }
+}
+
+fn stringify_ints(value: &mut Value) {
+    match value {
+        Value::Number(n) if n.is_i64() => *value = Value::String(n.to_string()),
+        Value::Array(items) => items.iter_mut().for_each(stringify_ints),
+        _ => {}
+    }
+}
+
+fn to_value(value: impl Serialize) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+fn drifts(problems: &[String]) -> bool {
+    !problems.is_empty()
+}
+
+fn assert_clean(problems: &[String]) {
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// Examples
+// ---------------------------------------------------------------------------
+
+fn address(name: Option<&str>) -> MailAddressView {
+    MailAddressView {
+        name: name.map(str::to_owned),
+        address: "ada@example.com".into(),
+    }
+}
+
+fn folder(full: bool) -> MailFolderView {
+    MailFolderView {
+        id: "3".into(),
+        account_id: "1".into(),
+        name: "INBOX".into(),
+        delimiter: full.then(|| "/".into()),
+        role: full.then_some(MailFolderRole::Inbox),
+        selectable: true,
+        total_count: 2,
+        unread_count: 1,
+        last_synced_at: full.then_some(1_700_000_000),
+    }
+}
+
+fn summary(full: bool) -> ConversationSummaryView {
+    ConversationSummaryView {
+        id: "9".into(),
+        subject: full.then(|| "Hello".into()),
+        participants: vec![address(full.then_some("Ada"))],
+        message_count: 2,
+        unread_count: 1,
+        flagged: false,
+        has_attachments: full,
+        latest_date: full.then_some(1_700_000_000),
+        snippet: full.then(|| "Hi".into()),
+    }
+}
+
+fn message(full: bool) -> MailMessageView {
+    MailMessageView {
+        id: "11".into(),
+        folder_id: "3".into(),
+        date: full.then_some(1_700_000_000),
+        subject: full.then(|| "Hello".into()),
+        from: vec![address(full.then_some("Ada"))],
+        to: vec![address(None)],
+        cc: Vec::new(),
+        flags: MailFlagsView {
+            seen: true,
+            answered: false,
+            flagged: full,
+            draft: false,
+        },
+        has_attachments: full,
+        snippet: full.then(|| "Hi".into()),
+        size: 1234,
+    }
+}
+
+fn search_page(full: bool) -> SearchPageView {
+    SearchPageView {
+        items: vec![SearchResultView {
+            id: "9".into(),
+            account_id: "1".into(),
+            folder_id: "3".into(),
+            subject: full.then(|| "Hello".into()),
+            participants: vec![address(full.then_some("Ada"))],
+            message_count: 1,
+            unread_count: 0,
+            flagged: full,
+            has_attachments: false,
+            latest_date: full.then_some(1_700_000_000),
+            snippet: full.then(|| "Hi".into()),
+        }],
+        total: 1,
+        offset: 0,
+        limit: 50,
+    }
+}
+
+fn body(full: bool) -> MessageBodyView {
+    MessageBodyView {
+        message_id: "11".into(),
+        text: full.then(|| "Hi".into()),
+        has_html: full,
+        html: full.then_some(MessageHtmlView {
+            status: MessageHtmlStatus::Ready,
+            remote_images_blocked: 2,
+            images_removed: 1,
+        }),
+        attachments: vec![MailAttachmentView {
+            index: 0,
+            filename: full.then(|| "a.pdf".into()),
+            content_type: "application/pdf".into(),
+            size: 10,
+            inline: false,
+        }],
+    }
+}
+
+fn action_report(full: bool) -> ActionReportView {
+    ActionReportView {
+        folder_id: "3".into(),
+        target_folder_id: full.then(|| "5".into()),
+        done: 1,
+        failed: 0,
+        unknown: 0,
+        results: vec![ActionResultView {
+            message_id: "11".into(),
+            outcome: ActionOutcomeView::Done,
+            moved_to_message_id: full.then(|| "21".into()),
+        }],
+    }
+}
+
+fn sent_copy(full: bool) -> SentCopyView {
+    if full {
+        SentCopyView {
+            status: SentCopyStatus::Saved,
+            folder_id: Some("4".into()),
+            message_id: Some("30".into()),
+        }
+    } else {
+        SentCopyView::status(SentCopyStatus::Pending)
+    }
+}
+
+fn send_result(full: bool) -> SendResultView {
+    SendResultView {
+        message_id: "abc@example.com".into(),
+        accepted: vec!["ada@example.com".into()],
+        rejected: if full {
+            vec![RejectedRecipientView {
+                address: "bob@example.com".into(),
+                code: 550,
+                reason: "No such user".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        sent_copy: sent_copy(full),
+        replayed: false,
+    }
+}
+
+/// Results of each command: (command, status, value, every optional field
+/// filled).
+fn results() -> Vec<(&'static str, u16, Value, bool)> {
+    let limits = wemailit_core::EngineLimits::default();
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_accounts",
+                200,
+                to_value(vec![MailAccountView {
+                    id: "1".into(),
+                    email: "ada@example.com".into(),
+                    display_name: "Ada".into(),
+                }]),
+                full,
+            ),
+            ("mail_folders", 200, to_value(vec![folder(full)]), full),
+            (
+                "mail_conversations",
+                200,
+                to_value(ConversationPageView {
+                    items: vec![summary(full)],
+                    total: 1,
+                    offset: 0,
+                    limit: 50,
+                }),
+                full,
+            ),
+            (
+                "mail_conversation",
+                200,
+                to_value(ConversationView {
+                    id: "9".into(),
+                    account_id: "1".into(),
+                    messages: vec![message(full)],
+                }),
+                full,
+            ),
+            ("mail_search", 200, to_value(search_page(full)), full),
+            ("mail_body", 200, to_value(body(full)), full),
+            (
+                "mail_limits",
+                200,
+                to_value(MailLimitsView::of(&limits)),
+                full,
+            ),
+            ("mail_set_flags", 200, to_value(action_report(full)), full),
+            ("mail_move", 200, to_value(action_report(full)), full),
+            ("mail_send", 200, to_value(send_result(full)), full),
+            ("mail_sent_copy", 200, to_value(sent_copy(full)), full),
+        ]);
+    }
+    all.push((
+        "mail_sync_account",
+        200,
+        to_value(SyncResultView {
+            status: SyncStatus::Completed,
+            new_messages: 3,
+            failed_folders: 0,
+            partial: false,
+        }),
+        true,
+    ));
+    // A sync still running is the server's 202.
+    all.push((
+        "mail_sync_account",
+        202,
+        to_value(SyncResultView::running()),
+        true,
+    ));
+    all
+}
+
+/// Arguments of each command with every field given.
+fn full_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        ("mail_accounts", to_value(NoArgs {})),
+        ("mail_folders", to_value(AccountArgs { account_id: 1 })),
+        (
+            "mail_conversations",
+            to_value(ConversationsArgs {
+                folder_id: 3,
+                offset: Some(0),
+                limit: Some(50),
+            }),
+        ),
+        (
+            "mail_conversation",
+            to_value(ConversationArgs { conversation_id: 9 }),
+        ),
+        (
+            "mail_search",
+            to_value(SearchArgs {
+                request: SearchRequest {
+                    q: Some("invoice".into()),
+                    account_id: Some(1),
+                    folder_id: Some(3),
+                    offset: Some(0),
+                    limit: Some(20),
+                },
+            }),
+        ),
+        ("mail_body", to_value(MessageArgs { message_id: 11 })),
+        ("mail_limits", to_value(NoArgs {})),
+        ("mail_sync_account", to_value(AccountArgs { account_id: 1 })),
+        (
+            "mail_set_flags",
+            to_value(FlagsArgs {
+                folder_id: 3,
+                request: FlagsRequest {
+                    message_ids: vec![11],
+                    conversation_ids: vec![9],
+                    seen: Some(true),
+                    flagged: Some(false),
+                },
+            }),
+        ),
+        (
+            "mail_move",
+            to_value(MoveArgs {
+                folder_id: 3,
+                request: MoveRequest {
+                    message_ids: vec![11],
+                    conversation_ids: vec![9],
+                    target: Some(MoveRole::Archive),
+                    target_folder_id: Some(5),
+                },
+            }),
+        ),
+        (
+            "mail_send",
+            to_value(SendArgs {
+                account_id: 1,
+                request: SendMessageRequest {
+                    idempotency_key: "k-1".into(),
+                    from: Some(AddressInput {
+                        name: Some("Ada".into()),
+                        address: "ada@example.com".into(),
+                    }),
+                    to: vec![AddressInput {
+                        name: None,
+                        address: "bob@example.com".into(),
+                    }],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: "Hello".into(),
+                    text: "Hi".into(),
+                    html: Some("<p>Hi</p>".into()),
+                    attachments: vec![AttachmentInput {
+                        filename: "a.txt".into(),
+                        content_type: "text/plain".into(),
+                        content_base64: "aGk=".into(),
+                    }],
+                    link: Some(LinkInput {
+                        kind: DraftLinkKind::Reply,
+                        message_id: 11,
+                    }),
+                },
+            }),
+        ),
+        (
+            "mail_sent_copy",
+            to_value(SentCopyArgs {
+                account_id: 1,
+                idempotency_key: "k-1".into(),
+            }),
+        ),
+    ]
+}
+
+/// Every error the commands build (the engine's mapped ones included).
+fn errors() -> Vec<CommandError> {
+    use wemailit_core::{ErrorCode as C, MailError};
+    let mut all = vec![
+        CommandError::not_found(),
+        CommandError::invalid_body(),
+        CommandError::payload_too_large(),
+        CommandError::problem("q", "required", "Enter something to search for."),
+        CommandError::validation(vec![FieldError {
+            field: "to[0].address".into(),
+            code: "invalid".into(),
+            message: "Not an address.".into(),
+        }]),
+        CommandError::rate_limited(30),
+        CommandError::mail_busy("Busy."),
+        CommandError::sync_in_progress(),
+        CommandError::internal(),
+        CommandError::engine_not_running(),
+        super::send::link_not_found(),
+    ];
+    all.extend(super::accounts::example_errors());
+    for code in [
+        C::NotFound,
+        C::InvalidInput,
+        C::AuthenticationFailed,
+        C::ConnectionFailed,
+        C::ServerRejected,
+        C::TooLarge,
+        C::Busy,
+        C::Timeout,
+        C::OutcomeUnknown,
+        C::Internal,
+        C::Refused,
+    ] {
+        let err = MailError {
+            code,
+            message: "x".into(),
+            field: None,
+            rejected: Vec::new(),
+            auth: None,
+        };
+        all.push(super::error::mail_error(&err));
+        all.push(super::error::action_error(&err));
+        all.push(super::send::send_error(&err, &[], false));
+    }
+    all
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_mail_command_stands_for_one_server_operation() {
+    let checker = Checker::new();
+    let commands: Vec<&str> = OPERATIONS.iter().map(|(c, ..)| *c).collect();
+    assert_eq!(commands, MAIL_COMMANDS);
+    for (command, method, path, status) in OPERATIONS {
+        let op = checker.operation(method, path);
+        assert!(
+            !op["responses"][status.to_string()].is_null(),
+            "{command}: {path} has no {status}"
+        );
+    }
+}
+
+#[test]
+fn every_result_matches_the_contract_and_has_every_field() {
+    let checker = Checker::new();
+    let mut covered = BTreeSet::new();
+    for (command, status, value, full) in results() {
+        assert_clean(&checker.result(command, status, &value, full));
+        covered.insert(command);
+    }
+    assert_eq!(
+        covered.len(),
+        MAIL_COMMANDS.len(),
+        "a command has no result example"
+    );
+}
+
+#[test]
+fn every_error_is_an_api_error_with_a_listed_status() {
+    let checker = Checker::new();
+    let api_error = json!({ "$ref": "#/components/schemas/ApiError" });
+    // Every status a mail operation of the server lists.
+    let mut statuses = BTreeSet::new();
+    for (_, method, path, _) in OPERATIONS {
+        if let Some(responses) = checker.operation(method, path)["responses"].as_object() {
+            statuses.extend(responses.keys().cloned());
+        }
+    }
+    // The server answers `500 internal` on any route without listing it.
+    statuses.insert("500".to_owned());
+    for err in errors() {
+        let mut value = to_value(&err);
+        let status = value
+            .as_object_mut()
+            .and_then(|m| m.remove("status"))
+            .and_then(|s| s.as_u64())
+            .expect("errors carry their status");
+        assert_eq!(status, u64::from(err.status));
+        assert_clean(&checker.check(&value, &api_error, &format!("{err:?}"), false));
+        assert!(
+            statuses.contains(&status.to_string()),
+            "{err:?}: {status} is no status of the mail routes"
+        );
+    }
+}
+
+#[test]
+fn every_argument_matches_the_request_with_ids_as_strings() {
+    let checker = Checker::new();
+    let all = full_arguments();
+    let commands: Vec<&str> = all.iter().map(|(c, _)| *c).collect();
+    assert_eq!(commands, MAIL_COMMANDS);
+    for (command, mut args) in all {
+        ids_as_strings(&mut args);
+        assert_clean(&checker.arguments(command, &args, true));
+    }
+}
+
+#[test]
+fn the_smallest_arguments_match_too() {
+    let checker = Checker::new();
+    let minimal = [
+        ("mail_conversations", json!({ "folderId": 3 })),
+        ("mail_search", json!({ "request": { "q": "x" } })),
+        (
+            "mail_set_flags",
+            json!({ "folderId": 3, "request": { "messageIds": [1], "seen": true } }),
+        ),
+        (
+            "mail_move",
+            json!({ "folderId": 3, "request": { "messageIds": [1], "target": "trash" } }),
+        ),
+        (
+            "mail_send",
+            json!({ "accountId": 1, "request": { "idempotencyKey": "k", "text": "" } }),
+        ),
+    ];
+    for (command, args) in minimal {
+        // The desktop accepts them...
+        let parsed = match command {
+            "mail_conversations" => {
+                serde_json::from_value::<ConversationsArgs>(args.clone()).map(drop)
+            }
+            "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
+            "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
+            "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
+            _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
+        };
+        assert!(parsed.is_ok(), "{command}: {parsed:?}");
+        // ...and so does the server.
+        let mut args = args;
+        ids_as_strings(&mut args);
+        assert_clean(&checker.arguments(command, &args, false));
+    }
+}
+
+#[test]
+fn the_checker_itself_catches_drift() {
+    let checker = Checker::new();
+    let mut extra = to_value(sent_copy(true));
+    extra["surprise"] = json!(1);
+    assert!(drifts(&checker.result(
+        "mail_sent_copy",
+        200,
+        &extra,
+        false
+    )));
+    let mut missing = to_value(sent_copy(true));
+    missing.as_object_mut().unwrap().remove("folderId");
+    assert!(drifts(&checker.result(
+        "mail_sent_copy",
+        200,
+        &missing,
+        true
+    )));
+    let wrong = json!({ "status": "lost", "folderId": null, "messageId": null });
+    assert!(drifts(&checker.result(
+        "mail_sent_copy",
+        200,
+        &wrong,
+        false
+    )));
+    let mut ids = json!({ "accountId": 1, "request": { "messageIds": [1, 2] } });
+    ids_as_strings(&mut ids);
+    assert_eq!(
+        ids,
+        json!({ "accountId": "1", "request": { "messageIds": ["1", "2"] } })
+    );
+    // An argument the server has no parameter for.
+    assert!(drifts(&checker.arguments(
+        "mail_folders",
+        &json!({ "accountId": "1", "path": "x" }),
+        false
+    )));
+    // Integers where the server takes strings.
+    assert!(drifts(&checker.arguments(
+        "mail_folders",
+        &json!({ "accountId": 1 }),
+        false
+    )));
+}
+
+#[test]
+fn the_account_commands_share_the_server_shapes() {
+    use super::accounts::{
+        AccountKind, AccountStateView, AccountStatus, AccountView, AddArgs, DetectView, Endpoint,
+        Security,
+    };
+    let checker = Checker::new();
+    let endpoint_schema = json!({ "$ref": "#/components/schemas/Endpoint" });
+    let account_schema = json!({ "$ref": "#/components/schemas/MailAccountView" });
+    let imap = Endpoint {
+        host: "mail.example.com".into(),
+        port: 993,
+        security: Security::Tls,
+    };
+    let smtp = Endpoint {
+        host: "mail.example.com".into(),
+        port: 587,
+        security: Security::Starttls,
+    };
+    let view = to_value(AccountView {
+        id: "1".into(),
+        email: "ada@example.com".into(),
+        display_name: "Ada".into(),
+        kind: AccountKind::Mailcow,
+        imap: imap.clone(),
+        smtp: smtp.clone(),
+        last_synced_at: Some(1_700_000_000),
+        state: Some(AccountStateView {
+            status: AccountStatus::Connected,
+            at: 1_700_000_000,
+        }),
+    });
+    // The server's account fields, exactly.
+    let shared =
+        json!({ "id": view["id"], "email": view["email"], "displayName": view["displayName"] });
+    assert_clean(&checker.check(&shared, &account_schema, "AccountView", true));
+    for value in [&view["imap"], &view["smtp"]] {
+        assert_clean(&checker.check(value, &endpoint_schema, "AccountView endpoint", true));
+    }
+    let detect = to_value(DetectView {
+        found: true,
+        imap,
+        smtp,
+    });
+    for value in [&detect["imap"], &detect["smtp"]] {
+        assert_clean(&checker.check(value, &endpoint_schema, "DetectView endpoint", true));
+    }
+    // What the server's Endpoint accepts, account_add accepts.
+    let args = json!({
+        "displayName": "Ada", "email": "ada@example.com", "password": "pw",
+        "imap": { "host": "imap.example.com", "port": 143, "security": "starttls" },
+        "smtp": { "host": "smtp.example.com", "port": 465, "security": "tls" },
+    });
+    for name in ["imap", "smtp"] {
+        assert_clean(&checker.check(&args[name], &endpoint_schema, name, true));
+    }
+    assert!(serde_json::from_value::<AddArgs>(args).is_ok());
+}

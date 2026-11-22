@@ -3,13 +3,18 @@
 > **Web client: your own mail.** After you sign in, the web client shows the mail the
 > WeMailIt server has synced for you. You can read it, download its attachments, and
 > write, reply to and forward messages (see [Writing and Sending](#writing-and-sending)),
-> and search it (see [Searching](#searching)); changing mail (moving, deleting, flags)
-> is not available yet.
+> search it (see [Searching](#searching)), and archive, delete (move to Trash) and flag
+> it (see [Changing Mail](#changing-mail)).
 >
-> **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
-> It shows a built-in, fictional sample mailbox so you can see how the window works.
-> Nothing in it is real mail; the status bar and the top bar both say **Sample Data**.
-> Only the desktop app ever shows sample data.
+> **Desktop app: your own mail once you add an account.** Add your mail account in
+> First Time Setup or in **Settings → Accounts** (see
+> [First Time Setup](first-time-setup.md#desktop-app-accounts)); the mail window then
+> shows its mail after you press **Sync**, formatted messages included, and saves
+> attachments where you choose (see
+> [Your Mail in the Desktop App](#your-mail-in-the-desktop-app)). Until the app has an account it shows a
+> built-in, fictional sample mailbox so you can see how the window works. Nothing in it
+> is real mail; the status bar and the top bar both say **Sample Data**. Only the
+> desktop app ever shows sample data.
 
 ## Layout
 
@@ -43,6 +48,7 @@ background yet, so press Sync to see new mail. The chip says so when:
 | Partly Synced · Sync Again for More | The sync stopped at its time or message limit; the next one continues. |
 | Some Folders Not Synced | Some folders failed; they are tried again next time. Point at the chip for details. |
 | Sync Failed | Point at the chip for the reason: too many syncs in a short time (wait), the mail server cannot be reached, or the mail server no longer accepts your saved password (sign in with your Mail Account again). |
+| Password Needed | Desktop app: the mail server no longer accepts the saved password of one of your accounts (also after a restart). Press the chip for **Change Password**, which opens over the mail window, or **Sync Again**. The other accounts keep syncing. |
 
 A person can sync at most 20 times in 5 minutes, one sync at a time.
 
@@ -136,6 +142,53 @@ If something cannot be loaded, the list or reading pane says why, for example "Y
 session has ended. Sign in again." A recovery sign-in cannot open mail; the window says
 so.
 
+## Your Mail in the Desktop App
+
+Once the desktop app has an account, the mail window works as described above for the
+web client, with your computer doing the server's part. The differences:
+
+- **Formatted (HTML) messages** are cleaned on your computer, in the same way and with
+  the same limits as on the server, and shown in the same locked-down box. Remote
+  images are always blocked; there is no button to load them. When many messages are
+  being prepared at once, the note says "WeMailIt is busy…" instead of "The server is
+  busy…".
+- **Clicking a link** in a message never opens a page inside WeMailIt and never opens a
+  new WeMailIt window. A web link (`http://` or `https://`) opens in your default
+  browser; an email link (`mailto:`) opens a new message in your default mail program.
+  Nothing else opens: links to files on your computer or a network share, scripts and
+  every other kind of link do nothing. Web links to your own computer (`localhost`,
+  `127.0.0.1`, `[::1]` and the like), email links that carry a subject, copies or
+  other extras (`mailto:…?subject=…`), very long links (over 2048 characters),
+  links with a user name or password in them, and links with unusual characters (a
+  server name with anything but letters, digits, dots and dashes, or characters such
+  as `"`, `|`, `^`, `<`, `>` or spaces in the address) do nothing either. At most a few
+  links open at once, then about one a second; more clicks in a row are ignored. The
+  WeMailIt window itself never goes to another page, and is never sent to the browser.
+- **Odd server names in links** (in the web client too): a web link whose server name
+  has anything but letters, digits, dots and dashes (an underscore, `!`, `~`…) is
+  removed when the message is cleaned, and its text stays. International names are
+  kept in their `xn--` form.
+- **Attachments**: click one and WeMailIt's own **Save** dialog opens, usually in your
+  **Downloads** folder, with the attachment's name filled in. Choose any folder and
+  name and press Save; Windows asks first if a file of that name is already there. The
+  file is saved exactly where you chose and is never opened or run. Press Cancel to
+  save nothing; that is not an error. The name filled in is cleaned as described under
+  **Attachment names** above, so it is always a plain file name that Windows accepts.
+- **Saving is all or nothing.** WeMailIt first writes the attachment to a temporary
+  file in the folder you chose (its name starts with `.wemailit-` and ends with
+  `.part`) and gives it your chosen name only once it is complete. If saving fails, the
+  temporary file is removed, a file you already had under that name is left as it was,
+  and the reason is shown under the attachments (for example "The attachment could not
+  be saved there. Choose another folder and try again."). Closing the window while a
+  file is being written does not cut it off: WeMailIt finishes first.
+- **Saved attachments are marked as coming from the internet** (the "Mark of the Web",
+  as for a file your browser downloads), so Windows SmartScreen and Office's Protected
+  View treat them with the same care. On a drive that cannot hold the mark (for example
+  a USB stick formatted FAT32 or exFAT) the file is saved without it.
+- **Limits**: as on the server, an attachment can be at most **40 MB**, at most two are
+  saved at once and at most 60 a minute, and saving an attachment does not mark its
+  message as read. **Save All** and previews are not available yet.
+
 ## Writing and Sending
 
 In the web client, **New Message** (top bar) opens the composer in the reading pane.
@@ -190,6 +243,57 @@ be edited meanwhile. Then:
 | Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy, or no password is saved for the mailbox because the mail server refused it or the administrator changed the mail server). Your message stays in the composer; fix it and press Send again. |
 | May Have Been Sent | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again. |
 
+## Changing Mail
+
+The reading pane's toolbar changes the open conversation:
+
+| Control | What it does |
+|---|---|
+| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. |
+| **Delete** (Delete key) | Moves the conversation to its account's Trash folder. Nothing is ever deleted permanently: in Trash, Delete says "These messages are already in Trash. WeMailIt does not delete mail permanently." |
+| **Flag** | Flags the conversation, or removes the flag. The button shows whether it is flagged. |
+
+- **Only this folder.** A conversation stands for its messages in the folder you are
+  looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
+  is. In **All Inboxes**, **Flagged** and search results, it is the folder the
+  conversation is listed from.
+- **At once, and taken back if refused.** The change shows immediately: an archived or
+  deleted conversation leaves the list, the next one opens and the keyboard focus moves
+  to it in the list. If the mail server refuses the change (for example a read-only
+  folder) or cannot be reached, the conversation comes back as it was and the reason is
+  shown under the toolbar, for example "Cannot move this conversation to Trash: The mail
+  server cannot be reached right now." Close the message with its **Dismiss** button.
+- **Partly done is said so.** If only some of a conversation's messages could be
+  changed, the message says how many, for example "1 of 2 messages could not be moved to
+  Archive.", and the list is loaded again to show the messages as they are now. If the
+  connection to the mail server was lost in the middle of a move, it says that those
+  messages may still be here and that the next sync shows where they are.
+- **Marking read.** Opening a conversation does not mark it read at once. When you keep
+  a conversation you opened for about a second, its messages in that folder are marked
+  read on the mail server. Passing over it quickly (with the arrow keys and Enter, or by
+  clicking on to the next one) leaves it unread. The conversation the list opens for you
+  when it loads, and the one that opens after Archive or Delete, are not marked read
+  until you choose them (click them, or press Enter on them). If marking read fails, the
+  conversation simply shows as unread again, without a message.
+- **Folder counts** are loaded again after each change.
+- **Which conversation E and Delete change.** In the list, the conversation whose row
+  has the keyboard focus (which may not be the open one: the open one then stays open).
+  In the reading pane, the open conversation, once you have chosen it (or it opened after
+  Archive or Delete); the conversation shown only because the list opened it for you is
+  not changed by a key press (use the toolbar button). Anywhere else (the folder list,
+  the list's filter buttons, the page outside both panes) the keys do nothing.
+- E and Delete do nothing while you type in a text field (the search box), while the
+  composer is open, or while a dialog is open.
+- **Not available yet:** **Move To** (choosing any folder), Mark Unread, Junk and Not
+  Junk, Tag, **More Actions**, **Open in New Window**, choosing several conversations at
+  once, and undoing a change (move the conversation back by hand instead). The server can
+  already mark unread, move to any folder, and mark as junk or not junk; see
+  [Mail Sync](mail-sync.md#changing-mail) for how changes are made on the mail server.
+
+In the desktop app's sample data, Archive, Delete, Flag and marking read change the
+sample mailbox in memory only, until the app is closed; the personal sample account has
+no Archive folder.
+
 ## Searching
 
 Type in the search box at the top (or press **Ctrl+K** to go there). The search runs
@@ -243,13 +347,13 @@ Filters**, for example by date or by sender only).
 
 You can browse folders, filter and sort the list, search, open conversations, expand
 and collapse messages, sync (web client), write, reply to and forward messages (web
-client), download attachments (web client), collapse the contact sidebar, and change
-the theme and density. With the desktop app's sample data you can also browse tags;
+client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash) and flag
+conversations, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Archive, Delete, Tag, Flag, Save All and previewing attachments, contact actions, and
-reviewing quarantined messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
+Tag, More Actions, Open in New Window, Save All and previewing attachments, contact actions, and
+reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
 as unavailable for assistive technology and show "Not Available Yet" when you point at
@@ -276,6 +380,8 @@ storage (for example in a private window), the choice applies until you close th
 | Up Arrow or K | Move to the previous conversation |
 | Home, End | Move to the first or last conversation |
 | Enter or Space | Open the focused conversation in the reading pane |
+| E | Archive the open conversation (not while typing) |
+| Delete | Move the open conversation to Trash (not while typing) |
 | Ctrl+1 to Ctrl+5 | Switch to Mail, Calendar, Contacts, Tasks or Notes |
 | Ctrl+K | Go to the search box; in the composer's message text, Insert Link |
 | Enter in the search box | Search now, without waiting |

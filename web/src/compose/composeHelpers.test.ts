@@ -15,6 +15,7 @@ const LIMITS = {
   maxAttachments: 3,
   maxRecipients: 5,
   maxRequestBytes: 21 * MIB,
+  maxActionMessages: 1000,
 };
 
 describe("recipients", () => {

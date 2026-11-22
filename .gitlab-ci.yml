@@ -172,3 +172,14 @@ desktop:linux:
   script:
     - cargo clippy -p wemailit-desktop --all-targets --locked -- -D warnings
     - cargo test -p wemailit-desktop --locked
+    # As rust:release-has-no-test-code for the server: the desktop release
+    # build (as the Tauri CLI makes it) carries no test-support code. A build
+    # with test-support would contain the marker: build_guard's refusal, which
+    # main runs first, prints it (as the server's refuse_test_build does).
+    - cargo build --release --locked -p wemailit-desktop --features custom-protocol
+    - test -f target/release/wemailit-desktop
+    - |
+      if grep -a -q 'WEMAILIT-TEST-SUPPORT-BUILD-7c1e' target/release/wemailit-desktop; then
+        echo "the release desktop app contains test-support code" >&2
+        exit 1
+      fi

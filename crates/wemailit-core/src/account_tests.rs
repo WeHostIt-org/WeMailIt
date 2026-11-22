@@ -1,0 +1,500 @@
+//! Engine tests for the account operations a host's account screens use: the
+//! sending (SMTP) sign-in check, removing one saved password, changing an
+//! account's servers, and the recorded sync outcome. Against the fake IMAP and
+//! SMTP servers ([`crate::imap::fake`], [`crate::smtp::fake`]); host names go
+//! through a fixed test resolver to 127.0.0.1.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
+use crate::engine::{Engine, EngineLimits, MailServer, Scope, ServerUpdate, VerifyFailureKind};
+use crate::error::ErrorCode;
+use crate::imap::fake::{FakeConfig, FakeServer, Spec};
+use crate::imap::session::Connector;
+use crate::model::{Account, FolderRole, SyncOutcome};
+use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
+use crate::secret::{Secret, SecretKey, SecretKind};
+use crate::smtp::client::SmtpConnector;
+use crate::smtp::fake::{FakeSmtpConfig, FakeSmtpServer};
+use crate::tls::TlsSource;
+
+const USER: &str = "ada@example.org";
+const PASSWORD: &str = "correct \"horse\" battery\\staple";
+
+struct Fixture {
+    imap: FakeServer,
+    smtp: FakeSmtpServer,
+    dns: Arc<FixedDns>,
+    engine: Scope,
+    account: Account,
+}
+
+fn local() -> std::net::IpAddr {
+    std::net::IpAddr::from([127, 0, 0, 1])
+}
+
+fn plain(host: &str, port: u16) -> ServerEndpoint {
+    ServerEndpoint::new(host, port, TransportSecurity::None)
+}
+
+async fn setup_with(smtp: FakeSmtpConfig) -> Fixture {
+    let imap = FakeServer::start(FakeConfig::default()).await;
+    let smtp = FakeSmtpServer::start(smtp).await;
+    let dns = FixedDns::new();
+    dns.set("imap.example.org", &[local()]);
+    dns.set("imap2.example.org", &[local()]);
+    dns.set("smtp.example.org", &[local()]);
+    let dialer = Dialer::with_resolver(ConnectPolicy::desktop(), Resolver::Fixed(dns.clone()));
+    let engine = Engine::with_limits(
+        Connector::for_tests(TlsSource::Platform, true).with_dialer(dialer.clone()),
+        SmtpConnector::for_tests(TlsSource::Platform, true).with_dialer(dialer),
+        EngineLimits {
+            account_checks_per_owner: 100,
+            ..EngineLimits::default()
+        },
+    );
+    let mut config = AccountConfig::mailcow("Ada Lovelace", USER, "imap.example.org");
+    config.imap = plain("imap.example.org", imap.port);
+    config.smtp = plain("smtp.example.org", smtp.port);
+    let account = engine
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    Fixture {
+        imap,
+        smtp,
+        dns,
+        engine,
+        account,
+    }
+}
+
+async fn setup() -> Fixture {
+    setup_with(FakeSmtpConfig::default()).await
+}
+
+impl Fixture {
+    fn key(&self, kind: SecretKind) -> SecretKey {
+        SecretKey::new(self.engine.owner().clone(), self.account.id, kind)
+    }
+
+    fn saved(&self, kind: SecretKind) -> Option<String> {
+        self.engine
+            .secrets_for_tests()
+            .get(&self.key(kind))
+            .unwrap()
+            .map(|s| s.expose().to_owned())
+    }
+
+    async fn message_count(&self) -> usize {
+        let mut n = 0;
+        for f in self.engine.list_folders(self.account.id).await.unwrap() {
+            n += self
+                .engine
+                .list_conversations(f.id, crate::model::Paging::first(100))
+                .await
+                .unwrap()
+                .items
+                .len();
+        }
+        n
+    }
+
+    async fn update(&self, imap: ServerEndpoint, smtp: ServerEndpoint) -> ServerUpdate {
+        self.engine
+            .update_servers(self.account.id, imap, smtp, Duration::from_secs(10))
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn the_sending_check_signs_in_without_sending() {
+    let f = setup().await;
+    let smtp = plain("smtp.example.org", f.smtp.port);
+    let engine = &f.engine;
+    engine
+        .verify_smtp_login_within(&smtp, USER, &Secret::from(PASSWORD), None)
+        .await
+        .unwrap();
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+    let commands = f.smtp.commands();
+    assert!(
+        !commands
+            .iter()
+            .any(|c| c.starts_with("MAIL") || c.starts_with("RCPT")),
+        "{commands:?}"
+    );
+    assert!(
+        commands.iter().any(|c| c.starts_with("QUIT")),
+        "{commands:?}"
+    );
+
+    // A wrong password is a clear refusal (535).
+    let failure = engine
+        .verify_smtp_login_within(&smtp, USER, &Secret::from("wrong"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, VerifyFailureKind::Rejected);
+    assert_eq!(failure.error.code, ErrorCode::AuthenticationFailed);
+    assert!(!failure.error.message.contains("wrong"));
+
+    // An empty password is refused before anything is contacted.
+    let connections = f.smtp.with(|s| s.connections);
+    let failure = engine
+        .verify_smtp_login_within(&smtp, USER, &Secret::from(""), None)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, VerifyFailureKind::BeforeCredentials);
+    assert_eq!(f.smtp.with(|s| s.connections), connections);
+
+    // Nothing listening: before the password was sent.
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let failure = engine
+        .verify_smtp_login_within(
+            &plain("smtp.example.org", closed),
+            USER,
+            &Secret::from(PASSWORD),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, VerifyFailureKind::BeforeCredentials);
+    assert_eq!(failure.error.code, ErrorCode::ConnectionFailed);
+}
+
+#[tokio::test]
+async fn a_temporary_sending_refusal_is_not_a_rejected_password() {
+    let f = setup_with(FakeSmtpConfig {
+        auth_reply: Some("454 4.7.0 Temporary authentication failure".into()),
+        ..FakeSmtpConfig::default()
+    })
+    .await;
+    let failure = f
+        .engine
+        .verify_smtp_login_within(
+            &plain("smtp.example.org", f.smtp.port),
+            USER,
+            &Secret::from(PASSWORD),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.kind, VerifyFailureKind::Unavailable);
+    assert_eq!(failure.error.code, ErrorCode::ServerRejected);
+}
+
+#[tokio::test]
+async fn one_saved_password_can_be_removed_alone() {
+    let f = setup().await;
+    let id = f.account.id;
+    f.engine
+        .set_smtp_password(id, Some(Secret::from("sending")))
+        .await
+        .unwrap();
+
+    f.engine
+        .remove_password(id, SecretKind::ImapPassword)
+        .await
+        .unwrap();
+    assert_eq!(f.saved(SecretKind::ImapPassword), None);
+    assert_eq!(
+        f.saved(SecretKind::SmtpPassword).as_deref(),
+        Some("sending")
+    );
+    // Removing it again is not an error; the account is still there.
+    f.engine
+        .remove_password(id, SecretKind::ImapPassword)
+        .await
+        .unwrap();
+    assert_eq!(f.engine.accounts().await.unwrap().len(), 1);
+
+    // Without it a sync fails as "password needed" without contacting the server.
+    let logins = f.imap.with(|s| s.logins);
+    let connections = f.imap.with(|s| s.connections);
+    let err = f.engine.sync_account(id).await.unwrap_err();
+    assert_eq!(
+        f.engine.client_error(&err).code,
+        ErrorCode::AuthenticationFailed
+    );
+    assert_eq!(f.imap.with(|s| s.logins), logins);
+    assert_eq!(f.imap.with(|s| s.connections), connections);
+
+    f.engine
+        .remove_password(id, SecretKind::SmtpPassword)
+        .await
+        .unwrap();
+    assert_eq!(f.saved(SecretKind::SmtpPassword), None);
+    // A new password makes it work again.
+    f.engine
+        .set_password(id, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    f.engine.sync_account(id).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_sync_outcome_is_kept_with_the_account() {
+    let f = setup().await;
+    let id = f.account.id;
+    assert_eq!(f.engine.sync_outcome(id).await.unwrap(), None);
+    f.engine
+        .record_sync_outcome(id, SyncOutcome::PasswordNeeded)
+        .await
+        .unwrap();
+    let recorded = f.engine.sync_outcome(id).await.unwrap().unwrap();
+    assert_eq!(recorded.outcome, SyncOutcome::PasswordNeeded);
+    assert!(recorded.at > 0);
+    f.engine
+        .record_sync_outcome(id, SyncOutcome::Connected)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.engine.sync_outcome(id).await.unwrap().unwrap().outcome,
+        SyncOutcome::Connected
+    );
+    f.engine.remove_account(id).await.unwrap();
+    let err = f
+        .engine
+        .record_sync_outcome(id, SyncOutcome::Connected)
+        .await
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::NotFound);
+}
+
+#[test]
+fn the_sync_outcome_survives_reopening_the_store() {
+    use crate::owner::OwnerId;
+    use crate::store::Store;
+    let dir = std::env::temp_dir().join(format!(
+        "wemailit-outcome-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mail.db");
+    let owner = OwnerId::local();
+    let config = AccountConfig::mailcow("Ada", USER, "mail.example.org");
+    let id = {
+        let mut store = Store::open(&path).unwrap();
+        let id = store.insert_account(&owner, &config, 10).unwrap().unwrap();
+        assert!(store
+            .set_sync_outcome(&owner, id, SyncOutcome::PasswordNeeded)
+            .unwrap());
+        // Another owner cannot record or read it.
+        let other = OwnerId::new("user:bob").unwrap();
+        assert!(!store
+            .set_sync_outcome(&other, id, SyncOutcome::Connected)
+            .unwrap());
+        assert_eq!(store.sync_outcome(&other, id).unwrap(), None);
+        id
+    };
+    let store = Store::open(&path).unwrap();
+    assert_eq!(
+        store.sync_outcome(&owner, id).unwrap().map(|r| r.outcome),
+        Some(SyncOutcome::PasswordNeeded)
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn changing_the_port_or_the_sending_server_keeps_the_mail() {
+    let f = setup().await;
+    f.imap.add("INBOX", &Spec::new("bob@example.org", "Hello"));
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.message_count().await, 1);
+
+    // The same IMAP host name (in another case), the same server: mail kept.
+    let update = f
+        .update(
+            plain("IMAP.example.org", f.imap.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    let ServerUpdate::Saved {
+        account,
+        mail_removed,
+    } = update
+    else {
+        panic!("{update:?}")
+    };
+    assert!(!mail_removed);
+    assert_eq!(account.config.imap.host, "IMAP.example.org");
+    assert_eq!(f.message_count().await, 1);
+    assert!(f.smtp.messages().is_empty(), "nothing was sent");
+    let stored = &f.engine.accounts().await.unwrap()[0];
+    assert_eq!(stored.config.imap.host, "IMAP.example.org");
+    // The account keeps its passwords.
+    assert_eq!(f.saved(SecretKind::ImapPassword).as_deref(), Some(PASSWORD));
+}
+
+#[tokio::test]
+async fn a_new_incoming_server_replaces_the_mail_only_after_both_checks() {
+    let f = setup().await;
+    f.imap.add("INBOX", &Spec::new("bob@example.org", "Hello"));
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.message_count().await, 1);
+    let before = f.engine.accounts().await.unwrap();
+
+    // The new server refuses the saved password: nothing changes.
+    let other = FakeServer::start(FakeConfig {
+        password: "another".into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let update = f
+        .update(
+            plain("imap2.example.org", other.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    let ServerUpdate::CheckFailed(failure) = update else {
+        panic!("{update:?}")
+    };
+    assert_eq!(failure.server, MailServer::Imap);
+    assert_eq!(failure.failure.kind, VerifyFailureKind::Rejected);
+    assert_eq!(f.engine.accounts().await.unwrap(), before);
+    assert_eq!(f.message_count().await, 1);
+    assert_eq!(f.saved(SecretKind::ImapPassword).as_deref(), Some(PASSWORD));
+
+    // The sending server refuses: nothing changes either.
+    let refusing = FakeSmtpServer::start(FakeSmtpConfig {
+        password: "another".into(),
+        ..FakeSmtpConfig::default()
+    })
+    .await;
+    let second = FakeServer::start(FakeConfig::default()).await;
+    let update = f
+        .update(
+            plain("imap2.example.org", second.port),
+            plain("smtp.example.org", refusing.port),
+        )
+        .await;
+    let ServerUpdate::CheckFailed(failure) = update else {
+        panic!("{update:?}")
+    };
+    assert_eq!(failure.server, MailServer::Smtp);
+    assert_eq!(failure.failure.kind, VerifyFailureKind::Rejected);
+    assert_eq!(f.engine.accounts().await.unwrap(), before);
+    assert_eq!(f.message_count().await, 1);
+    assert_eq!(refusing.messages().len(), 0, "nothing was sent");
+
+    // Both work: the mail is removed and the new folder list stored.
+    let update = f
+        .update(
+            plain("imap2.example.org", second.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    let ServerUpdate::Saved { mail_removed, .. } = update else {
+        panic!("{update:?}")
+    };
+    assert!(mail_removed);
+    assert_eq!(f.message_count().await, 0);
+    let folders = f.engine.list_folders(f.account.id).await.unwrap();
+    assert!(folders.iter().any(|x| x.role == Some(FolderRole::Inbox)));
+    assert!(folders.iter().all(|x| x.last_synced_at.is_none()));
+    // Nothing on the old server changed; the next sync downloads from the new one.
+    assert_eq!(
+        f.imap.with(|s| s
+            .mailboxes
+            .iter()
+            .find(|m| m.name == "INBOX")
+            .map_or(0, |m| m.messages.len())),
+        1
+    );
+    second.add(
+        "INBOX",
+        &Spec::new("carol@example.org", "From the new server"),
+    );
+    f.engine.sync_account(f.account.id).await.unwrap();
+    assert_eq!(f.message_count().await, 1);
+    let _ = &f.dns;
+}
+
+#[tokio::test]
+async fn server_settings_are_validated_before_anything_is_contacted() {
+    let f = setup().await;
+    let connections = f.imap.with(|s| s.connections);
+    let err = f
+        .engine
+        .update_servers(
+            f.account.id,
+            plain("", f.imap.port),
+            plain("smtp.example.org", f.smtp.port),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::InvalidInput);
+    assert_eq!(f.imap.with(|s| s.connections), connections);
+
+    // Without a saved password the check fails as a refused password, without
+    // contacting the server.
+    f.engine
+        .remove_password(f.account.id, SecretKind::ImapPassword)
+        .await
+        .unwrap();
+    let update = f
+        .update(
+            plain("imap.example.org", f.imap.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    let ServerUpdate::CheckFailed(failure) = update else {
+        panic!("{update:?}")
+    };
+    assert_eq!(failure.server, MailServer::Imap);
+    assert_eq!(failure.failure.error.code, ErrorCode::AuthenticationFailed);
+    assert_eq!(f.imap.with(|s| s.connections), connections);
+}
+
+/// A sync that is still running after both checks is waited for at most the
+/// check's time limit (not the sync timeout), then the change fails as busy
+/// and nothing is saved.
+#[tokio::test]
+async fn server_settings_wait_for_a_running_sync_only_as_long_as_a_check() {
+    let f = setup().await;
+    f.engine.sync_account(f.account.id).await.unwrap();
+    // The next sync stalls at its folder list; the check's own LIST is not held.
+    let hold = crate::imap::fake::Hold::new("LIST");
+    f.imap.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let account = f.account.id;
+    let sync = tokio::spawn(async move { engine.sync_account(account).await });
+    hold.reached.notified().await;
+
+    let limit = Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    let update = f.engine.update_servers(
+        f.account.id,
+        plain("imap.example.org", f.imap.port),
+        plain("smtp.example.org", f.smtp.port),
+        limit,
+    );
+    // Without the bound this would wait for the sync timeout (minutes).
+    let err = tokio::time::timeout(Duration::from_secs(60), update)
+        .await
+        .expect("the change waits at most the check's time limit for the sync")
+        .unwrap_err();
+    assert_eq!(f.engine.client_error(&err).code, ErrorCode::Busy, "{err:?}");
+    assert!(started.elapsed() >= limit, "{:?}", started.elapsed());
+
+    hold.release.notify_one();
+    sync.await.unwrap().unwrap();
+    // Once the sync is done the same change goes through.
+    let update = f
+        .update(
+            plain("imap.example.org", f.imap.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    assert!(matches!(update, ServerUpdate::Saved { .. }), "{update:?}");
+}

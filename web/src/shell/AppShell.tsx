@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
+import { ChangePasswordDialog } from "../accounts/ChangePasswordDialog.tsx";
+import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
 import type { ComposeServices } from "../compose/composeApi.ts";
 import { ComposeProvider } from "../compose/ComposeContext.tsx";
 import { PopOut } from "../compose/PopOut.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
+import type { Person } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
 import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import type { EngineStatus } from "./engineStatus.ts";
@@ -13,7 +16,8 @@ import { ModuleRail } from "./ModuleRail.tsx";
 import { MODULES, type ModuleId } from "./modules.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
 import { StatusBar, type ListInfo } from "./StatusBar.tsx";
-import type { SyncState } from "./SyncChip.tsx";
+import { passwordNeeded } from "./passwordNeeded.ts";
+import type { PasswordNeeded, SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps, type SearchBox } from "./TopBar.tsx";
 
 /** How long typing must pause before the search runs. */
@@ -31,6 +35,29 @@ interface AppShellProps {
   onSync?: (() => Promise<SyncReport>) | undefined;
   /** The server's mail: sending (New Message, Reply, Forward). */
   compose?: ComposeServices | undefined;
+  /**
+   * The desktop app's Settings (Accounts, Appearance): its top bar and page, shown in
+   * place of the top bar, the workspace and the status bar. Without it Settings is the
+   * "planned" message.
+   */
+  settings?: ((frame: SettingsFrame) => ReactNode) | undefined;
+  /**
+   * The desktop app's accounts: read again after every sync, so the sync chip can say
+   * "Password Needed" (kept across restarts) and open Change Password over the mail window.
+   */
+  desktopAccounts?: DesktopAccountsControl | undefined;
+}
+
+export interface DesktopAccountsControl {
+  client: DesktopAccountsClient;
+  toast: (message: string) => void;
+}
+
+export interface SettingsFrame {
+  /** Back To Mail. */
+  onBack: () => void;
+  /** The mailbox owner, for the account button. */
+  owner: Person | undefined;
 }
 
 const NO_ACCOUNTS: never[] = [];
@@ -44,8 +71,39 @@ export function AppShell({
   account,
   onSync,
   compose,
+  settings,
+  desktopAccounts,
 }: AppShellProps) {
   const source = useMailSource();
+  // Desktop: the accounts, read again whenever the source changes (after every sync).
+  const [accountsRevision, setAccountsRevision] = useState(0);
+  const [accountList, setAccountList] = useState<DesktopAccount[]>([]);
+  const [changingPassword, setChangingPassword] = useState<DesktopAccount | null>(null);
+  const accountsClient = desktopAccounts?.client;
+  useEffect(() => {
+    if (!accountsClient) return;
+    let live = true;
+    accountsClient.list().then(
+      (list) => {
+        if (live) setAccountList(list);
+      },
+      // The chip simply shows no notice when the accounts cannot be read.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [accountsClient, source, accountsRevision]);
+  const needed = desktopAccounts ? passwordNeeded(accountList) : null;
+  const password: PasswordNeeded | undefined = needed
+    ? {
+        email: needed.account.email,
+        othersSyncedAt: needed.othersSyncedAt,
+        onChangePassword: () => {
+          setChangingPassword(needed.account);
+        },
+      }
+    : undefined;
   const [module, setModule] = useState<ModuleId>("mail");
   const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" });
   const runSync = useCallback(() => {
@@ -133,52 +191,81 @@ export function AppShell({
   return (
     <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
       <PopOut>
-        <div className="app">
-          <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-          <TopBar
-            overview={overview}
-            prefs={prefs}
-            searchRef={searchRef}
-            search={searchBox}
-            account={account}
-            sync={onSync ? { state: syncState, onSync: runSync } : undefined}
-          />
+        {module === "settings" && settings ? (
+          <div className="app app--settings">
+            <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+            {settings({
+              onBack: () => {
+                setModule("mail");
+              },
+              owner: overview?.owner,
+            })}
+          </div>
+        ) : (
+          <div className="app">
+            <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+            <TopBar
+              overview={overview}
+              prefs={prefs}
+              searchRef={searchRef}
+              search={searchBox}
+              account={account}
+              sync={onSync ? { state: syncState, onSync: runSync } : undefined}
+              password={password}
+            />
 
-          {module === "mail" ? (
-            overview ? (
-              <MailView
-                overview={overview}
-                onListInfo={setListInfo}
-                search={searchBox ? searchQuery : ""}
-                onClearSearch={clearSearch}
-                {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-              />
+            {module === "mail" ? (
+              overview ? (
+                <MailView
+                  overview={overview}
+                  onListInfo={setListInfo}
+                  search={searchBox ? searchQuery : ""}
+                  onClearSearch={clearSearch}
+                  {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                />
+              ) : (
+                <main className="workspace-message" id="main">
+                  {overviewState.status === "error" ? (
+                    <p role="alert">Cannot load mail: {overviewState.error}</p>
+                  ) : (
+                    <p role="status">Loading Mail…</p>
+                  )}
+                </main>
+              )
             ) : (
               <main className="workspace-message" id="main">
-                {overviewState.status === "error" ? (
-                  <p role="alert">Cannot load mail: {overviewState.error}</p>
-                ) : (
-                  <p role="status">Loading Mail…</p>
+                {activeModule && (
+                  <ModuleEmptyState
+                    module={activeModule}
+                    {...(module === "settings" ? { engine, onRetryEngine } : {})}
+                  />
                 )}
               </main>
-            )
-          ) : (
-            <main className="workspace-message" id="main">
-              {activeModule && (
-                <ModuleEmptyState
-                  module={activeModule}
-                  {...(module === "settings" ? { engine, onRetryEngine } : {})}
-                />
-              )}
-            </main>
-          )}
+            )}
 
-          <StatusBar
-            overview={overview}
-            listInfo={module === "mail" ? listInfo : null}
-            engine={engine}
+            <StatusBar
+              overview={overview}
+              listInfo={module === "mail" ? listInfo : null}
+              engine={engine}
+            />
+          </div>
+        )}
+        {changingPassword && desktopAccounts && (
+          <ChangePasswordDialog
+            client={desktopAccounts.client}
+            account={changingPassword}
+            onClose={() => {
+              setChangingPassword(null);
+            }}
+            onSaved={(saved) => {
+              setChangingPassword(null);
+              setAccountsRevision((n) => n + 1);
+              desktopAccounts.toast(
+                `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+              );
+            }}
           />
-        </div>
+        )}
       </PopOut>
     </ComposeProvider>
   );

@@ -4,23 +4,27 @@ import type {
   MailAttachmentWire,
   MailClient,
   MailFolderWire,
+  SaveOutcome,
   SessionUser,
   SyncResult,
 } from "../api/types.ts";
 import type {
   Account,
+  ActionOutcome,
   AgendaItem,
   Attachment,
   AvatarColor,
   Contact,
   Conversation,
   ConversationQuery,
+  ConversationSelection,
   Folder,
   MailboxOverview,
   Message,
   ListFilter,
   ListSort,
   MessageBody,
+  MoveDestination,
   Person,
   SearchQuery,
   SearchResults,
@@ -110,23 +114,43 @@ function attachment(a: MailAttachmentWire): Attachment {
  * by the composer (`compose/`) through the same client.
  *
  * The server stores mail per person and syncs it with the mail server on request; this
- * source only reads what is stored. Each folder shows its newest `PAGE_SIZE`
+ * source reads what is stored, and changes mail (Flag, Archive, Delete, marking read)
+ * through the server, which changes the mail server first and the stored copy only once
+ * the mail server agreed. Each folder shows its newest `PAGE_SIZE`
  * conversations. There are no tags, contacts or agenda yet, so those are empty. Bodies are
  * loaded one message at a time, as plain text.
  *
  * `App` makes a new instance after every sync (`revision`), so every view reloads.
+ *
+ * The desktop app uses the same source over its embedded engine (`api/tauri.ts`):
+ * there is no signed-in person (`user` is null; the first account names the owner),
+ * the status says "This Computer", and attachments are saved by the app itself
+ * (`desktop`): `saveAttachment` instead of `downloadAttachment`, so the page never gets
+ * the bytes and the app's own Save dialog asks where to put the file.
  */
 export class ServerMailSource implements MailSource {
   readonly kind = "engine";
 
+  /** The server's download: the bytes, saved by the browser. Absent on the desktop. */
+  readonly downloadAttachment?: (messageId: string, attachmentId: string) => Promise<Blob>;
+
+  /** The desktop app's: saved with its own Save dialog. Absent on the web. */
+  readonly saveAttachment?: (messageId: string, attachmentId: string) => Promise<SaveOutcome>;
+
   constructor(
     private readonly client: MailClient,
-    private readonly user: SessionUser,
+    /** The signed-in person; null in the desktop app. */
+    private readonly user: SessionUser | null,
     /** Bumped after each sync or send; views reload when the source changes. */
     readonly revision = 0,
     /** Collects the addresses of loaded mail for recipient suggestions. */
     private readonly people?: PeopleBook,
-  ) {}
+    /** The embedded engine of the desktop app rather than a WeMailIt server. */
+    private readonly desktop = false,
+  ) {
+    if (!desktop) this.downloadAttachment = (m, a) => this.download(m, a);
+    else if (client.saveAttachment) this.saveAttachment = (m, a) => this.saveToFile(m, a);
+  }
 
   now(): Date {
     return new Date();
@@ -173,7 +197,9 @@ export class ServerMailSource implements MailSource {
       .sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
     const synced = wire.map((f) => f.lastSyncedAt ?? 0).filter((s) => s > 0);
     return {
-      owner: { name: this.user.name, address: this.user.email, avatarColor: 6 },
+      owner: this.user
+        ? { name: this.user.name, address: this.user.email, avatarColor: 6 }
+        : { name: accounts[0]?.name ?? "", address: accounts[0]?.address ?? "", avatarColor: 6 },
       accounts,
       folders,
       tags: [],
@@ -181,7 +207,7 @@ export class ServerMailSource implements MailSource {
       flaggedCount: 0,
       status: {
         state: "server",
-        server: "WeMailIt Server",
+        server: this.desktop ? "This Computer" : "WeMailIt Server",
         serverKind: "imap",
         protocolDetail: "Read And Send",
         tls: "",
@@ -293,11 +319,44 @@ export class ServerMailSource implements MailSource {
     };
   }
 
-  downloadAttachment(messageId: string, attachmentId: string): Promise<Blob> {
+  private download(messageId: string, attachmentId: string): Promise<Blob> {
     const index = Number(attachmentId);
     if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index))
       return Promise.reject(new Error("This attachment cannot be downloaded."));
     return this.client.attachment(messageId, index);
+  }
+
+  private saveToFile(messageId: string, attachmentId: string): Promise<SaveOutcome> {
+    const index = Number(attachmentId);
+    if (!/^\d+$/.test(attachmentId) || !Number.isSafeInteger(index) || !this.client.saveAttachment)
+      return Promise.reject(new Error("This attachment cannot be saved."));
+    return this.client.saveAttachment(messageId, index);
+  }
+
+  /** `POST /mail/folders/{id}/flags`; folder counts are loaded again afterwards. */
+  async setFlags(
+    selection: ConversationSelection,
+    change: { seen?: boolean; flagged?: boolean },
+  ): Promise<ActionOutcome> {
+    const report = await this.client.setFlags(selection.folderId, {
+      conversationIds: selection.conversationIds,
+      ...change,
+    });
+    this.folderCache = null;
+    return { done: report.done, failed: report.failed, unknown: report.unknown };
+  }
+
+  /** `POST /mail/folders/{id}/move` to the account's Archive or Trash folder. */
+  async moveConversations(
+    selection: ConversationSelection,
+    destination: MoveDestination,
+  ): Promise<ActionOutcome> {
+    const report = await this.client.moveMessages(selection.folderId, {
+      conversationIds: selection.conversationIds,
+      target: destination,
+    });
+    this.folderCache = null;
+    return { done: report.done, failed: report.failed, unknown: report.unknown };
   }
 
   getContact(): Promise<Contact | null> {
@@ -312,7 +371,11 @@ export class ServerMailSource implements MailSource {
     return Promise.resolve([]);
   }
 
-  /** Syncs every account, one after the other, and sums up what happened. */
+  /**
+   * Syncs every account, one after the other, and sums up what happened. On the desktop an
+   * account whose saved password is refused is skipped and the others still sync; the sync
+   * chip then says "Password Needed" (from the account list).
+   */
   async sync(): Promise<SyncReport> {
     const { accounts } = await this.loadAccounts();
     let newMessages = 0;
@@ -337,6 +400,7 @@ export class ServerMailSource implements MailSource {
             message: `Synced too often. Try again in ${String(result.retryAfterSeconds)} seconds.`,
           };
         case "failed":
+          if (this.desktop && result.passwordRefused === true) break;
           return { kind: "failed", message: result.message };
       }
     }

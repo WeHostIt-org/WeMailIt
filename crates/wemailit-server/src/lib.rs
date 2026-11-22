@@ -144,6 +144,10 @@ struct Inner {
     downloading: Mutex<std::collections::HashMap<i64, usize>>,
     /// Mail searches in progress, per user (see `api::mail`).
     searching: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Mail actions (flags, moves) in progress, per user (see `api::mail_actions`).
+    acting: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Server-wide permits for mail actions in progress.
+    action_permits: Arc<tokio::sync::Semaphore>,
     /// Server-wide permits for attachment downloads in progress.
     download_permits: Arc<tokio::sync::Semaphore>,
     /// Server-wide permits for send requests in progress.
@@ -238,6 +242,8 @@ impl AppState {
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
                 searching: Mutex::new(std::collections::HashMap::new()),
+                acting: Mutex::new(std::collections::HashMap::new()),
+                action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
@@ -324,6 +330,16 @@ impl AppState {
     /// Mail searches in progress, per user.
     pub(crate) fn searching(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
         &self.inner.searching
+    }
+
+    /// Mail actions in progress, per user.
+    pub(crate) fn acting(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
+        &self.inner.acting
+    }
+
+    /// Server-wide permits for mail actions in progress.
+    pub(crate) fn action_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.action_permits
     }
 
     /// Server-wide permits for attachment downloads in progress.

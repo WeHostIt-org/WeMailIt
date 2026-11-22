@@ -91,6 +91,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `two_step.rs` | TOTP (RFC 6238, SHA-1, 6 digits, 30 s, ±1 step, replay guard), base32 and `otpauth:` URIs, recovery codes (keyed HMAC), the policy decision (`plan`), browser labels, the `reset-two-step` command |
 | `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
+| `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
@@ -237,6 +238,44 @@ Security rules for this code, which reviews should check:
   searching. If the request is dropped (the client went away, or the request
   deadline), `CancelOnDrop` sets the query's cancel flag and the store's progress
   handler stops the query at its next check (`SEARCH_CANCELLED`).
+
+  **Mail actions** (`api/mail_actions.rs`): `POST /mail/folders/{folderId}/flags`
+  (`FlagsRequest { messageIds?, conversationIds?, seen?, flagged? }`) and `POST
+  /mail/folders/{folderId}/move` (`MoveRequest { messageIds?, conversationIds?, target?:
+  inbox|archive|trash|junk, targetFolderId? }`, exactly one of the two targets). Both
+  `Access::Mail`, CSRF like every session POST, `deny_unknown_fields`. The folder is
+  looked up within the handle **before the body is looked at** (like the send route),
+  so a caller without the folder always gets the same `404`. A conversation stands for
+  its messages in the path's folder only. The answer is `ActionReportView { folderId,
+  targetFolderId?, done, failed, unknown, results: [{ messageId, outcome: done|gone|
+  failed|copied_not_removed|copied_marked_deleted|unknown, movedToMessageId? }] }`;
+  `failed` counts `failed`, `copied_not_removed` and `copied_marked_deleted`, `unknown`
+  the moves cut off part-way, and `gone` (moved or deleted elsewhere meanwhile) counts
+  in none. Every request is counted against the rate limit first, before the folder or
+  the body is looked at, so probing ids costs from the same budget. There is no route
+  that deletes permanently, and
+  "Not Junk" is a move from Junk with `target: inbox`. The engine's per-operation
+  rules are in [Mail Actions](#mail-actions).
+
+  | Case | Status (`code`) |
+  |---|---|
+  | malformed, missing or another person's folder, message or conversation (also a message of the person in another folder) | `404 not_found` (identical) |
+  | body not JSON, an unknown field, a wrong type, an unknown `target` | `400 invalid_body` |
+  | not `application/json` | `415 unsupported_media_type` |
+  | no ids, more than 1000 ids in a list, more than `maxActionMessages` (`GET /mail/limits`) before or after conversations are expanded | `422 validation_failed`, field `messageIds` (`required` / `too_many` / `invalid`) |
+  | flags without `seen` or `flagged` | `422 validation_failed`, field `seen` |
+  | no target or both, no Archive folder, a target in another account, a virtual or non-selectable target, the same folder (Trash to Trash: "WeMailIt does not delete mail permanently.") | `422 validation_failed`, field `target` (`required` / `invalid`; the engine's fixed text) |
+  | the mail server refused: read-only folder, `NOPERM`, `CANNOT`, `TRYCREATE`, `NONEXISTENT`, or a server with neither `MOVE` nor `UIDPLUS` | `422 mail_action_refused` (fixed engine text, never the server's) |
+  | stored password rejected | as for the other mail routes (`mail_authentication_failed`, the password is deleted) |
+  | more than 120 action requests a minute (`Policies::mail_action`; counted before any other check, so also refused ones) | `429 rate_limited` |
+  | `ACTIONS_PER_PERSON` (2) actions of the person running, or `ACTIONS_SERVER_WIDE` (24) on the server (`AppState::action_permits`), or the account's sync still running after `action_lock_wait` | `429 mail_busy` |
+
+  Logs and the audit log never name a message, subject or folder. `tests/mail_actions.rs`
+  covers the contract (flags, Trash and back without a duplicate after sync, no Archive
+  folder, validation before any IMAP command, `NOPERM`, the rate limit); the routes are
+  pinned in `tests/routes.rs` and swept by `tests/mail.rs` (foreign ids) and
+  `tests/mail_security.rs` (every non-mail session refused; a re-pointed mail server
+  receives no `STORE`/`MOVE`/`COPY`/`EXPUNGE`).
 
   The words are never logged or audited by WeMailIt: they are in the body, the
   request span (`lib.rs`, `TraceLayer`) records the method and path only, body errors
@@ -399,6 +438,13 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   come out of the route exactly as out of the sanitiser; the UI policy has `frame-src
   'self'`. The table-driven sweeps in `mail.rs` and `mail_security.rs` cover the route
   for ownership, recovery and single sign-on sessions, and withdrawn trust.
+- **Helper start-up in tests.** A debug build of an HTML helper process can take more
+  than a second to start while the whole workspace's tests run. Tests whose display
+  must finish (`html_mail.rs` through `mailfake::process_worker`, the self-checks in
+  `html_worker.rs` and the desktop's `engine_start.rs`, and the answering and failing
+  modes of `a_misbehaving_worker_is_mapped_to_an_outcome`) add four times the helper's
+  measured start-up to their display budget; the modes that must time out keep the
+  short 500 ms budget. Production limits are unchanged.
 - **The mail-path security review** (`tests/mail_security.rs`) runs the review's
   attacks against two fake server pairs, the real one and one an administrator
   controls: re-pointing Mailbox Login or the Mail Server opens none of the victim's
@@ -438,11 +484,11 @@ The UI is the main mail window from the approved mockup
 | `App.css` | Shell styles: rail, top bar, status bar, theme menu, module placeholders |
 | `shell/` | `AppShell` (layout, Ctrl+1…5 and Ctrl+K, the search box state and its 300 ms debounce), `ModuleRail`, `TopBar`, `ThemeMenu`, `SyncChip`, `StatusBar`, `ModuleEmptyState` ("Not Available Yet" pages and the Settings engine status) |
 | `mail/model.ts` | Domain types: `Account`, `Folder`, `Tag`, `Conversation`, `Message`, `Attachment`, `Contact`, `AgendaItem`, `MailboxOverview`, `SourceStatus`, `MailboxView` |
-| `mail/source.ts` | The `MailSource` interface: everything the mail view reads |
+| `mail/source.ts` | The `MailSource` interface: everything the mail view reads, and the optional actions (`setFlags`, `moveConversations`) |
 | `mail/sampleSource.ts`, `mail/sampleData.ts` | `SampleMailSource`: the built-in fictional mailbox from the mockup (desktop app and tests) |
 | `mail/serverSource.ts` | `ServerMailSource`: the signed-in person's mail through `MailClient` (browser), and `sync()` |
 | `mail/mailSourceContext.ts` | React context and `useMailSource()` hook |
-| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading |
+| `mail/MailView.tsx` | Mail workspace state: current folder, filter, sort, open conversation, sidebar, search results and their heading; mail actions (optimistic changes and their rollback, read after `READ_DWELL_MS`, E and Delete, focus to the next conversation) |
 | `mail/searchText.ts` | The search text rules shared by the sample data, the fake server and highlighting (plain words, last word as a prefix, case and accents ignored, the server's limits) |
 | `mail/FolderPane.tsx`, `MessageList.tsx`, `ReadingPane.tsx`, `ContactSidebar.tsx` | The four panes (`ReadingPane.tsx` shows HTML mail in a sandboxed frame; its helpers are in `htmlFrame.ts`) |
 | `mail/format.ts` | Date groups, times, sizes, initials, plain-text body blocks |
@@ -488,13 +534,40 @@ with `<mark>` around React text nodes (`MessageList`), never HTML. The fake impl
 the route with the same rules and `FakeServer.failingSearch` (`429 mail_busy`);
 `?fake=search-busy` starts with it on.
 
+**Mail actions.** A source that can change mail implements the optional
+`MailSource.setFlags` and `moveConversations` (`ServerMailSource` through
+`MailClient.setFlags` / `moveMessages`, the flags and move routes with `conversationIds`
+and the conversation's own `folderId`; `SampleMailSource` changes its data in memory).
+Without them Archive, Delete and Flag stay inert. `MailView` applies a change at once to
+the listed conversations (`Pending`: removed ids and patched `unread` / `flagged`, kept
+only for the listing they were made on) and takes it back when the source throws,
+showing the reason under the reading pane's toolbar (`.action-error`, the reading pane's
+error style, with Dismiss). If the outcome says some messages failed, it says how many
+and loads the list again. After Archive or Delete the next conversation (else the
+previous) opens and a layout effect focuses its row. Archive without an Archive folder
+and Delete in Trash are refused before a request. A conversation the person chose (not
+the one opened for them when the list loads) is marked read with `setFlags({ seen:
+true })` after `READ_DWELL_MS` (1000 ms) open. E and Delete are window shortcuts that
+ignore text fields. Folder counts are loaded again with `getOverview()` after each
+change (`ServerMailSource` drops its folder cache). Move To, Tag, More Actions and Open
+in New Window stay inert; there is no undo toast. The fake implements both routes like
+the server (Archive `f3`, Trash `f4` and Junk `f5` folders, new message ids after a
+move) and `FakeServer.nextActions` (`refused`, `busy`, `unavailable`, `partial`).
+
 **Attachments.** `getBody` lists a message's attachments with the server's `index` as
 their id (inline parts are left out). A source that can download implements the
 optional `MailSource.downloadAttachment` (`ServerMailSource`, through
 `MailClient.attachment`, `GET /mail/messages/{id}/attachments/{index}`); the reading
 pane then shows each attachment as a **Download** button, fetches the bytes into a
 `Blob` of type `application/octet-stream` and hands it to the browser with an
-`<a download>` (`mail/saveFile.ts`). `safeFileName` cleans the name exactly like the server's `safe_filename` (both test suites read `api/file-name-vectors.json`), and the reading pane and the composer's forward list show and label attachments only by that cleaned name.
+`<a download>` (`mail/saveFile.ts`). `safeFileName` cleans the name exactly like the engine's `safe_filename` (`wemailit-core/src/file_name.rs`, used by the server's downloads and the desktop app's Save dialog; every test suite reads `api/file-name-vectors.json`), and the reading pane and the composer's forward list show and label attachments only by that cleaned name.
+In the desktop app the source has the optional `MailSource.saveAttachment` instead
+(`ServerMailSource` with `desktop`, through `TauriMailClient.saveAttachment`): the same
+Download button sends only the message id and the index to `mail_save_attachment`, and
+the app asks where to save with its own Save dialog and writes the file (see
+[Desktop Mail Commands](#desktop-mail-commands)). The page never gets the bytes. A
+closed dialog (`cancelled`) shows nothing; a failure shows in the same place as on the
+web.
 Nothing is opened, previewed or rendered, and names and types are shown as text only.
 One download runs at a time per message view; a refusal (`413`, `429 mail_busy`,
 `404`…) is shown under the attachments in the reading pane's error style. Without
@@ -578,7 +651,8 @@ control to fake behaviour; make it inert until the feature exists.
 **CSP.** The desktop app's Content Security Policy, and the one `wemailit-server`
 sends with the web UI, are `script-src 'self'; style-src 'self'` with no
 `unsafe-inline` (the server's also has `connect-src 'self'`, `frame-src 'self'` for
-the HTML mail frame, and `frame-ancestors 'none'`). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
+the HTML mail frame, and `frame-ancestors 'none'`; the desktop app's has `frame-src
+http://wemailit-mail.localhost wemailit-mail://localhost` for its mail frame scheme). Do not add `<style>` blocks, `style="…"` attributes in HTML, or inline
 scripts. The only runtime styles are genuinely dynamic values set through the CSSOM (the
 storage and attachment meter widths and the tooltip position), which the policy allows.
 
@@ -883,8 +957,13 @@ the helper; the helper is the backstop, not a replacement.
   Never kept: event handlers, `id`, `name`, `class`, `srcdoc`, `srcset`, `ping`,
   `formaction`, `xlink:href`, `background`, and `title` on any element (a tooltip on an
   element inside or around a link shows over the link and could fake its destination).
-- Links: parsed with the `url` crate; only `http`/`https` with a host and no user name
-  or password, and `mailto` with one plain address only (`?subject=`, `body=`, `cc=`,
+- Links: parsed with the `url` crate; only `http`/`https` with a plain host and no
+  user name or password (`is_plain_link_host`: an IPv4 or IPv6 address, or a name of
+  ASCII letters, digits, `.` and `-` only, so international names are kept in their
+  `xn--` form and a host with `_`, `!`, `~`, `$`, `&`, quotes, brackets, `+`, `,`, `;`,
+  `=`, a backtick or braces drops the link, which the `url` crate would otherwise let
+  through and Windows' URL handlers could read differently; this is visible: such
+  links now show as plain text on the web too), and `mailto` with one plain address only (`?subject=`, `body=`, `cc=`,
   `bcc=` and other header fields are dropped; the percent-decoded address must be
   `local@domain` with a local part of ASCII letters, digits and `. ! ' * + _ ~ -` and
   dot-separated domain labels of letters, digits and `-`, so several recipients, a
@@ -1066,7 +1145,8 @@ sender hides with allowed styling (`display:none`, white on white, tiny fonts). 
 cannot reach WeMailIt or run anything, but a message can contain text the reader does
 not see.
 
-**The frame document** (`wemailit-server/src/api/mail_html.rs`): a fixed head
+**The frame document** (`wemailit-server/src/api/mail_html.rs`, built with
+`wemailit-core/src/frame_document.rs`, which the desktop app's mail frame shares): a fixed head
 (`<meta charset>`, `<meta name=referrer content=no-referrer>`, one fixed `<style>`
 whose SHA-256 is in the policy) and the sanitised body, or the escaped text with a
 notice. Headers: `Content-Security-Policy: default-src 'none'; img-src data:;
@@ -1102,6 +1182,66 @@ even if something got past the sanitiser. `allow-popups` and
 `allow-popups-to-escape-sandbox` are there only so that links can open in a new tab as
 normal pages. The UI policy gained `frame-src 'self'` (already allowed by
 `default-src 'self'`; stated so a later change cannot widen it).
+
+**In the desktop app** (`apps/desktop/src-tauri/src/mail_frame.rs`, `links.rs`). The
+same frame, with the same `sandbox` attribute, loads the document from a custom URI
+scheme the app registers in Rust (`register_asynchronous_uri_scheme_protocol`), not
+from a server or the `asset:` protocol:
+
+- **Address**: `http://wemailit-mail.localhost/{messageId}` on Windows (how Tauri
+  presents a custom scheme to WebView2), `wemailit-mail://localhost/{messageId}`
+  elsewhere. `TauriMailClient.htmlUrl` builds it with Tauri's `convertFileSrc` from a
+  plain positive id only; outside the app it is null and the text is shown.
+- **Answer**: only `GET` of `/{id}` (digits, no sign, no leading zero, at most 18 of
+  them), no query, on that host, from the main webview. Another method or a query is an
+  empty `400`; anything else an empty `404` (with `nosniff`, `no-store` and
+  `Content-Security-Policy: default-src 'none'; sandbox`). For a valid id the handler
+  does what the server route does, with the local owner's `OwnerHandle`: the
+  owner-scoped lookup, `render_html` (through the HTML helper process that
+  `engine_host` sets up), else the text with the same notices (the busy notice says
+  "WeMailIt is busy" instead of "The server is busy"), as the same document from
+  `frame_document`, with the same `FRAME_HEADERS`. Engine errors are small documents
+  with the commands' status and fixed text (`404 Not found.` for a missing or foreign
+  message). At most 30 seconds per document (`504` after).
+- **Policy**: the server's, except `frame-ancestors` names the app window's origin
+  (`http://tauri.localhost`, or the development server's origin in development) instead
+  of `'self'`, and there is no `X-Frame-Options`: the frame's origin is the scheme's,
+  not the window's, so `'self'` and `SAMEORIGIN` would forbid the window to show it.
+  The window's own policy (`tauri.conf.json`) gained `frame-src
+  http://wemailit-mail.localhost wemailit-mail://localhost` and nothing else.
+- **No IPC from the frame.** The frame's address is a different origin from the
+  window's; the sandbox (no `allow-same-origin`) makes its real origin opaque, so a
+  request from it carries `Origin: null`, which Tauri's IPC refuses before any
+  permission check; it can run no script (no `allow-scripts`, and the policy's
+  `default-src 'none'` and `sandbox`); Tauri injects its scripts into the main frame
+  only. The capability lists only the app's own commands, no remote URL and nothing for
+  the scheme (a test reads `capabilities/default.json`). Note that Tauri's permission
+  check counts every registered custom scheme as a "local" origin, like the app's own
+  pages; what keeps the frame out is that it can send no IPC request at all, not the
+  permission check.
+- **Links and windows** (`links.rs`). The main window is opened by `lib.rs` from its
+  configuration (`create: false` in `tauri.conf.json`) with two handlers. Navigation:
+  the window may load only the app's own origin; every other address is refused and
+  nothing opens (the mail scheme too: the document is shown only inside the frame), so
+  a script in the window cannot open outside programs by navigating. New windows: never
+  created. Every mail link has `target="_blank"` (the sanitiser's), so a click asks for
+  a new window; only this handler can open something outside. It refuses the window
+  and, for `http` and `https` with a plain host (`is_plain_link_host`, as the
+  sanitiser) that is not this computer (`localhost`, `*.localhost`, a loopback or
+  unspecified IP address: `127.0.0.0/8`, `0.0.0.0`, `::1`, `::` and their IPv4-mapped
+  forms) and without a user name or password, or a `mailto` address of one plain
+  address with no `?` query or `#` fragment (the sanitiser drops those), at most 2048
+  bytes long (the sanitiser's `MAX_HREF_BYTES`), and with no `"`, `^`,
+  `|`, `<`, `>`, backtick, whitespace, control character or stray `%` in the address,
+  opens it in the default browser or mail program with the `open` crate
+  (`shellexecute-on-windows`: `ShellExecuteExW` directly, never PowerShell or an
+  Explorer fallback), from Rust, on a thread of its own. At most 3 open at once, then
+  one a second (`OutsideLimiter`); more are dropped quietly (`link_rate_limited` in the
+  log). `file:`, `javascript:`, `data:`, UNC paths and every other scheme are refused,
+  and nothing opens. The window has no opener, shell or dialog permission. Logs name
+  the decision only, never the address.
+- **Remote images** stay blocked exactly as on the web (the same sanitiser and policy);
+  there is no Load Images control.
 
 **Layout and accessibility.** No script measures the document, so the frame has a
 fixed height (`--mail-frame-h`, 480 px), scrolls inside and can be dragged taller
@@ -1141,6 +1281,8 @@ so a real authenticator app works with the setup key it shows):
 | `two-step-few-codes` | Signed in with it on and 2 recovery codes left |
 | `two-step-admin` | Signed in with it on and required: Turn Off is disabled; Administration lists people |
 | `search-busy` | Signed in; every search answers `429 mail_busy` (the search error state) |
+| `actions-refused` | Signed in; the next 50 mail actions answer `422 mail_action_refused` (the rollback and its message) |
+| `actions-partial` | Signed in; the next 50 mail actions change every message but the first (the partial-result message) |
 
 Administration · Single Sign-On states (signed in as the administrator; open
 Administration from the account menu, then Single Sign-On in the side navigation). The
@@ -1192,8 +1334,9 @@ WeManageIt's palette changes, update both files.
 
 ## Desktop App
 
-The desktop app embeds the engine and loads the same UI. Its `engine_info` command is
-what the UI calls when it detects Tauri.
+The desktop app embeds the engine and loads the same UI. When the UI detects Tauri it
+calls `engine_info`, asks `startup_status` whether the engine started, and reads mail
+through the mail commands (see [Desktop Mail Commands](#desktop-mail-commands)).
 
 ```sh
 cd web && pnpm install && pnpm build && cd ..   # the shell bundles web/dist
@@ -1218,7 +1361,473 @@ The icons in `apps/desktop/src-tauri/icons` are generated placeholders
 **Windows GNU toolchain note.** On `x86_64-pc-windows-gnu` the desktop crate is built as
 an `rlib` only (no `cdylib`), because the MinGW linker cannot export that many symbols.
 The linker also prints a harmless `.rsrc merge failure: multiple non-default manifests`
-warning.
+warning: MinGW links its `default-manifest.o` into every executable, beside the app's
+manifest. The app's manifest, `apps/desktop/src-tauri/windows-app-manifest.xml`
+(passed to `tauri-build` by `build.rs`), therefore holds everything of both:
+Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinGW's).
+
+### Desktop Crate Layout
+
+`apps/desktop/src-tauri/src`:
+
+| Module | What it does |
+|---|---|
+| `lib.rs` | Builds the Tauri app: single-instance plugin, the mail frame scheme, `setup` (which opens the main window with the link handlers), command handler. |
+| `mail_frame.rs` | The `wemailit-mail` scheme: HTML mail for the sandboxed frame. |
+| `links.rs` | Where the window may go; links clicked in mail open in the default browser or mail program. |
+| `main.rs` | Entry point: the hidden `html-worker` mode first, then the app; the capped allocator. |
+| `paths.rs` | The data directory and the files in it. |
+| `engine_host.rs` | Opens the engine in `setup`, the instance lock, `EngineState`, `startup_status`, the desktop limits. |
+| `secrets.rs` | `CredentialManagerStore`, the Windows Credential Manager `SecretStore`. |
+| `logging.rs` | The size-capped log file (and standard error in debug builds). |
+| `worker.rs` | The `html-worker` argument and the worker body. |
+| `build_guard.rs` | Builds that refuse to start as the app (see **Release builds**). |
+| `commands/mod.rs` | The commands the webview may call, and their Tauri wrappers. |
+| `commands/mail.rs` | `MailHost` and `dispatch`: every mail command, its checks and limits. |
+| `commands/accounts.rs` | The account commands: add, list, change the password of and remove accounts. |
+| `commands/attachments.rs` | `mail_save_attachment`: the Save dialog, the Windows file name check, the temporary-file write. |
+| `commands/wire.rs` | Argument and result types, field for field the server's. |
+| `commands/error.rs` | The server's error shape and codes, and the engine-error mapping. |
+| `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
+| `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
+| `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
+| `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
+
+### Desktop Data And Passwords
+
+- **Data directory**: Tauri's local (not roaming) app data directory,
+  `%LOCALAPPDATA%\org.wehostit.wemailit` on Windows. It holds `mail.db` (with
+  SQLite's `-wal` and `-shm`), `wemailit.log` (rotated to `wemailit.log.1` at 5 MiB,
+  so at most about 10 MiB of log) and `wemailit.lock`. It is created if missing.
+- **`WEMAILIT_DESKTOP_DATA_DIR`**: an absolute path that replaces the data directory,
+  for development and tests (a relative path is a start-up error; empty counts as
+  unset). Use it to keep a development database apart from your real one:
+  `WEMAILIT_DESKTOP_DATA_DIR=G:\wemailit-dev cargo run -p wemailit-desktop`.
+- **`WEMAILIT_LOG`**: the log filter (default `info`). The log holds paths, ids,
+  counts and error codes, never passwords or mail content.
+- **Passwords**: in Windows Credential Manager, one generic credential per account,
+  target name `WeMailIt/<store id>/<owner>/<account id>` (the desktop owner is
+  `local`, so `WeMailIt/3f…9a/local/7`), user name `WeMailIt`. The store id is the
+  mail database's own identifier (`Engine::store_id`, 32 hex digits, kept in
+  `mail.db`): two data directories (`WEMAILIT_DESKTOP_DATA_DIR`, a restored backup next
+  to a new database) both have an account 1, and without it they would read, overwrite
+  and on removal delete each other's password. The store is created unbound and refuses
+  every call until `engine_host` binds it, right after `Engine::open` (which reads no
+  secret) and before the engine is handed to anything; binding a second, different id is
+  refused. The entry is not bound to the IMAP host and login: the engine's
+  `SecretStore` trait passes only the owner, account and kind, so the store cannot see
+  them (see [Secret Store Contract](#secret-store-contract)). **No migration**: entries in the
+  older `WeMailIt/<owner>/<account id>` form, written by development builds before
+  this change, are not read; add the account again (and delete the old entry with
+  `cmdkey` if you like). No release ever wrote them. The blob is JSON holding every secret
+  kind of the account (`{"v":1,"secrets":{"imap-password":"…"}}`), so removing an
+  account is one delete. Writing over an entry that exists but cannot be decoded
+  (another program's blob under our name) replaces it; any other failure to read it is
+  returned and nothing is written. It may be at most 2560 bytes (Credential Manager's limit for
+  a generic credential), and a password that would not fit is refused with an error
+  that says so. You can see the entries in Control Panel, Credential Manager, Windows
+  Credentials, or with `cmdkey /list:WeMailIt*`.
+- **Persistence**: the `keyring` crate writes `CRED_PERSIST_ENTERPRISE`: the entry
+  belongs to this Windows user on this machine and, on a domain with roaming user
+  profiles, also roams with the profile. `keyring` 3 cannot choose
+  `CRED_PERSIST_LOCAL_MACHINE`, and calling `CredWriteW` directly would need `unsafe`
+  (forbidden in this workspace). On a machine without a roaming domain profile the two
+  behave the same.
+- **One Credential Manager call at a time.** Windows Credential Manager does not keep
+  concurrent calls apart. Measured on Windows 11 (build 26200) with `keyring`'s
+  `CredReadW`/`CredWriteW`/`CredDeleteW` on *different* target names: with 8 threads
+  each running write, read, delete, read on its own targets, every call reported the
+  right result, yet 18 to 36 of 400 deleted credentials were back afterwards; some
+  runs also saw a credential just written read back as not found, then reappear.
+  Serialising only writes and deletes was worse (reads overlapping them also lose
+  updates); one lock over every call gave zero, run after run. Three processes each
+  doing the same on one thread at the same time hit it too. So `secrets.rs` runs
+  every Credential Manager call, reads included, under one process-wide lock (a
+  `backend::Session`), and a read-change-write of an entry holds it throughout,
+  whichever store instance makes it. The store then guarantees, within this process:
+  no lost update between two kinds of one account; a write is read back and must
+  match, or the call fails; a delete (`delete`, `delete_account`) is read back and
+  must be gone, or the call fails (so removing an account never reports success while
+  the password is still there); only Windows' `ERROR_NOT_FOUND` counts as "no
+  entry", any other failure is an error. **What remains:** another process calling
+  Credential Manager at the same moment (any program: a browser, Git's credential
+  helper, `cmdkey`) is outside the lock and could, by the same Windows behaviour,
+  undo a write or a delete of ours after the read-back passed. The single-instance
+  lock rules out a second WeMailIt; nothing can rule out other programs.
+- **Other systems**: macOS and Linux have no store yet; `CredentialManagerStore` is a
+  stub there whose every call fails, so start-up reports `credential_manager`.
+
+### Desktop Start-Up
+
+`setup` calls `engine_host::start`: data directory, log, Credential Manager check (a
+lookup of an entry that does not exist), HTML helper command, then the engine with
+`StoreLocation::File(<data dir>/mail.db)`, `ConnectPolicy::desktop()`,
+`CredentialManagerStore` and `engine_host::desktop_limits()`. The managed state is
+`EngineState`: `Running` or `Failed(StartupError)`; nothing panics. `startup_status`
+returns `{"status":"ok","dataDir":"…"}` or
+`{"status":"error","kind":"…","message":"…","dataDir":"…"|null}` with `kind` one of
+`data_directory`, `already_running`, `credential_manager`, `database`,
+`helper_process`. The message is fixed text; the detail goes to the log only.
+
+**Limits.** The engine defaults are made for a shared server. The desktop raises
+`max_connections_per_owner` from 4 to 16 (and `max_connections` from 64 to 16, the
+one owner's share): every account belongs to the one local owner, so 4 would be
+shared by background sync of all accounts, opening bodies, sending and the Sent copy.
+Everything else keeps the default.
+
+**One instance.** `tauri-plugin-single-instance` makes a second launch focus the
+running window and exit; if the window was closed while work was still finishing
+(see **Sends survive closing the window**), the running instance opens it again and
+does not exit when that work ends. Behind it, the engine host holds an exclusive OS lock on
+`wemailit.lock` (`File::try_lock`, released when the process ends, also after a
+crash) while the engine is open; a second process on the same data directory gets
+`already_running`. The engine alone would not stop it: SQLite in WAL mode lets two
+processes open the same database.
+
+**HTML helper.** As in the server (see [HTML Mail](#html-mail), **Containment**),
+HTML mail is sanitised in a helper process: the desktop executable with the hidden
+argument `html-worker`, handled at the top of `main` before Tauri starts (no window,
+no log, no data directory, no secrets). Further arguments and a terminal on standard
+input are refused (exit 2). The binary installs the same capped global allocator as
+the server on every platform but Linux. A release build is a GUI-subsystem program;
+the engine starts the worker with piped standard input and output and
+`CREATE_NO_WINDOW`, which works the same. After start-up a background task runs
+`html_worker::self_check`; if it fails, it logs an error and HTML mail is shown as
+text. The server's glue is private to the server binary, so `worker.rs` and `main.rs`
+repeat those few lines.
+
+**Webview permissions.** `build.rs` declares the app's commands in an app manifest,
+so each gets an `allow-<command>` permission and is callable only when
+`capabilities/default.json` grants it. The capability lists exactly one
+`allow-<command>` per command and nothing else: no `core:default` (the UI uses no
+window, event, path or other core API), the window `main` only, and no `remote` URLs.
+A test keeps `commands::COMMANDS`, `build.rs`, `generate_handler!` in `lib.rs` and
+the capability in step, and checks the window and the absence of `remote`. A new command
+goes into all four.
+
+**Release builds.** Tauri decides at compile time whether the window loads the
+embedded UI or `build.devUrl` (`http://localhost:5173`): without its `custom-protocol`
+feature, `tauri::is_dev()` is true. The Tauri CLI turns that feature on for
+`cargo tauri build`; a plain `cargo build --release -p wemailit-desktop` does not, so
+that binary would load whatever answers on `localhost:5173` and hand it the app's
+commands. Such a build (not a debug build, in development mode) refuses to start:
+`build_guard` checks before Tauri opens anything, prints why and exits with failure, and
+`build.rs` prints a `cargo:warning` when it compiles one. Build a release that embeds
+the UI with `cargo build --release -p wemailit-desktop --features custom-protocol` (the
+crate's feature, which turns on Tauri's) or with the Tauri CLI. A build with the
+engine's `test-support` feature (a dev-dependency only) refuses to start too, in every
+profile; the `html-worker` mode is not affected. Its refusal prints the engine's marker
+(`wemailit_core::TEST_SUPPORT`), as the server's does, so the marker text is in any
+executable built with `test-support` and CI's search of the release binary for it is
+meaningful. `cargo tree -p wemailit-desktop -e
+normal,features | grep test-support` prints nothing: the app never links it. The CSP
+adds `object-src 'none'; base-uri 'none'; form-action 'none'`.
+
+**Desktop tests.** `cargo test -p wemailit-desktop` writes real entries to your
+Windows Credential Manager under a random `WeMailIt-Test-<pid>-<time>-<n>` prefix
+(never `WeMailIt/`) and deletes each one when the test ends, also when it fails. The
+`Cleanup` guard checks that each delete held and lists everything under the test's
+prefix with `cmdkey /list`; anything left fails the test. A regression test,
+`concurrent_use_loses_nothing_and_leaves_nothing_behind`, runs set, get, delete and
+`delete_account` from nine threads on three store instances for about three seconds;
+with the process-wide lock removed it fails on every run and leaves entries behind.
+Before that lock, parallel runs (the default) left a few entries on every run while
+all tests passed: the deletes and the checks after them succeeded, and the entries
+came back afterwards. Running another program that writes credentials at the same
+time as the tests can still, rarely, make them fail (see **One Credential Manager
+call at a time** above).
+
+Count leftovers correctly: Git Bash turns `/list` into a path, so a plain
+`cmdkey /list` there fails (and a `grep -c` after it prints 0). From Git Bash use
+`cmdkey //list | grep -c "target=WeMailIt"`; from PowerShell,
+`(cmdkey /list | Select-String 'target=WeMailIt').Count`. Both should print 0 after
+the tests. To remove test leftovers, from PowerShell only (Git Bash mangles
+`/delete:` too), and only for targets starting `WeMailIt-Test-`:
+
+```powershell
+cmdkey /list | Select-String 'target=(WeMailIt-Test-\S+)' |
+  ForEach-Object { cmdkey "/delete:$($_.Matches[0].Groups[1].Value)" }
+```
+
+`tests/mail_commands.rs` runs every mail command against the engine's fake IMAP and
+SMTP servers (TLS on `127.0.0.1`, passwords in a memory store); its last test checks
+the store-id binding end to end with two data directories and Credential Manager,
+under the same test prefix. Test data directories go
+under `WEMAILIT_DESKTOP_TEST_DIR` (or the system temp directory), never your profile.
+`tests/engine_start.rs` also starts the built `wemailit-desktop` executable as an HTML
+worker (`cargo test --release` does the same with the GUI-subsystem release build).
+On Windows a test executable that links Tauri does not start without the application
+manifest (`STATUS_ENTRYPOINT_NOT_FOUND`), which `tauri-build` links into the app
+binary only; `build.rs` links the same compiled resource into the integration tests
+and `lib.rs` into the library's unit tests.
+
+### Desktop Mail Commands
+
+The mail window of the desktop app reads the embedded engine through these commands,
+for the local owner only (`OwnerId::local()`, through its `OwnerHandle`). Each stands
+for one route of the server and returns that route's result shape:
+
+| Command | Arguments | Result | Server route |
+|---|---|---|---|
+| `mail_accounts` | `{}` | `MailAccountView[]` | `GET /mail/accounts` |
+| `mail_folders` | `{accountId}` | `MailFolderView[]` | `GET /mail/accounts/{id}/folders` |
+| `mail_conversations` | `{folderId, offset?, limit?}` (limit 1 to 500, default 50) | `ConversationPageView` | `GET /mail/folders/{id}/conversations` |
+| `mail_conversation` | `{conversationId}` | `ConversationView` | `GET /mail/conversations/{id}` |
+| `mail_search` | `{request: SearchRequest}` | `SearchPageView` | `POST /mail/search` |
+| `mail_body` | `{messageId}` | `MessageBodyView` (text and the HTML status, never HTML) | `GET /mail/messages/{id}/body` |
+| `mail_limits` | `{}` | `MailLimitsView` | `GET /mail/limits` |
+| `mail_sync_account` | `{accountId}` | `SyncResultView` (`running` after 20 s; the sync goes on) | `POST /mail/accounts/{id}/sync` |
+| `mail_set_flags` | `{folderId, request: FlagsRequest}` | `ActionReportView` | `POST /mail/folders/{id}/flags` |
+| `mail_move` | `{folderId, request: MoveRequest}` | `ActionReportView` | `POST /mail/folders/{id}/move` |
+| `mail_send` | `{accountId, request: SendMessageRequest}` | `SendResultView` | `POST /mail/accounts/{id}/send` |
+| `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
+| `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
+
+HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
+(see **In the desktop app** under [HTML Mail](#html-mail)).
+
+- **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
+  only the message id and the attachment's `index` from `mail_body`, never a path or a
+  file name (unknown fields are refused). It counts the save (60 a minute, `429
+  rate_limited`), checks the message is the local owner's, takes one of 2 places (`429
+  mail_busy`), and takes the attachment from the engine (body cache or mail server,
+  `BODY.PEEK`, so the message is not marked read; at most
+  `max_attachment_download_size`, 40 MiB, `413 message_too_large`; within 30 seconds,
+  `504`). Then Rust opens the native Save dialog itself (`rfd`, over the main window,
+  starting in the Downloads folder) through the small `SaveDialog` trait, which tests
+  replace. The suggested name is the engine's `safe_filename` of the message's name
+  (the server's download name), checked once more by `is_windows_safe_name` (not empty,
+  at most 120 characters, no control character, no `/ \ : * ? " < > |`, no device
+  name such as `CON`, `NUL`, `COM1` or `LPT1` with any extension, no leading or
+  trailing dot or space) and cleaned again or replaced by `attachment` if it somehow
+  fails. Closing the dialog answers `{status: "cancelled"}`, which is not an error. The
+  file is written into a new temporary file (`.wemailit-….part`) in the chosen folder,
+  in 64 KiB pieces, at most the engine's limit and within the server's sending deadline
+  (60 seconds plus one second per 64 KiB), flushed to disk, then renamed over the chosen
+  name; on any failure the temporary file is removed and an existing file of that name
+  is left as it was (`500` with a fixed text, or `413`, `504`). Before the rename the
+  temporary file is marked as coming from the internet: an NTFS `Zone.Identifier`
+  stream with `ZoneId=3` (`mark_from_internet`), which moves with the file, so the
+  chosen name never holds an unmarked file and `SmartScreen` and Office's Protected
+  View treat it as a download; a volume without streams (FAT32, exFAT) keeps the file unmarked,
+  logged at debug level. The write holds an in-flight guard, so closing the window
+  does not cut a file off. Only the chosen folder is written to. The file is never
+  opened or run. The window has no dialog or file
+  system permission; logs carry the command and the error code only.
+
+- **Arguments.** Ids are JSON integers (in results they stay strings, as on the
+  server). Every argument type refuses unknown fields; a wrong type, a missing field or
+  an unknown field is `400 invalid_body`, and the parser's detail is not echoed. An id
+  that is zero, negative, unknown or another owner's is `404 not_found`. Arguments are
+  at most 64 KiB of JSON, those of `mail_send` at most twice the largest message plus
+  1 MiB (`413 payload_too_large`). No command takes a path, URL, host name or SQL. The
+  folder of a flag change or move is checked to be the owner's before the request is
+  read, and the server's caps from `EngineLimits` apply: at most 1000 ids of each kind
+  and `max_action_messages` messages per action, 100 search results per page, 200
+  characters and 10 words per search, 100 recipients, 50 attachments of 20 MiB, 25 MiB
+  per message. The checks and texts are the server's (`selection`, `prepare` and the
+  search checks, ported).
+- **Contract.** The argument and result types are defined again in the desktop crate
+  (`commands/wire.rs`; it cannot depend on the server crate). `contract_tests.rs`
+  reads `api/openapi.json` and checks that every mail command (all but
+  `mail_save_attachment`, whose result is not the route's file) maps to one operation;
+  serialised results of every command, with every optional field filled and with them
+  empty, against the operation's response schema at the server's status (a field
+  missing on either side fails); every error the commands build, without `status`,
+  against `ApiError` with a status the mail routes list (or 500); and every argument,
+  ids turned into strings, against the request body schema and the path and query
+  parameters, no more and no fewer. The checker is a port of
+  `web/src/api/contract.test.ts`'s.
+- **Errors.** A failure rejects `invoke` with `{status, code, message, fields?,
+  retryAfterSeconds?}`: the server's `ApiError` body with the HTTP status the server
+  would have used, and the same codes (`not_found`, `invalid_body`,
+  `payload_too_large`, `validation_failed`, `rate_limited`, `sync_in_progress`,
+  `mail_busy`, `mail_authentication_failed`, `mail_server_unavailable`,
+  `mail_server_timeout`, `message_too_large`, `recipients_refused`,
+  `mail_action_refused`, `send_outcome_unknown`, `send_sign_in_rejected`, `internal`),
+  mapped from engine errors as the server maps them. An engine that did not start
+  answers every mail command with `500 internal`.
+- **Web client.** `web/src/api/tauri.ts` turns each answer into the same `Reply`
+  (status and body) the HTTP client gets, and `ReplyMailClient` in `http.ts` reads
+  both, so the texts and decisions (busy, throttled, retry a send with the same key)
+  are the same. Only two texts differ: a refused password says the password saved on
+  this computer is no longer accepted, instead of asking to sign in again. An id the
+  client cannot read is answered `404` without calling the app. A rejection that is
+  not a command's error is a 500 for reads and changes, and `ambiguous` for a send.
+- **Start.** The UI asks `startup_status` first: an error shows "WeMailIt Could Not
+  Start" with the engine's fixed message. Started with at least one account, the mail
+  window reads the engine (Sync, reading, search, Flag, Archive, Delete and sending);
+  with none, the first run and the sample data as before.
+- **Limits.** The server's per-person numbers, against a runaway UI loop: 20 syncs per
+  5 minutes, one sync at a time (`409 sync_in_progress`); 20 sent messages per 10
+  minutes and 200 recipients per hour, one send at a time (`429 mail_busy`, retry after
+  5 s), and a repeat of a recorded send is never refused; 120 searches per minute, 2 at
+  once; 120 flag changes and moves per minute (counted before anything is looked at),
+  2 at once. A refusal is `429 rate_limited` with `retryAfterSeconds`.
+- **Sends survive closing the window.** A send, the saving of its Sent copy, a flag
+  change and a move each run in a Tokio task of their own holding an in-flight guard;
+  dropping the command (the window closed) does not stop them. Writing a saved
+  attachment holds the same guard. Closing the last window asks to exit
+  (`RunEvent::ExitRequested`); while work is in flight, `lib.rs` prevents the exit and
+  exits once it has finished, at most 2 minutes later, unless a second launch opened
+  the window again meanwhile (then it keeps running). The Sent-copy
+  outcome is kept in memory by account and idempotency key for an hour, at most
+  10 000, as on the server; after a restart `mail_sent_copy` answers `not_found`.
+- **Logging.** A failed command logs its name and error code only (`warn` for 5xx,
+  `debug` otherwise), never arguments or mail content.
+- **Accounts** are added, changed and removed with the account commands below.
+
+### Desktop Account Commands
+
+First Time Setup and Settings → Accounts (`design/mockups/desktop-accounts.html`) add
+and manage the local owner's mail accounts through these commands
+(`commands/accounts.rs`). They follow the mail commands' rules: one JSON object of
+arguments, unknown fields refused (`400 invalid_body`), ids as JSON integers, the
+server's error body and codes, a per-command `allow-` permission in `build.rs`,
+`capabilities/default.json`, `COMMANDS` and `generate_handler!`. Arguments are at most
+16 KiB of JSON.
+
+| Command | Arguments | Result | Does |
+|---|---|---|---|
+| `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
+| `account_detect` | `{email}` | `{found, imap, smtp}` | Connects to `mail.<domain>` port 993 with TLS, without signing in. |
+| `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). |
+| `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
+| `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
+| `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
+| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`). |
+
+`AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
+`kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
+`port`, `security` `tls` or `starttls`), `lastSyncedAt` (the latest folder sync, Unix
+seconds, or null) and `state` (`{status, at}` or null).
+
+- **No server route.** The server adds mail accounts through Mailbox Login and has no
+  add, change or remove routes, so these commands have no operation to be checked
+  against. They reuse what the server has: its host, domain and email validation
+  (`settings.rs`, copied because the desktop crate cannot depend on the server crate),
+  its `Endpoint` shape, its error body and codes (plus `409 conflict` for a stopped
+  check, a code the API contract already lists) and its 15-second password check
+  (`MailOptions::verify_timeout`). `contract_tests.rs` checks the `MailAccountView`
+  fields and the endpoints against `api/openapi.json`, and every error these commands
+  build against `ApiError`.
+- **Validation.** Name required, at most 256 characters on one line; email address as
+  the server reads it; password required, at most 1024 characters; both servers or
+  neither (without them the Mailcow layout of the address's domain:
+  `mail.<domain>`, IMAP 993 TLS, SMTP 587 STARTTLS); a host is a DNS name or an IP
+  address (no scheme, path or port), never a cloud metadata address; a port from 1 to
+  65535; security `tls` or `starttls` (no unencrypted connections). An address already
+  on this computer is `422` on `email` (`duplicate`).
+- **Connect policy.** Unlike the server, the desktop engine runs with the permissive
+  desktop policy (`ConnectPolicy::desktop()`, it is the person's own computer): host
+  names that resolve to private networks are allowed, and so is any port. Cloud
+  metadata addresses are still refused. Certificates are always checked.
+- **Errors of a check.** A refused password is `422 mail_authentication_failed` on
+  `password` (`rejected`). A sending password the outgoing server refused (after the
+  incoming server took the mailbox password) is the same code on `smtpPassword`
+  (`rejected`). In Server Settings a refused saved password is on `password` (incoming)
+  or `smtpPassword` (outgoing) with the code `saved_rejected`; the saved password is
+  kept, since a new server refusing it says nothing about the one in use. A connection problem is on `imap.host` (or `smtp.host`, see
+  below) with the engine's reason as the code: `name_not_found`, `unreachable`,
+  `certificate`, `not_encrypted`, `not_allowed`, `no_answer`, `not_mail_server`
+  (`ConnectProblem` in the engine). A server that asks to wait is `502
+  mail_server_unavailable` on `form` (`try_later`). Texts are fixed, never the mail
+  server's words.
+- **What is checked.** The engine signs in to IMAP and lists the folders, then signs in
+  to the SMTP submission server and quits (`Engine::verify_smtp_login_within`): nothing
+  is sent. Only an SMTP `535` is a refused sending password; a `454` or other "try
+  later" answer is `try_later`. Server Settings does the same with the saved passwords
+  (`OwnerHandle::update_servers`; the sending password is the separate one if saved,
+  else the mailbox password). A connection problem while saving (after the checks
+  worked) is reported on `smtp.host`. The save waits for a running sync of the account
+  at most the check time limit (15 seconds, not the 20-minute sync timeout), because
+  the desktop holds its password lock, which every account's password commands share,
+  meanwhile; a sync still running then is `busy` ("try again in a moment") and nothing
+  changes.
+- **Server Settings.** The same IMAP host name (compared without case or a trailing
+  dot) counts as the same server: changing only the port or security, or only the
+  outgoing server, keeps the downloaded mail. A new IMAP host replaces the account's
+  folders and downloaded mail with the new server's folder list, in one store
+  transaction, only after both checks worked; the mail is downloaded again on the next
+  Sync. The web client asks first ("Changing The Incoming Server Removes Downloaded Mail
+  For This Account"). A failed check changes nothing.
+- **New server confirmation.** The saved passwords would be sent to whatever server
+  the arguments name, and the window's content is not trusted. So when the IMAP or
+  SMTP host name differs from the saved one (`HostChange::between`, the same
+  comparison), Rust asks first in a native warning dialog over the main window, before
+  any connection: "Sign In To A New Mail Server?", naming the account and, for each
+  server that changes, the saved host and the new host, each on a line of its own,
+  with Cancel and Sign In buttons (`NativeServerConfirm`, `rfd` with
+  `common-controls-v6` so the buttons carry these labels). Cancel is the first button,
+  so it is the default and Enter declines; any answer but Sign In (closing the dialog
+  too) declines. Declined is
+  `409 conflict` ("WeMailIt did not sign in to the new server. Nothing was changed.").
+  A port or security change on the same hosts asks nothing. A new host longer than
+  100 characters is refused before any dialog (`422`, `too_long` on `imap.host` or
+  `smtp.host`), so the dialog always shows hosts whole. The page cannot answer
+  the dialog: it is a Windows dialog, not part of the web content. Tests replace it
+  through the `ServerConfirm` trait.
+- **Passwords.** They travel only in the arguments of `account_add` and
+  `account_change_password`, are held as `Secret` (wiped when dropped, `[redacted]`
+  when printed) and go to the engine, which writes them to Windows Credential Manager.
+  No result and no error contains one, and nothing logs one. Not every copy is wiped:
+  Tauri lends a command only a reference to the IPC body, so the arguments are parsed
+  from a clone and Tauri's own copy of the JSON (and the webview's) is freed without
+  wiping; the size check reads the borrowed body without making another copy. The web client passes them
+  straight to the command and clears them from its state as soon as the call settles
+  (also when it fails). `smtpPassword` absent or null removes a separate sending
+  password saved before (`account_change_password`) or saves none (`account_add`).
+  `account_update_servers` takes no password: it uses the saved ones.
+- **Removing** deletes the account's saved passwords from Credential Manager first (the
+  store checks that each delete worked) and only then the account and its downloaded
+  mail from `mail.db`. If a password cannot be deleted, nothing is removed and the
+  command fails. Nothing on the mail server is touched. A sync of the account that is
+  running is stopped by the engine. Removing counts as an account check (the limit
+  below) and holds the password lock, so it cannot interleave with a password change or
+  a sync's password removal.
+- **A half-finished add.** If the sending password cannot be saved after the account
+  was added, the add removes the account again. If that removal fails too, the command
+  answers `500 internal` with "The sending password could not be saved, and the
+  account may still be listed. Remove it in Settings, then add it again." (logged as
+  `account_add` with the code only).
+- **Status** (`connected`, `password_needed`, `cannot_connect`) is what the last
+  sync, add, password change or Server Settings check found. The engine keeps it with
+  the account in `mail.db` (`OwnerHandle::record_sync_outcome`, migration 7), so it
+  survives a restart; an account never synced or checked has none.
+- **A refused saved password is removed only when the server says so plainly.** When a
+  sync's IMAP sign-in is answered `NO [AUTHENTICATIONFAILED]` (RFC 5530; the engine's
+  `Error::CredentialsRefused`, carried to the desktop as `MailError::auth =
+  CredentialsRefused`, which is never serialised), the desktop removes the saved IMAP
+  password (`OwnerHandle::remove_password`, the store's checked delete) and records
+  Password Needed, so WeMailIt does not keep trying it and lock the mailbox. A bare
+  `NO`, `NO [ALERT]` or other refusal records Password Needed but keeps the password
+  (such answers are also used for a locked or disabled mailbox). No password saved
+  (`MissingSecret`) records Password Needed and removes nothing. A timeout, a network
+  error or a "try later" answer never removes it. A password saved while that sync ran
+  is never removed by it: the sync reads the per-account counter under the password
+  lock when it starts; password changes, Server Settings and Remove hold that lock for
+  their whole run and bump the counter before and after saving; and the removal takes
+  the lock and compares the counter, so the outcome of an older sync, or of one that
+  started during a check, counts for nothing. Refused sends, body downloads and Server
+  Settings checks remove nothing.
+- **Limits.** Add, detect, change password, Server Settings and Remove count as account checks: 20 per
+  15 minutes (`429 rate_limited`; the server's sign-in budget is 20 checks, one more
+  every 3 minutes), on top of the engine's own limit on adding accounts (5 checks, then
+  one more each minute) and its cap of 20 accounts. One check runs at a time
+  (`429 mail_busy`). Each check times out after 15 seconds.
+- **Cancel.** `account_add_cancel` stops `account_add` while it is signing in; the add
+  then fails with `409 conflict` and nothing is saved. Once the sign-in worked the add
+  finishes; it runs in a task of its own, as do changing a password and removing, so
+  closing the window does not cut them off.
+- **Logging.** A failed command logs its name and error code only.
+- **Web client.** `web/src/api/tauriAccounts.ts` (`TauriAccountsClient`, part of
+  `DesktopHost`) calls the commands and turns their errors into `AccountError` with the
+  fields. The screens are in `web/src/accounts/` (`ServerSettingsDialog.tsx` for
+  Server Settings). In the mail window `AppShell` reads `account_list` again after every
+  sync; an account with `password_needed` turns the sync chip into "Password Needed"
+  with a notice (Change Password over the mail window, Sync Again). A desktop sync skips
+  an account whose saved password is refused and syncs the others.
+- **Not available yet.** Changing the name an account sends as, and background sync.
 
 ## Checks
 
@@ -1254,7 +1863,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 
 | Module | What it does |
 |---|---|
-| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending; fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
+| `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending, mail actions (`engine/actions.rs`); fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
 | `owner.rs` | `OwnerId`, the tenant an account belongs to. |
 | `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
 | `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
@@ -1264,7 +1873,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 | `smtp/client.rs` | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing. |
 | `tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP. |
 | `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
-| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
+| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `actions.rs` finds the messages of a mail action and applies a confirmed move. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
 | `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
 | `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
 | `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
@@ -1274,6 +1883,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 | `smtp/fake.rs`, `smtp/tests.rs`, `send_tests.rs` | Test-only fake SMTP server (also behind `test-support`, as `testing::FakeSmtp`); SMTP client tests; engine send tests (fake SMTP + fake IMAP). |
 | `live_tests.rs` | Tests against a real server (skipped unless configured, see below). |
 | `owner_tests.rs` | Multi-user tests: cross-owner refusal for every operation, fairness limits, the connect policy. |
+| `action_tests.rs` | Mail action tests against the fake IMAP server (see [Mail Actions](#mail-actions)). |
 
 Engine API (all `async` except construction):
 
@@ -1302,6 +1912,19 @@ Engine API (all `async` except construction):
   [Idempotent Sending](#idempotent-sending).
   `set_smtp_password(account, Option<Secret>)` sets a separate SMTP password (default:
   the IMAP password).
+- `set_flags`, `mark_read_on_open`, `move_messages`, `archive`, `move_to_trash`,
+  `mark_junk`, `mark_not_junk`: see [Mail Actions](#mail-actions). Nothing deletes mail
+  permanently.
+- `Engine::store_id()` and `OwnerHandle::store_id()`: the store's own random id, 32
+  lowercase hex characters (128 bits from the operating system's random source, via
+  rustls' `ring` provider), made once by the store migrations and kept in the `meta`
+  table (store migration 6, `key`/`value`, key `store_id`) for the life of the
+  database file. An in-memory store gets a fresh one at every open. It names this
+  database, for example to key secrets that belong to it, and says nothing about its
+  contents. Opening the store reads it once and caches it (`Db::open_store`).
+  `store/tests.rs` (`migration_6_gives_every_database_a_lasting_random_id`) upgrades a
+  version 5 database and checks the id is stable on reopen and differs per database;
+  `engine.rs` (`store_id_identifies_the_store`) checks the engine and owner handles.
 
 Account lifecycle: ids (accounts, folders, messages, conversations) are never reused
 (`AUTOINCREMENT`, store migration 2). Every operation on an account holds the
@@ -1449,14 +2072,122 @@ The submission runs in its own Tokio task that owns the account access: dropping
 caller's future does not cut off a message handed to SMTP, and the outcome is still
 recorded under the key and the Sent copy still saved.
 
+### Mail Actions
+
+`OwnerHandle` operations that change mail (`engine/actions.rs`; the SQL is in
+`store/actions.rs`):
+
+| Operation | What it does |
+|---|---|
+| `set_flags(ActionSelection, FlagChange { seen, flagged })` | `UID STORE +FLAGS` / `-FLAGS` (one per direction, not `.SILENT`, so the server reports the resulting flags, which are stored) |
+| `mark_read_on_open(folder, conversation)` | `\Seen` for the conversation's messages in that folder: the explicit read-on-open path. `fetch_body` keeps using `BODY.PEEK` and never marks anything read |
+| `move_messages(selection, MoveTarget)` | To a folder by id (same account, selectable, not virtual), or by role: `Inbox`, `Archive`, `Trash`, `Junk` |
+| `archive`, `move_to_trash`, `mark_junk` | `move_messages` to that role |
+| `mark_not_junk(selection)` | From Junk only, to the Inbox |
+
+`ActionSelection { folder, messages, conversations }`: a conversation stands for its
+messages **in that folder only**. Every id is looked up within the owner (and a
+restricted handle's scope) and must be in the folder; anything else is `not_found`,
+uniformly. The folder must be selectable. At most `EngineLimits::max_action_messages`
+(1000) messages, checked before and after expanding conversations. The result is an
+`ActionReport` with one `ActionResult { message, outcome, moved_to }` per message.
+
+- **Server first.** The engine logs in, `SELECT`s the folder (a stored `UIDVALIDITY`
+  that no longer matches is refused: sync first; a `READ-ONLY` select is refused), runs
+  the commands, and changes the store only for what the server confirmed. Messages the
+  server no longer has (no `FETCH` reply, then absent from a `UID SEARCH`) are `gone`
+  and removed locally.
+- **Moves.** `UID MOVE` when the server has `MOVE`; otherwise `UID COPY`, `UID STORE
+  +FLAGS.SILENT (\Deleted)` on exactly those UIDs and `UID EXPUNGE` of exactly those
+  UIDs (`UIDPLUS`; plain `EXPUNGE` is never sent). If the expunge fails, `\Deleted` is
+  removed again and the messages are `copied_not_removed`. Neither `MOVE` nor
+  `UIDPLUS`: `refused` before any command changes anything. Afterwards a `UID SEARCH`
+  checks which source UIDs are really gone.
+- **Batches.** UID sets are built from stored integers and split so that no command
+  names more than `MAX_UID_SET_LEN` (1000) bytes of set (`session::uid_batches`, runs
+  kept whole where they fit); every command of a move or flag change goes per batch.
+- **Detached, store update included.** After the sync lock is taken, the server work
+  and the store update run in a task of their own (`run_detached`): a caller that goes
+  away (closed tab, request time-out) cannot stop a move half-way or skip its store
+  update, which happens under the same sync lock.
+- **Cut-off moves.** Each batch records its phase before each command (`Phase` in
+  `engine/actions.rs`). If a move ends early (I/O error, `action_timeout`), and the
+  copy fallback may have left `\Deleted` on originals, the engine reconnects once (at
+  most 30 s, `RECOVERY_TIMEOUT`), checks which originals are still there and clears
+  `\Deleted` on exactly those. Per message: `copied_not_removed` (cleared),
+  `copied_marked_deleted` (clearing failed or could not be tried), `unknown` (a
+  `UID MOVE` or `UID COPY` without a completion, a `UID MOVE` refused after some
+  messages left, or a failed check after `MOVE` without `COPYUID`), `done` / `gone` /
+  `failed` when known. With any of the first three, both folders' stored
+  `highestmodseq` is cleared (`Store::mark_for_resync`) so their next sync fetches all
+  flags and compares UIDs. Account removal does not interrupt a move (it waits for it,
+  bounded by the two time limits); flag changes are interrupted.
+- **Local copy after a move.** With a `COPYUID` response (tagged or untagged), the moved
+  messages are inserted in the target folder under their new UIDs (flags, body, search
+  index, threading in the target's scope, so Junk/Trash stay separate) when the target's
+  stored `UIDVALIDITY` matches and every batch's `COPYUID` names the same validity;
+  otherwise the target picks them up at its next sync. A `COPYUID` naming a UID twice
+  (in either set) is ignored. If a row already exists under the new UID (a sync stored
+  it first), it is reused only when Message-ID, size and internal date match; otherwise
+  it is left alone and the moved message waits for the next sync.
+- **The sync checks such copies.** `fetch_new` fetches the envelope, size and internal
+  date of rows already stored at or above the last sync's `UIDNEXT` (the copies a move
+  stored), replaces any that do not match the server's message
+  (`Store::mismatched_copies`), and removes stored rows in that range that `UID SEARCH`
+  does not return (only when the search returned something). The expunge check
+  (step 4) already removed such rows whenever the counts differed; this makes it
+  happen in the same sync regardless.
+- **Junk keywords.** When the target folder's `PERMANENTFLAGS` allow keywords (`\*`, or
+  both `$Junk` and `$NotJunk`), Junk and Not Junk set `$Junk` / `$NotJunk` on the moved
+  copies (named by `COPYUID`) **after** the move, best effort, `.SILENT`: a refused move
+  leaves no keyword on a message still in the Inbox. Without `COPYUID` the keywords are
+  not set.
+- **Concurrency.** Actions take the account's sync lock, waiting up to
+  `action_lock_wait` (10 s, `Access::SyncWaitFor`) before answering `busy`. Moves are
+  cut off after `action_timeout` (2 min), flag changes after `flag_action_timeout`
+  (20 s, at most `action_timeout`). Flag changes use `+FLAGS` / `-FLAGS`, so a
+  different flag changed elsewhere meanwhile is kept; for the same flag the later change
+  wins (no `UNCHANGEDSINCE`). Flags the server reported before a flag change failed are
+  stored.
+- **Connections.** Every action logs in, selects, works and logs out; there is no
+  connection cache. The web client sends at most one automatic mark-read per
+  conversation the person keeps open for about a second, so there is nothing to
+  coalesce cheaply. A per-account cache of one selected, idle session (reused by the
+  next action within a few seconds, checked with `NOOP`, dropped on any error, on
+  account removal and when the sync takes the lock) would save the login; it is not
+  built.
+- **Errors.** Tagged `NO` with `READ-ONLY`, `NOPERM`, `CANNOT`, `TRYCREATE` or
+  `NONEXISTENT` becomes `ErrorCode::Refused` with a fixed text; validation problems are
+  `invalid_input` with field `target`, `change` or `messages`. Folder names reach IMAP
+  only as quoted strings or literals (`Command::astring`), never as atoms. A refused
+  command (`Error::CommandFailed`) displays and logs only the command name and the
+  response code (`IMAP UID MOVE failed [SERVERBUG]`), never the server's text.
+- **Tests.** `action_tests.rs` runs the operations against the fake IMAP server with
+  `MOVE` and `UIDPLUS` on and off, with and without CONDSTORE/QRESYNC: the conversation
+  scope, concurrent changes, gone messages, read-on-open, threading and search after a
+  move, no Archive folder, no permanent delete, junk keywords (and none after a refused
+  move), refusals, copied-not-removed, the cap, busy, non-selectable folders, a folder
+  name with quotes and backslashes, and another account's folder. Cut-off moves use the
+  fake's `drop_before` / `drop_after` (connection closed before or after carrying out a
+  verb), `fail_after` (carried out, then `NO`), `Hold` and a short `action_timeout`:
+  the caller dropped mid-move, the time limit, a connection lost after `UID COPY`,
+  before and after the `\Deleted` mark, a failed un-delete, a cut and a partial refusal
+  of `UID MOVE`, a lost check after `MOVE`. Also the flag time limit, 300 scattered UIDs
+  split into bounded commands, and `copyuid_override` (a forged `COPYUID`) for a reused
+  row that does not match, a copy stored under another message's UID and one under a
+  UID the server does not have. `owner_tests.rs` covers every new operation for
+  cross-owner and restricted-handle refusal. Nothing here has run against a real
+  Dovecot yet.
+
 ### Secret Store Contract
 
 `SecretStore` is synchronous and may block; the engine only calls it on Tokio's
 blocking pool. Keys are `SecretKey { owner, account, kind }` with the storage name
 `owner/<owner>/account/<id>/<kind>` (owner ids cannot contain `/`).
 `delete_account(owner, account)` must remove every key of that account at once.
-`MemorySecretStore` is the in-memory implementation. Persistent stores (not built
-yet) will need:
+`MemorySecretStore` is the in-memory implementation. The persistent stores are the
+server's `mail_secrets` table and the desktop app's Windows Credential Manager store
+(see "Desktop App"); both follow these rules:
 
 - **Server**: a table keyed by (owner, account, kind) holding the value encrypted with
   an AEAD (for example AES-256-GCM / XChaCha20-Poly1305) under a key from outside the

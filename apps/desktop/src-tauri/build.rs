@@ -1,5 +1,102 @@
 //! Tauri build script: validates `tauri.conf.json`, embeds icons and Windows resources.
+//!
+//! The app manifest lists the app's own commands, so Tauri generates an
+//! `allow-<command>` permission for each and the webview may call only the ones a
+//! capability grants (`capabilities/default.json`). Keep this list equal to
+//! `commands::COMMANDS` (a test checks it).
+
+//!
+//! It also warns about a release build that would load the development server:
+//! without the `custom-protocol` feature (which the Tauri CLI turns on) Tauri
+//! builds in development mode even in release. Such an executable refuses to
+//! start (`build_guard`), so it cannot be shipped by mistake.
 
 fn main() {
-    tauri_build::build();
+    println!("cargo:rerun-if-changed=windows-app-manifest.xml");
+    // One complete Windows manifest instead of two: tauri-build's default has
+    // only the Common Controls 6 dependency, and with the GNU toolchain MinGW's
+    // `default-manifest.o` (`asInvoker`, `longPathAware`) is linked in too,
+    // under the same resource id. `windows-app-manifest.xml` has all of both,
+    // so the manifest Windows reads (this one: the test executables, which
+    // need its Common Controls 6, start) lacks nothing of MinGW's. The GNU
+    // linker may still print a duplicate-resource message, because MinGW's
+    // object is still linked; that message is expected.
+    let attributes = tauri_build::Attributes::new().windows_attributes(
+        tauri_build::WindowsAttributes::new()
+            .app_manifest(include_str!("windows-app-manifest.xml")),
+    );
+    tauri_build::try_build(
+        attributes.app_manifest(tauri_build::AppManifest::new().commands(&[
+            "engine_info",
+            "startup_status",
+            "mail_accounts",
+            "mail_folders",
+            "mail_conversations",
+            "mail_conversation",
+            "mail_search",
+            "mail_body",
+            "mail_limits",
+            "mail_sync_account",
+            "mail_set_flags",
+            "mail_move",
+            "mail_send",
+            "mail_sent_copy",
+            "account_list",
+            "account_detect",
+            "account_add",
+            "account_add_cancel",
+            "account_change_password",
+            "account_remove",
+            "account_update_servers",
+            "mail_save_attachment",
+        ])),
+    )
+    .expect("failed to run the Tauri build script");
+    warn_about_development_release();
+    link_windows_resource_into_tests();
+}
+
+/// A release build in development mode loads `devUrl`; `build_guard` makes
+/// it refuse to start, and this says so at build time.
+fn warn_about_development_release() {
+    println!("cargo:rerun-if-env-changed=PROFILE");
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    if release && tauri_build::is_dev() {
+        println!(
+            "cargo:warning=This release build has no `custom-protocol` feature: it is in \
+             development mode and refuses to start. Build the app with the Tauri CLI (or \
+             `--features custom-protocol`)."
+        );
+    }
+}
+
+/// `tauri-build` links its Windows resource (which carries the application
+/// manifest, `windows-app-manifest.xml`, selecting Common Controls v6) into the
+/// binary only. Test executables link Tauri too, and without that manifest
+/// Windows refuses to start them
+/// (`STATUS_ENTRYPOINT_NOT_FOUND`: `TaskDialogIndirect` exists only in Common
+/// Controls v6). Link the same compiled resource into the test executables.
+fn link_windows_resource_into_tests() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let Some(out_dir) = std::env::var_os("OUT_DIR") else {
+        return;
+    };
+    let name = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        "libresource.a"
+    } else {
+        "resource.lib"
+    };
+    let resource = std::path::Path::new(&out_dir).join(name);
+    if resource.is_file() {
+        // Integration tests (`tests/`): by path.
+        println!("cargo:rustc-link-arg-tests={}", resource.display());
+        // The library's unit tests have no link-argument directive of their own:
+        // `src/lib.rs` links `resource` under `cfg(test)`, found here.
+        println!(
+            "cargo:rustc-link-search=native={}",
+            std::path::Path::new(&out_dir).display()
+        );
+    }
 }

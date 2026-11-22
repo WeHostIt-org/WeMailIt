@@ -1,0 +1,335 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { createDesktopHost, TauriMailClient, type Invoke } from "./tauri.ts";
+import { ApiError, type SendRequestWire } from "./types.ts";
+
+/** A command error as the desktop app sends it. */
+function commandError(status: number, code: string, extra: Record<string, unknown> = {}) {
+  return { status, code, message: "x", ...extra };
+}
+
+/** An `invoke` that answers each command from `answers` (a value, or a function). */
+function fakeInvoke(answers: Record<string, unknown>) {
+  const calls: { command: string; args: Record<string, unknown> }[] = [];
+  const invoke = vi.fn<Invoke>((command, args) => {
+    calls.push({ command, args });
+    if (!(command in answers)) return Promise.reject(new Error(`unexpected ${command}`));
+    const answer = answers[command];
+    const value = typeof answer === "function" ? (answer as () => unknown)() : answer;
+    // Tauri rejects with the command's error value, not an Error.
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    return value instanceof Rejection ? Promise.reject(value.error) : Promise.resolve(value);
+  });
+  return { invoke, calls };
+}
+
+class Rejection {
+  constructor(readonly error: unknown) {}
+}
+const reject = (error: unknown) => new Rejection(error);
+
+const page = { items: [], total: 0, offset: 0, limit: 50 };
+const report = { folderId: "3", done: 1, failed: 0, unknown: 0, results: [] };
+const sendRequest: SendRequestWire = {
+  idempotencyKey: "press-1",
+  to: [{ address: "bea@example.net" }],
+  cc: [],
+  bcc: [],
+  subject: "Hi",
+  text: "Hello",
+  attachments: [],
+  link: { kind: "reply", messageId: "11" },
+};
+
+describe("TauriMailClient", () => {
+  it("calls one command per method, with integer ids", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_accounts: [{ id: "1", email: "ada@example.com", displayName: "Ada" }],
+      mail_folders: [],
+      mail_conversations: page,
+      mail_conversation: { id: "9", accountId: "1", messages: [] },
+      mail_search: page,
+      mail_body: {
+        messageId: "11",
+        text: "Hi",
+        hasHtml: true,
+        html: { status: "ready", remoteImagesBlocked: 1, imagesRemoved: 0 },
+        attachments: [],
+      },
+      mail_limits: {
+        maxMessageBytes: 1,
+        maxAttachmentBytes: 1,
+        maxAttachments: 1,
+        maxRecipients: 1,
+        maxRequestBytes: 1,
+        maxActionMessages: 1,
+      },
+      mail_sync_account: { status: "completed", newMessages: 2, failedFolders: 0, partial: false },
+      mail_set_flags: report,
+      mail_move: report,
+      mail_send: {
+        messageId: "m@x",
+        accepted: ["bea@example.net"],
+        rejected: [],
+        sentCopy: { status: "saved", folderId: "4", messageId: null },
+        replayed: false,
+      },
+      mail_sent_copy: { status: "saved", folderId: "4", messageId: "30" },
+    });
+    const mail = new TauriMailClient(invoke);
+
+    expect(await mail.accounts()).toHaveLength(1);
+    await mail.folders("1");
+    await mail.conversations("3", { offset: 0, limit: 100 });
+    await mail.conversation("9");
+    await mail.search({ q: "invoice", offset: 0, limit: 100, folderId: "3" });
+    const body = await mail.body("11");
+    expect(body.html?.status).toBe("ready");
+    expect(mail.htmlUrl("11")).toBeNull();
+    expect((await mail.limits()).maxRecipients).toBe(1);
+    expect(await mail.syncAccount("1")).toEqual({
+      kind: "completed",
+      newMessages: 2,
+      failedFolders: 0,
+      partial: false,
+    });
+    expect((await mail.setFlags("3", { messageIds: ["11"], seen: true })).done).toBe(1);
+    await mail.moveMessages("3", { conversationIds: ["9"], targetFolderId: "5" });
+    const sent = await mail.send("1", sendRequest);
+    expect(sent.kind).toBe("sent");
+    expect(await mail.sentCopy("1", "press-1")).toEqual({
+      status: "saved",
+      folderId: "4",
+      messageId: "30",
+    });
+
+    expect(calls).toEqual([
+      { command: "mail_accounts", args: {} },
+      { command: "mail_folders", args: { accountId: 1 } },
+      { command: "mail_conversations", args: { folderId: 3, offset: 0, limit: 100 } },
+      { command: "mail_conversation", args: { conversationId: 9 } },
+      {
+        command: "mail_search",
+        args: { request: { q: "invoice", offset: 0, limit: 100, folderId: 3 } },
+      },
+      { command: "mail_body", args: { messageId: 11 } },
+      { command: "mail_limits", args: {} },
+      { command: "mail_sync_account", args: { accountId: 1 } },
+      {
+        command: "mail_set_flags",
+        args: {
+          folderId: 3,
+          request: { messageIds: [11], conversationIds: undefined, seen: true },
+        },
+      },
+      {
+        command: "mail_move",
+        args: {
+          folderId: 3,
+          request: { messageIds: undefined, conversationIds: [9], targetFolderId: 5 },
+        },
+      },
+      {
+        command: "mail_send",
+        args: {
+          accountId: 1,
+          request: { ...sendRequest, link: { kind: "reply", messageId: 11 } },
+        },
+      },
+      { command: "mail_sent_copy", args: { accountId: 1, idempotencyKey: "press-1" } },
+    ]);
+  });
+
+  it("answers an unreadable id itself, as the server does: not found", async () => {
+    const { invoke } = fakeInvoke({});
+    const mail = new TauriMailClient(invoke);
+    for (const bad of ["0", "-1", "abc", "1e3", "99999999999999999999"]) {
+      await expect(mail.folders(bad)).rejects.toMatchObject({ status: 404 });
+    }
+    await expect(mail.setFlags("3", { messageIds: ["x"], seen: true })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("maps command errors to the same texts as the server's", async () => {
+    const { invoke } = fakeInvoke({
+      mail_folders: reject(commandError(404, "not_found")),
+      mail_conversation: reject(commandError(502, "mail_server_unavailable")),
+      mail_body: reject(commandError(422, "mail_authentication_failed")),
+      mail_search: reject(
+        commandError(422, "validation_failed", {
+          fields: [{ field: "q", code: "too_long", message: "x" }],
+        }),
+      ),
+      mail_set_flags: reject(commandError(429, "mail_busy", { retryAfterSeconds: 5 })),
+      mail_move: reject(
+        commandError(422, "validation_failed", {
+          fields: [
+            { field: "target", code: "required", message: "Give either target or targetFolderId." },
+          ],
+        }),
+      ),
+      mail_sync_account: reject(commandError(429, "rate_limited", { retryAfterSeconds: 42 })),
+      mail_sent_copy: reject(commandError(404, "not_found")),
+      mail_limits: reject("Tauri refused the command"),
+    });
+    const mail = new TauriMailClient(invoke);
+    await expect(mail.folders("1")).rejects.toEqual(
+      new ApiError(
+        "This item is no longer available. Sync to bring the list up to date.",
+        404,
+        "not_found",
+      ),
+    );
+    await expect(mail.conversation("9")).rejects.toMatchObject({
+      message: "The mail server cannot be reached right now. Try again later.",
+      code: "mail_server_unavailable",
+    });
+    // The desktop's own text: there is no sign-in to repeat.
+    await expect(mail.body("11")).rejects.toMatchObject({
+      message:
+        "The mail server no longer accepts the password saved on this computer for this account.",
+    });
+    await expect(mail.search({ q: "x", offset: 0, limit: 50 })).rejects.toMatchObject({
+      message: "Use at most 200 characters and 10 words.",
+      status: 422,
+    });
+    await expect(mail.setFlags("3", { messageIds: ["1"], seen: true })).rejects.toMatchObject({
+      message: "Other changes are still running. Wait a moment and try again.",
+      code: "mail_busy",
+    });
+    await expect(mail.moveMessages("3", { messageIds: ["1"] })).rejects.toMatchObject({
+      message: "Give either target or targetFolderId.",
+    });
+    expect(await mail.syncAccount("1")).toEqual({ kind: "throttled", retryAfterSeconds: 42 });
+    expect(await mail.sentCopy("1", "gone")).toBeNull();
+    await expect(mail.limits()).rejects.toMatchObject({ status: 500 });
+    await expect(mail.attachment()).rejects.toMatchObject({ code: "not_available_yet" });
+  });
+
+  it("gives the mail frame's address on the app's scheme, from plain ids only", () => {
+    const convert = (path: string, protocol: string) =>
+      `http://${protocol}.localhost/${encodeURIComponent(path)}`;
+    const mail = new TauriMailClient(fakeInvoke({}).invoke, convert);
+    expect(mail.htmlUrl("11")).toBe("http://wemailit-mail.localhost/11");
+    for (const bad of ["0", "-1", "01", "1.5", "a", "11/../x", "11?x", "99999999999999999"])
+      expect(mail.htmlUrl(bad)).toBeNull();
+    // Elsewhere Tauri's own form is used as it is.
+    const other = new TauriMailClient(fakeInvoke({}).invoke, (p, s) => `${s}://localhost/${p}`);
+    expect(other.htmlUrl("7")).toBe("wemailit-mail://localhost/7");
+    // Outside the app (no `convertFileSrc`): no frame, the text is shown.
+    expect(new TauriMailClient(fakeInvoke({}).invoke).htmlUrl("11")).toBeNull();
+  });
+
+  it("saves attachments through the app with the two ids only, and reads its errors", async () => {
+    const answers: Record<string, unknown> = { mail_save_attachment: { status: "saved" } };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.saveAttachment("11", 0)).toBe("saved");
+    expect(calls).toEqual([{ command: "mail_save_attachment", args: { messageId: 11, index: 0 } }]);
+    answers.mail_save_attachment = { status: "cancelled" };
+    expect(await mail.saveAttachment("11", 2)).toBe("cancelled");
+    // Unreadable ids never reach the app.
+    await expect(mail.saveAttachment("x", 0)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.saveAttachment("11", -1)).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(2);
+    const cases: [unknown, string][] = [
+      [
+        commandError(413, "message_too_large"),
+        "This attachment is larger than WeMailIt downloads.",
+      ],
+      [
+        commandError(429, "mail_busy"),
+        "Other attachments are still being saved. Wait for them to finish and try again.",
+      ],
+      [
+        { status: 500, code: "internal", message: "The attachment could not be saved there." },
+        "The attachment could not be saved there.",
+      ],
+      [commandError(404, "not_found"), "This item is no longer available."],
+      [commandError(429, "rate_limited"), "Too many requests."],
+      [{ status: 200, unexpected: true }, "The desktop app did not answer."],
+    ];
+    for (const [error, text] of cases) {
+      answers.mail_save_attachment = reject(error);
+      await expect(mail.saveAttachment("11", 0)).rejects.toThrow(text);
+    }
+    answers.mail_save_attachment = { status: "lost" };
+    await expect(mail.saveAttachment("11", 0)).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("reads send outcomes like the server's, and an unknown failure is ambiguous", async () => {
+    const answers: Record<string, unknown> = {};
+    const { invoke } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    const cases: [unknown, unknown][] = [
+      [
+        commandError(429, "mail_busy", { retryAfterSeconds: 5 }),
+        { kind: "busy", retryAfterSeconds: 5 },
+      ],
+      [
+        commandError(429, "rate_limited", { retryAfterSeconds: 60 }),
+        { kind: "throttled", retryAfterSeconds: 60 },
+      ],
+      [commandError(502, "send_outcome_unknown"), { kind: "unknown" }],
+      [commandError(413, "message_too_large"), { kind: "tooLarge" }],
+      [commandError(422, "send_sign_in_rejected"), { kind: "signInRejected" }],
+      [
+        commandError(422, "recipients_refused", {
+          fields: [{ field: "to[0]", code: "550", message: "No such user" }],
+        }),
+        { kind: "refused", recipients: [{ field: "to[0]", code: "550", reason: "No such user" }] },
+      ],
+      [
+        commandError(422, "mail_authentication_failed"),
+        {
+          kind: "failed",
+          message:
+            "The mail server no longer accepts the password saved on this computer for this account. Nothing was sent.",
+        },
+      ],
+      [commandError(400, "invalid_body"), { kind: "invalid", fields: [] }],
+      // Not a command's error: the send may have started.
+      ["the app is closing", { kind: "ambiguous" }],
+    ];
+    for (const [error, expected] of cases) {
+      answers.mail_send = reject(error);
+      expect(await mail.send("1", sendRequest)).toEqual(expected);
+    }
+    // An unreadable link is sent as id 0: the engine answers "link not found".
+    answers.mail_send = reject(commandError(422, "validation_failed"));
+    await mail.send("1", { ...sendRequest, link: { kind: "forward", messageId: "nope" } });
+    expect(invoke.mock.lastCall?.[1]).toMatchObject({
+      request: { link: { kind: "forward", messageId: 0 } },
+    });
+  });
+});
+
+describe("createDesktopHost", () => {
+  it("reads the start-up status, and an engine that does not answer is an error", async () => {
+    const ok = fakeInvoke({ startup_status: { status: "ok", dataDir: "D:/data" } });
+    expect(await createDesktopHost(ok.invoke).startupStatus()).toEqual({
+      status: "ok",
+      dataDir: "D:/data",
+    });
+    const failed = fakeInvoke({
+      startup_status: {
+        status: "error",
+        kind: "already_running",
+        message: "Already open.",
+        dataDir: null,
+      },
+    });
+    expect(await createDesktopHost(failed.invoke).startupStatus()).toMatchObject({
+      status: "error",
+      message: "Already open.",
+    });
+    const silent = fakeInvoke({ startup_status: reject(new Error("no ipc")) });
+    expect(await createDesktopHost(silent.invoke).startupStatus()).toMatchObject({
+      status: "error",
+    });
+    const odd = fakeInvoke({ startup_status: 42 });
+    expect((await createDesktopHost(odd.invoke).startupStatus()).status).toBe("error");
+  });
+});

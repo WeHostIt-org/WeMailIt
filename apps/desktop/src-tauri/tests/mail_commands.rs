@@ -1,0 +1,991 @@
+//! The mail commands end to end: a desktop engine on a temporary data
+//! directory, an account on the fake IMAP and SMTP servers (TLS, real protocol
+//! conversations), and every command called through `dispatch` exactly as the
+//! Tauri wrappers call it.
+//!
+//! Passwords live in a memory store here, except in the Credential Manager test
+//! at the end, which writes only under a `WeMailIt-Test-` prefix and removes
+//! everything it wrote.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use wemailit_core::testing::{FakeImap, FakeSmtp, FakeSmtpOptions};
+use wemailit_core::{
+    AccountConfig, AccountId, HtmlWorker, MemorySecretStore, OwnerId, Secret, TestHooks,
+    TransportSecurity,
+};
+use wemailit_desktop_lib::commands::attachments::{self, SaveDialog};
+use wemailit_desktop_lib::commands::error::CommandError;
+use wemailit_desktop_lib::commands::limits::{Policy, WindowLimit};
+use wemailit_desktop_lib::commands::mail::dispatch;
+use wemailit_desktop_lib::commands::MailHost;
+use wemailit_desktop_lib::engine_host::{self, EngineHost, HostSecrets};
+use wemailit_desktop_lib::{mail_frame, paths};
+
+const ADA: &str = "ada@example.com";
+const ADA_PASSWORD: &str = "Ada-Mailbox-Secret-1";
+const BEA: &str = "bea@example.net";
+
+fn test_dir(name: &str) -> PathBuf {
+    // Tests run in parallel: a counter keeps their directories apart.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let base = std::env::var_os("WEMAILIT_DESKTOP_TEST_DIR").map_or_else(
+        || std::env::temp_dir().join("wemailit-desktop-tests"),
+        PathBuf::from,
+    );
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    base.join(format!("{name}-{}-{nanos}-{n}", std::process::id()))
+}
+
+struct Fixture {
+    imap: FakeImap,
+    smtp: FakeSmtp,
+    mail: MailHost,
+    host: Option<EngineHost>,
+    dir: PathBuf,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        drop(self.host.take());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn fakes(smtp: FakeSmtpOptions) -> (FakeImap, FakeSmtp, TestHooks) {
+    let imap = FakeImap::start().await;
+    imap.add_user(ADA, ADA_PASSWORD);
+    imap.add_message(
+        "INBOX",
+        "m1@example.net",
+        "Quarterly invoice",
+        "Please pay soon.",
+    );
+    imap.add_message_with_attachment("INBOX", "m2@example.net", "Holiday photos", "See attached.");
+    let smtp = FakeSmtp::start(FakeSmtpOptions {
+        users: vec![(ADA.to_owned(), ADA_PASSWORD.to_owned())],
+        ..smtp
+    })
+    .await;
+    let hooks = TestHooks::trust_roots(&[
+        imap.certificate_der().to_vec(),
+        smtp.certificate_der().to_vec(),
+    ])
+    .unwrap();
+    (imap, smtp, hooks)
+}
+
+fn account_config(imap: &FakeImap, smtp: &FakeSmtp) -> AccountConfig {
+    let mut config = AccountConfig::mailcow("Ada", ADA, "127.0.0.1");
+    config.imap.port = imap.port();
+    config.smtp.port = smtp.port();
+    config.smtp.security = TransportSecurity::Tls;
+    config
+}
+
+async fn fixture_with(policy: &Policy, smtp: FakeSmtpOptions) -> Fixture {
+    let (imap, smtp, hooks) = fakes(smtp).await;
+    let dir = test_dir("mail-commands");
+    let data = paths::prepare(dir.clone()).unwrap();
+    let host = engine_host::open_with_hooks(
+        data,
+        HostSecrets::Other(Arc::new(MemorySecretStore::new())),
+        HtmlWorker::InProcess,
+        hooks,
+    )
+    .unwrap();
+    let engine = host.engine().clone();
+    engine
+        .for_owner(OwnerId::local())
+        .add_account(
+            account_config(&imap, &smtp),
+            Secret::new(ADA_PASSWORD.into()),
+        )
+        .await
+        .unwrap();
+    Fixture {
+        imap,
+        smtp,
+        mail: MailHost::with_policy(Some(engine), *policy),
+        host: Some(host),
+        dir,
+    }
+}
+
+async fn fixture() -> Fixture {
+    fixture_with(&Policy::desktop(), FakeSmtpOptions::default()).await
+}
+
+impl Fixture {
+    async fn call(&self, name: &str, args: Value) -> Value {
+        match dispatch(&self.mail, name, args).await {
+            Ok(v) => v,
+            Err(e) => panic!("{name}: {e:?}"),
+        }
+    }
+
+    async fn fail(&self, name: &str, args: Value) -> CommandError {
+        match dispatch(&self.mail, name, args).await {
+            Ok(v) => panic!("{name} succeeded: {v}"),
+            Err(e) => e,
+        }
+    }
+
+    async fn account(&self) -> i64 {
+        num(&self.call("mail_accounts", json!({})).await[0]["id"])
+    }
+
+    /// The folder with this role.
+    async fn folder(&self, role: &str) -> i64 {
+        let account = self.account().await;
+        let folders = self
+            .call("mail_folders", json!({ "accountId": account }))
+            .await;
+        let folder = folders
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["role"] == role)
+            .unwrap_or_else(|| panic!("no {role} folder in {folders}"));
+        num(&folder["id"])
+    }
+
+    /// The folder with this name.
+    async fn folder_named(&self, name: &str) -> i64 {
+        let account = self.account().await;
+        let folders = self
+            .call("mail_folders", json!({ "accountId": account }))
+            .await;
+        let folder = folders
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} folder in {folders}"));
+        num(&folder["id"])
+    }
+
+    async fn synced(&self) -> i64 {
+        let account = self.account().await;
+        let sync = self
+            .call("mail_sync_account", json!({ "accountId": account }))
+            .await;
+        assert_eq!(sync["status"], "completed", "{sync}");
+        account
+    }
+}
+
+/// An id from a result (a string, as on the server) as a command argument.
+fn num(v: &Value) -> i64 {
+    v.as_str()
+        .unwrap_or_else(|| panic!("not an id: {v}"))
+        .parse()
+        .unwrap()
+}
+
+fn code(e: &CommandError) -> &'static str {
+    e.code.as_str()
+}
+
+fn send_args(account: i64, key: &str, to: &str) -> Value {
+    json!({
+        "accountId": account,
+        "request": {
+            "idempotencyKey": key,
+            "to": [{ "address": to }],
+            "subject": "Hello",
+            "text": "Hi Bea",
+            "attachments": [{
+                "filename": "note.txt",
+                "contentType": "text/plain",
+                "contentBase64": "aGVsbG8="
+            }]
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_and_searching_mail() {
+    let f = fixture().await;
+    let accounts = f.call("mail_accounts", json!({})).await;
+    assert_eq!(accounts[0]["email"], ADA);
+    assert_eq!(accounts[0]["displayName"], "Ada");
+    let account = f.synced().await;
+    let inbox = f.folder("inbox").await;
+
+    let page = f
+        .call(
+            "mail_conversations",
+            json!({ "folderId": inbox, "limit": 10 }),
+        )
+        .await;
+    assert_eq!(page["total"], 2, "{page}");
+    assert_eq!(page["limit"], 10);
+    let holiday = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["subject"] == "Holiday photos")
+        .unwrap();
+    assert_eq!(holiday["hasAttachments"], true);
+
+    let conversation = f
+        .call(
+            "mail_conversation",
+            json!({ "conversationId": num(&holiday["id"]) }),
+        )
+        .await;
+    assert_eq!(num(&conversation["accountId"]), account);
+    let message = num(&conversation["messages"][0]["id"]);
+
+    let body = f.call("mail_body", json!({ "messageId": message })).await;
+    assert!(body["text"].as_str().unwrap().contains("See attached."));
+    assert_eq!(body["attachments"][0]["filename"], "a.pdf");
+    assert!(body.get("htmlUrl").is_none() && body.get("html").is_some());
+
+    let found = f
+        .call("mail_search", json!({ "request": { "q": "invoice" } }))
+        .await;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["items"][0]["subject"], "Quarterly invoice");
+    assert_eq!(num(&found["items"][0]["folderId"]), inbox);
+    let none = f
+        .call(
+            "mail_search",
+            json!({ "request": { "q": "invoice", "folderId": f.folder("trash").await } }),
+        )
+        .await;
+    assert_eq!(none["total"], 0);
+
+    let limits = f.call("mail_limits", json!({})).await;
+    assert_eq!(limits["maxRecipients"], 100);
+    assert_eq!(limits["maxActionMessages"], 1000);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn flags_and_moves_reach_the_mail_server() {
+    let f = fixture().await;
+    f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let first = &page["items"][0];
+    let conversation = f
+        .call(
+            "mail_conversation",
+            json!({ "conversationId": num(&first["id"]) }),
+        )
+        .await;
+    let message = num(&conversation["messages"][0]["id"]);
+    let uids_before = f.imap.uids("INBOX");
+
+    let report = f
+        .call(
+            "mail_set_flags",
+            json!({ "folderId": inbox, "request": { "messageIds": [message], "seen": true, "flagged": true } }),
+        )
+        .await;
+    assert_eq!(report["done"], 1, "{report}");
+    assert_eq!(report["results"][0]["outcome"], "done");
+    let flagged: Vec<_> = uids_before
+        .iter()
+        .filter_map(|uid| f.imap.flags("INBOX", *uid))
+        .filter(|flags| flags.iter().any(|x| x == "\\Flagged"))
+        .collect();
+    assert_eq!(flagged.len(), 1);
+
+    // By id (the fake's Archive has no special-use role).
+    let archive = f.folder_named("Archive").await;
+    let moved = f
+        .call(
+            "mail_move",
+            json!({ "folderId": inbox, "request": { "messageIds": [message], "targetFolderId": archive } }),
+        )
+        .await;
+    assert_eq!(moved["done"], 1, "{moved}");
+    assert_eq!(num(&moved["targetFolderId"]), archive);
+    assert_eq!(f.imap.uids("INBOX").len(), uids_before.len() - 1);
+    assert_eq!(f.imap.uids("Archive").len(), 1);
+    // By purpose: the other conversation to Trash ("Delete"), not expunged.
+    let other = num(&page["items"][1]["id"]);
+    let trashed = f
+        .call(
+            "mail_move",
+            json!({ "folderId": inbox, "request": { "conversationIds": [other], "target": "trash" } }),
+        )
+        .await;
+    assert_eq!(trashed["done"], 1, "{trashed}");
+    assert_eq!(num(&trashed["targetFolderId"]), f.folder("trash").await);
+    assert_eq!(f.imap.uids("Trash").len(), 1);
+    assert_eq!(f.mail.in_flight().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_saves_a_sent_copy_and_a_repeat_sends_nothing() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let sent = f
+        .call("mail_send", send_args(account, "press-1", BEA))
+        .await;
+    assert_eq!(sent["accepted"], json!([BEA]), "{sent}");
+    assert_eq!(sent["replayed"], false);
+    assert_eq!(f.smtp.messages().len(), 1);
+    assert_eq!(f.smtp.messages()[0].recipients, vec![BEA.to_owned()]);
+
+    // The Sent copy: saved by now (or still pending), and then asked for.
+    let mut copy = f
+        .call(
+            "mail_sent_copy",
+            json!({ "accountId": account, "idempotencyKey": "press-1" }),
+        )
+        .await;
+    for _ in 0..50 {
+        if copy["status"] != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        copy = f
+            .call(
+                "mail_sent_copy",
+                json!({ "accountId": account, "idempotencyKey": "press-1" }),
+            )
+            .await;
+    }
+    assert_eq!(copy["status"], "saved", "{copy}");
+    assert_eq!(num(&copy["folderId"]), f.folder("sent").await);
+    assert_eq!(f.imap.uids("Sent").len(), 1);
+
+    // The same press again: answered from the record, nothing sent.
+    let again = f
+        .call("mail_send", send_args(account, "press-1", BEA))
+        .await;
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!(f.smtp.messages().len(), 1);
+    assert_eq!(f.imap.uids("Sent").len(), 1);
+
+    // Unknown keys, and another account's, are not found.
+    let e = f
+        .fail(
+            "mail_sent_copy",
+            json!({ "accountId": account, "idempotencyKey": "press-2" }),
+        )
+        .await;
+    assert_eq!(code(&e), "not_found");
+    let e = f
+        .fail(
+            "mail_sent_copy",
+            json!({ "accountId": account + 1, "idempotencyKey": "press-1" }),
+        )
+        .await;
+    assert_eq!(code(&e), "not_found");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_goes_on_when_its_command_is_dropped_and_holds_the_exit() {
+    let f = fixture_with(
+        &Policy::desktop(),
+        FakeSmtpOptions {
+            hold_after_data: true,
+            ..FakeSmtpOptions::default()
+        },
+    )
+    .await;
+    let account = f.account().await;
+    let (reached, release) = f.smtp.held().unwrap();
+    let mail = f.mail.clone();
+    let command = tokio::spawn(async move {
+        dispatch(&mail, "mail_send", send_args(account, "press-close", BEA)).await
+    });
+    reached.notified().await;
+    // The window closes: the command's future is dropped mid-send.
+    command.abort();
+    let _ = command.await;
+    assert!(
+        f.mail.in_flight().count() > 0,
+        "the send must hold the exit"
+    );
+    assert!(
+        !f.mail
+            .in_flight()
+            .wait_idle(Duration::from_millis(200))
+            .await
+    );
+    // A second send meanwhile is refused: one at a time.
+    let e = f
+        .fail("mail_send", send_args(account, "press-other", BEA))
+        .await;
+    assert_eq!(code(&e), "mail_busy");
+    assert_eq!(e.retry_after_seconds, Some(5));
+    release.notify_one();
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(20)).await);
+    assert_eq!(f.smtp.messages().len(), 1);
+    // The outcome was recorded although nobody waited for it.
+    let copy = f
+        .call(
+            "mail_sent_copy",
+            json!({ "accountId": account, "idempotencyKey": "press-close" }),
+        )
+        .await;
+    assert_ne!(copy["status"], "unknown", "{copy}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // one table of refusals
+async fn arguments_are_checked_before_anything_else() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let inbox = f.folder("inbox").await;
+
+    // Unknown fields, wrong types, missing fields, a raw value.
+    for (name, args) in [
+        ("mail_accounts", json!({ "path": "C:/" })),
+        (
+            "mail_folders",
+            json!({ "accountId": account, "host": "evil" }),
+        ),
+        ("mail_folders", json!({ "accountId": account.to_string() })),
+        ("mail_folders", json!({})),
+        (
+            "mail_conversations",
+            json!({ "folderId": inbox, "sql": "1=1" }),
+        ),
+        (
+            "mail_search",
+            json!({ "request": { "q": "x", "url": "http://x" } }),
+        ),
+        (
+            "mail_set_flags",
+            json!({ "folderId": inbox, "request": { "messageIds": ["1"] } }),
+        ),
+        (
+            "mail_send",
+            json!({ "accountId": account, "request": { "idempotencyKey": "k" } }),
+        ),
+        ("mail_body", json!("not an object")),
+    ] {
+        let e = f.fail(name, args).await;
+        assert_eq!(code(&e), "invalid_body", "{name}");
+        assert_eq!(e.status, 400);
+    }
+
+    // Zero, negative and foreign ids are "not found".
+    for (name, args) in [
+        ("mail_folders", json!({ "accountId": 0 })),
+        ("mail_folders", json!({ "accountId": -1 })),
+        ("mail_folders", json!({ "accountId": account + 100 })),
+        ("mail_conversations", json!({ "folderId": 999_999 })),
+        ("mail_conversation", json!({ "conversationId": -7 })),
+        ("mail_body", json!({ "messageId": 999_999 })),
+        ("mail_sync_account", json!({ "accountId": 0 })),
+        (
+            "mail_set_flags",
+            json!({ "folderId": 999_999, "request": { "messageIds": [1], "seen": true } }),
+        ),
+        (
+            "mail_move",
+            json!({ "folderId": -1, "request": { "messageIds": [1], "target": "trash" } }),
+        ),
+        (
+            "mail_set_flags",
+            json!({ "folderId": inbox, "request": { "messageIds": [0], "seen": true } }),
+        ),
+    ] {
+        let e = f.fail(name, args).await;
+        assert_eq!((code(&e), e.status), ("not_found", 404), "{name}");
+    }
+
+    // The server's field problems.
+    let e = f
+        .fail(
+            "mail_conversations",
+            json!({ "folderId": inbox, "limit": 501 }),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("validation_failed", 422));
+    assert_eq!(e.fields.as_ref().unwrap()[0].field, "limit");
+    let e = f.fail("mail_search", json!({ "request": {} })).await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].code, "required");
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "q": "word ".repeat(11) } }),
+        )
+        .await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].code, "too_long");
+    let e = f
+        .fail(
+            "mail_search",
+            json!({ "request": { "q": "x", "limit": 101 } }),
+        )
+        .await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].field, "limit");
+    let e = f
+        .fail(
+            "mail_set_flags",
+            json!({ "folderId": inbox, "request": { "messageIds": [1] } }),
+        )
+        .await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].field, "seen");
+    let e = f
+        .fail(
+            "mail_set_flags",
+            json!({ "folderId": inbox, "request": { "seen": true } }),
+        )
+        .await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].code, "required");
+    let too_many: Vec<i64> = (1..=1001).collect();
+    let e = f
+        .fail(
+            "mail_move",
+            json!({ "folderId": inbox, "request": { "messageIds": too_many, "target": "trash" } }),
+        )
+        .await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].code, "too_many");
+    let e = f
+        .fail(
+            "mail_move",
+            json!({ "folderId": inbox, "request": { "messageIds": [1], "target": "trash", "targetFolderId": inbox } }),
+        )
+        .await;
+    assert_eq!(e.fields.as_ref().unwrap()[0].field, "target");
+    let e = f
+        .fail("mail_send", send_args(account, "has space", BEA))
+        .await;
+    assert_eq!((code(&e), e.status), ("validation_failed", 422));
+    let e = f
+        .fail("mail_send", send_args(account, "k-bad", "not-an-address"))
+        .await;
+    assert_eq!(code(&e), "validation_failed");
+
+    // Oversized arguments.
+    let big = "x".repeat(70 * 1024);
+    let e = f
+        .fail("mail_search", json!({ "request": { "q": big } }))
+        .await;
+    assert_eq!((code(&e), e.status), ("payload_too_large", 413));
+
+    // Not a mail command.
+    assert_eq!(
+        code(&f.fail("mail_add_account", json!({})).await),
+        "not_found"
+    );
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limits_refuse_a_runaway_loop() {
+    let minute = Duration::from_secs(60);
+    let mut policy = Policy::desktop();
+    policy.syncs = WindowLimit {
+        max: 2,
+        window: minute,
+    };
+    policy.actions = WindowLimit {
+        max: 2,
+        window: minute,
+    };
+    policy.searches = WindowLimit {
+        max: 2,
+        window: minute,
+    };
+    policy.sends = WindowLimit {
+        max: 1,
+        window: minute,
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    let account = f.synced().await;
+    f.call("mail_sync_account", json!({ "accountId": account }))
+        .await;
+    let e = f
+        .fail("mail_sync_account", json!({ "accountId": account }))
+        .await;
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    assert!(e.retry_after_seconds.unwrap() > 0);
+
+    for _ in 0..2 {
+        f.call("mail_search", json!({ "request": { "q": "invoice" } }))
+            .await;
+    }
+    let e = f
+        .fail("mail_search", json!({ "request": { "q": "invoice" } }))
+        .await;
+    assert_eq!(code(&e), "rate_limited");
+
+    // Actions count before anything is looked at, unknown folders too.
+    for _ in 0..2 {
+        let e = f
+            .fail(
+                "mail_set_flags",
+                json!({ "folderId": 999_999, "request": { "messageIds": [1], "seen": true } }),
+            )
+            .await;
+        assert_eq!(code(&e), "not_found");
+    }
+    let e = f
+        .fail(
+            "mail_set_flags",
+            json!({ "folderId": 999_999, "request": { "messageIds": [1], "seen": true } }),
+        )
+        .await;
+    assert_eq!(code(&e), "rate_limited");
+
+    f.call("mail_send", send_args(account, "one", BEA)).await;
+    let e = f.fail("mail_send", send_args(account, "two", BEA)).await;
+    assert_eq!(code(&e), "rate_limited");
+    // A repeat of the send that went out still learns its outcome.
+    let again = f.call("mail_send", send_args(account, "one", BEA)).await;
+    assert_eq!(again["replayed"], true);
+    assert_eq!(f.smtp.messages().len(), 1);
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
+}
+
+#[tokio::test]
+async fn without_an_engine_the_commands_fail_with_internal() {
+    let mail = MailHost::new(None);
+    let e = dispatch(&mail, "mail_accounts", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("internal", 500));
+}
+
+/// The Save dialog of the tests: answers with a fixed path (or cancels) and
+/// remembers the names it was asked to suggest.
+#[derive(Debug, Default)]
+struct TestDialog {
+    answer: std::sync::Mutex<Option<PathBuf>>,
+    suggested: std::sync::Mutex<Vec<String>>,
+}
+
+impl TestDialog {
+    fn answer(&self, path: Option<PathBuf>) {
+        *self.answer.lock().unwrap() = path;
+    }
+
+    fn suggested(&self) -> Vec<String> {
+        self.suggested.lock().unwrap().clone()
+    }
+}
+
+impl SaveDialog for TestDialog {
+    fn choose(&self, suggested_name: &str) -> Option<PathBuf> {
+        self.suggested
+            .lock()
+            .unwrap()
+            .push(suggested_name.to_owned());
+        self.answer.lock().unwrap().clone()
+    }
+}
+
+fn folder_entries(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+impl Fixture {
+    /// The id of the first message of the conversation with this subject.
+    async fn message(&self, subject: &str) -> i64 {
+        let inbox = self.folder("inbox").await;
+        let page = self
+            .call("mail_conversations", json!({ "folderId": inbox }))
+            .await;
+        let conversation = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["subject"] == subject)
+            .unwrap_or_else(|| panic!("no {subject} in {page}"));
+        let conversation = self
+            .call(
+                "mail_conversation",
+                json!({ "conversationId": num(&conversation["id"]) }),
+            )
+            .await;
+        num(&conversation["messages"][0]["id"])
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_an_attachment_writes_only_where_the_person_chose() {
+    let f = fixture().await;
+    let dialog = Arc::new(TestDialog::default());
+    f.mail.set_save_dialog(dialog.clone());
+    f.synced().await;
+    let message = f.message("Holiday photos").await;
+    let out = f.dir.join("saved");
+    std::fs::create_dir_all(&out).unwrap();
+    let out = std::path::absolute(out).unwrap();
+    let save = |args: Value| attachments::dispatch(&f.mail, "mail_save_attachment", args);
+
+    // Saved: the attachment's bytes under the chosen name, nothing else.
+    let target = out.join("chosen name.pdf");
+    dialog.answer(Some(target.clone()));
+    let saved = save(json!({ "messageId": message, "index": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(saved, json!({ "status": "saved" }));
+    assert_eq!(std::fs::read(&target).unwrap(), b"%PDF-1.4\n");
+    assert_eq!(folder_entries(&out), ["chosen name.pdf"]);
+    // The engine's cleaned name was suggested.
+    assert_eq!(dialog.suggested(), ["a.pdf"]);
+    // Saving does not mark the message read on the mail server.
+    let uid = *f.imap.uids("INBOX").last().unwrap();
+    assert!(!f
+        .imap
+        .flags("INBOX", uid)
+        .unwrap()
+        .iter()
+        .any(|flag| flag.eq_ignore_ascii_case("\\Seen")));
+
+    // Cancelled: a normal answer, nothing written.
+    dialog.answer(None);
+    let cancelled = save(json!({ "messageId": message, "index": 0 }))
+        .await
+        .unwrap();
+    assert_eq!(cancelled, json!({ "status": "cancelled" }));
+    assert_eq!(folder_entries(&out), ["chosen name.pdf"]);
+
+    // A folder that does not exist: an error, and nothing written anywhere.
+    dialog.answer(Some(out.join("missing").join("a.pdf")));
+    let e = save(json!({ "messageId": message, "index": 0 }))
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("internal", 500));
+    // A fixed text: no path, no name.
+    assert_eq!(
+        e.message,
+        "The attachment could not be saved there. Choose another folder and try again."
+    );
+    assert_eq!(folder_entries(&out), ["chosen name.pdf"]);
+
+    // Unknown attachments and messages, and malformed ids, are "not found"
+    // before any dialog opens.
+    let asked = dialog.suggested().len();
+    for args in [
+        json!({ "messageId": message, "index": 1 }),
+        json!({ "messageId": message, "index": -1 }),
+        json!({ "messageId": message, "index": 4_294_967_296_i64 }),
+        json!({ "messageId": 999_999, "index": 0 }),
+        json!({ "messageId": 0, "index": 0 }),
+    ] {
+        let e = save(args.clone()).await.unwrap_err();
+        assert_eq!((code(&e), e.status), ("not_found", 404), "{args}");
+    }
+    // Paths and names from the window are refused outright.
+    for args in [
+        json!({ "messageId": message, "index": 0, "path": "C:\\Windows\\x.pdf" }),
+        json!({ "messageId": message, "index": 0, "fileName": "x.exe" }),
+        json!({ "messageId": message }),
+    ] {
+        let e = save(args.clone()).await.unwrap_err();
+        assert_eq!((code(&e), e.status), ("invalid_body", 400), "{args}");
+    }
+    assert_eq!(dialog.suggested().len(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attachment_saves_are_rate_limited_and_need_a_dialog() {
+    let policy = Policy {
+        downloads: WindowLimit {
+            max: 1,
+            window: Duration::from_secs(60),
+        },
+        ..Policy::desktop()
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    f.synced().await;
+    let message = f.message("Holiday photos").await;
+    let args = json!({ "messageId": message, "index": 0 });
+    // Without a dialog (never in the app): internal, and it counted.
+    let e = attachments::dispatch(&f.mail, "mail_save_attachment", args.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "internal");
+    let dialog = Arc::new(TestDialog::default());
+    f.mail.set_save_dialog(dialog.clone());
+    let e = attachments::dispatch(&f.mail, "mail_save_attachment", args)
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    assert_eq!(dialog.suggested(), Vec::<String>::new());
+    let e = attachments::dispatch(&f.mail, "mail_drop_tables", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&e), "not_found");
+}
+
+const HTML_MAIL: &str = "From: Bea <bea@example.net>\r\n\
+To: Ada <ada@example.com>\r\n\
+Subject: Newsletter\r\n\
+Message-ID: <news-1@example.net>\r\n\
+Date: Mon, 2 Mar 2026 10:00:00 +0000\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=\"b1\"\r\n\
+\r\n\
+--b1\r\n\
+Content-Type: text/plain; charset=utf-8\r\n\
+\r\n\
+Hello in text.\r\n\
+--b1\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<html><body><h1>Hello</h1><script>alert(1)</script>\
+<img src=\"https://tracker.example/pixel.gif\" alt=\"pixel\">\
+<a href=\"https://example.org/offer\" target=\"_top\">Offer</a>\
+<a href=\"javascript:alert(1)\">Bad</a></body></html>\r\n\
+--b1--\r\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mail_frame_serves_the_sanitised_document_with_the_servers_headers() {
+    use tauri::http::{Method, Uri};
+    use wemailit_core::frame_document::{frame_csp_for, FRAME_HEADERS};
+
+    let f = fixture().await;
+    f.imap.add_raw_message("INBOX", HTML_MAIL.as_bytes());
+    f.synced().await;
+    let html = f.message("Newsletter").await;
+    let text = f.message("Quarterly invoice").await;
+    let app = "http://tauri.localhost";
+    let get = |id: String| {
+        let uri: Uri = format!("http://wemailit-mail.localhost/{id}")
+            .parse()
+            .unwrap();
+        let mail = f.mail.clone();
+        async move { mail_frame::answer(Some(&mail), app, &Method::GET, &uri).await }
+    };
+
+    let res = get(html.to_string()).await;
+    assert_eq!(res.status(), 200);
+    for (name, value) in FRAME_HEADERS {
+        assert_eq!(res.headers()[name], value, "{name}");
+    }
+    assert_eq!(
+        res.headers()["content-security-policy"],
+        frame_csp_for(app).as_str()
+    );
+    let body = String::from_utf8(res.body().clone()).unwrap();
+    assert!(body.starts_with("<!DOCTYPE html>"), "{body}");
+    assert!(body.contains("<h1>Hello</h1>"), "{body}");
+    assert!(
+        !body.contains("<script") && !body.contains("alert(1)"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("tracker.example"),
+        "remote images stay blocked: {body}"
+    );
+    assert!(!body.contains("javascript:"), "{body}");
+    assert!(
+        body.contains("href=\"https://example.org/offer\""),
+        "{body}"
+    );
+    assert!(body.contains("target=\"_blank\""), "{body}");
+    assert!(!body.contains("_top"), "{body}");
+    // The body command reports the same document as shown, one image blocked.
+    let status = f.call("mail_body", json!({ "messageId": html })).await;
+    assert_eq!(status["html"]["status"], "ready", "{status}");
+
+    // A text-only message: its text, escaped, in the same document.
+    let res = get(text.to_string()).await;
+    assert_eq!(res.status(), 200);
+    let body = String::from_utf8(res.body().clone()).unwrap();
+    assert!(
+        body.contains("<pre class=\"wm-text\">Please pay soon."),
+        "{body}"
+    );
+
+    // Another owner's or a missing message: the same 404 document.
+    let res = get("999999".into()).await;
+    assert_eq!(res.status(), 404);
+    let body = String::from_utf8(res.body().clone()).unwrap();
+    assert!(body.contains("Not found."), "{body}");
+    // Not a plain id: empty.
+    let bad_ids = [
+        "0".to_owned(),
+        "-1".to_owned(),
+        "01".to_owned(),
+        format!("{html}?x=1"),
+        format!("{html}/x"),
+    ];
+    for bad in bad_ids {
+        let res = get(bad.clone()).await;
+        assert!(matches!(res.status().as_u16(), 400 | 404), "{bad}");
+        assert_eq!(res.body(), &Vec::<u8>::new(), "{bad}");
+    }
+}
+
+/// B1 end to end: two data directories with the same Credential Manager
+/// prefix. Both have account 1; neither sees the other's password, and removing
+/// the account in one leaves the other's.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_data_directories_keep_their_passwords_apart() {
+    use wemailit_desktop_lib::secrets::CredentialManagerStore;
+
+    let (imap, smtp, hooks) = fakes(FakeSmtpOptions::default()).await;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let prefix = format!("WeMailIt-Test-{}-{nanos}", std::process::id());
+    let open = |name: &str| {
+        let dir = test_dir(name);
+        let store = Arc::new(CredentialManagerStore::with_prefix(prefix.clone()));
+        let host = engine_host::open_with_hooks(
+            paths::prepare(dir.clone()).unwrap(),
+            HostSecrets::CredentialManager(store.clone()),
+            HtmlWorker::InProcess,
+            hooks.clone(),
+        )
+        .unwrap();
+        (dir, store, host)
+    };
+    let (dir_a, store_a, host_a) = open("store-a");
+    let (dir_b, store_b, host_b) = open("store-b");
+    let a = host_a.engine().for_owner(OwnerId::local());
+    let b = host_b.engine().for_owner(OwnerId::local());
+    let id_a = a
+        .add_account(
+            account_config(&imap, &smtp),
+            Secret::new(ADA_PASSWORD.into()),
+        )
+        .await
+        .unwrap()
+        .id;
+    let id_b = b
+        .add_account(
+            account_config(&imap, &smtp),
+            Secret::new(ADA_PASSWORD.into()),
+        )
+        .await
+        .unwrap()
+        .id;
+    assert_eq!(
+        (id_a, id_b),
+        (AccountId(1), AccountId(1)),
+        "the same account id"
+    );
+    let target_a = store_a.target(&OwnerId::local(), id_a).unwrap();
+    let target_b = store_b.target(&OwnerId::local(), id_b).unwrap();
+    assert_ne!(target_a, target_b);
+
+    a.remove_account(id_a).await.unwrap();
+    // B still has its password: it syncs.
+    let report = b.sync_account(id_b).await;
+    let cleanup = b.remove_account(id_b).await;
+    report.unwrap();
+    cleanup.unwrap();
+    drop((a, b, host_a, host_b));
+    let _ = std::fs::remove_dir_all(dir_a);
+    let _ = std::fs::remove_dir_all(dir_b);
+}

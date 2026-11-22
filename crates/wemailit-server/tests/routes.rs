@@ -92,8 +92,9 @@ async fn public_routes_are_exactly_the_allow_list() {
     }
 }
 
-/// The reviewed list of mail routes. Mail can be read, searched, synced and sent; nothing
-/// changes stored mail or accounts. Adding a route means adding it here, in
+/// The reviewed list of mail routes. Mail can be read, searched, synced, sent, flagged
+/// and moved (to Archive, Trash, Junk or another folder); nothing deletes mail
+/// permanently, and nothing changes accounts. Adding a route means adding it here, in
 /// review, and `tests/mail.rs` covers every route in the table automatically.
 const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/accounts"),
@@ -112,6 +113,8 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/messages/{messageId}/body"),
     ("GET", "/mail/messages/{messageId}/html"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
+    ("POST", "/mail/folders/{folderId}/flags"),
+    ("POST", "/mail/folders/{folderId}/move"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second

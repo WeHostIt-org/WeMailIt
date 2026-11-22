@@ -1157,8 +1157,7 @@ filesystem is otherwise read-only.
 - Using the administrator group from the provider (the setting is stored only).
 - "Confirm It Is You" by signing in with the provider again: a single sign-on session
   without two-step verification cannot confirm yet.
-- Adding or removing mail accounts yourself, changing stored mail (moving, flagging,
-  deleting) and downloading attachments (the mail API only reads, syncs and sends).
+- Adding or removing mail accounts yourself.
 - Detecting mail server settings and testing an SSO provider during setup (the server
   answers `501 not_available_yet`). A provider is first contacted when someone presses
   its button.

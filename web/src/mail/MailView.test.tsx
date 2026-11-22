@@ -116,7 +116,7 @@ describe("mail view with sample data", () => {
 
   it("marks unbuilt actions as not available", async () => {
     await renderApp();
-    for (const name of ["Reply", "Archive", "Delete", "Send"]) {
+    for (const name of ["Reply", "Tag", "Open in New Window", "More Actions", "Send"]) {
       // Scoped to the reading pane: the folder pane also has an "Archive" folder.
       const button = within(reader()).getByRole("button", { name });
       expect(button, name).toHaveAttribute("aria-disabled", "true");

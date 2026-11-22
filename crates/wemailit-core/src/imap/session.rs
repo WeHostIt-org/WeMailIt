@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use super::conn::{
     capability_strings, duplicate_uid, exceeds_nesting, parse_response, top_level_uid, Command,
-    Connection, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
+    Connection, CopyUid, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
 };
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -195,6 +195,7 @@ async fn read_greeting<S: AsyncRead + AsyncWrite + Unpin>(
             )),
             Status::Bye => Err(Error::CommandFailed {
                 command: "greeting",
+                code: None,
                 reason: server_text(outcome.information.as_deref().unwrap_or("")),
             }),
             Status::No | Status::Bad => Err(Error::protocol("unexpected server greeting")),
@@ -226,6 +227,44 @@ pub(crate) struct Selected {
     pub highestmodseq: Option<u64>,
     /// The mailbox does not support mod-sequences (`[NOMODSEQ]`).
     pub nomodseq: bool,
+    /// The server opened the mailbox read-only (`[READ-ONLY]`, always for `EXAMINE`).
+    pub read_only: bool,
+    /// `PERMANENTFLAGS` allows storing the `$Junk` and `$NotJunk` keywords (it lists
+    /// both, or `\*`).
+    pub junk_keywords: bool,
+}
+
+/// A flag the engine stores. Flags never come from callers as text: commands are
+/// built only from these atoms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreFlag {
+    Seen,
+    Flagged,
+    Deleted,
+    Junk,
+    NotJunk,
+}
+
+impl StoreFlag {
+    pub(crate) const fn atom(self) -> &'static str {
+        match self {
+            Self::Seen => "\\Seen",
+            Self::Flagged => "\\Flagged",
+            Self::Deleted => "\\Deleted",
+            Self::Junk => "$Junk",
+            Self::NotJunk => "$NotJunk",
+        }
+    }
+}
+
+/// The result of a command that changes messages: the tagged completion (not yet
+/// checked), the `FETCH` responses for the UIDs it named, and a `COPYUID` code
+/// from an untagged `OK` or the completion.
+#[derive(Debug, Clone)]
+pub(crate) struct Changed {
+    pub done: Tagged,
+    pub fetched: Vec<Fetched>,
+    pub copy_uid: Option<CopyUid>,
 }
 
 /// A decoded `ENVELOPE`.
@@ -361,6 +400,16 @@ fn too_many_results() -> Error {
 /// problem, which must not delete stored passwords or count as a wrong guess.
 pub(crate) fn login_rejected(status: TaggedStatus, code: Option<&str>) -> bool {
     status == TaggedStatus::No && matches!(code, None | Some("AUTHENTICATIONFAILED" | "ALERT"))
+}
+
+/// Whether a failed `LOGIN`/`AUTHENTICATE` completion says plainly that the
+/// credentials are wrong: `NO [AUTHENTICATIONFAILED]` (RFC 5530) only
+/// ([`Error::CredentialsRefused`]). A bare `NO` or `NO [ALERT]` is still a
+/// refusal ([`login_rejected`]) but does not say why: it may be a locked or
+/// disabled mailbox, so the desktop app records "Password Needed" without
+/// removing the saved password.
+pub(crate) fn credentials_refused(status: TaggedStatus, code: Option<&str>) -> bool {
+    status == TaggedStatus::No && code == Some("AUTHENTICATIONFAILED")
 }
 
 /// Parses an untagged `SEARCH` or `ESEARCH` response that `imap-proto` rejected:
@@ -593,7 +642,11 @@ impl Session {
                 done.text
             };
             return Err(if login_rejected(done.status, done.code.as_deref()) {
-                Error::AuthenticationFailed(text)
+                if credentials_refused(done.status, done.code.as_deref()) {
+                    Error::CredentialsRefused(text)
+                } else {
+                    Error::AuthenticationFailed(text)
+                }
             } else {
                 Error::AuthUnavailable(text)
             });
@@ -641,26 +694,42 @@ impl Session {
         } else {
             Command::new("LIST \"\" \"*\"")
         };
-        let mut folders = Vec::new();
+        // `LIST` responses are kept raw: whether a name came as a quoted string
+        // (with escapes) or as a literal (verbatim) shows only there.
+        let mut listed = 0usize;
         let mut too_many = false;
-        self.run(&cmd, |u| {
-            if let Untagged::Parsed(Response::MailboxData(MailboxDatum::List(list))) = u {
-                if folders.len() >= MAX_FOLDERS {
-                    too_many = true;
-                    return;
-                }
-                folders.push(remote_folder(
-                    &list.name,
-                    list.delimiter.as_deref(),
-                    &list.name_attributes,
-                ));
-            }
-        })
-        .await?
-        .ok_or_fail("LIST")?;
+        let literal_plus = self.literal_plus();
+        let selected = self.selected;
+        let unsolicited = &mut self.unsolicited;
+        let (done, kept) = self
+            .conn
+            .run_keeping(
+                &cmd,
+                literal_plus,
+                |raw| {
+                    if !is_list_response(raw) {
+                        return false;
+                    }
+                    listed += 1;
+                    if listed > MAX_FOLDERS {
+                        too_many = true;
+                        return false;
+                    }
+                    true
+                },
+                |u| {
+                    if let Untagged::Parsed(r) = &u {
+                        Self::record_unsolicited(selected, unsolicited, r);
+                    }
+                },
+            )
+            .await?;
+        done.ok_or_fail("LIST")?;
         if too_many {
             return Err(too_many_folders());
         }
+        let mut folders: Vec<RemoteFolder> =
+            kept.iter().filter_map(|raw| list_folder(raw)).collect();
         assign_fallback_roles(&mut folders, self.has("SPECIAL-USE"));
         Ok(folders)
     }
@@ -738,31 +807,37 @@ impl Session {
         self.selected = false;
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
-        self.run(&cmd, |u| match u {
-            Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
-                selected.exists = n;
-            }
-            Untagged::Parsed(Response::Data {
-                status: Status::Ok,
-                outcome,
-            }) => match outcome.code {
-                Some(ResponseCode::UidValidity(v)) => selected.uidvalidity = Some(v),
-                Some(ResponseCode::UidNext(v)) => selected.uidnext = Some(v),
-                Some(ResponseCode::HighestModSeq(v)) => selected.highestmodseq = Some(v),
-                _ => {
-                    if outcome
-                        .information
-                        .as_deref()
-                        .is_some_and(|i| i.to_ascii_uppercase().starts_with("[NOMODSEQ]"))
-                    {
-                        selected.nomodseq = true;
-                    }
+        let done = self
+            .run(&cmd, |u| match u {
+                Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
+                    selected.exists = n;
                 }
-            },
-            _ => {}
-        })
-        .await?
-        .ok_or_fail(verb)?;
+                Untagged::Parsed(Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                }) => match outcome.code {
+                    Some(ResponseCode::UidValidity(v)) => selected.uidvalidity = Some(v),
+                    Some(ResponseCode::UidNext(v)) => selected.uidnext = Some(v),
+                    Some(ResponseCode::HighestModSeq(v)) => selected.highestmodseq = Some(v),
+                    Some(ResponseCode::PermanentFlags(flags)) => {
+                        let has = |name: &str| flags.iter().any(|f| f.eq_ignore_ascii_case(name));
+                        selected.junk_keywords = has("\\*") || (has("$Junk") && has("$NotJunk"));
+                    }
+                    _ => {
+                        if outcome
+                            .information
+                            .as_deref()
+                            .is_some_and(|i| i.to_ascii_uppercase().starts_with("[NOMODSEQ]"))
+                        {
+                            selected.nomodseq = true;
+                        }
+                    }
+                },
+                _ => {}
+            })
+            .await?;
+        selected.read_only = verb == "EXAMINE" || done.code.as_deref() == Some("READ-ONLY");
+        done.ok_or_fail(verb)?;
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;
@@ -802,6 +877,21 @@ impl Session {
         uids.sort_unstable();
         uids.dedup();
         Ok(uids)
+    }
+
+    /// Which of `uids` (ascending, no duplicates) are still in the selected
+    /// mailbox: `UID SEARCH UID <set>`, split like the changing commands. Only
+    /// UIDs that were asked about are returned.
+    pub async fn present(&mut self, uids: &[u32]) -> Result<std::collections::BTreeSet<u32>> {
+        let mut out = std::collections::BTreeSet::new();
+        for batch in uid_batches(uids, MAX_UID_SET_LEN) {
+            let asked = parse_uid_set(&uid_set(batch));
+            let found = self
+                .uid_search(&format!("UID {}", checked_set(batch)?))
+                .await?;
+            out.extend(found.into_iter().filter(|u| in_ranges(&asked, *u)));
+        }
+        Ok(out)
     }
 
     /// `UID FETCH <set> (<items>) [(<modifiers>)]`. `VANISHED` and `EXPUNGE`
@@ -907,6 +997,101 @@ impl Session {
             .literal(message);
         self.run(&cmd, |_| {}).await?.ok_or_fail("APPEND")?;
         Ok(())
+    }
+
+    /// `UID STORE <uids> +FLAGS/-FLAGS[.SILENT] (<flags>)` on the selected mailbox.
+    /// The set is built from the numbers in `uids` (sorted, without 0) and the flags
+    /// from [`StoreFlag`] atoms only. `+FLAGS`/`-FLAGS` change only the named flags,
+    /// so a concurrent change of another flag by another client is never undone.
+    pub async fn uid_store(
+        &mut self,
+        uids: &[u32],
+        add: bool,
+        flags: &[StoreFlag],
+        silent: bool,
+    ) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let atoms: Vec<&str> = flags.iter().map(|f| f.atom()).collect();
+        let cmd = Command::new("UID STORE ")
+            .text(&set)
+            .text(if add { " +FLAGS" } else { " -FLAGS" })
+            .text(if silent { ".SILENT (" } else { " (" })
+            .text(&atoms.join(" "))
+            .text(")");
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// `UID MOVE <uids> <mailbox>` (RFC 6851).
+    pub async fn uid_move(&mut self, uids: &[u32], target: &str) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let cmd = Command::new("UID MOVE ")
+            .text(&set)
+            .text(" ")
+            .astring(target);
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// `UID COPY <uids> <mailbox>`.
+    pub async fn uid_copy(&mut self, uids: &[u32], target: &str) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let cmd = Command::new("UID COPY ")
+            .text(&set)
+            .text(" ")
+            .astring(target);
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// `UID EXPUNGE <uids>` (UIDPLUS): removes only these messages, never other
+    /// messages another client marked `\Deleted`. There is deliberately no plain
+    /// `EXPUNGE`.
+    pub async fn uid_expunge(&mut self, uids: &[u32]) -> Result<Changed> {
+        let set = checked_set(uids)?;
+        let cmd = Command::new("UID EXPUNGE ").text(&set);
+        self.run_changing(&cmd, &set).await
+    }
+
+    /// Runs a changing command: `FETCH` responses for UIDs in `set` are returned,
+    /// a `COPYUID` code is kept, everything else is recorded as unsolicited.
+    async fn run_changing(&mut self, cmd: &Command, set: &str) -> Result<Changed> {
+        let requested = parse_uid_set(set);
+        let mut fetched = Vec::new();
+        let mut copy_uid = None;
+        let mut ambiguous = false;
+        let literal_plus = self.literal_plus();
+        let selected = self.selected;
+        let unsolicited = &mut self.unsolicited;
+        self.conn.set_limits(Limits::DEFAULT);
+        let done = self
+            .conn
+            .run(cmd, literal_plus, &[], |u| match &u {
+                Untagged::Parsed(r @ Response::Fetch(_, attrs)) => match single_uid(attrs) {
+                    Ok(Some(uid)) if in_ranges(&requested, uid) => {
+                        fetched.push(fetched_from_attrs(attrs, uid));
+                    }
+                    Ok(_) => Self::record_unsolicited(selected, unsolicited, r),
+                    Err(_) => ambiguous = true,
+                },
+                Untagged::Parsed(Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                }) => {
+                    if let Some(code) = outcome.code.as_ref().and_then(CopyUid::from_code) {
+                        copy_uid = Some(code);
+                    }
+                }
+                Untagged::Parsed(r) => Self::record_unsolicited(selected, unsolicited, r),
+                Untagged::Raw(_) => {}
+            })
+            .await?;
+        if ambiguous {
+            return Err(duplicate_uid());
+        }
+        let copy_uid = copy_uid.or_else(|| done.copy_uid.clone());
+        Ok(Changed {
+            done,
+            fetched,
+            copy_uid,
+        })
     }
 
     /// Ends the session politely. Errors are ignored: the connection is closed anyway.
@@ -1207,6 +1392,155 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
     f
 }
 
+/// Whether a raw untagged response is `* LIST ...`.
+fn is_list_response(raw: &[u8]) -> bool {
+    raw.get(..7)
+        .is_some_and(|w| w.eq_ignore_ascii_case(b"* LIST "))
+}
+
+/// Whether the mailbox name of a raw `* LIST (<attributes>) <delimiter> <name>`
+/// response is a quoted string. Attributes are atoms (no parentheses or quotes
+/// inside the list) and the delimiter is `NIL` or a quoted string.
+fn list_name_is_quoted(raw: &[u8]) -> bool {
+    let Some(rest) = raw.get(7..) else {
+        return false;
+    };
+    let Some(close) = rest.iter().position(|&b| b == b')') else {
+        return false;
+    };
+    let mut i = close + 1;
+    while rest.get(i) == Some(&b' ') {
+        i += 1;
+    }
+    // The delimiter.
+    match rest.get(i) {
+        Some(b'"') => {
+            i += 1;
+            while i < rest.len() && rest[i] != b'"' {
+                i += if rest[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+        }
+        _ => {
+            while i < rest.len() && rest[i] != b' ' {
+                i += 1;
+            }
+        }
+    }
+    while rest.get(i) == Some(&b' ') {
+        i += 1;
+    }
+    rest.get(i) == Some(&b'"')
+}
+
+/// The folder a raw `LIST` response describes, or `None` if it cannot be parsed.
+///
+/// `imap-proto` hands a quoted name over with its escapes (`\"`, `\\`) still in
+/// place, and a literal verbatim, without saying which it was. The path must be
+/// the real name, or commands naming the folder (which escape it again) would
+/// name another one: so the escapes are removed only from a name that was
+/// quoted. The delimiter is always a quoted string (or `NIL`).
+fn list_folder(raw: &[u8]) -> Option<RemoteFolder> {
+    let Some(Response::MailboxData(MailboxDatum::List(list))) = parse_response(raw) else {
+        return None;
+    };
+    let name = if list_name_is_quoted(raw) {
+        unescape_quoted(&list.name)
+    } else {
+        list.name.to_string()
+    };
+    let delimiter = list.delimiter.as_deref().map(unescape_quoted);
+    Some(remote_folder(
+        &name,
+        delimiter.as_deref(),
+        &list.name_attributes,
+    ))
+}
+
+/// Removes the escapes of an IMAP quoted string (`\"` and `\\`).
+fn unescape_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(next @ ('\\' | '"')) => out.push(next),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The set for a changing command: `uids` must be non-empty, ascending and free of
+/// 0 and duplicates, so the set names exactly those messages and never `*`, and
+/// its set at most [`MAX_UID_SET_LEN`] bytes long (callers split with
+/// [`uid_batches`]).
+fn checked_set(uids: &[u32]) -> Result<String> {
+    if uids.is_empty() || uids[0] == 0 || uids.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(Error::Internal(
+            "invalid UID list for a changing command".into(),
+        ));
+    }
+    let set = uid_set(uids);
+    if set.len() > MAX_UID_SET_LEN {
+        return Err(Error::Internal(
+            "UID list too long for one changing command".into(),
+        ));
+    }
+    Ok(set)
+}
+
+/// Longest UID set one changing command (or the `UID SEARCH` that checks it)
+/// carries, in bytes. Servers limit command lines (often to a few kilobytes), so
+/// a long selection is split into several commands.
+pub(crate) const MAX_UID_SET_LEN: usize = 1000;
+
+/// Splits sorted UIDs into consecutive slices whose sets ([`uid_set`]) are at
+/// most `max_len` bytes long. A range is never split, so every set stays as
+/// compact as the whole one would be.
+pub(crate) fn uid_batches(uids: &[u32], max_len: usize) -> Vec<&[u32]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut len = 0usize;
+    let mut i = 0;
+    while i < uids.len() {
+        // One run of consecutive UIDs: `a` or `a:b`.
+        let mut end = i;
+        while end + 1 < uids.len() && uids[end + 1] == uids[end].wrapping_add(1) {
+            end += 1;
+        }
+        let run = if end == i {
+            digits(uids[i])
+        } else {
+            digits(uids[i]) + 1 + digits(uids[end])
+        };
+        let added = if len == 0 { run } else { run + 1 };
+        if len > 0 && len + added > max_len {
+            out.push(&uids[start..i]);
+            start = i;
+            len = run;
+        } else {
+            len += added;
+        }
+        i = end + 1;
+    }
+    if start < uids.len() {
+        out.push(&uids[start..]);
+    }
+    out
+}
+
+fn digits(n: u32) -> usize {
+    n.checked_ilog10().map_or(1, |d| d as usize + 1)
+}
+
 /// Formats sorted UIDs as a compact sequence set, e.g. `1:3,7,9:10`.
 pub(crate) fn uid_set(uids: &[u32]) -> String {
     let mut out = String::new();
@@ -1235,11 +1569,84 @@ pub(crate) fn uid_set(uids: &[u32]) -> String {
 mod tests {
     use super::*;
 
+    /// Only `NO [AUTHENTICATIONFAILED]` says plainly that the password is wrong;
+    /// a bare `NO` and `NO [ALERT]` are refusals that do not say why.
+    #[test]
+    fn only_authenticationfailed_refuses_the_credentials_plainly() {
+        use TaggedStatus::{Bad, No};
+        for (status, code, rejected, refused) in [
+            (No, Some("AUTHENTICATIONFAILED"), true, true),
+            (No, None, true, false),
+            (No, Some("ALERT"), true, false),
+            (No, Some("UNAVAILABLE"), false, false),
+            (No, Some("CONTACTADMIN"), false, false),
+            (Bad, Some("AUTHENTICATIONFAILED"), false, false),
+            (Bad, None, false, false),
+        ] {
+            assert_eq!(
+                login_rejected(status, code),
+                rejected,
+                "{status:?} {code:?}"
+            );
+            assert_eq!(
+                credentials_refused(status, code),
+                refused,
+                "{status:?} {code:?}"
+            );
+        }
+    }
+
+    /// Escapes are removed from a quoted mailbox name only: a literal name is the
+    /// name exactly as sent, backslashes and quotes included.
+    #[test]
+    fn list_names_are_unescaped_only_when_quoted() {
+        let quoted = list_folder(b"* LIST (\\HasNoChildren) \"/\" \"A\\\\B\\\"C\"\r\n").unwrap();
+        assert_eq!(quoted.path, "A\\B\"C");
+        let literal =
+            list_folder(b"* LIST (\\HasNoChildren) \"/\" {9}\r\nA\\\\B\\\"C\"D\r\n").unwrap();
+        assert_eq!(literal.path, "A\\\\B\\\"C\"D");
+        let atom = list_folder(b"* LIST () NIL Plain\r\n").unwrap();
+        assert_eq!(atom.path, "Plain");
+        assert_eq!(atom.delimiter, None);
+        let escaped_delimiter =
+            list_folder(b"* LIST (\\Noselect) \"\\\\\" {4}\r\nA\\\"B\r\n").unwrap();
+        assert_eq!(escaped_delimiter.delimiter.as_deref(), Some("\\"));
+        assert_eq!(escaped_delimiter.path, "A\\\"B");
+        let quoted_after_escaped_delimiter =
+            list_folder(b"* LIST () \"\\\\\" \"X\\\\Y\"\r\n").unwrap();
+        assert_eq!(quoted_after_escaped_delimiter.path, "X\\Y");
+        assert!(list_folder(b"* SEARCH 1\r\n").is_none());
+    }
+
     #[test]
     fn uid_sets() {
         assert_eq!(uid_set(&[1, 2, 3, 7, 9, 10]), "1:3,7,9:10");
         assert_eq!(uid_set(&[5]), "5");
         assert_eq!(uid_set(&[]), "");
+    }
+
+    #[test]
+    fn uid_batches_bound_the_set_length() {
+        assert_eq!(uid_batches(&[], 10), Vec::<&[u32]>::new());
+        assert_eq!(uid_batches(&[1, 2, 3, 7], 1000), vec![&[1, 2, 3, 7][..]]);
+        // "1:3" + ",7" is 5 bytes; ",9" would make 7.
+        assert_eq!(
+            uid_batches(&[1, 2, 3, 7, 9, 11], 6),
+            vec![&[1, 2, 3, 7][..], &[9, 11][..]]
+        );
+        // Every other UID up to 100 000: no ranges, many batches, none too long,
+        // all UIDs kept in order.
+        let uids: Vec<u32> = (1..100_000).step_by(2).collect();
+        let batches = uid_batches(&uids, MAX_UID_SET_LEN);
+        assert!(batches.len() > 100);
+        for b in &batches {
+            assert!(uid_set(b).len() <= MAX_UID_SET_LEN, "{}", uid_set(b).len());
+        }
+        let joined: Vec<u32> = batches.concat();
+        assert_eq!(joined, uids);
+        // One run, whatever its size, is one batch.
+        let run: Vec<u32> = (1_000_000..1_010_000).collect();
+        assert_eq!(uid_batches(&run, 20).len(), 1);
     }
 
     #[test]

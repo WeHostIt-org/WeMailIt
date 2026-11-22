@@ -4,7 +4,13 @@
  */
 
 import type { AppProps } from "../App.tsx";
-import { FAKE_ADMIN, FakeServer, type FakeOptions, type FakeStart } from "../api/fake.ts";
+import {
+  FAKE_ADMIN,
+  FakeServer,
+  type FakeActionTrouble,
+  type FakeOptions,
+  type FakeStart,
+} from "../api/fake.ts";
 import { memoryFirstRunStore } from "../start/firstRun.ts";
 
 const STARTS: Record<string, FakeStart> = {
@@ -63,6 +69,20 @@ const SEARCH: Record<string, { failing: boolean }> = {
   "search-busy": { failing: true },
 };
 
+/**
+ * Mail action states (`?fake=actions-…`), signed in. Archive, Delete, Flag and marking read
+ * work in every state against the fake's mailbox (sign in with Mailbox Login and Sync
+ * first); these make the next 50 actions fail, to see the error and the rollback.
+ */
+const ACTIONS: Record<string, FakeActionTrouble> = {
+  // 422 mail_action_refused: the folder is read-only on the mail server.
+  "actions-refused": "refused",
+  // Every message but the first changes: the honest partial result.
+  "actions-partial": "partial",
+  // The first message's outcome is not known (a move cut off part-way).
+  "actions-cut": "cut",
+};
+
 export function devFakeProps(env: ImportMetaEnv): AppProps {
   // `?fake=signed-out` in the address picks another start state without a restart.
   const mode =
@@ -71,9 +91,12 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   const twoStep = TWO_STEP[mode];
   const singleSignOn = SINGLE_SIGN_ON[mode];
   const search = SEARCH[mode];
+  const actions = ACTIONS[mode];
   const options: FakeOptions = {
     start:
-      singleSignOn || search ? "signedIn" : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
+      singleSignOn || search || actions
+        ? "signedIn"
+        : (twoStep?.start ?? STARTS[mode] ?? "setupRequired"),
     latencyMs: Number.isFinite(latency) ? latency : 600,
     clock: () => Date.now() / 1000,
     ...(twoStep?.twoStep ? { twoStep: twoStep.twoStep } : {}),
@@ -81,6 +104,7 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
   };
   const clients = new FakeServer(options);
   if (search?.failing) clients.failingSearch = true;
+  if (actions) clients.nextActions.push(...Array.from({ length: 50 }, () => actions));
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);
   return mode === "desktop"
     ? { clients, runtime: "desktop", firstRun: memoryFirstRunStore(false) }

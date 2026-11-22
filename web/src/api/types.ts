@@ -790,8 +790,11 @@ export type SyncResult =
   | { kind: "busy" }
   /** Too many syncs; wait. */
   | { kind: "throttled"; retryAfterSeconds: number }
-  /** The mail server refused or could not be reached; `message` says which, in plain words. */
-  | { kind: "failed"; message: string };
+  /**
+   * The mail server refused or could not be reached; `message` says which, in plain words.
+   * `passwordRefused`: the mail server refused the saved password (or none is saved).
+   */
+  | { kind: "failed"; message: string; passwordRefused?: boolean };
 
 /** Wire: `MailLimitsView`. All sizes are bytes. */
 export interface MailLimits {
@@ -803,8 +806,64 @@ export interface MailLimits {
   maxRecipients: number;
   /** The whole send request body (JSON, attachments as base64). */
   maxRequestBytes: number;
+  /** Most messages one flag change or move may name (conversations counted as their messages). */
+  maxActionMessages: number;
 }
 
+/** Wire: `FlagsRequest`, the body of `POST /mail/folders/{folderId}/flags`. */
+export interface FlagsRequestWire {
+  /** Messages in the folder. */
+  messageIds?: string[];
+  /** Conversations with messages in the folder (only those messages change). */
+  conversationIds?: string[];
+  /** true marks read, false unread; absent leaves it. */
+  seen?: boolean;
+  /** true flags, false unflags; absent leaves it. */
+  flagged?: boolean;
+}
+
+/** Wire: `MoveRole`: a folder by its purpose. */
+export type MoveRoleWire = "inbox" | "archive" | "trash" | "junk";
+
+/**
+ * Wire: `MoveRequest`, the body of `POST /mail/folders/{folderId}/move`. Exactly one of
+ * `target` and `targetFolderId`. "Delete" is a move to Trash: nothing is ever deleted
+ * permanently.
+ */
+export interface MoveRequestWire {
+  messageIds?: string[];
+  conversationIds?: string[];
+  target?: MoveRoleWire;
+  targetFolderId?: string;
+}
+
+/** Wire: `ActionOutcomeView`. */
+export type ActionOutcomeWire =
+  "done" | "gone" | "failed" | "copied_not_removed" | "copied_marked_deleted" | "unknown";
+
+/** Wire: `ActionResultView`. */
+export interface ActionResultWire {
+  messageId: string;
+  outcome: ActionOutcomeWire;
+  /** After a move: the message's id in the target folder, when the server said it. */
+  movedToMessageId?: string | null;
+}
+
+/** Wire: `ActionReportView`. */
+export interface ActionReportWire {
+  folderId: string;
+  targetFolderId?: string | null;
+  /** Messages changed. */
+  done: number;
+  /**
+   * Messages not changed (`failed`, `copied_not_removed`, `copied_marked_deleted`); `gone`
+   * ones count in none of these.
+   */
+  failed: number;
+  /** Messages that may or may not have changed (`unknown`: a move cut off part-way). */
+  unknown: number;
+  results: ActionResultWire[];
+}
 /** Wire: `AddressInput`. */
 export interface AddressInputWire {
   name?: string | null;
@@ -895,6 +954,9 @@ export type SendResult =
   /** Anything else (session ended, account gone …); `message` can be shown as it is. */
   | { kind: "failed"; message: string };
 
+/** How saving an attachment with the desktop app's Save dialog ended. */
+export type SaveOutcome = "saved" | "cancelled";
+
 /**
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
  * above throw an `ApiError` whose message can be shown as it is.
@@ -929,7 +991,25 @@ export interface MailClient {
    * whose message can be shown as it is (too large, busy, gone…).
    */
   attachment(messageId: string, index: number): Promise<Blob>;
+  /**
+   * Saves one attachment straight to a file the person chooses in the app's own Save
+   * dialog (the desktop app only; the bytes never reach the page): `saved`, or
+   * `cancelled` when the dialog was closed. Throws an `ApiError` whose message can be
+   * shown as it is. Clients without it hand the bytes to `attachment` instead.
+   */
+  saveAttachment?(messageId: string, index: number): Promise<SaveOutcome>;
   syncAccount(accountId: string): Promise<SyncResult>;
+  /**
+   * Marks messages read or unread, flagged or not, in one folder. Throws an `ApiError`
+   * whose message can be shown as it is (refused, busy, gone, the mail server…).
+   */
+  setFlags(folderId: string, request: FlagsRequestWire): Promise<ActionReportWire>;
+  /**
+   * Moves messages from one folder to Archive, Trash, Junk, the Inbox or another folder
+   * of the same account. Throws like `setFlags`; a refusal before anything changed (no
+   * Archive folder, a read-only folder, a server that cannot move safely) too.
+   */
+  moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire>;
 }
 
 export interface ApiClients {

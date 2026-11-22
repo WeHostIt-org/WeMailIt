@@ -78,6 +78,13 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     AuthenticationFailed(String),
 
+    /// The IMAP server rejected the credentials with `NO [AUTHENTICATIONFAILED]`
+    /// (RFC 5530): it says plainly that the user name or password is wrong.
+    /// Reported exactly like [`Error::AuthenticationFailed`]; only
+    /// [`MailError::auth`] tells the two apart (see [`AuthDetail`]).
+    #[error("authentication failed: {0}")]
+    CredentialsRefused(String),
+
     /// The server could not check the credentials right now: a temporary outage or
     /// a problem on the server (IMAP `NO [UNAVAILABLE]`, `[SERVERBUG]`,
     /// `[CONTACTADMIN]`, `BAD`, `LOGINDISABLED` without a usable mechanism; SMTP
@@ -86,11 +93,17 @@ pub enum Error {
     AuthUnavailable(String),
 
     /// The server answered a command with `NO` or `BAD`.
-    #[error("IMAP {command} failed: {reason}")]
+    ///
+    /// Shown (and so logged) as the command name and the response code only: the
+    /// server's text may name a mailbox or other mail data, so it is kept in
+    /// `reason` for programs and tests but never displayed.
+    #[error("IMAP {command} failed{}", .code.as_deref().map_or_else(String::new, |c| format!(" [{c}]")))]
     CommandFailed {
         /// The command name, e.g. `SELECT`.
         command: &'static str,
-        /// The server's explanation.
+        /// The response code (`NONEXISTENT`, `SERVERBUG`, …), if the server sent one.
+        code: Option<String>,
+        /// The server's explanation (sanitised). Never displayed or logged.
         reason: String,
     },
 
@@ -204,6 +217,24 @@ pub enum Error {
     /// **do not resend automatically.**
     #[error("message may or may not have been sent: {0}")]
     SendOutcomeUnknown(String),
+
+    /// A mail action cannot be carried out as asked, for example a move into the
+    /// folder the messages are already in, or to an Archive folder the account
+    /// does not have. Nothing was changed. Engine text only.
+    #[error("invalid action: {field}: {reason}")]
+    InvalidAction {
+        /// The offending part of the request, e.g. `target`.
+        field: &'static str,
+        /// End-user explanation (engine text, a complete sentence).
+        reason: String,
+    },
+
+    /// The mail server refuses the change: the folder is read-only
+    /// (`[READ-ONLY]`), the user lacks the right (`[NOPERM]`), the server cannot
+    /// do it (`[CANNOT]`), or it lacks what a safe move needs (neither `MOVE` nor
+    /// `UIDPLUS`). Engine text only.
+    #[error("refused: {0}")]
+    Refused(String),
 }
 
 impl Error {
@@ -318,6 +349,9 @@ pub enum ErrorCode {
     OutcomeUnknown,
     /// Something went wrong inside WeMailIt.
     Internal,
+    /// The mail server refuses this change for good (read-only folder, missing
+    /// permission, or a server that cannot do it safely). Retrying does not help.
+    Refused,
 }
 
 impl ErrorCode {
@@ -334,6 +368,7 @@ impl ErrorCode {
             Self::Timeout => "timeout",
             Self::OutcomeUnknown => "outcome_unknown",
             Self::Internal => "internal",
+            Self::Refused => "refused",
         }
     }
 }
@@ -355,15 +390,122 @@ pub struct MailError {
     /// sanitised reason.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<RejectedRecipient>,
+    /// For [`ErrorCode::AuthenticationFailed`]: what exactly the mail server
+    /// said, when the engine knows. Never serialised: the server's responses
+    /// are the same for every authentication failure; the desktop app reads it
+    /// to decide whether a saved password is removed.
+    #[serde(skip)]
+    pub auth: Option<AuthDetail>,
+}
+
+/// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
+/// `None` there means a refusal that does not say why: an IMAP `NO` without a
+/// response code or with `[ALERT]`, or an SMTP `535`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthDetail {
+    /// The IMAP server answered `NO [AUTHENTICATIONFAILED]` (RFC 5530): the
+    /// user name or password is wrong.
+    CredentialsRefused,
+    /// No password is stored for the account; no server was asked.
+    NoSavedPassword,
+}
+
+/// The context of an [`Error::Io`] raised while resolving a server name.
+pub(crate) const RESOLVING: &str = "resolving the server name";
+
+/// Hints [`MailError::from_internal`] adds to a connection failure for a host
+/// with detailed connect errors (the desktop policy), with the problem each
+/// stands for. One list, so [`MailError::connect_problem`] cannot drift from the
+/// texts.
+const CONNECT_HINTS: &[(&str, ConnectProblem)] = &[
+    (
+        " The server's certificate could not be verified or TLS failed.",
+        ConnectProblem::Certificate,
+    ),
+    (
+        " The server does not offer a secure connection.",
+        ConnectProblem::NotEncrypted,
+    ),
+    (
+        " Connections to this address are not allowed.",
+        ConnectProblem::NotAllowed,
+    ),
+    (
+        " The server did not answer in time.",
+        ConnectProblem::NoAnswer,
+    ),
+    (
+        " The server name was not found.",
+        ConnectProblem::NameNotFound,
+    ),
+    (
+        " The server could not be reached.",
+        ConnectProblem::Unreachable,
+    ),
+    (
+        " The server did not respond like a mail server.",
+        ConnectProblem::NotMailServer,
+    ),
+];
+
+/// Why a connection to a mail server failed, as far as an engine with detailed
+/// connect errors (the desktop policy) tells: see [`MailError::connect_problem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConnectProblem {
+    /// The server name did not resolve.
+    NameNotFound,
+    /// Nothing accepted the connection (refused, unreachable network).
+    Unreachable,
+    /// The certificate could not be verified, or TLS failed.
+    Certificate,
+    /// The server offers no encrypted connection (no STARTTLS).
+    NotEncrypted,
+    /// The connect policy refused the address.
+    NotAllowed,
+    /// The server did not answer in time while connecting.
+    NoAnswer,
+    /// Something answered, but not like a mail server.
+    NotMailServer,
+}
+
+impl ConnectProblem {
+    /// A stable `snake_case` name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NameNotFound => "name_not_found",
+            Self::Unreachable => "unreachable",
+            Self::Certificate => "certificate",
+            Self::NotEncrypted => "not_encrypted",
+            Self::NotAllowed => "not_allowed",
+            Self::NoAnswer => "no_answer",
+            Self::NotMailServer => "not_mail_server",
+        }
+    }
 }
 
 impl MailError {
+    /// Why connecting failed, for a [`ErrorCode::ConnectionFailed`] error of an
+    /// engine with detailed connect errors (the desktop policy; with the server
+    /// policy every connection failure reads the same and this is `None`).
+    pub fn connect_problem(&self) -> Option<ConnectProblem> {
+        if self.code != ErrorCode::ConnectionFailed {
+            return None;
+        }
+        CONNECT_HINTS
+            .iter()
+            .find(|(hint, _)| self.message.ends_with(hint))
+            .map(|(_, problem)| *problem)
+    }
+
     pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
             field: None,
             rejected: Vec::new(),
+            auth: None,
         }
     }
 
@@ -392,10 +534,20 @@ impl MailError {
             Error::NotFound { what, .. } => {
                 Self::new(C::NotFound, format!("The {what} was not found."))
             }
-            Error::MissingSecret(_) => Self::new(
-                C::AuthenticationFailed,
-                "No password is stored for this account. Enter it again.",
-            ),
+            Error::MissingSecret(_) => Self {
+                auth: Some(AuthDetail::NoSavedPassword),
+                ..Self::new(
+                    C::AuthenticationFailed,
+                    "No password is stored for this account. Enter it again.",
+                )
+            },
+            Error::CredentialsRefused(reason) => Self {
+                auth: Some(AuthDetail::CredentialsRefused),
+                ..Self::from_internal(
+                    &Error::AuthenticationFailed(reason.clone()),
+                    detailed_connect,
+                )
+            },
             Error::AuthenticationFailed(reason) => {
                 let reason = short_reason(reason);
                 Self::new(
@@ -415,16 +567,21 @@ impl MailError {
             ),
             Error::Connect { source, .. } => {
                 let hint = if detailed_connect {
-                    match source.as_ref() {
-                        Error::Tls(_) => {
-                            " The server's certificate could not be verified or TLS failed."
+                    let problem = match source.as_ref() {
+                        Error::Tls(_) => ConnectProblem::Certificate,
+                        Error::Insecure(_) => ConnectProblem::NotEncrypted,
+                        Error::PolicyDenied(_) => ConnectProblem::NotAllowed,
+                        Error::Timeout(_) => ConnectProblem::NoAnswer,
+                        Error::Io { context, .. } if *context == RESOLVING => {
+                            ConnectProblem::NameNotFound
                         }
-                        Error::Insecure(_) => " The server does not offer a secure connection.",
-                        Error::PolicyDenied(_) => " Connections to this address are not allowed.",
-                        Error::Timeout(_) => " The server did not answer in time.",
-                        Error::Io { .. } => " The server could not be reached.",
-                        _ => " The server did not respond like a mail server.",
-                    }
+                        Error::Io { .. } => ConnectProblem::Unreachable,
+                        _ => ConnectProblem::NotMailServer,
+                    };
+                    CONNECT_HINTS
+                        .iter()
+                        .find(|(_, p)| *p == problem)
+                        .map_or("", |(hint, _)| hint)
                 } else {
                     ""
                 };
@@ -491,6 +648,11 @@ impl MailError {
                 "The message may or may not have been sent. Check the Sent folder before \
                  sending it again.",
             ),
+            Error::InvalidAction { field, reason } => Self {
+                field: Some(field),
+                ..Self::new(C::InvalidInput, reason.clone())
+            },
+            Error::Refused(reason) => Self::new(C::Refused, reason.clone()),
             Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {
                 Self::new(C::Internal, "Something went wrong in WeMailIt.")
             }
@@ -509,6 +671,79 @@ mod tests {
             err.to_string(),
             "invalid configuration: imap.port: must not be 0"
         );
+    }
+
+    /// The desktop reads why a connection failed from the client error; the
+    /// server policy tells nothing.
+    #[test]
+    fn connect_problems_are_read_back_from_detailed_errors_only() {
+        let io = |context: &'static str| Error::Io {
+            context,
+            message: "os error".into(),
+        };
+        for (cause, problem) in [
+            (io(RESOLVING), ConnectProblem::NameNotFound),
+            (io("connecting to the server"), ConnectProblem::Unreachable),
+            (Error::Tls("bad".into()), ConnectProblem::Certificate),
+            (Error::Insecure("no".into()), ConnectProblem::NotEncrypted),
+            (Error::PolicyDenied("no".into()), ConnectProblem::NotAllowed),
+            (Error::Timeout("connecting"), ConnectProblem::NoAnswer),
+            (Error::protocol("odd"), ConnectProblem::NotMailServer),
+        ] {
+            let err = Error::connect("IMAP")(cause);
+            let desktop = MailError::from_internal(&err, true);
+            assert_eq!(desktop.connect_problem(), Some(problem), "{desktop:?}");
+            assert_eq!(
+                MailError::from_internal(&err, false).connect_problem(),
+                None
+            );
+        }
+        let auth = MailError::from_internal(&Error::AuthenticationFailed(String::new()), true);
+        assert_eq!(auth.connect_problem(), None);
+    }
+
+    /// `NO [AUTHENTICATIONFAILED]` reads exactly like any other refusal (code,
+    /// message, serialised form: the server's answers do not change); only the
+    /// unserialised `auth` detail tells it apart, as it does a missing password.
+    #[test]
+    fn the_authentication_detail_is_carried_but_never_serialised() {
+        let plain = MailError::from_internal(&Error::AuthenticationFailed("nope".into()), false);
+        let refused = MailError::from_internal(&Error::CredentialsRefused("nope".into()), false);
+        assert_eq!(plain.auth, None);
+        assert_eq!(refused.auth, Some(AuthDetail::CredentialsRefused));
+        assert_eq!(refused.code, plain.code);
+        assert_eq!(refused.message, plain.message);
+        assert_eq!(
+            serde_json::to_value(&refused).unwrap(),
+            serde_json::to_value(&plain).unwrap()
+        );
+        let missing = MailError::from_internal(&Error::MissingSecret(1), false);
+        assert_eq!(missing.code, ErrorCode::AuthenticationFailed);
+        assert_eq!(missing.auth, Some(AuthDetail::NoSavedPassword));
+        assert!(!serde_json::to_string(&missing).unwrap().contains("auth\""));
+        for other in [Error::Timeout("x"), Error::AuthUnavailable("x".into())] {
+            assert_eq!(MailError::from_internal(&other, false).auth, None);
+        }
+    }
+
+    /// Why logs of engine failures carry the client error's code and not the
+    /// internal error's `Display`: several variants show the mail server's own
+    /// words (here a mailbox name the server echoed).
+    #[test]
+    fn display_of_internal_errors_can_carry_server_text() {
+        for err in [
+            Error::AuthenticationFailed("mailbox Secret-Project is locked".into()),
+            Error::protocol("unexpected * LIST () \"/\" Secret-Project"),
+            Error::SmtpRejected {
+                stage: "DATA",
+                code: 554,
+                reason: "Secret-Project".into(),
+            },
+        ] {
+            assert!(err.to_string().contains("Secret-Project"), "{err}");
+            let client = MailError::from_internal(&err, true);
+            assert!(!client.code.as_str().contains("Secret-Project"));
+        }
     }
 
     #[test]
@@ -534,6 +769,7 @@ mod tests {
             Error::Insecure("the SMTP server refused STARTTLS: 454 secret-banner".into()),
             Error::CommandFailed {
                 command: "greeting",
+                code: None,
                 reason: "secret-banner".into(),
             },
             Error::protocol("unexpected server greeting"),
@@ -580,6 +816,25 @@ mod tests {
         );
         assert!(auth.message.len() < 220, "{auth:?}");
         assert!(!auth.message.contains('\n'));
+    }
+
+    /// A refused command shows (and logs) its name and response code, never the
+    /// server's text, which may name a mailbox.
+    #[test]
+    fn refused_commands_display_no_server_text() {
+        let err = Error::CommandFailed {
+            command: "UID MOVE",
+            code: Some("SERVERBUG".into()),
+            reason: "cannot write to mailbox \"Private/Lawyer\"".into(),
+        };
+        assert_eq!(err.to_string(), "IMAP UID MOVE failed [SERVERBUG]");
+        let err = Error::CommandFailed {
+            command: "SELECT",
+            code: None,
+            reason: "Mailbox Private/Lawyer does not exist".into(),
+        };
+        assert_eq!(err.to_string(), "IMAP SELECT failed");
+        assert!(!format!("{err}").contains("Lawyer"));
     }
 
     #[test]

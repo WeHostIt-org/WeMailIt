@@ -1,0 +1,1173 @@
+//! The mail commands: what the web client's `MailClient` needs, for the local
+//! owner only.
+//!
+//! [`dispatch`] is the single entry point: the Tauri commands in
+//! [`super`] and the tests both call it with the command name and the JSON
+//! arguments. It parses the arguments (unknown fields, wrong types and
+//! oversized arguments are refused before anything else), checks the limits,
+//! calls the engine through [`OwnerHandle`] for [`OwnerId::local`], and maps
+//! the result to the server's wire shapes ([`super::wire`]) or the error to the
+//! server's error shape ([`super::error`]). It logs the command name and the
+//! error code of a failure, never arguments or content.
+//!
+//! **Work that must not be cut off.** Sends (and their Sent copies) and flag
+//! changes and moves run in tasks of their own that hold an [`InFlightGuard`]:
+//! closing the window or dropping the command's future does not stop them, and
+//! the app does not exit while any runs (`RunEvent::ExitRequested` in
+//! `lib.rs`, see [`MailHost::in_flight`]). The engine itself already runs a
+//! send in its own task and records its outcome under the idempotency key.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::Value;
+use wemailit_core::{
+    AccountId, ActionSelection, AuthDetail, ConversationId, DraftLink, Engine,
+    ErrorCode as MailCode, FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId,
+    Paging, SearchQuery, SecretKind,
+};
+
+use super::accounts::{AccountStatus, ServerConfirm};
+use super::attachments::SaveDialog;
+use super::error::{action_error, mail_error, CommandError};
+use super::limits::{InFlight, InFlightGuard, Policy, Window};
+use super::send::{link_not_found, prepare, send_error, Prepared};
+use super::sent_copies::{Recorded, Registry};
+use super::wire::{
+    max_request_bytes, AccountArgs, ActionReportView, ConversationArgs, ConversationPageView,
+    ConversationView, ConversationsArgs, DraftLinkKind, FlagsArgs, MailAccountView,
+    MailAttachmentView, MailFolderView, MailLimitsView, MessageArgs, MessageBodyView,
+    MessageHtmlStatus, MessageHtmlView, MoveArgs, MoveRole, NoArgs, RejectedRecipientView,
+    SearchArgs, SearchPageView, SendArgs, SendResultView, SentCopyArgs, SentCopyStatus,
+    SentCopyView, SyncResultView, DEFAULT_PAGE, DEFAULT_SEARCH_PAGE, MAX_PAGE,
+};
+
+/// The mail command names, in [`dispatch`] order.
+pub const MAIL_COMMANDS: &[&str] = &[
+    "mail_accounts",
+    "mail_folders",
+    "mail_conversations",
+    "mail_conversation",
+    "mail_search",
+    "mail_body",
+    "mail_limits",
+    "mail_sync_account",
+    "mail_set_flags",
+    "mail_move",
+    "mail_send",
+    "mail_sent_copy",
+];
+
+/// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
+/// engine's message cap applies on top.
+pub const MAX_ACTION_IDS: usize = 1000;
+
+/// Largest arguments of every command but `mail_send`, in bytes of JSON (the
+/// server's body limit for its other routes).
+pub const MAX_ARGS_BYTES: usize = 64 * 1024;
+
+/// What the mail commands share: the engine (when it runs), the limits and the
+/// Sent-copy outcomes. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct MailHost {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    engine: Option<Engine>,
+    policy: Policy,
+    /// Held while a password is saved, and while a refused one is removed after
+    /// a sync: the two never interleave ([`MailHost::lock_passwords`]).
+    passwords: tokio::sync::Mutex<()>,
+    state: Mutex<State>,
+    sent_copies: Mutex<Registry>,
+    in_flight: InFlight,
+    /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
+    save_dialog: OnceLock<Arc<dyn SaveDialog>>,
+    /// The confirmation of a new mail server in Server Settings
+    /// ([`MailHost::set_server_confirm`]).
+    server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    syncs: Window,
+    sends: Window,
+    send_recipients: Window,
+    searches: Window,
+    actions: Window,
+    checks: Window,
+    downloads: Window,
+    syncing: bool,
+    sending: bool,
+    checking: bool,
+    searching: usize,
+    acting: usize,
+    /// Attachments being saved (`mail_save_attachment`).
+    downloading: usize,
+    /// Stops the account check that is running (`account_add_cancel`).
+    cancel_check: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Per account, bumped whenever its passwords or servers change (and when it
+    /// is removed): a sync that started before answers about the old ones, so
+    /// its outcome is not recorded and its refusal removes nothing.
+    password_epochs: HashMap<i64, u64>,
+}
+
+/// Which counter a [`Slot`] releases.
+#[derive(Debug, Clone, Copy)]
+enum SlotKind {
+    Sync,
+    Send,
+    Search,
+    Action,
+    Check,
+    Download,
+}
+
+/// One running sync, send, search, action or account check; dropping it frees its place.
+#[derive(Debug)]
+pub(super) struct Slot {
+    inner: Arc<Inner>,
+    kind: SlotKind,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock_state();
+        match self.kind {
+            SlotKind::Sync => state.syncing = false,
+            SlotKind::Send => state.sending = false,
+            SlotKind::Search => state.searching = state.searching.saturating_sub(1),
+            SlotKind::Action => state.acting = state.acting.saturating_sub(1),
+            SlotKind::Download => state.downloading = state.downloading.saturating_sub(1),
+            SlotKind::Check => {
+                state.checking = false;
+                state.cancel_check = None;
+            }
+        }
+    }
+}
+
+impl Inner {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        // Counters only: a panic while holding the lock leaves nothing that
+        // matters inconsistent.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_copies(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.sent_copies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+impl MailHost {
+    /// The commands over `engine` (`None` when it did not start: every mail
+    /// command then fails with `internal`) with the desktop's limits.
+    pub fn new(engine: Option<Engine>) -> Self {
+        Self::with_policy(engine, Policy::desktop())
+    }
+
+    /// [`Self::new`] with other limits (tests).
+    pub fn with_policy(engine: Option<Engine>, policy: Policy) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                engine,
+                policy,
+                passwords: tokio::sync::Mutex::new(()),
+                state: Mutex::new(State::default()),
+                sent_copies: Mutex::new(Registry::default()),
+                in_flight: InFlight::default(),
+                save_dialog: OnceLock::new(),
+                server_confirm: OnceLock::new(),
+            }),
+        }
+    }
+
+    /// Sends, Sent copies and actions that are running: the app does not exit
+    /// while any runs.
+    pub fn in_flight(&self) -> &InFlight {
+        &self.inner.in_flight
+    }
+
+    pub(super) fn engine(&self) -> Result<&Engine, CommandError> {
+        self.inner
+            .engine
+            .as_ref()
+            .ok_or_else(CommandError::engine_not_running)
+    }
+
+    /// The local owner's handle: every command goes through it.
+    pub(crate) fn mail(&self) -> Result<OwnerHandle, CommandError> {
+        Ok(self.engine()?.for_owner(OwnerId::local()))
+    }
+
+    fn hit(
+        &self,
+        window: impl FnOnce(&mut State) -> &mut Window,
+        limit: impl FnOnce(&Policy) -> super::limits::WindowLimit,
+    ) -> Result<(), CommandError> {
+        let limit = limit(&self.inner.policy);
+        let mut state = self.inner.lock_state();
+        window(&mut state)
+            .hit(limit, Instant::now())
+            .map_err(CommandError::rate_limited)
+    }
+
+    fn slot(&self, kind: SlotKind) -> Result<Slot, CommandError> {
+        let mut state = self.inner.lock_state();
+        let policy = &self.inner.policy;
+        match kind {
+            SlotKind::Sync => {
+                if state.syncing {
+                    return Err(CommandError::sync_in_progress());
+                }
+                state.syncing = true;
+            }
+            SlotKind::Send => {
+                if state.sending {
+                    return Err(CommandError::mail_busy(
+                        "Another message of yours is being sent. Wait a moment and try again.",
+                    ));
+                }
+                state.sending = true;
+            }
+            SlotKind::Search => {
+                if state.searching >= policy.searches_at_once {
+                    return Err(CommandError::mail_busy(
+                        "Other searches of yours are still running. Wait a moment and try again.",
+                    ));
+                }
+                state.searching += 1;
+            }
+            SlotKind::Action => {
+                if state.acting >= policy.actions_at_once {
+                    return Err(CommandError::mail_busy(
+                        "Other changes to your mail are still being made. Wait a moment and try \
+                         again.",
+                    ));
+                }
+                state.acting += 1;
+            }
+            SlotKind::Download => {
+                if state.downloading >= policy.downloads_at_once {
+                    return Err(CommandError::mail_busy(
+                        "Other attachments of yours are still being saved. Wait for them to \
+                         finish and try again.",
+                    ));
+                }
+                state.downloading += 1;
+            }
+            SlotKind::Check => {
+                if state.checking {
+                    return Err(CommandError::mail_busy(
+                        "WeMailIt is already checking a mail server. Wait for it to finish.",
+                    ));
+                }
+                state.checking = true;
+            }
+        }
+        Ok(Slot {
+            inner: self.inner.clone(),
+            kind,
+        })
+    }
+}
+
+/// What `mail_save_attachment` uses of the host.
+impl MailHost {
+    /// Sets the Save dialog `mail_save_attachment` asks where to save (the
+    /// native one in the app, a stand-in in tests). Only the first call counts;
+    /// without one, saving fails with `internal`.
+    pub fn set_save_dialog(&self, dialog: Arc<dyn SaveDialog>) {
+        let _ = self.inner.save_dialog.set(dialog);
+    }
+
+    pub(super) fn save_dialog(&self) -> Result<Arc<dyn SaveDialog>, CommandError> {
+        self.inner
+            .save_dialog
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
+    }
+
+    /// Counts one attachment save, before anything is looked at.
+    pub(super) fn hit_download(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.downloads, |p| p.downloads)
+    }
+
+    /// One of the saves that may run at once.
+    pub(super) fn download_slot(&self) -> Result<Slot, CommandError> {
+        self.slot(SlotKind::Download)
+    }
+}
+
+/// What the account commands use of the host.
+impl MailHost {
+    /// Sets the confirmation Server Settings shows before the saved passwords
+    /// go to a new host (the native dialog in the app, a stand-in in tests).
+    /// Only the first call counts; without one, such a change fails with
+    /// `internal` before anything is contacted.
+    pub fn set_server_confirm(&self, confirm: Arc<dyn ServerConfirm>) {
+        let _ = self.inner.server_confirm.set(confirm);
+    }
+
+    pub(super) fn server_confirm(&self) -> Result<Arc<dyn ServerConfirm>, CommandError> {
+        self.inner
+            .server_confirm
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
+    }
+
+    /// The desktop's limits.
+    pub(super) fn policy(&self) -> Policy {
+        self.inner.policy
+    }
+
+    /// Counts one account check (add, password change, detect).
+    pub(super) fn hit_check(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.checks, |p| p.checks)
+    }
+
+    /// The one account check that may run at a time, and the receiver that
+    /// `account_add_cancel` ([`Self::cancel_check`]) stops it with.
+    pub(super) fn check_slot(
+        &self,
+    ) -> Result<(Slot, tokio::sync::oneshot::Receiver<()>), CommandError> {
+        let slot = self.slot(SlotKind::Check)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.inner.lock_state().cancel_check = Some(tx);
+        Ok((slot, rx))
+    }
+
+    /// From here the running check can no longer be stopped.
+    pub(super) fn keep_check(&self) {
+        self.inner.lock_state().cancel_check = None;
+    }
+
+    /// Stops the running account check, if it can still be stopped.
+    pub(super) fn cancel_check(&self) {
+        if let Some(tx) = self.inner.lock_state().cancel_check.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Records what a sync or check of `account` found, in the mail database
+    /// (it survives a restart). A failure is logged by its code only: the
+    /// status is a convenience, never a reason to fail the command.
+    pub(super) async fn record_status(&self, account: AccountId, status: AccountStatus) {
+        let Ok(mail) = self.mail() else { return };
+        if let Err(e) = mail.record_sync_outcome(account, status.to_core()).await {
+            if e.code != MailCode::NotFound {
+                tracing::warn!(
+                    code = e.code.as_str(),
+                    "recording the account status failed"
+                );
+            }
+        }
+    }
+
+    /// The password lock: password changes and the removal of a refused
+    /// password take it, so a sync that ran with the old password can never
+    /// remove a new one saved meanwhile (with [`Self::password_epoch`]).
+    pub(super) async fn lock_passwords(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.inner.passwords.lock().await
+    }
+
+    /// The account's password epoch (see `State::password_epochs`).
+    pub(super) fn password_epoch(&self, account: AccountId) -> u64 {
+        self.inner
+            .lock_state()
+            .password_epochs
+            .get(&account.0)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Its passwords or servers change now: syncs that started before no
+    /// longer count.
+    pub(super) fn bump_password_epoch(&self, account: AccountId) {
+        let mut state = self.inner.lock_state();
+        let epoch = state.password_epochs.entry(account.0).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+    }
+
+    /// Forgets everything kept in memory about a removed account (its
+    /// Sent-copy outcomes), so an account added later under the same id
+    /// inherits nothing; a sync of it still running no longer counts. Its
+    /// status went with it from the mail database.
+    pub(super) fn forget_account(&self, account: AccountId) {
+        self.bump_password_epoch(account);
+        self.inner.lock_copies().forget_account(account.0);
+    }
+
+    /// What a finished sync of `account` (started at password epoch `epoch`)
+    /// leaves: its status ("Password Needed" for every refusal of the saved
+    /// password, and when none is saved), and the saved IMAP password is
+    /// removed, so it is not tried again and again (which could lock the
+    /// mailbox), **only** when the IMAP server answered
+    /// `NO [AUTHENTICATIONFAILED]` (RFC 5530: the password is wrong;
+    /// [`AuthDetail::CredentialsRefused`]). A bare `NO`, `NO [ALERT]` or any
+    /// other answer records "Password Needed" and keeps the password (it may be
+    /// a locked or disabled mailbox, not a wrong password). No saved password
+    /// ([`AuthDetail::NoSavedPassword`]) records the status and calls no
+    /// removal (Credential Manager has answered "not found" for an entry that
+    /// exists). A timeout, a network error or "try later" removes nothing.
+    /// Nothing at all when the account's passwords or servers changed since
+    /// the sync started.
+    pub(super) async fn after_sync(
+        &self,
+        mail: &OwnerHandle,
+        account: AccountId,
+        epoch: u64,
+        result: Result<(), &wemailit_core::MailError>,
+    ) {
+        let (status, remove) = match result {
+            Ok(()) => (AccountStatus::Connected, false),
+            Err(e) => match AccountStatus::after_failure(e) {
+                Some(status) => (
+                    status,
+                    status == AccountStatus::PasswordNeeded
+                        && e.auth == Some(AuthDetail::CredentialsRefused),
+                ),
+                None => return,
+            },
+        };
+        let _passwords = self.lock_passwords().await;
+        if self.password_epoch(account) != epoch {
+            return;
+        }
+        if remove {
+            if let Err(e) = mail
+                .remove_password(account, SecretKind::ImapPassword)
+                .await
+            {
+                if e.code != MailCode::NotFound {
+                    tracing::warn!(code = e.code.as_str(), "removing a refused password failed");
+                }
+            }
+        }
+        self.record_status(account, status).await;
+    }
+}
+
+/// Runs command `name` with `args` (the JSON object `invoke` sent).
+///
+/// # Errors
+///
+/// The command's error; `not_found` for a name that is not a mail command.
+pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
+    let result = run(host, name, args).await;
+    if let Err(err) = &result {
+        // The command and the code only: never arguments or content.
+        if err.status >= 500 {
+            tracing::warn!(command = name, code = err.code.as_str(), "command failed");
+        } else {
+            tracing::debug!(command = name, code = err.code.as_str(), "command refused");
+        }
+    }
+    result
+}
+
+async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
+    let limit = if name == "mail_send" {
+        max_request_bytes(host.engine()?.limits())
+    } else {
+        MAX_ARGS_BYTES
+    };
+    if json_size(&args, limit) > limit {
+        return Err(CommandError::payload_too_large());
+    }
+    match name {
+        "mail_accounts" => to_json(accounts(host, parse(args)?).await),
+        "mail_folders" => to_json(folders(host, parse(args)?).await),
+        "mail_conversations" => to_json(conversations(host, parse(args)?).await),
+        "mail_conversation" => to_json(conversation(host, parse(args)?).await),
+        "mail_search" => to_json(search(host, parse(args)?).await),
+        "mail_body" => to_json(body(host, parse(args)?).await),
+        "mail_limits" => to_json(limits(host, parse(args)?)),
+        "mail_sync_account" => to_json(sync_account(host, parse(args)?).await),
+        "mail_set_flags" => to_json(set_flags(host, parse(args)?).await),
+        "mail_move" => to_json(move_messages(host, parse(args)?).await),
+        "mail_send" => to_json(send(host, parse(args)?).await),
+        "mail_sent_copy" => to_json(sent_copy(host, parse(args)?).await),
+        _ => Err(CommandError::not_found()),
+    }
+}
+
+/// The size of `value` as JSON, roughly (strings by their bytes), counting no
+/// further than `stop`.
+pub(super) fn json_size(value: &Value, stop: usize) -> usize {
+    let mut size = 0usize;
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        size = size.saturating_add(match v {
+            Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+            Value::String(s) => s.len() + 2,
+            Value::Array(items) => {
+                stack.extend(items.iter());
+                2 + items.len()
+            }
+            Value::Object(map) => {
+                for (k, item) in map {
+                    size = size.saturating_add(k.len() + 4);
+                    stack.push(item);
+                }
+                2
+            }
+        });
+        if size > stop {
+            break;
+        }
+    }
+    size
+}
+
+/// The arguments as `T`: wrong types and unknown fields are `400 invalid_body`
+/// (the parser's detail is not echoed).
+pub(super) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, CommandError> {
+    serde_json::from_value(args).map_err(|_| CommandError::invalid_body())
+}
+
+pub(super) fn to_json<T: Serialize>(
+    result: Result<T, CommandError>,
+) -> Result<Value, CommandError> {
+    serde_json::to_value(result?).map_err(|_| CommandError::internal())
+}
+
+/// A positive id; anything else is "not found", like an unknown or foreign id
+/// (the server's `parse_id`).
+pub(super) fn id(value: i64) -> Result<i64, CommandError> {
+    if value > 0 {
+        Ok(value)
+    } else {
+        Err(CommandError::not_found())
+    }
+}
+
+/// An offset or page size: a whole number in `range`, else `422` on `field`.
+fn bounded(
+    value: Option<i64>,
+    default: u32,
+    range: std::ops::RangeInclusive<u32>,
+    field: &str,
+    message: &str,
+) -> Result<u32, CommandError> {
+    match value {
+        None => Ok(default),
+        Some(v) => u32::try_from(v)
+            .ok()
+            .filter(|v| range.contains(v))
+            .ok_or_else(|| CommandError::problem(field, "invalid", message)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+async fn accounts(host: &MailHost, _: NoArgs) -> Result<Vec<MailAccountView>, CommandError> {
+    let list = host.mail()?.accounts().await.map_err(|e| mail_error(&e))?;
+    Ok(list.into_iter().map(Into::into).collect())
+}
+
+async fn folders(host: &MailHost, args: AccountArgs) -> Result<Vec<MailFolderView>, CommandError> {
+    let account = AccountId(id(args.account_id)?);
+    let list = host
+        .mail()?
+        .list_folders(account)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(list.into_iter().map(Into::into).collect())
+}
+
+async fn conversations(
+    host: &MailHost,
+    args: ConversationsArgs,
+) -> Result<ConversationPageView, CommandError> {
+    let folder = FolderId(id(args.folder_id)?);
+    let message = "Use a whole number (limit: 1 to 500).";
+    let paging = Paging {
+        offset: bounded(args.offset, 0, 0..=u32::MAX, "offset", message)?,
+        limit: bounded(args.limit, DEFAULT_PAGE, 1..=MAX_PAGE, "limit", message)?,
+    };
+    let page = host
+        .mail()?
+        .list_conversations(folder, paging)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(page.into())
+}
+
+async fn conversation(
+    host: &MailHost,
+    args: ConversationArgs,
+) -> Result<ConversationView, CommandError> {
+    let conversation = ConversationId(id(args.conversation_id)?);
+    let c = host
+        .mail()?
+        .conversation(conversation)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(c.into())
+}
+
+/// Stops a search's store work when dropped.
+struct CancelOnDrop(wemailit_core::SearchControl);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn search_problem(code: &str, message: &str) -> CommandError {
+    CommandError::problem("q", code, message)
+}
+
+async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, CommandError> {
+    host.hit(|s| &mut s.searches, |p| p.searches)?;
+    let mail = host.mail()?;
+    let limits = host.engine()?.limits().clone();
+    let request = args.request;
+    let max_page = limits.max_search_results;
+    let mut query = SearchQuery::new("");
+    query.paging = Paging {
+        offset: bounded(
+            request.offset,
+            0,
+            0..=u32::MAX,
+            "offset",
+            "Use a whole number.",
+        )?,
+        limit: DEFAULT_SEARCH_PAGE.min(max_page),
+    };
+    if let Some(account) = request.account_id {
+        query.account = Some(AccountId(id(account)?));
+    }
+    if let Some(folder) = request.folder_id {
+        query.folder = Some(FolderId(id(folder)?));
+    }
+    query.paging.limit = bounded(
+        request.limit,
+        query.paging.limit,
+        1..=max_page,
+        "limit",
+        &format!("Use a whole number (limit: 1 to {max_page})."),
+    )?;
+    match request.q {
+        Some(text) if !text.trim().is_empty() => query.text = text,
+        _ => return Err(search_problem("required", "Enter something to search for.")),
+    }
+    // The slot moves into the engine's store work and counts until that work
+    // has ended; if this command is dropped, the guard stops the store query.
+    let slot = host.slot(SlotKind::Search)?;
+    query.control.hold(slot);
+    let _cancel = CancelOnDrop(query.control.clone());
+    match mail.search(query).await {
+        Ok(page) => Ok(page.into()),
+        Err(e) if e.code == MailCode::InvalidInput => Err(search_problem(
+            "too_long",
+            &format!(
+                "Use at most {} characters and {} words.",
+                limits.max_search_chars, limits.max_search_words
+            ),
+        )),
+        Err(e) if e.code == MailCode::Timeout => Err(search_problem(
+            "too_broad",
+            "This search takes too long. Add more words, or longer ones.",
+        )),
+        Err(e) => Err(mail_error(&e)),
+    }
+}
+
+async fn body(host: &MailHost, args: MessageArgs) -> Result<MessageBodyView, CommandError> {
+    let message = MessageId(id(args.message_id)?);
+    let mail = host.mail()?;
+    // The owner-scoped lookup first, as on the server.
+    mail.message(message).await.map_err(|e| mail_error(&e))?;
+    let body = mail.fetch_body(message).await.map_err(|e| mail_error(&e))?;
+    // The status and counts only; the HTML itself is never returned: the
+    // window shows it in the sandboxed frame from the mail frame scheme
+    // (`crate::mail_frame`).
+    let html = if body.html.is_some() {
+        match mail.html_status(message).await {
+            Ok(status) => MessageHtmlView::of(status),
+            Err(e) if e.code == MailCode::Busy => {
+                Some(MessageHtmlView::not_shown(MessageHtmlStatus::Busy))
+            }
+            Err(e) => return Err(mail_error(&e)),
+        }
+    } else {
+        None
+    };
+    Ok(MessageBodyView {
+        message_id: body.message_id.0.to_string(),
+        text: body.text,
+        has_html: body.html.is_some(),
+        html,
+        attachments: body
+            .attachments
+            .into_iter()
+            .map(|a| MailAttachmentView {
+                index: a.index,
+                filename: a.filename,
+                content_type: a.content_type,
+                size: a.size,
+                inline: a.inline,
+            })
+            .collect(),
+    })
+}
+
+fn limits(host: &MailHost, _: NoArgs) -> Result<MailLimitsView, CommandError> {
+    Ok(MailLimitsView::of(host.engine()?.limits()))
+}
+
+// ---------------------------------------------------------------------------
+// Sync
+// ---------------------------------------------------------------------------
+
+/// Starts a sync in a task of its own and waits for it up to the policy's
+/// `sync_wait`; a longer sync goes on ("running").
+async fn sync_account(host: &MailHost, args: AccountArgs) -> Result<SyncResultView, CommandError> {
+    let account = AccountId(id(args.account_id)?);
+    host.hit(|s| &mut s.syncs, |p| p.syncs)?;
+    let mail = host.mail()?;
+    let slot = host.slot(SlotKind::Sync)?;
+    let task_host = host.clone();
+    let task = tokio::spawn(async move {
+        let _slot = slot;
+        // Read before the sync starts, under the password lock: a password
+        // change or a Server Settings check holds it while it runs and bumps
+        // the epoch, so this sync either waits for it and reads the new epoch,
+        // or started before it and its outcome counts for nothing.
+        let epoch = {
+            let _passwords = task_host.lock_passwords().await;
+            task_host.password_epoch(account)
+        };
+        let result = mail.sync_account(account).await;
+        // Kept for the Accounts page and the main window (also when the
+        // command stopped waiting).
+        task_host
+            .after_sync(&mail, account, epoch, result.as_ref().map(|_| ()))
+            .await;
+        result.map(SyncResultView::from).map_err(|e| mail_error(&e))
+    });
+    match tokio::time::timeout(host.inner.policy.sync_wait, task).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(CommandError::internal()),
+        Err(_) => Ok(SyncResultView::running()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+/// The local owner's folder with this id; anything else is "not found".
+/// Checked before the request is looked at, as on the server.
+async fn own_folder(mail: &OwnerHandle, folder: i64) -> Result<FolderId, CommandError> {
+    let folder = FolderId(id(folder)?);
+    for account in mail.accounts().await.map_err(|e| mail_error(&e))? {
+        let folders = mail
+            .list_folders(account.id)
+            .await
+            .map_err(|e| mail_error(&e))?;
+        if folders.iter().any(|f| f.id == folder) {
+            return Ok(folder);
+        }
+    }
+    Err(CommandError::not_found())
+}
+
+/// The selection of an action in `folder` (the server's `selection`).
+fn selection(
+    folder: FolderId,
+    message_ids: &[i64],
+    conversation_ids: &[i64],
+    max_messages: usize,
+) -> Result<ActionSelection, CommandError> {
+    let too_many = || {
+        CommandError::problem(
+            "messageIds",
+            "too_many",
+            &format!("Choose at most {max_messages} messages at once."),
+        )
+    };
+    if message_ids.len() > MAX_ACTION_IDS || conversation_ids.len() > MAX_ACTION_IDS {
+        return Err(too_many());
+    }
+    let messages = message_ids
+        .iter()
+        .map(|m| id(*m).map(MessageId))
+        .collect::<Result<Vec<_>, _>>()?;
+    let conversations = conversation_ids
+        .iter()
+        .map(|c| id(*c).map(ConversationId))
+        .collect::<Result<Vec<_>, _>>()?;
+    if messages.is_empty() && conversations.is_empty() {
+        return Err(CommandError::problem(
+            "messageIds",
+            "required",
+            "Choose at least one message or conversation.",
+        ));
+    }
+    if messages.len() + conversations.len() > max_messages {
+        return Err(too_many());
+    }
+    Ok(ActionSelection {
+        folder,
+        messages,
+        conversations,
+    })
+}
+
+/// Runs an engine action in a task of its own that holds `slot` and an
+/// [`InFlightGuard`], so neither a closed window nor app exit cuts it off.
+async fn run_action<F>(
+    host: &MailHost,
+    slot: Slot,
+    action: F,
+) -> Result<ActionReportView, CommandError>
+where
+    F: std::future::Future<Output = Result<wemailit_core::ActionReport, wemailit_core::MailError>>
+        + Send
+        + 'static,
+{
+    let guard = host.inner.in_flight.start();
+    let task = tokio::spawn(async move {
+        let _held = (slot, guard);
+        action.await
+    });
+    match task.await {
+        Ok(Ok(report)) => Ok(report.into()),
+        Ok(Err(e)) => Err(action_error(&e)),
+        Err(_) => Err(CommandError::internal()),
+    }
+}
+
+async fn set_flags(host: &MailHost, args: FlagsArgs) -> Result<ActionReportView, CommandError> {
+    // Counted first, so probing ids costs from the same budget.
+    host.hit(|s| &mut s.actions, |p| p.actions)?;
+    let mail = host.mail()?;
+    let folder = own_folder(&mail, args.folder_id).await?;
+    let request = args.request;
+    let max = host.engine()?.limits().max_action_messages;
+    let selection = selection(folder, &request.message_ids, &request.conversation_ids, max)?;
+    if request.seen.is_none() && request.flagged.is_none() {
+        return Err(CommandError::problem(
+            "seen",
+            "required",
+            "Say what to change: seen or flagged.",
+        ));
+    }
+    let slot = host.slot(SlotKind::Action)?;
+    let change = FlagChange {
+        seen: request.seen,
+        flagged: request.flagged,
+    };
+    run_action(host, slot, async move {
+        mail.set_flags(selection, change).await
+    })
+    .await
+}
+
+async fn move_messages(host: &MailHost, args: MoveArgs) -> Result<ActionReportView, CommandError> {
+    host.hit(|s| &mut s.actions, |p| p.actions)?;
+    let mail = host.mail()?;
+    let folder = own_folder(&mail, args.folder_id).await?;
+    let request = args.request;
+    let max = host.engine()?.limits().max_action_messages;
+    let selection = selection(folder, &request.message_ids, &request.conversation_ids, max)?;
+    let target = match (request.target, request.target_folder_id) {
+        (Some(role), None) => match role {
+            MoveRole::Inbox => MoveTarget::Inbox,
+            MoveRole::Archive => MoveTarget::Archive,
+            MoveRole::Trash => MoveTarget::Trash,
+            MoveRole::Junk => MoveTarget::Junk,
+        },
+        (None, Some(target)) => MoveTarget::Folder(FolderId(id(target)?)),
+        _ => {
+            return Err(CommandError::problem(
+                "target",
+                "required",
+                "Give either target or targetFolderId.",
+            ))
+        }
+    };
+    let slot = host.slot(SlotKind::Action)?;
+    run_action(host, slot, async move {
+        mail.move_messages(selection, target).await
+    })
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+impl MailHost {
+    fn record_sent_copy(&self, account: AccountId, key: &str, copy: Recorded) {
+        self.inner
+            .lock_copies()
+            .insert((account.0, key.to_owned()), copy, unix_now());
+    }
+
+    fn recorded_sent_copy(&self, account: AccountId, key: &str) -> Option<Recorded> {
+        self.inner
+            .lock_copies()
+            .get(&(account.0, key.to_owned()), unix_now())
+    }
+
+    /// Checks that one more message to `recipients` recipients fits, without
+    /// counting it.
+    fn check_send_budget(&self, recipients: u32) -> Result<(), CommandError> {
+        let policy = self.inner.policy;
+        let mut state = self.inner.lock_state();
+        let now = Instant::now();
+        state
+            .sends
+            .check(policy.sends, 1, now)
+            .and_then(|()| {
+                state
+                    .send_recipients
+                    .check(policy.send_recipients, recipients, now)
+            })
+            .map_err(CommandError::rate_limited)
+    }
+
+    /// Counts a message that went out (or whose outcome is unknown).
+    fn count_send(&self, recipients: u32) {
+        let policy = self.inner.policy;
+        let mut state = self.inner.lock_state();
+        let now = Instant::now();
+        state.sends.add(policy.sends, 1, now);
+        state
+            .send_recipients
+            .add(policy.send_recipients, recipients, now);
+    }
+}
+
+/// What a finished send hands back to the command.
+type Sent = (
+    wemailit_core::SendReport,
+    bool,
+    tokio::sync::oneshot::Receiver<SentCopyView>,
+);
+
+/// Sends in a task of its own (see the module docs), then waits up to the
+/// policy's `sent_copy_wait` for the Sent copy. Kept in one piece so the order of
+/// the checks reads as on the server.
+#[allow(clippy::too_many_lines)]
+async fn send(host: &MailHost, args: SendArgs) -> Result<SendResultView, CommandError> {
+    let account_id = AccountId(id(args.account_id)?);
+    let mail = host.mail()?;
+    let account = mail
+        .accounts()
+        .await
+        .map_err(|e| mail_error(&e))?
+        .into_iter()
+        .find(|a| a.id == account_id)
+        .ok_or_else(CommandError::not_found)?;
+    let slot = host.slot(SlotKind::Send)?;
+    let limits = host.engine()?.limits().clone();
+    let link = args.request.link.as_ref().map(|l| (l.kind, l.message_id));
+    let Prepared {
+        key,
+        mut draft,
+        recipients: places,
+    } = prepare(args.request, &account, &limits)?;
+    if let Some((kind, raw)) = link {
+        let message = MessageId(raw);
+        if raw <= 0 {
+            return Err(link_not_found());
+        }
+        match mail.message(message).await {
+            Ok(m) if m.account_id == account_id => {}
+            Ok(_) => return Err(link_not_found()),
+            Err(e) if e.code == MailCode::NotFound => return Err(link_not_found()),
+            Err(e) => return Err(mail_error(&e)),
+        }
+        draft.link = Some(match kind {
+            DraftLinkKind::Reply => DraftLink::Reply(message),
+            DraftLinkKind::Forward => DraftLink::Forward(message),
+        });
+    }
+    let recipients = u32::try_from(places.len()).unwrap_or(u32::MAX);
+    // A repeat of a send answered here is never refused by the rate limits, so
+    // a retry after a lost answer always learns the outcome.
+    let known = host.recorded_sent_copy(account_id, key.as_str()).is_some();
+    if !known {
+        host.check_send_budget(recipients)?;
+    }
+    let has_link = draft.link.is_some();
+    let task_host = host.clone();
+    let guard = host.inner.in_flight.start();
+    let task: tokio::task::JoinHandle<Result<Sent, wemailit_core::MailError>> =
+        tokio::spawn(async move {
+            let _slot = slot;
+            let key_text = key.as_str().to_owned();
+            match mail.send_message(account_id, draft, Some(key)).await {
+                Ok(outcome) => {
+                    let replayed = outcome.replayed;
+                    if !replayed {
+                        task_host.count_send(recipients);
+                        task_host.record_sent_copy(
+                            account_id,
+                            &key_text,
+                            Recorded::Copy(SentCopyView::status(SentCopyStatus::Pending)),
+                        );
+                    }
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    // The Sent copy is saved in the background; the guard keeps
+                    // the app from exiting until it is.
+                    tokio::spawn(async move {
+                        let _guard: InFlightGuard = guard;
+                        let copy = SentCopyView::of(&outcome.sent_copy.outcome().await);
+                        let recorded = task_host
+                            .recorded_sent_copy(account_id, &key_text)
+                            .and_then(Recorded::copy);
+                        let view = match recorded {
+                            // A repeat learns nothing new about a copy recorded here.
+                            Some(v) if replayed && copy.status == SentCopyStatus::Unknown => v,
+                            _ => {
+                                task_host.record_sent_copy(
+                                    account_id,
+                                    &key_text,
+                                    Recorded::Copy(copy.clone()),
+                                );
+                                copy
+                            }
+                        };
+                        let _ = tx.send(view);
+                    });
+                    Ok((outcome.report, replayed, rx))
+                }
+                Err(err) => {
+                    if err.code == MailCode::OutcomeUnknown {
+                        if !known {
+                            task_host.count_send(recipients);
+                        }
+                        task_host.record_sent_copy(
+                            account_id,
+                            &key_text,
+                            Recorded::SendOutcomeUnknown,
+                        );
+                    }
+                    drop(guard);
+                    Err(err)
+                }
+            }
+        });
+    let (report, replayed, rx) = match task.await {
+        Ok(Ok(sent)) => sent,
+        Ok(Err(err)) => return Err(send_error(&err, &places, has_link)),
+        Err(_) => return Err(CommandError::internal()),
+    };
+    let sent_copy = match tokio::time::timeout(host.inner.policy.sent_copy_wait, rx).await {
+        Ok(Ok(view)) => view,
+        _ => SentCopyView::status(SentCopyStatus::Pending),
+    };
+    Ok(SendResultView {
+        message_id: report.message_id,
+        accepted: report.accepted,
+        rejected: report
+            .rejected
+            .into_iter()
+            .map(|r| RejectedRecipientView {
+                address: r.address,
+                code: r.code,
+                reason: r.reason,
+            })
+            .collect(),
+        sent_copy,
+        replayed,
+    })
+}
+
+async fn sent_copy(host: &MailHost, args: SentCopyArgs) -> Result<SentCopyView, CommandError> {
+    let account = AccountId(id(args.account_id)?);
+    if !host
+        .mail()?
+        .accounts()
+        .await
+        .map_err(|e| mail_error(&e))?
+        .iter()
+        .any(|a| a.id == account)
+    {
+        return Err(CommandError::not_found());
+    }
+    match host.recorded_sent_copy(account, &args.idempotency_key) {
+        Some(Recorded::Copy(view)) => Ok(view),
+        _ => Err(CommandError::not_found()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_size_counts_strings_and_stops_early() {
+        let v = serde_json::json!({ "a": "x".repeat(100), "b": [1, 2, 3] });
+        let size = json_size(&v, usize::MAX);
+        assert!(size > 100 && size < 200, "{size}");
+        let big = serde_json::json!(vec!["y".repeat(1000); 1000]);
+        assert!(json_size(&big, 10_000) <= 10_000 + 1002);
+    }
+
+    #[test]
+    fn ids_must_be_positive() {
+        assert_eq!(id(1).unwrap(), 1);
+        assert_eq!(id(0).unwrap_err(), CommandError::not_found());
+        assert_eq!(id(-5).unwrap_err(), CommandError::not_found());
+    }
+
+    #[test]
+    fn selections_are_checked_like_the_server() {
+        let folder = FolderId(1);
+        assert!(selection(folder, &[], &[], 10).is_err());
+        assert_eq!(
+            selection(folder, &[0], &[], 10).unwrap_err(),
+            CommandError::not_found()
+        );
+        let too_many = selection(folder, &[1; 11], &[], 10).unwrap_err();
+        assert_eq!(too_many.fields.unwrap()[0].code, "too_many");
+        let over_cap = vec![1; MAX_ACTION_IDS + 1];
+        assert!(selection(folder, &over_cap, &[], 10_000).is_err());
+        let ok = selection(folder, &[1, 2], &[3], 10).unwrap();
+        assert_eq!(ok.messages, vec![MessageId(1), MessageId(2)]);
+        assert_eq!(ok.conversations, vec![ConversationId(3)]);
+    }
+
+    #[tokio::test]
+    async fn without_an_engine_every_command_is_internal_and_unknown_names_not_found() {
+        let host = MailHost::new(None);
+        for name in MAIL_COMMANDS {
+            let err = dispatch(&host, name, serde_json::json!({}))
+                .await
+                .unwrap_err();
+            assert!(
+                err == CommandError::engine_not_running() || err == CommandError::invalid_body(),
+                "{name}: {err:?}"
+            );
+        }
+        let err = dispatch(&host, "mail_drop_tables", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err, CommandError::not_found());
+    }
+}

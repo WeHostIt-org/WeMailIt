@@ -50,6 +50,50 @@ pub struct Account {
     pub config: AccountConfig,
 }
 
+/// What the last sync (or check) of an account found, as a host records it with
+/// [`OwnerHandle::record_sync_outcome`](crate::OwnerHandle::record_sync_outcome).
+/// Kept in the store, so it survives a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncOutcome {
+    /// It worked.
+    Connected,
+    /// The mail server refused the saved password (or none is saved).
+    PasswordNeeded,
+    /// The mail server could not be reached or did not answer.
+    CannotConnect,
+}
+
+impl SyncOutcome {
+    /// Stable name, for storage.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::PasswordNeeded => "password_needed",
+            Self::CannotConnect => "cannot_connect",
+        }
+    }
+
+    /// The outcome named `name` ([`SyncOutcome::as_str`]).
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "connected" => Some(Self::Connected),
+            "password_needed" => Some(Self::PasswordNeeded),
+            "cannot_connect" => Some(Self::CannotConnect),
+            _ => None,
+        }
+    }
+}
+
+/// A recorded [`SyncOutcome`] with when it was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct RecordedSyncOutcome {
+    /// What was found.
+    pub outcome: SyncOutcome,
+    /// When it was recorded (Unix seconds).
+    pub at: i64,
+}
+
 /// The special purpose of a folder (RFC 6154 SPECIAL-USE, or `INBOX`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -623,6 +667,100 @@ pub struct SendReport {
     pub accepted: Vec<String>,
     /// Recipients the server refused. The message was sent to the others.
     pub rejected: Vec<RejectedRecipient>,
+}
+
+/// The messages a mail action applies to: messages and whole conversations, all
+/// **in one folder**.
+///
+/// A conversation stands for its messages in [`ActionSelection::folder`] only:
+/// its copies in other folders (a reply in Sent, an older message in Archive)
+/// are never touched. A message or conversation that is not in the folder is not
+/// found, exactly like one that does not exist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionSelection {
+    /// The folder the action works in.
+    pub folder: FolderId,
+    /// Single messages of the folder.
+    pub messages: Vec<MessageId>,
+    /// Conversations with at least one message in the folder.
+    pub conversations: Vec<ConversationId>,
+}
+
+/// Flags to set (`Some(true)`), clear (`Some(false)`) or leave as they are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlagChange {
+    /// `\Seen` (read).
+    pub seen: Option<bool>,
+    /// `\Flagged`.
+    pub flagged: Option<bool>,
+}
+
+/// Where a move sends messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveTarget {
+    /// A folder of the same account.
+    Folder(FolderId),
+    /// The account's Inbox.
+    Inbox,
+    /// The account's Archive folder (`\Archive`, or one named Archive).
+    Archive,
+    /// The account's Trash folder.
+    Trash,
+    /// The account's Junk folder.
+    Junk,
+}
+
+/// What happened to one message of a mail action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionOutcome {
+    /// Done, and confirmed by the server.
+    Done,
+    /// The message was no longer on the server (another client moved or deleted
+    /// it); it is removed locally.
+    Gone,
+    /// The server did not carry out the change for this message; nothing changed.
+    Failed,
+    /// Moving without `MOVE`: the server copied the message to the target but
+    /// it was not removed from the source, so it is in both folders now. The
+    /// original is not marked `\Deleted` (the mark was never set, or was cleared
+    /// again).
+    CopiedNotRemoved,
+    /// Like `CopiedNotRemoved`, but the original may still be marked `\Deleted`
+    /// in the source: clearing the mark failed (or the server could not be
+    /// reached to clear it). Another mail program that expunges the folder would
+    /// remove it; the copy in the target stays.
+    CopiedMarkedDeleted,
+    /// The change was cut off (the connection failed or the time limit ended
+    /// it) or refused half-way, and whether this message moved is not known. It
+    /// is in the source or the target (or both); both folders are compared with
+    /// the server in full at their next sync.
+    Unknown,
+}
+
+/// The outcome for one message of a mail action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionResult {
+    /// The message, as it was named (or found through its conversation).
+    pub message: MessageId,
+    /// What happened.
+    pub outcome: ActionOutcome,
+    /// After a move: the id of the stored copy in the target folder, when the
+    /// server reported where it went (`COPYUID`). `None` means the target's next
+    /// sync brings it in.
+    pub moved_to: Option<MessageId>,
+}
+
+/// The outcome of a mail action, per message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionReport {
+    /// The folder the action worked in.
+    pub folder: FolderId,
+    /// For a move: the folder the messages went to.
+    pub target: Option<FolderId>,
+    /// One entry per message, in UID order.
+    pub results: Vec<ActionResult>,
 }
 
 #[cfg(test)]

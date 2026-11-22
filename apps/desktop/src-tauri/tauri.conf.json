@@ -18,6 +18,8 @@
   "app": {
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "WeMailIt",
         "width": 1280,
         "height": 800,
@@ -26,7 +28,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self';connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self';connect-src 'self' ipc: http://ipc.localhost; frame-src http://wemailit-mail.localhost wemailit-mail://localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use imap_proto::rfc4315::UidSetMember;
 use imap_proto::{Capability, Response, ResponseCode, Status};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::{timeout_at, Instant};
@@ -212,6 +213,83 @@ pub(crate) struct Tagged {
     pub code: Option<String>,
     /// Human-readable text (sanitised).
     pub text: String,
+    /// A `[COPYUID ...]` response code (RFC 4315), if present and well formed.
+    pub copy_uid: Option<CopyUid>,
+}
+
+/// A `COPYUID` response code: where copied or moved messages landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopyUid {
+    /// `UIDVALIDITY` of the target folder.
+    pub uidvalidity: u32,
+    /// `(source UID, new UID in the target)`, in the server's order.
+    pub pairs: Vec<(u32, u32)>,
+}
+
+/// The most UIDs a `COPYUID` code may name; larger ones are ignored (the target
+/// folder is then left for the next sync to fill in).
+const MAX_COPYUID: usize = 100_000;
+
+impl CopyUid {
+    /// Builds the pairs from a parsed code. `None` if the two sets differ in length,
+    /// name a UID of 0 or twice (in either set: two messages cannot have gone to
+    /// one UID, and one message not to two), or expand past [`MAX_COPYUID`].
+    pub(crate) fn from_sets(
+        uidvalidity: u32,
+        source: &[UidSetMember],
+        target: &[UidSetMember],
+    ) -> Option<Self> {
+        let source = expand_uid_set(source)?;
+        let target = expand_uid_set(target)?;
+        if source.len() != target.len() || uidvalidity == 0 {
+            return None;
+        }
+        let distinct = |uids: &[u32]| {
+            let mut seen = std::collections::HashSet::with_capacity(uids.len());
+            uids.iter().all(|u| seen.insert(*u))
+        };
+        if !distinct(&source) || !distinct(&target) {
+            return None;
+        }
+        Some(Self {
+            uidvalidity,
+            pairs: source.into_iter().zip(target).collect(),
+        })
+    }
+
+    /// The code in a parsed response code, if it is one.
+    pub(crate) fn from_code(code: &ResponseCode<'_>) -> Option<Self> {
+        match code {
+            ResponseCode::CopyUid(validity, source, target) => {
+                Self::from_sets(*validity, source, target)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The UIDs of a UID set, in order, or `None` if it names UID 0 or more than
+/// [`MAX_COPYUID`] UIDs.
+fn expand_uid_set(set: &[UidSetMember]) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    for member in set {
+        let (low, high) = match member {
+            UidSetMember::Uid(uid) => (*uid, *uid),
+            UidSetMember::UidRange(range) => {
+                let (a, b) = (*range.start(), *range.end());
+                (a.min(b), a.max(b))
+            }
+        };
+        if low == 0 {
+            return None;
+        }
+        let count = usize::try_from(high - low).ok()?.checked_add(1)?;
+        if out.len().checked_add(count)? > MAX_COPYUID {
+            return None;
+        }
+        out.extend(low..=high);
+    }
+    Some(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +306,7 @@ impl Tagged {
             TaggedStatus::Ok => Ok(self),
             TaggedStatus::No | TaggedStatus::Bad => Err(Error::CommandFailed {
                 command,
+                code: self.code,
                 reason: self.text,
             }),
         }
@@ -591,6 +670,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if let Some(done) = parse_tagged(&raw, tag)? {
                 return Err(Error::CommandFailed {
                     command: "literal",
+                    code: done.code,
                     reason: done.text,
                 });
             }
@@ -758,11 +838,13 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
             _ => None,
         };
         let text = server_text(outcome.information.as_deref().unwrap_or(""));
+        let copy_uid = outcome.code.as_ref().and_then(CopyUid::from_code);
         return Ok(Some(Tagged {
             status,
             capabilities,
             code: response_code(rest),
             text,
+            copy_uid,
         }));
     }
     // Fall back to the status word for completions the parser rejects.
@@ -779,6 +861,7 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
         capabilities: None,
         code: response_code(rest),
         text: server_text(words.next().unwrap_or("")),
+        copy_uid: None,
     }))
 }
 
@@ -829,6 +912,23 @@ mod tests {
         assert_eq!(trailing_literal_len(b"* OK done\r\n"), None);
         assert_eq!(trailing_literal_len(b"* OK {x}\r\n"), None);
         assert_eq!(trailing_literal_len(b"* OK {}\r\n"), None);
+    }
+
+    /// A COPYUID that maps two messages to one UID (or one message to two) cannot
+    /// be true and is ignored, like a malformed one.
+    #[test]
+    fn copyuid_with_repeated_uids_is_ignored() {
+        let parse = |raw: &'static [u8]| {
+            let t = parse_tagged(raw, "W1").unwrap().unwrap();
+            t.copy_uid.map(|c| c.pairs)
+        };
+        assert_eq!(
+            parse(b"W1 OK [COPYUID 7 1:2 10:11] done\r\n"),
+            Some(vec![(1, 10), (2, 11)])
+        );
+        assert_eq!(parse(b"W1 OK [COPYUID 7 1:2 10,10] done\r\n"), None);
+        assert_eq!(parse(b"W1 OK [COPYUID 7 1,1 10:11] done\r\n"), None);
+        assert_eq!(parse(b"W1 OK [COPYUID 7 1:4 10,11:12,11] done\r\n"), None);
     }
 
     #[test]

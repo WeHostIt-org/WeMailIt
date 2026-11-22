@@ -1,7 +1,30 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the main window.",
+  "description": "Permissions for the main window: the app's own commands, one each, and nothing else (no core permission set, no remote content).",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "allow-engine-info",
+    "allow-startup-status",
+    "allow-mail-accounts",
+    "allow-mail-folders",
+    "allow-mail-conversations",
+    "allow-mail-conversation",
+    "allow-mail-search",
+    "allow-mail-body",
+    "allow-mail-limits",
+    "allow-mail-sync-account",
+    "allow-mail-set-flags",
+    "allow-mail-move",
+    "allow-mail-send",
+    "allow-mail-sent-copy",
+    "allow-account-list",
+    "allow-account-detect",
+    "allow-account-add",
+    "allow-account-add-cancel",
+    "allow-account-change-password",
+    "allow-account-remove",
+    "allow-account-update-servers",
+    "allow-mail-save-attachment"
+  ]
 }

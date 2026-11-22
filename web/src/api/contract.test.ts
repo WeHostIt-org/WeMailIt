@@ -229,6 +229,8 @@ describe("contract with api/openapi.json", () => {
       "/mail/search",
       "/mail/accounts/{accountId}/send",
       "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+      "/mail/folders/{folderId}/flags",
+      "/mail/folders/{folderId}/move",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -264,16 +266,18 @@ describe("contract with api/openapi.json", () => {
       expect(spec.paths[path], path).toBeDefined();
   });
 
-  it("the only mail routes that change anything are sync and send", () => {
+  it("the only mail routes that change anything are sync, send, flags and move", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))
       .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
       .filter((route) => !route.startsWith("GET "));
     // Search is a POST only so its words travel in the body, not the URL; it
-    // changes nothing.
+    // changes nothing. Nothing deletes mail permanently: Delete is a move to Trash.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
+      "POST /mail/folders/{folderId}/flags",
+      "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
       "POST /mail/search",
     ]);
@@ -1030,6 +1034,57 @@ describe("contract with api/openapi.json", () => {
       offset: 0,
       limit: 1,
     });
+  });
+
+  it("mail actions: every request and answer matches, and nothing is deleted", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    const read = await mail.setFlags("f1", { conversationIds: ["c1"], seen: true });
+    expect(read).toMatchObject({ folderId: "f1", done: 2, failed: 0 });
+    expect(await mail.setFlags("f1", { messageIds: ["m3"], flagged: false })).toMatchObject({
+      done: 1,
+      results: [{ messageId: "m3", outcome: "done" }],
+    });
+    const trashed = await mail.moveMessages("f1", { conversationIds: ["c2"], target: "trash" });
+    expect(trashed).toMatchObject({ folderId: "f1", targetFolderId: "f4", done: 1 });
+    expect(trashed.results[0]?.movedToMessageId).toBe("m3-f4");
+    expect((await mail.conversations("f4", { offset: 0, limit: 10 })).total).toBe(1);
+    expect((await mail.folders("a1")).find((f) => f.id === "f1")).toMatchObject({
+      totalCount: 2,
+      unreadCount: 0,
+    });
+    const refused = (p: Promise<unknown>) =>
+      p.then(
+        () => null,
+        (e: unknown) => (e instanceof Error ? e.message : String(e)),
+      );
+    // Trash to Trash is refused: nothing is deleted permanently.
+    expect(
+      await refused(mail.moveMessages("f4", { messageIds: ["m3-f4"], target: "trash" })),
+    ).toMatch(/does not delete mail permanently/);
+    // The old id is gone; another folder's message is not in this one.
+    expect(await refused(mail.setFlags("f1", { messageIds: ["m3"], seen: true }))).toMatch(
+      /no longer here/,
+    );
+    fake.nextActions.push("refused", "busy");
+    expect(
+      await refused(mail.moveMessages("f1", { messageIds: ["m1"], target: "archive" })),
+    ).toMatch(/read-only/);
+    expect(await refused(mail.setFlags("f1", { messageIds: ["m1"], seen: false }))).toMatch(
+      /still running/,
+    );
+    fake.nextActions.push("partial");
+    expect(
+      await mail.moveMessages("f1", { conversationIds: ["c1"], targetFolderId: "f3" }),
+    ).toMatchObject({ done: 1, failed: 1, unknown: 0 });
+    fake.nextActions.push("cut");
+    const cut = await mail.moveMessages("f1", { conversationIds: ["c1"], target: "trash" });
+    expect(cut).toMatchObject({ done: 0, failed: 0, unknown: 1 });
+    expect(cut.results.map((r) => r.outcome)).toContain("unknown");
+    expectContract(fake);
+    expect(fake.exchanges.slice(-6).map((e) => e.status)).toEqual([422, 404, 422, 429, 200, 200]);
   });
 
   it("a server with Local Accounts off answers method_disabled", async () => {

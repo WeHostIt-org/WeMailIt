@@ -4,8 +4,8 @@ This page describes what WeMailIt's mail engine can do with your mailbox today. 
 web server runs the engine: people who sign in to the web client see their own mail,
 sync it with the **Sync** button and send from it (see
 [The Mail Window](mail-window.md#your-mail-in-the-web-client) and
-[Sending Mail](sending.md)); stored mail cannot be changed yet. The desktop app is not
-connected to the engine yet.
+[Sending Mail](sending.md)), and archive, delete (move to Trash) and flag it (see
+[Changing Mail](#changing-mail)). The desktop app runs the same engine on your computer: add an account in First Time Setup or Settings → Accounts, then press Sync.
 
 ## What It Does
 
@@ -46,7 +46,9 @@ connected to the engine yet.
   mark it, as long as no other folder is marked that way.
 - **Reads all common message formats**: plain text and HTML, international character
   sets, encoded subjects and file names, and lists attachments.
-- **Opening a message does not mark it as read** on the server.
+- **Opening a message does not mark it as read** on the server. The web client marks a
+  conversation read when you keep it open for about a second (see
+  [Changing Mail](#changing-mail)).
 - **Keeps a search index** of the local copy, so you can search your synced mail (see
   [Searching](mail-window.md#searching)). It holds each message's subject, sender and
   recipient names and addresses, its preview, and the text of messages you opened (up
@@ -54,6 +56,68 @@ connected to the engine yet.
   up to date with every sync, deletion and removal of a full message, and is built for
   existing mail when the server is upgraded. Searching never contacts the mail server:
   IMAP SEARCH is not used yet.
+
+## Changing Mail
+
+The engine can change mail on the mail server: mark messages read or unread, flag and
+unflag them, move them to another folder of the same account, archive them, move them
+to Trash ("Delete"), and mark them as junk or not junk. In the web client, **Archive**,
+**Delete** and **Flag** work, and a conversation you keep open for about a second is
+marked read; the other changes are available through the server's API only so far (see
+[The Mail Window](mail-window.md#changing-mail)).
+
+- **The mail server first, then the local copy.** A change is made on the mail server,
+  and the local copy is changed only for the messages the server confirmed. If the
+  server refuses or cannot be reached, nothing changes locally. A message that was
+  moved or deleted elsewhere in the meantime is reported as gone, not as an error, and
+  is removed from the local copy.
+- **Nothing is deleted permanently.** Delete moves messages to the account's Trash
+  folder; deleting from Trash is refused, and there is no "empty Trash". When moving,
+  WeMailIt removes from the old folder exactly the messages it moved, never other
+  messages that happen to be marked for deletion.
+- **How messages are moved.** WeMailIt uses the server's MOVE command when the server
+  has it (Mailcow/Dovecot does). Otherwise it copies the messages, marks exactly those
+  copies' originals deleted and removes only them (this needs the server's UIDPLUS
+  extension). If the copy worked but the originals could not be removed, they are
+  unmarked again and reported as "copied, not removed": the message is then in both
+  folders, never in none. A server with neither MOVE nor UIDPLUS is refused before
+  anything changes. Large selections are sent in several commands, each naming at most
+  1 000 bytes of message numbers.
+- **A move that is cut off.** Once a move has started on the server it runs to its end
+  even if you close the browser tab, and the local copy is updated with it. If the
+  connection is lost or the time limit is reached half-way, WeMailIt connects once more
+  to unmark the originals it had marked deleted, so that no other mail program removes
+  them; each message is then reported as moved, "copied, not removed", "copied, still
+  marked deleted" (unmarking failed: the message is in both folders, and another mail
+  program that removes deleted messages would remove the original) or "not known"
+  (with MOVE, or if the server refused part-way). Both folders are then checked in full
+  at their next sync, which shows where the messages are.
+- **The server's word on copies is checked.** After a move WeMailIt stores the copies
+  under the numbers the server reports. It ignores a report that names one number
+  twice, does not reuse a stored message unless it has the same Message-ID, size and
+  date, and at the next sync it checks such copies against the server again, replacing
+  any that turn out to be another message and removing any that are not there.
+- **A conversation means its messages in one folder.** Archiving or deleting a
+  conversation moves only its messages in the folder you are looking at; your reply in
+  *Sent* stays in *Sent*. Marking a conversation read works the same way.
+- **Archive needs an Archive folder.** WeMailIt uses the folder the server marks as the
+  archive. If an account has none, Archive says so and changes nothing.
+- **Junk.** Marking as junk moves messages to the Junk folder; "Not Junk" moves them from
+  Junk back to the Inbox. Where the server allows it, WeMailIt also sets the `$Junk` or
+  `$NotJunk` keyword on the moved messages after the move, so the server's spam filter
+  can learn from it (a move that fails leaves no keyword behind).
+- **Changes made at the same time elsewhere.** Only the flag you change is touched: if
+  another mail program flags a message while WeMailIt marks it read, both changes stay.
+  If both change the same flag, the later change wins. The next sync picks up whatever
+  the server ends up with.
+- **Read-only folders and missing permissions** are reported as refused ("The mail
+  server does not allow changes in this folder"), and nothing changes.
+- **Limits.** One change covers at most 1 000 messages (counting a conversation as its
+  messages in the folder). A change waits up to 10 seconds for a running sync of the
+  account, then reports that it is busy; marking read or flagging is cut off after 20
+  seconds, a move after 2 minutes (then up to 30 seconds more to undo what it can). On a
+  shared server each person can run 2 changes at once and 120 a minute (every request
+  counts, also one that is refused), and the whole server 24 at once.
 
 ## Protection Against Broken or Hostile Servers
 
@@ -129,20 +193,26 @@ messages. On the web server the mailbox password from your Mail Account sign-in 
 stored encrypted with the server's master key, bound to you and that mailbox (see
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
 stops accepting it (only a clear "wrong password" answer counts; a temporary failure
-does not), it is deleted and you are asked to sign in again. The desktop app
-does not store passwords yet; storing them in your system's keychain comes later.
+does not), it is deleted and you are asked to sign in again. The desktop app saves
+each account's password in Windows Credential Manager. If the mail server refuses it
+on a sync, the account shows **Password Needed**, in Settings → Accounts and on the
+sync chip in the mail window, also after a restart. The saved password is removed only
+when the server answers with the standard "wrong user name or password" code (IMAP
+`NO [AUTHENTICATIONFAILED]`); sync then skips the account, so the mailbox is not locked
+by repeated wrong passwords. A plain `NO`, a notice such as `NO [ALERT]`, no saved
+password, a timeout, a network error or a "try later" answer never removes it. The
+other accounts keep syncing. Enter the new one with **Change Password**.
 
 ## Not Supported Yet
 
-- Showing any of this in the desktop app.
 - Syncing automatically in the background; press Sync in the web client.
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
 - Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.
 - Searching on the mail server (IMAP SEARCH), for mail that is not synced yet. Only the
   local copy is searched.
-- Changing anything on the server: marking as read, flagging, moving or deleting.
-- Showing HTML messages: the web client shows the plain-text version only.
-- Downloading attachment contents (the list of attachments is available).
+- Deleting mail permanently, or emptying Trash: WeMailIt never does either (see
+  [Changing Mail](#changing-mail)).
+- Undoing a move, other than moving the message back by hand.
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Very large mailboxes are synced from the oldest message on, with no way yet to start
   from recent mail only. This works but can take a while for tens of thousands of

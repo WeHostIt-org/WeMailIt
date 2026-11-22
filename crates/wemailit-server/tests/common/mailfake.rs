@@ -52,12 +52,40 @@ pub async fn start_with_mail(
 
 /// `o` with HTML mail sanitised by the server binary's own helper process
 /// (`wemailit-server html-worker`), as the server runs it.
+///
+/// The tests that use it expect every display to finish, so the display
+/// budget is the default plus four times the helper's measured start-up
+/// ([`worker_start_up`]): on a machine busy with the whole workspace's tests a
+/// debug build can take more than a second to start, which must not turn a
+/// display into a time-out. The production default is unchanged.
 pub fn process_worker(mut o: MailOptions) -> MailOptions {
     o.html_worker = HtmlWorker::Process(WorkerCommand::new(
         env!("CARGO_BIN_EXE_wemailit-server"),
         ["html-worker"],
     ));
+    o.limits.html_time_budget += worker_start_up() * 4;
     o
+}
+
+/// The slowest of three starts of the server binary as an HTML helper that
+/// exits at once (refusing an extra argument), measured once per test binary.
+pub fn worker_start_up() -> std::time::Duration {
+    static MEASURED: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *MEASURED.get_or_init(|| {
+        (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let _ = std::process::Command::new(env!("CARGO_BIN_EXE_wemailit-server"))
+                    .args(["html-worker", "extra"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                started.elapsed()
+            })
+            .max()
+            .unwrap_or_default()
+    })
 }
 
 /// Mail options whose engine trusts `fake`'s certificate.

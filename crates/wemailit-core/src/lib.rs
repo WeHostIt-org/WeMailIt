@@ -29,6 +29,9 @@
 //! - [`compose`]: [`Draft`], the message to send, and how it becomes MIME.
 //! - [`secret`]: [`Secret`] and the [`SecretStore`] trait for passwords.
 //! - [`thread`]: threading rules.
+//! - [`file_name`]: safe names for attachments that are saved.
+//! - [`frame_document`]: the document and headers of the reading pane's mail
+//!   frame, shared by the server and the desktop app.
 //! - `store` (private): the SQLite store. All SQL lives there.
 //! - `imap` (private): the IMAP client.
 //! - `smtp` (private): the SMTP submission client.
@@ -42,6 +45,8 @@ pub mod compose;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod file_name;
+pub mod frame_document;
 mod html;
 mod html_cache;
 pub mod html_worker;
@@ -62,8 +67,9 @@ mod tls;
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
 pub use engine::{
-    Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, OwnerHandle, SendOutcome,
-    SentCopyHandle, StoreLocation, TestHooks, VerifyFailure, VerifyFailureKind,
+    same_host, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer,
+    OwnerHandle, SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation,
+    TestHooks, VerifyFailure, VerifyFailureKind,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -81,7 +87,10 @@ pub mod testing;
 /// `Some(marker)` when this crate was built with the `test-support` feature
 /// (test hooks such as trusting a fixed certificate are compiled in), `None`
 /// otherwise. A host binary refuses to run when it is `Some`, whatever the build
-/// profile; the marker text exists only in such builds, so CI can check that a
+/// profile, and prints the marker in its refusal (the server's `refuse_test_build`,
+/// the desktop app's `build_guard`): code `main` runs then uses the text, so it
+/// is in every executable built with this feature, optimised or not. The marker
+/// text exists only in such builds, so CI can check that a
 /// release binary does not contain it.
 #[cfg(feature = "test-support")]
 pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
@@ -89,19 +98,23 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 /// `Some(marker)` when this crate was built with the `test-support` feature
 /// (test hooks such as trusting a fixed certificate are compiled in), `None`
 /// otherwise. A host binary refuses to run when it is `Some`, whatever the build
-/// profile; the marker text exists only in such builds, so CI can check that a
+/// profile, and prints the marker in its refusal (the server's `refuse_test_build`,
+/// the desktop app's `build_guard`): code `main` runs then uses the text, so it
+/// is in every executable built with this feature, optimised or not. The marker
+/// text exists only in such builds, so CI can check that a
 /// release binary does not contain it.
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
-pub use error::{Error, ErrorCode, MailError, Result};
-pub use html::{HtmlProblem, SafeHtml};
+pub use error::{AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result};
+pub use html::{is_plain_link_host, HtmlProblem, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
-    Account, AccountId, AccountSyncReport, Attachment, AttachmentContent, Conversation,
-    ConversationId, ConversationPage, ConversationSummary, EmailAddress, Folder, FolderFailure,
-    FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags,
-    MessageHtml, MessageId, MessageSummary, Paging, RejectedRecipient, SearchControl, SearchPage,
-    SearchQuery, SearchResult, SendReport, SentCopy, SyncStrategy,
+    Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
+    ActionSelection, Attachment, AttachmentContent, Conversation, ConversationId, ConversationPage,
+    ConversationSummary, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
+    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
+    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
+    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
@@ -109,6 +122,10 @@ pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 
 pub(crate) use engine::Db;
 
+#[cfg(test)]
+mod account_tests;
+#[cfg(test)]
+mod action_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]

@@ -153,12 +153,21 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     let b_ids = ids_of(&mut b).await;
     // The body each route needs for the owner's own request to succeed. B's send
     // below makes B's idempotency key known (the send route comes before the
-    // sent-copy route in the table).
+    // sent-copy route in the table). The flag and move routes come last, so B's
+    // message is moved to Trash only after every other route has been checked.
     let body_for = |path: &str| -> Option<serde_json::Value> {
-        path.ends_with("/send").then(|| {
-            json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
-                "subject": "To myself", "text": "Hello." })
-        })
+        if path.ends_with("/send") {
+            Some(
+                json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
+                "subject": "To myself", "text": "Hello." }),
+            )
+        } else if path.ends_with("/flags") {
+            Some(json!({ "messageIds": [b_ids["messageId"]], "seen": true }))
+        } else if path.ends_with("/move") {
+            Some(json!({ "messageIds": [b_ids["messageId"]], "target": "trash" }))
+        } else {
+            None
+        }
     };
     for (k, v) in a_ids.iter().filter(|(k, _)| **k != "index") {
         assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");

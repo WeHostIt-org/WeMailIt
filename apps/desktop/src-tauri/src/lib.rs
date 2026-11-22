@@ -2,26 +2,261 @@
 //!
 //! Hosts the web client (`web/`) in a Tauri webview and embeds `wemailit-core`
 //! directly, so the desktop app does not need the HTTP server. The web client calls
-//! the commands below through `invoke` when it detects it is running inside Tauri.
+//! the commands in [`commands`] through `invoke` when it detects it is running
+//! inside Tauri.
+//!
+//! - [`paths`]: where the data lives (`WEMAILIT_DESKTOP_DATA_DIR` overrides it).
+//! - [`engine_host`]: opening and owning the engine; the start-up status.
+//! - [`secrets`]: account passwords in Windows Credential Manager.
+//! - [`logging`]: the size-capped log file.
+//! - [`worker`]: the hidden `html-worker` mode of the executable.
+//! - [`commands`]: what the webview may call.
+//! - [`mail_frame`]: the custom scheme that serves HTML mail to the sandboxed
+//!   frame.
+//! - [`links`]: where the window may go, and links clicked in mail.
+//! - [`build_guard`]: builds that refuse to start as the app.
 
-use wemailit_core::{Engine, EngineInfo};
+pub mod build_guard;
+pub mod commands;
+pub mod engine_host;
+pub mod links;
+pub mod logging;
+pub mod mail_frame;
+pub mod paths;
+pub mod secrets;
+pub mod worker;
 
-/// Returns the engine name and version. Invoked from the web client as `engine_info`.
-#[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value.
-fn engine_info(engine: tauri::State<'_, Engine>) -> EngineInfo {
-    engine.info()
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::{Manager, RunEvent};
+
+// The library's unit-test executable links Tauri, and Windows refuses to start
+// it without the application manifest that `tauri-build` links into the app
+// binary only. `build.rs` puts the compiled resource on the search path.
+#[cfg(all(test, windows))]
+#[link(name = "resource", kind = "static", modifiers = "+whole-archive")]
+extern "C" {}
+
+use crate::commands::accounts::NativeServerConfirm;
+use crate::commands::attachments::NativeSaveDialog;
+use crate::commands::MailHost;
+use crate::engine_host::EngineState;
+use crate::links::LinkDecision;
+
+/// How long the app waits, after its window closed, for sends and mail changes
+/// that are still running before it exits anyway.
+pub const EXIT_GRACE: Duration = Duration::from_secs(120);
+
+/// The label of the app's only window (Tauri's default for a configured one).
+pub const MAIN_WINDOW: &str = "main";
+
+/// The origin of the main window's page ([`links::app_origin`]): the only one
+/// it may load, and the only one that may frame the mail frame's documents.
+#[derive(Debug, Clone)]
+struct AppOrigin(String);
+
+/// Answers a request on the mail frame's scheme ([`mail_frame::answer`]) from
+/// the main window only, on the async runtime.
+#[allow(clippy::needless_pass_by_value)] // Tauri's handler signature.
+fn serve_mail_frame(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let app = ctx.app_handle().clone();
+    let main = ctx.webview_label() == MAIN_WINDOW;
+    tauri::async_runtime::spawn(async move {
+        let response = if main {
+            let host = app.try_state::<MailHost>().map(|h| h.inner().clone());
+            let ancestor = app
+                .try_state::<AppOrigin>()
+                .map_or_else(String::new, |o| o.0.clone());
+            mail_frame::answer(host.as_ref(), &ancestor, request.method(), request.uri()).await
+        } else {
+            mail_frame::refusal(tauri::http::StatusCode::NOT_FOUND)
+        };
+        responder.respond(response);
+    });
+}
+
+/// Opens the main window from its configuration (`tauri.conf.json` has it with
+/// `create: false`, so Tauri does not open it itself) with the navigation and
+/// new-window handlers of [`links`]: it loads only the app's own origin (any
+/// other navigation is refused, never handed to the browser), opens no other
+/// window, and hands clicked `http`, `https` and `mailto` links to the default
+/// browser or mail program. Also used to bring the window back when the app is
+/// launched again while it finishes work after its window closed.
+fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let Some(config) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == MAIN_WINDOW)
+        .cloned()
+    else {
+        tracing::error!(
+            code = "no_window_config",
+            "the main window is not configured"
+        );
+        return Ok(());
+    };
+    let dev_url = if tauri::is_dev() {
+        app.config().build.dev_url.clone()
+    } else {
+        None
+    };
+    let origin = links::app_origin(dev_url.as_ref(), cfg!(windows), config.use_https_scheme);
+    // Kept from the first window on (the same value every time).
+    app.manage(AppOrigin(origin.clone()));
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .on_navigation(move |url| match links::navigation(url, &origin) {
+            LinkDecision::Allow => true,
+            LinkDecision::OpenOutside | LinkDecision::Refuse => {
+                tracing::debug!(code = "navigation_refused", "a navigation was refused");
+                false
+            }
+        })
+        .on_new_window(|url, _features| {
+            match links::new_window(&url) {
+                LinkDecision::OpenOutside => links::open_outside(&url),
+                LinkDecision::Allow | LinkDecision::Refuse => {
+                    tracing::debug!(code = "new_window_refused", "a new window was refused");
+                }
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()?;
+    Ok(())
 }
 
 /// Builds and runs the Tauri application.
 ///
+/// Returns failure without starting anything when this build must not run as
+/// the app ([`build_guard`]).
+///
 /// # Panics
 ///
 /// Panics if the Tauri runtime fails to start (for example, no webview available).
-pub fn run() {
-    tauri::Builder::default()
-        .manage(Engine::new())
-        .invoke_handler(tauri::generate_handler![engine_info])
-        .run(tauri::generate_context!())
-        .expect("error while running the WeMailIt desktop app");
+/// A mail engine that cannot start does not panic: it becomes
+/// [`EngineState::Failed`], reported by `startup_status`.
+pub fn run() -> ExitCode {
+    if let Some(refusal) = build_guard::refusal() {
+        eprintln!("{}", refusal.message());
+        return ExitCode::FAILURE;
+    }
+    let app = tauri::Builder::default()
+        // First: a second launch focuses this window and exits, before it opens
+        // anything (see engine_host for the lock that backs this up). If the
+        // window was closed and the app is still finishing work (see the exit
+        // hold below), the window is opened again instead.
+        //
+        // The plugin calls this synchronously from its window procedure on the
+        // main thread, and building a webview window there deadlocks on
+        // Windows, so a new window is built on the async runtime after this
+        // returns (Tauri hands the creation to the event loop from there).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            } else {
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if open_main_window(&handle).is_err() {
+                        tracing::error!(
+                            code = "window_reopen_failed",
+                            "the window could not be opened again"
+                        );
+                    }
+                });
+            }
+        }))
+        // HTML mail for the reading pane's sandboxed frame (see `mail_frame`).
+        .register_asynchronous_uri_scheme_protocol(mail_frame::SCHEME, serve_mail_frame)
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
+            let mail = MailHost::new(state.engine().cloned());
+            mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
+            mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
+            app.manage(mail);
+            app.manage(state);
+            open_main_window(app.handle())?;
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let EngineState::Running(host) = handle.state::<EngineState>().inner() {
+                    host.check_html_worker().await;
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::engine_info,
+            commands::startup_status,
+            commands::mail_accounts,
+            commands::mail_folders,
+            commands::mail_conversations,
+            commands::mail_conversation,
+            commands::mail_search,
+            commands::mail_body,
+            commands::mail_limits,
+            commands::mail_sync_account,
+            commands::mail_set_flags,
+            commands::mail_move,
+            commands::mail_send,
+            commands::mail_sent_copy,
+            commands::account_list,
+            commands::account_detect,
+            commands::account_add,
+            commands::account_add_cancel,
+            commands::account_change_password,
+            commands::account_remove,
+            commands::account_update_servers,
+            commands::mail_save_attachment,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building the WeMailIt desktop app");
+    let waiting = Arc::new(AtomicBool::new(false));
+    app.run(move |app, event| {
+        // Closing the last window asks to exit (`code` is `None`); `app.exit`
+        // below asks with a code and is let through. While a send or a mail
+        // change runs, the exit waits for it, at most `EXIT_GRACE`.
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+        {
+            let Some(host) = app.try_state::<MailHost>() else {
+                return;
+            };
+            let work = host.in_flight().clone();
+            if work.count() == 0 {
+                return;
+            }
+            api.prevent_exit();
+            if waiting.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            tracing::info!(running = work.count(), "waiting for mail work before exit");
+            let app = app.clone();
+            let waiting = waiting.clone();
+            tauri::async_runtime::spawn(async move {
+                let idle = work.wait_idle(EXIT_GRACE).await;
+                // A second launch meanwhile opened the window again: the app
+                // goes on, and closing that window asks to exit once more.
+                if app.get_webview_window(MAIN_WINDOW).is_some() {
+                    waiting.store(false, Ordering::Release);
+                    return;
+                }
+                if !idle {
+                    tracing::warn!(running = work.count(), "exiting with mail work running");
+                }
+                app.exit(0);
+            });
+        }
+    });
+    ExitCode::SUCCESS
 }

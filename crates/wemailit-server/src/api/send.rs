@@ -193,6 +193,9 @@ pub struct MailLimitsView {
     /// within the limits above fits when attachments are sent as base64 and text
     /// has no control characters other than line breaks and tabs.
     pub max_request_bytes: u64,
+    /// Most messages one change (flags or move) may name, counted after
+    /// conversations are expanded to their messages in the folder.
+    pub max_action_messages: u64,
 }
 
 impl MailLimitsView {
@@ -204,6 +207,7 @@ impl MailLimitsView {
             max_attachments: n(limits.max_attachments),
             max_recipients: n(limits.max_recipients),
             max_request_bytes: n(max_request_bytes(limits)),
+            max_action_messages: n(limits.max_action_messages),
         }
     }
 }

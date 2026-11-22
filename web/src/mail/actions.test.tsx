@@ -1,0 +1,298 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
+import { renderApp } from "../test/renderApp.tsx";
+import { READ_DWELL_MS } from "./MailView.tsx";
+
+const options = () =>
+  within(screen.getByRole("listbox", { name: "Conversations" })).getAllByRole("option");
+const reader = () => screen.getByRole("article");
+const readerTitle = () => within(reader()).getByRole("heading", { level: 1 });
+const action = (name: string) => within(reader()).getByRole("button", { name });
+const folders = () => screen.getByRole("navigation", { name: "Folders" });
+
+describe("mail actions with sample data", () => {
+  it("archives the open conversation, opens the next one and moves focus to it", async () => {
+    await renderApp();
+    expect(readerTitle()).toHaveTextContent("Mailcow Cutover Weekend");
+    const archive = action("Archive");
+    expect(archive).not.toHaveAttribute("aria-disabled");
+    expect(archive).toHaveAttribute("aria-keyshortcuts", "E");
+    fireEvent.click(archive);
+    await waitFor(() => {
+      expect(options()).toHaveLength(13);
+    });
+    expect(options()[0]).toHaveAttribute("aria-selected", "true");
+    expect(options()[0]).toHaveAccessibleName(/Invoice #4471/);
+    expect(options()[0]).toHaveFocus();
+    await waitFor(() => {
+      expect(readerTitle()).toHaveTextContent("Invoice #4471");
+    });
+    expect(within(reader()).queryByRole("alert")).toBeNull();
+    // It is in the work account's Archive folder now.
+    fireEvent.click(within(folders()).getByRole("button", { name: /^Archive/ }));
+    expect(
+      await screen.findByRole("option", { name: /Mailcow Cutover Weekend/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("moves to Trash with the Delete key, and never deletes from Trash", async () => {
+    await renderApp();
+    const first = options()[0];
+    if (!first) throw new Error("no rows");
+    first.focus();
+    fireEvent.keyDown(first, { key: "Delete" });
+    await waitFor(() => {
+      expect(options()).toHaveLength(13);
+    });
+    expect(screen.queryByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeNull();
+    // In Trash, Delete is refused with a reason; nothing is removed.
+    const trash = within(folders()).getAllByRole("button", { name: /^Trash/ })[0];
+    if (!trash) throw new Error("no Trash folder");
+    fireEvent.click(trash);
+    await screen.findByRole("option", { name: /Mailcow Cutover Weekend/ });
+    fireEvent.click(action("Delete"));
+    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+      "These messages are already in Trash. WeMailIt does not delete mail permanently.",
+    );
+    expect(screen.getByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeInTheDocument();
+  });
+
+  it("explains an account without an Archive folder, and E does nothing while typing", async () => {
+    await renderApp();
+    fireEvent.click(screen.getByRole("option", { name: /Lunch Thursday/ }));
+    await waitFor(() => {
+      expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
+    });
+    const search = screen.getByRole("searchbox", { name: "Search All Mail" });
+    fireEvent.keyDown(search, { key: "e" });
+    expect(within(reader()).queryByRole("alert")).toBeNull();
+    fireEvent.keyDown(reader(), { key: "e" });
+    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+      "This account has no Archive folder.",
+    );
+    expect(options()).toHaveLength(14);
+    fireEvent.click(within(reader()).getByRole("button", { name: "Dismiss" }));
+    expect(within(reader()).queryByRole("alert")).toBeNull();
+  });
+
+  it("E and Delete act on the focused row, and leave the open conversation open", async () => {
+    await renderApp();
+    fireEvent.click(screen.getByRole("option", { name: /Lunch Thursday/ }));
+    await waitFor(() => {
+      expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
+    });
+    const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
+    invoice.focus();
+    fireEvent.keyDown(invoice, { key: "Delete" });
+    await waitFor(() => {
+      expect(options()).toHaveLength(13);
+    });
+    expect(screen.queryByRole("option", { name: /Invoice #4471/ })).toBeNull();
+    expect(readerTitle()).toHaveTextContent("Lunch Thursday?");
+    expect(screen.getByRole("option", { name: /Lunch Thursday/ })).toBeInTheDocument();
+  });
+
+  it("shortcuts do nothing outside the list and reading pane, or before a choice", async () => {
+    await renderApp();
+    // The first conversation is shown, but nobody chose it.
+    expect(readerTitle()).toHaveTextContent("Mailcow Cutover Weekend");
+    fireEvent.keyDown(document.body, { key: "Delete" });
+    fireEvent.keyDown(reader(), { key: "Delete" });
+    fireEvent.keyDown(folders(), { key: "e" });
+    // In the list, but not on a row (the filter buttons).
+    const allFilter = screen.getByRole("button", { name: "All" });
+    fireEvent.keyDown(allFilter, { key: "Delete" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(options()).toHaveLength(14);
+    expect(within(reader()).queryByRole("alert")).toBeNull();
+
+    // With a dialog open, nothing either.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    const first = options()[0];
+    if (!first) throw new Error("no rows");
+    first.focus();
+    fireEvent.keyDown(first, { key: "Delete" });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(options()).toHaveLength(14);
+    dialog.remove();
+
+    // Chosen, the reading pane's shortcut works.
+    fireEvent.click(first);
+    fireEvent.keyDown(reader(), { key: "Delete" });
+    await waitFor(() => {
+      expect(options()).toHaveLength(13);
+    });
+    expect(screen.queryByRole("option", { name: /Mailcow Cutover Weekend/ })).toBeNull();
+  });
+
+  it("does not mark the conversation opened after Archive read until it is chosen", async () => {
+    await renderApp();
+    fireEvent.click(action("Archive"));
+    await waitFor(() => {
+      expect(readerTitle()).toHaveTextContent("Invoice #4471");
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS * 1.5)));
+    const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
+    expect(invoice).toHaveAccessibleName(/Unread/);
+    // Chosen (Enter on its row), it is marked read after the usual moment.
+    fireEvent.keyDown(invoice, { key: "Enter" });
+    await waitFor(
+      () => {
+        expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
+          /Unread/,
+        );
+      },
+      { timeout: READ_DWELL_MS * 3 },
+    );
+  });
+
+  it("flags and unflags the open conversation", async () => {
+    await renderApp();
+    const flag = action("Flag");
+    expect(flag).toHaveAttribute("aria-pressed", "true");
+    expect(options()[0]).toHaveAccessibleName(/Flagged/);
+    fireEvent.click(flag);
+    await waitFor(() => {
+      expect(action("Flag")).toHaveAttribute("aria-pressed", "false");
+    });
+    expect(options()[0]).not.toHaveAccessibleName(/Flagged/);
+    fireEvent.click(action("Flag"));
+    await waitFor(() => {
+      expect(action("Flag")).toHaveAttribute("aria-pressed", "true");
+    });
+  });
+
+  it("marks a conversation read after it stayed open a moment, not at once", async () => {
+    await renderApp();
+    const invoice = screen.getByRole("option", { name: /Invoice #4471/ });
+    expect(invoice).toHaveAccessibleName(/Unread/);
+    fireEvent.click(invoice);
+    expect(invoice).toHaveAccessibleName(/Unread/);
+    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS / 2)));
+    expect(screen.getByRole("option", { name: /Invoice #4471/ })).toHaveAccessibleName(/Unread/);
+    await waitFor(
+      () => {
+        expect(screen.getByRole("option", { name: /Invoice #4471/ })).not.toHaveAccessibleName(
+          /Unread/,
+        );
+      },
+      { timeout: READ_DWELL_MS * 3 },
+    );
+  });
+
+  it("does not mark a conversation read that was opened only briefly", async () => {
+    await renderApp();
+    fireEvent.click(screen.getByRole("option", { name: /Invoice #4471/ }));
+    fireEvent.click(screen.getByRole("option", { name: /Nightly Build/ }));
+    await act(() => new Promise((resolve) => setTimeout(resolve, READ_DWELL_MS * 1.5)));
+    expect(screen.getByRole("option", { name: /Invoice #4471/ })).toHaveAccessibleName(/Unread/);
+  });
+});
+
+async function serverMail() {
+  const fake = new FakeServer({ start: "signedOut" });
+  await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+  await fake.mail.syncAccount("a1");
+  await renderApp({ source: "server", clients: fake });
+  await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ });
+  return fake;
+}
+
+describe("mail actions with server mail", () => {
+  it("moves to Trash on the server and updates the folder counts", async () => {
+    const fake = await serverMail();
+    expect(readerTitle()).toHaveTextContent("Welcome to the Test Mailbox");
+    fireEvent.click(action("Delete"));
+    await waitFor(() => {
+      expect(options()).toHaveLength(1);
+    });
+    const move = fake.exchanges.find((e) => e.path === "/mail/folders/f1/move");
+    expect(move).toMatchObject({
+      method: "POST",
+      status: 200,
+      request: { conversationIds: ["c1"], target: "trash" },
+    });
+    await waitFor(() => {
+      expect(within(folders()).getByRole("button", { name: /^Trash, 1/ })).toBeInTheDocument();
+    });
+  });
+
+  it("takes an action back when the server refuses it, and says why", async () => {
+    const fake = await serverMail();
+    fake.nextActions.push("refused");
+    fireEvent.click(action("Delete"));
+    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+      "Cannot move this conversation to Trash: The mail server does not allow changes in this folder (it is read-only).",
+    );
+    expect(options()).toHaveLength(2);
+    expect(readerTitle()).toHaveTextContent("Welcome to the Test Mailbox");
+
+    fake.nextActions.push("unavailable");
+    const flagged = action("Flag").getAttribute("aria-pressed");
+    fireEvent.click(action("Flag"));
+    await waitFor(() => {
+      expect(within(reader()).getByRole("alert")).toHaveTextContent(
+        "Cannot change this conversation: The mail server cannot be reached right now.",
+      );
+    });
+    expect(action("Flag")).toHaveAttribute("aria-pressed", flagged ?? "false");
+  });
+
+  it("says honestly when only some messages moved", async () => {
+    const fake = await serverMail();
+    fake.nextActions.push("partial");
+    fireEvent.click(action("Archive"));
+    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+      "1 of 2 messages could not be moved to Archive. The list shows them as they are now.",
+    );
+    // The conversation is listed again with the message that stayed.
+    expect(
+      await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("says honestly when a move was cut off", async () => {
+    const fake = await serverMail();
+    fake.nextActions.push("cut");
+    fireEvent.click(action("Delete"));
+    expect(await within(reader()).findByRole("alert")).toHaveTextContent(
+      "The connection to the mail server was lost while 1 of 2 messages were being moved to Trash: they may still be here. The next sync shows where they are.",
+    );
+    expect(
+      await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("a failed automatic mark-read shows no message", async () => {
+    const fake = await serverMail();
+    const unread = screen
+      .getAllByRole("option")
+      .find((o) => /Unread/.test(o.getAttribute("aria-label") ?? ""));
+    if (!unread) throw new Error("no unread conversation");
+    fake.nextActions.push("unavailable");
+    fireEvent.click(unread);
+    await waitFor(
+      () => {
+        expect(fake.exchanges.some((e) => e.path.endsWith("/flags") && e.status === 502)).toBe(
+          true,
+        );
+      },
+      { timeout: READ_DWELL_MS * 3 },
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(within(reader()).queryByRole("alert")).toBeNull();
+  });
+
+  it("Move To and the other actions without a route stay not available", async () => {
+    await serverMail();
+    for (const name of ["Tag", "Open in New Window", "More Actions"]) {
+      expect(action(name), name).toHaveAttribute("aria-disabled", "true");
+      expect(action(name), name).toHaveAccessibleDescription("Not Available Yet");
+    }
+  });
+});

@@ -21,10 +21,70 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build.workspace = true
 
+[features]
+# Turned on by the Tauri CLI for a production build: the bundled web client
+# instead of the development server. Without it a release build is in
+# development mode and refuses to start (src/build_guard.rs).
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 wemailit-core.workspace = true
+# Attachment content in `mail_send` arrives base64-encoded, as on the server.
+base64 = "0.23"
+# Spawned sends, syncs and actions; waits; the in-flight count.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
+# A second launch focuses the running window instead of opening the same mail
+# database again (see src/lib.rs).
+tauri-plugin-single-instance = "2"
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
+# `serde` for `Zeroizing<String>` in the serialised Credential Manager entry.
+zeroize = { version = "1", features = ["serde"] }
+# A link clicked in a mail opens in the person's browser or mail program, from
+# Rust only (src/links.rs; `http`, `https` and `mailto` only). No IPC command,
+# unlike Tauri's opener plugin. `shellexecute-on-windows`: on Windows the
+# address goes straight to `ShellExecuteExW` (the URL's registered handler)
+# instead of a PowerShell `Start-Process` with an Explorer fallback; no shell
+# or script interpreter is started.
+open = { version = "5", features = ["shellexecute-on-windows"] }
+# A saved attachment is written to a temporary file next to the chosen one and
+# renamed into place; the temporary file is removed on any failure
+# (src/commands/attachments.rs).
+tempfile = "3"
+
+# The account passwords: Windows Credential Manager through `keyring`'s native
+# Windows backend only (no Secret Service, no Keychain, no default features).
+# Other targets get the stub in src/secrets.rs until their stores are built.
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
+# - `cap`: the HTML mail worker's memory limit where the operating system gives
+#   none (everything but Linux): a capped global allocator, as in
+#   wemailit-server. See src/main.rs.
+# - `rfd`: the native Save dialog for attachments, opened from Rust only (the
+#   window gets no dialog or file permission; src/commands/attachments.rs). The
+#   library Tauri's dialog plugin uses, without the plugin's IPC commands. Also
+#   the confirmation before Server Settings signs in to a new host
+#   (src/commands/accounts.rs). `common-controls-v6`: on Windows that message
+#   is a Task Dialog, which shows the button labels (Cancel, Sign In) instead of
+#   OK/Cancel; the app's manifest (windows-app-manifest.xml) asks for Common
+#   Controls 6.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cap = "0.1"
+rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+
+# `rfd` on Linux: through GTK, as Tauri itself.
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+# The fake IMAP and SMTP servers for the mail command tests. A dev-dependency
+# only: the app itself never links the test support (`build_guard` refuses it).
+wemailit-core = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

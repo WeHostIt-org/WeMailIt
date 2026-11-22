@@ -232,10 +232,13 @@ fn heavy_shown_messages() -> Vec<(&'static str, HtmlInput)> {
 }
 
 /// The start-up self-check (`wemailit-server` runs it once) passes with the
-/// real worker at the default limits.
+/// real worker at the default limits (the display budget plus four times the
+/// worker's measured start-up, so a busy machine cannot fail it).
 #[tokio::test]
 async fn the_start_up_self_check_passes() {
-    wemailit_core::html_worker::self_check(&real(), &EngineLimits::default())
+    let mut limits = EngineLimits::default();
+    limits.html_time_budget += mailfake::worker_start_up() * 4;
+    wemailit_core::html_worker::self_check(&real(), &limits)
         .await
         .unwrap_or_else(|e| {
             panic!(
@@ -361,18 +364,49 @@ fn the_worker_is_hidden_and_refuses_anything_but_one_request() {
     }
 }
 
+/// The slowest of a few starts of the helper, answering at once ("valid"),
+/// measured with a deadline far away. On a busy machine (the whole workspace's
+/// tests at once) one start can take more than a second.
+async fn helper_start_up() -> Duration {
+    let mut limits = small_limits();
+    limits.html_time_budget = Duration::from_secs(60);
+    let mut slowest = Duration::ZERO;
+    for _ in 0..3 {
+        let started = Instant::now();
+        sanitize_html(&helper(&["valid"]), input("<p>x</p>"), &limits)
+            .await
+            .unwrap()
+            .unwrap();
+        slowest = slowest.max(started.elapsed());
+    }
+    slowest
+}
+
+/// Limits for a case that must end before its deadline (an answer, a
+/// failure, an exit): [`small_limits`], with the deadline moved out to cover
+/// four times the measured start-up of the helper on top of the usual budget,
+/// so that a slow start cannot turn such a case into a time-out. Cases that
+/// must time out keep [`small_limits`].
+fn finishing_limits(start_up: Duration) -> EngineLimits {
+    let mut limits = small_limits();
+    limits.html_time_budget += start_up * 4;
+    limits
+}
+
 /// What a worker that misbehaves this way comes to.
 #[tokio::test]
 async fn a_misbehaving_worker_is_mapped_to_an_outcome() {
     let _timed = MACHINE.read().await;
-    let limits = small_limits();
+    let start_up = helper_start_up().await;
+    let finishing = finishing_limits(start_up);
+    let timing_out = small_limits();
     let ok = Ok(SafeHtml {
         html: "<p>from the helper</p>".into(),
         remote_images_blocked: 0,
         images_removed: 0,
     });
     // The helper's valid answer is accepted: the path works.
-    let r = sanitize_html(&helper(&["valid"]), input("<p>x</p>"), &limits)
+    let r = sanitize_html(&helper(&["valid"]), input("<p>x</p>"), &finishing)
         .await
         .unwrap();
     assert_eq!(r, ok);
@@ -386,12 +420,17 @@ async fn a_misbehaving_worker_is_mapped_to_an_outcome() {
         ("sleep", HtmlProblem::TimedOut),
         ("spin", HtmlProblem::TimedOut),
     ] {
+        let limits = if expected == HtmlProblem::TimedOut {
+            &timing_out
+        } else {
+            &finishing
+        };
         let started = Instant::now();
-        let r = sanitize_html(&helper(&[mode]), input("<p>x</p>"), &limits)
+        let r = sanitize_html(&helper(&[mode]), input("<p>x</p>"), limits)
             .await
             .unwrap();
         let took = started.elapsed();
-        assert_eq!(r, Err(expected), "{mode}");
+        assert_eq!(r, Err(expected), "{mode} (start-up {start_up:?})");
         assert!(
             took < limits.html_time_budget + KILL_GRACE + Duration::from_secs(3),
             "{mode} took {took:?}"
@@ -406,14 +445,14 @@ async fn a_misbehaving_worker_is_mapped_to_an_outcome() {
         Path::new(HELPER).with_file_name("no-such-worker-here"),
         ["html-worker"],
     ));
-    let err = sanitize_html(&missing, input("<p>x</p>"), &limits)
+    let err = sanitize_html(&missing, input("<p>x</p>"), &finishing)
         .await
         .unwrap_err();
     assert!(matches!(err, wemailit_core::Error::Busy(_)), "{err}");
     // Nor is a worker that exits 2 (a protocol mismatch) or 3 (its limits or
     // its thread could not be set up): faults of the host, not the message.
     for mode in ["exit-bad-request", "exit-failed"] {
-        let err = sanitize_html(&helper(&[mode]), input("<p>x</p>"), &limits)
+        let err = sanitize_html(&helper(&[mode]), input("<p>x</p>"), &finishing)
             .await
             .unwrap_err();
         assert!(

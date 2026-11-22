@@ -389,6 +389,7 @@ impl NewProgress {
 
 /// Step 3: fetches and stores messages with UIDs from `first_new`, while the
 /// account has room for them (`max_messages`).
+#[allow(clippy::too_many_lines)] // one pass: known copies refreshed, then new messages
 async fn fetch_new(
     session: &mut Session,
     db: &Db,
@@ -403,15 +404,77 @@ async fn fetch_new(
         .into_iter()
         .collect();
     // `n:*` always matches the highest UID, even below n: filter.
-    let new_uids: Vec<u32> = session
+    let found: Vec<u32> = session
         .uid_search(&format!("UID {first_new}:*"))
         .await?
         .into_iter()
-        .filter(|u| *u >= first_new && !known.contains(u))
+        .filter(|u| *u >= first_new)
         .collect();
+    // Stored at or above the last sync's UIDNEXT but not on the server: a copy a
+    // mail action stored under a UID the server reported, which is not there (or
+    // no longer). An empty answer is not trusted (`n:*` always matches the
+    // highest UID of a non-empty mailbox).
+    if !found.is_empty() {
+        let on_server: BTreeSet<u32> = found.iter().copied().collect();
+        let ghosts: Vec<u32> = known
+            .range(first_new..)
+            .copied()
+            .filter(|u| !on_server.contains(u))
+            .collect();
+        if !ghosts.is_empty() {
+            report.removed += db.call(move |s| s.remove_uids(folder, &ghosts)).await?;
+        }
+    }
+    let (refresh, mut new_uids): (Vec<u32>, Vec<u32>) =
+        found.into_iter().partition(|u| known.contains(u));
+    // Already stored above the last sync's UIDNEXT: messages a mail action moved
+    // here (stored under the UIDs the server reported). Their envelope is fetched
+    // again: one that does not match the stored row (another message, despite
+    // the server's COPYUID) is replaced by the server's message; otherwise only
+    // its flags may have changed.
+    let check_items = if session.condstore() {
+        "UID FLAGS MODSEQ INTERNALDATE RFC822.SIZE ENVELOPE"
+    } else {
+        "UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE"
+    };
+    let mut verified = 0u32;
+    for chunk in refresh.chunks(FETCH_BATCH) {
+        let fetched = session
+            .uid_fetch(&uid_set(chunk), check_items, None)
+            .await?;
+        let updates = flag_updates(&fetched);
+        let described: Vec<NewMessage> = fetched
+            .iter()
+            .filter(|f| f.envelope.is_some())
+            .map(to_new_message)
+            .collect();
+        let (changed, replace) = db
+            .call(move |s| {
+                let replace = s.mismatched_copies(folder, &described)?;
+                s.remove_uids(folder, &replace)?;
+                Ok((s.update_flags(folder, &updates)?, replace))
+            })
+            .await?;
+        report.flag_updates += changed;
+        if !replace.is_empty() {
+            tracing::warn!(
+                folder = %folder,
+                count = replace.len(),
+                "stored copies did not match the server's messages; fetching them again"
+            );
+        }
+        verified = chunk
+            .iter()
+            .rev()
+            .copied()
+            .find(|u| !replace.contains(u))
+            .map_or(verified, |u| verified.max(u));
+        new_uids.extend(replace);
+    }
+    new_uids.sort_unstable();
     let items = new_message_items(session.condstore(), true);
     let mut progress = NewProgress {
-        max_stored: 0,
+        max_stored: verified,
         first_missing: None,
     };
     for (batch, chunk) in new_uids.chunks(FETCH_BATCH).enumerate() {

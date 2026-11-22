@@ -45,7 +45,7 @@ impl FakeImap {
     ///
     /// If the listener cannot be bound or the certificate cannot be made.
     pub async fn start() -> Self {
-        let cert = TestCert::new(&["127.0.0.1"]);
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
         let config = FakeConfig {
             tls: FakeTls::Implicit(cert.server_config.clone()),
             // The configured pair is unusable; users come from `add_user`.
@@ -142,6 +142,36 @@ impl FakeImap {
         })
     }
 
+    /// The UIDs in `mailbox`, ascending.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn uids(&self, mailbox: &str) -> Vec<u32> {
+        self.server.uids(mailbox)
+    }
+
+    /// The flags of message `uid` in `mailbox`, or `None` if it is not there.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn flags(&self, mailbox: &str, uid: u32) -> Option<Vec<String>> {
+        self.server.flags(mailbox, uid)
+    }
+
+    /// Adds an empty mailbox, with a SPECIAL-USE attribute such as `\Archive`.
+    pub fn add_mailbox(&self, name: &str, special_use: Option<&'static str>) {
+        self.server.add_mailbox(name, special_use);
+    }
+
+    /// Answers the next command with this verb (for example `UID MOVE`) with
+    /// `status` (for example `NO [NOPERM] Denied`) without carrying it out.
+    pub fn fail_next(&self, verb: &str, status: &str) {
+        self.server
+            .with(|s| s.fail.push((verb.to_owned(), status.to_owned())));
+    }
+
     /// Stalls the next command with this verb (for example `LIST`) before
     /// answering it. Returns two notifiers: the first is notified when the command
     /// has arrived, notify the second to let it be answered.
@@ -235,14 +265,14 @@ impl std::fmt::Debug for FakeSmtp {
 }
 
 impl FakeSmtp {
-    /// Starts a server with a fresh self-signed certificate for `127.0.0.1`.
+    /// Starts a server with a fresh self-signed certificate for `127.0.0.1` and `localhost`.
     ///
     /// # Panics
     ///
     /// If the listener cannot be bound or the certificate cannot be made.
     pub async fn start(options: FakeSmtpOptions) -> Self {
         use crate::smtp::fake::{FakeSmtpConfig, FakeSmtpServer};
-        let cert = TestCert::new(&["127.0.0.1"]);
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
         let hold = options
             .hold_after_data
             .then(|| crate::imap::fake::Hold::new("DATA"));
