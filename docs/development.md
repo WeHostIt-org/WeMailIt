@@ -1298,6 +1298,7 @@ warning.
 | `build_guard.rs` | Builds that refuse to start as the app (see **Release builds**). |
 | `commands/mod.rs` | The commands the webview may call, and their Tauri wrappers. |
 | `commands/mail.rs` | `MailHost` and `dispatch`: every mail command, its checks and limits. |
+| `commands/accounts.rs` | The account commands: add, list, change the password of and remove accounts. |
 | `commands/wire.rs` | Argument and result types, field for field the server's. |
 | `commands/error.rs` | The server's error shape and codes, and the engine-error mapping. |
 | `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
@@ -1547,10 +1548,100 @@ for one route of the server and returns that route's result shape:
 - **Logging.** A failed command logs its name and error code only (`warn` for 5xx,
   `debug` otherwise), never arguments or mail content.
 - **Not connected yet.** The HTML frame (`htmlUrl` is null, so HTML mail shows its
-  text), saving attachments (listed, "Not Available Yet"), and adding or removing
-  accounts and changing their passwords. The app has no way to add an account yet, so
-  the real mail window appears only for a data directory that already has one. The
-  app is not usable end to end yet.
+  text) and saving attachments (listed, "Not Available Yet"). Accounts are added,
+  changed and removed with the account commands below.
+
+### Desktop Account Commands
+
+First Time Setup and Settings → Accounts (`design/mockups/desktop-accounts.html`) add
+and manage the local owner's mail accounts through these commands
+(`commands/accounts.rs`). They follow the mail commands' rules: one JSON object of
+arguments, unknown fields refused (`400 invalid_body`), ids as JSON integers, the
+server's error body and codes, a per-command `allow-` permission in `build.rs`,
+`capabilities/default.json`, `COMMANDS` and `generate_handler!`. Arguments are at most
+16 KiB of JSON.
+
+| Command | Arguments | Result | Does |
+|---|---|---|---|
+| `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
+| `account_detect` | `{email}` | `{found, imap, smtp}` | Connects to `mail.<domain>` port 993 with TLS, without signing in. |
+| `account_add` | `{displayName, email, password, imap?, smtp?}` | `AccountView` | Signs in to the incoming server; only then adds the account and saves the password. |
+| `account_add_cancel` | `{}` | `null` | Stops the sign-in check of a running `account_add`. |
+| `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in with the new password; only then saves it. |
+| `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
+
+`AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
+`kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
+`port`, `security` `tls` or `starttls`), `lastSyncedAt` (the latest folder sync, Unix
+seconds, or null) and `state` (`{status, at}` or null).
+
+- **No server route.** The server adds mail accounts through Mailbox Login and has no
+  add, change or remove routes, so these commands have no operation to be checked
+  against. They reuse what the server has: its host, domain and email validation
+  (`settings.rs`, copied because the desktop crate cannot depend on the server crate),
+  its `Endpoint` shape, its error body and codes (plus `409 conflict` for a stopped
+  check, a code the API contract already lists) and its 15-second password check
+  (`MailOptions::verify_timeout`). `contract_tests.rs` checks the `MailAccountView`
+  fields and the endpoints against `api/openapi.json`, and every error these commands
+  build against `ApiError`.
+- **Validation.** Name required, at most 256 characters on one line; email address as
+  the server reads it; password required, at most 1024 characters; both servers or
+  neither (without them the Mailcow layout of the address's domain:
+  `mail.<domain>`, IMAP 993 TLS, SMTP 587 STARTTLS); a host is a DNS name or an IP
+  address (no scheme, path or port), never a cloud metadata address; a port from 1 to
+  65535; security `tls` or `starttls` (no unencrypted connections). An address already
+  on this computer is `422` on `email` (`duplicate`).
+- **Connect policy.** Unlike the server, the desktop engine runs with the permissive
+  desktop policy (`ConnectPolicy::desktop()`, it is the person's own computer): host
+  names that resolve to private networks are allowed, and so is any port. Cloud
+  metadata addresses are still refused. Certificates are always checked.
+- **Errors of a check.** A refused password is `422 mail_authentication_failed` on
+  `password` (`rejected`). A connection problem is on `imap.host` (or `smtp.host`, see
+  below) with the engine's reason as the code: `name_not_found`, `unreachable`,
+  `certificate`, `not_encrypted`, `not_allowed`, `no_answer`, `not_mail_server`
+  (`ConnectProblem` in the engine). A server that asks to wait is `502
+  mail_server_unavailable` on `form` (`try_later`). Texts are fixed, never the mail
+  server's words.
+- **What is checked.** Only the incoming server: the engine signs in to IMAP and lists
+  the folders. The engine has no SMTP sign-in check, so the outgoing server is checked
+  only for its name and the connect policy, and a wrong sending password shows up on
+  the first send. A connection problem while saving (after the IMAP check worked) is
+  reported on `smtp.host`.
+- **Passwords.** They travel only in the arguments of `account_add` and
+  `account_change_password`, are held as `Secret` (wiped when dropped, `[redacted]`
+  when printed) and go to the engine, which writes them to Windows Credential Manager.
+  No result and no error contains one, and nothing logs one. The web client passes them
+  straight to the command and clears them from its state as soon as the call settles
+  (also when it fails). `smtpPassword` absent or null removes a separate sending
+  password saved before.
+- **Removing** deletes the account's saved passwords from Credential Manager first (the
+  store checks that each delete worked) and only then the account and its downloaded
+  mail from `mail.db`. If a password cannot be deleted, nothing is removed and the
+  command fails. Nothing on the mail server is touched. A sync of the account that is
+  running is stopped by the engine.
+- **Status** (`connected`, `password_needed`, `cannot_connect`) is what the last
+  sync, add or password change since the app started found. It is kept in memory only:
+  after a restart an account has no status until it syncs.
+- **Limits.** Add, detect and change password count as account checks: 20 per
+  15 minutes (`429 rate_limited`; the server's sign-in budget is 20 checks, one more
+  every 3 minutes), on top of the engine's own limit on adding accounts (5 checks, then
+  one more each minute) and its cap of 20 accounts. One check runs at a time
+  (`429 mail_busy`). Each check times out after 15 seconds.
+- **Cancel.** `account_add_cancel` stops `account_add` while it is signing in; the add
+  then fails with `409 conflict` and nothing is saved. Once the sign-in worked the add
+  finishes; it runs in a task of its own, as do changing a password and removing, so
+  closing the window does not cut them off.
+- **Logging.** A failed command logs its name and error code only.
+- **Web client.** `web/src/api/tauriAccounts.ts` (`TauriAccountsClient`, part of
+  `DesktopHost`) calls the commands and turns their errors into `AccountError` with the
+  fields. The screens are in `web/src/accounts/`.
+- **Not available yet.** Server Settings (changing an account's servers: the engine
+  has no operation for it, so the button is "Not Available Yet"), changing the name an
+  account sends as, the sending (SMTP) check, removing a saved password after the mail
+  server refused it (the engine has no operation that deletes only the password; the
+  account shows Password Needed and syncs keep failing until the password is changed),
+  the "Password Needed" notice under the sync chip in the mail window, and background
+  sync.
 
 ## Checks
 

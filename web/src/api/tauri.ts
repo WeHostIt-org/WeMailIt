@@ -26,6 +26,7 @@ import {
   type SearchParamsWire,
   type SendRequestWire,
 } from "./types.ts";
+import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -235,11 +236,13 @@ export class TauriMailClient extends ReplyMailClient {
   }
 }
 
-/** The desktop app's engine: whether it started, and its mail. */
+/** The desktop app's engine: whether it started, its mail and its accounts. */
 export interface DesktopHost {
   /** Never throws: an engine that cannot be asked is an error status. */
   startupStatus(): Promise<StartupStatusWire>;
   mail: TauriMailClient;
+  /** Adding, changing and removing accounts (`tauriAccounts.ts`). */
+  accounts: DesktopAccountsClient;
 }
 
 const NO_ANSWER: StartupStatusWire = {
@@ -273,5 +276,6 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
       }
     },
     mail: new TauriMailClient(invoke),
+    accounts: new TauriAccountsClient(invoke),
   };
 }

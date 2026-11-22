@@ -249,6 +249,10 @@
   --kv-label-w: 168px; /* provider details label column */
   --col-relink-w: 160px; /* people table action column (Cancel Re-Link) */
 
+  /* Desktop Settings and Accounts (design/mockups/desktop-accounts.html) */
+  --settings-nav-w: 184px; /* Settings side navigation */
+  --account-kv-label-w: 140px; /* account details label column */
+
   /* Motion and states */
   --transition-fast: 120ms ease;
 

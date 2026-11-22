@@ -3,7 +3,7 @@
 This page describes what happens when WeMailIt sends mail. In the web client you write
 messages in the composer (see [The Mail Window](mail-window.md#writing-and-sending));
 the WeMailIt server sends them with the mail engine described here. The desktop app
-cannot send yet.
+sends with the same engine on your computer.
 
 ## What It Does
 
@@ -100,7 +100,7 @@ store, to logs or to error messages.
 
 ## Not Supported Yet
 
-- Writing and sending in the desktop app.
+- Checking the sending (SMTP) password when an account is added in the desktop app: only the incoming server is checked, so a wrong sending password shows up on the first send. Use **Change Password** with **Use A Different Password For Sending** to fix it.
 - Drafts saved on the server, and editing a message over several sessions. The web
   client keeps a draft only in the open browser tab.
 - Including the original's attachments when forwarding (only its text is forwarded).

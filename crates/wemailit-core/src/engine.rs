@@ -1870,6 +1870,51 @@ impl Engine {
         Err(VerifyFailure { error, kind })
     }
 
+    /// Whether an IMAP server answers at `imap`: connects (TLS, or STARTTLS on a
+    /// plain connection) under the connect policy and the verification
+    /// connection limit, checks the certificate, reads the greeting and logs out.
+    /// **No credentials are sent.** For "detect settings": the result says only
+    /// that a mail server answers there, not that an account would work.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::ConnectionFailed`] (see [`MailError::connect_problem`]),
+    /// [`ErrorCode::InvalidInput`] for an unencrypted transport,
+    /// [`ErrorCode::Timeout`] after `limit`, [`ErrorCode::Busy`] when no
+    /// verification connection is free.
+    pub async fn probe_imap(
+        &self,
+        imap: &crate::config::ServerEndpoint,
+        limit: Duration,
+    ) -> Result<(), MailError> {
+        let probe = async {
+            self.inner.connector.check_transport(imap)?;
+            let owner = OwnerId::new(VERIFY_OWNER)?;
+            let permit = self.inner.verify_connections.acquire(&owner).await?;
+            let mut session = self
+                .inner
+                .connector
+                .connect(imap)
+                .await
+                .map_err(Error::connect("IMAP"))?;
+            session.hold(permit);
+            session.logout().await;
+            Ok(())
+        };
+        let result = tokio::time::timeout(limit, probe)
+            .await
+            .unwrap_or(Err(Error::Timeout("looking for the mail server")));
+        result.map_err(|err: Error| {
+            let error = MailError::from_internal(&err, self.inner.detailed_connect_errors);
+            tracing::info!(
+                operation = "probe_imap",
+                code = error.code.as_str(),
+                "no IMAP server answered"
+            );
+            error
+        })
+    }
+
     async fn verify_login_inner(
         &self,
         imap: &crate::config::ServerEndpoint,

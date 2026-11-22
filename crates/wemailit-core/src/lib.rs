@@ -93,7 +93,7 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 /// release binary does not contain it.
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
-pub use error::{Error, ErrorCode, MailError, Result};
+pub use error::{ConnectProblem, Error, ErrorCode, MailError, Result};
 pub use html::{HtmlProblem, SafeHtml};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{

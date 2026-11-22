@@ -24,6 +24,8 @@ interface SecretInputProps {
   invalid?: boolean;
   mono?: boolean;
   placeholder?: string;
+  /** Locked while a check runs. */
+  disabled?: boolean;
 }
 
 /**
@@ -40,6 +42,7 @@ export function SecretInput({
   invalid = false,
   mono = false,
   placeholder,
+  disabled = false,
 }: SecretInputProps) {
   const [shown, setShown] = useState(false);
   return (
@@ -51,6 +54,7 @@ export function SecretInput({
         autoComplete={autoComplete}
         spellCheck={false}
         value={value}
+        disabled={disabled}
         aria-invalid={invalid}
         {...(described ? { "aria-describedby": described } : {})}
         {...(placeholder ? { placeholder } : {})}
@@ -61,6 +65,7 @@ export function SecretInput({
       <button
         type="button"
         className="reveal"
+        disabled={disabled}
         aria-label={`${shown ? "Hide" : "Show"} ${label}`}
         onClick={() => {
           setShown((s) => !s);

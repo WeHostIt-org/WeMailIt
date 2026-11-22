@@ -5,7 +5,7 @@ web server runs the engine: people who sign in to the web client see their own m
 sync it with the **Sync** button and send from it (see
 [The Mail Window](mail-window.md#your-mail-in-the-web-client) and
 [Sending Mail](sending.md)), and archive, delete (move to Trash) and flag it (see
-[Changing Mail](#changing-mail)). The desktop app is not connected to the engine yet.
+[Changing Mail](#changing-mail)). The desktop app runs the same engine on your computer: add an account in First Time Setup or Settings → Accounts, then press Sync.
 
 ## What It Does
 
@@ -193,12 +193,14 @@ messages. On the web server the mailbox password from your Mail Account sign-in 
 stored encrypted with the server's master key, bound to you and that mailbox (see
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
 stops accepting it (only a clear "wrong password" answer counts; a temporary failure
-does not), it is deleted and you are asked to sign in again. The desktop app
-does not store passwords yet; storing them in your system's keychain comes later.
+does not), it is deleted and you are asked to sign in again. The desktop app saves
+each account's password in Windows Credential Manager. If the mail server refuses it,
+the account shows **Password Needed** in Settings → Accounts; the saved password is not
+removed yet, so each Sync tries it again until you change it with **Change Password**.
 
 ## Not Supported Yet
 
-- Showing any of this in the desktop app.
+- Changing an account's servers in the desktop app (remove the account and add it again).
 - Syncing automatically in the background; press Sync in the web client.
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
 - Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.

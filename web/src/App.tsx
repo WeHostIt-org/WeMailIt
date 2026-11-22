@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
 import { SingleSignOnPage } from "./admin/SingleSignOnPage.tsx";
 import { ClientsContext } from "./api/clientsContext.ts";
@@ -42,6 +43,7 @@ import "./setup/setup.css";
 import "./signin/signin.css";
 import "./twostep/twostep.css";
 import "./admin/admin.css";
+import "./accounts/accounts.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -243,9 +245,12 @@ export function App({
         <DesktopSetup
           prefs={prefs}
           chip={`Desktop App${version}`}
-          onFinish={() => {
+          accounts={desktop?.accounts}
+          onFinish={(added) => {
             firstRun.markDone();
-            setStart({ kind: "mail", user: null });
+            setStart(
+              added ? { kind: "mail", user: null, local: true } : { kind: "mail", user: null },
+            );
           }}
         />
       );
@@ -319,6 +324,27 @@ export function App({
             }
             onSync={source === serverSource ? syncServerMail : undefined}
             compose={composeServices}
+            settings={
+              runtime === "desktop" && desktop
+                ? ({ onBack, owner }) => (
+                    <DesktopSettings
+                      client={desktop.accounts}
+                      prefs={prefs}
+                      toast={showToast}
+                      onBack={onBack}
+                      owner={owner}
+                      onAccountsChanged={(count) => {
+                        setStart(
+                          count > 0
+                            ? { kind: "mail", user: null, local: true }
+                            : { kind: "mail", user: null },
+                        );
+                        setSyncRevision((n) => n + 1);
+                      }}
+                    />
+                  )
+                : undefined
+            }
             {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
           />
         </MailSourceContext>

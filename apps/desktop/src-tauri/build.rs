@@ -28,6 +28,12 @@ fn main() {
             "mail_move",
             "mail_send",
             "mail_sent_copy",
+            "account_list",
+            "account_detect",
+            "account_add",
+            "account_add_cancel",
+            "account_change_password",
+            "account_remove",
         ]),
     ))
     .expect("failed to run the Tauri build script");

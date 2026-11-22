@@ -6,10 +6,13 @@
 > search it (see [Searching](#searching)), and archive, delete (move to Trash) and flag
 > it (see [Changing Mail](#changing-mail)).
 >
-> **Desktop app: sample data.** The desktop app is not connected to a mail server yet.
-> It shows a built-in, fictional sample mailbox so you can see how the window works.
-> Nothing in it is real mail; the status bar and the top bar both say **Sample Data**.
-> Only the desktop app ever shows sample data.
+> **Desktop app: your own mail once you add an account.** Add your mail account in
+> First Time Setup or in **Settings → Accounts** (see
+> [First Time Setup](first-time-setup.md#desktop-app-accounts)); the mail window then
+> shows its mail after you press **Sync**. Until the app has an account it shows a
+> built-in, fictional sample mailbox so you can see how the window works. Nothing in it
+> is real mail; the status bar and the top bar both say **Sample Data**. Only the
+> desktop app ever shows sample data.
 
 ## Layout
 
@@ -300,7 +303,7 @@ its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
 Tag, More Actions, Open in New Window, Save All and previewing attachments, contact actions, and
-reviewing quarantined messages. In the desktop app New Message, Reply, Reply All, Forward and the quick reply
+reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
 as unavailable for assistive technology and show "Not Available Yet" when you point at

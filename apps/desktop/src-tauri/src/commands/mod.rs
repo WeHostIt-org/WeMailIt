@@ -9,7 +9,11 @@
 //!   [`mail`]. Each takes one JSON object of arguments; wrong or unknown fields
 //!   are refused, and every error has the server's `{code, message, fields?}`
 //!   shape ([`error::CommandError`]).
+//! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
+//!   password of and remove the local owner's accounts, see [`accounts`]. Same
+//!   argument and error rules as the mail commands.
 
+pub mod accounts;
 pub mod error;
 pub mod limits;
 pub mod mail;
@@ -45,6 +49,12 @@ pub const COMMANDS: &[&str] = &[
     "mail_move",
     "mail_send",
     "mail_sent_copy",
+    "account_list",
+    "account_detect",
+    "account_add",
+    "account_add_cancel",
+    "account_change_password",
+    "account_remove",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -117,9 +127,41 @@ mail_commands!(
     mail_sent_copy,
 );
 
+/// One Tauri command per account command, each a thin wrapper over
+/// [`accounts::dispatch`].
+macro_rules! account_commands {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` account command (see [`accounts`]).")]
+            #[doc = ""]
+            #[doc = "# Errors"]
+            #[doc = ""]
+            #[doc = "The command's error, in the server's error shape."]
+            #[tauri::command]
+            pub async fn $name(
+                host: State<'_, MailHost>,
+                request: Request<'_>,
+            ) -> Result<Value, CommandError> {
+                let args = arguments(&request)?;
+                let host = host.inner().clone();
+                accounts::dispatch(&host, stringify!($name), args).await
+            }
+        )*
+    };
+}
+
+account_commands!(
+    account_list,
+    account_detect,
+    account_add,
+    account_add_cancel,
+    account_change_password,
+    account_remove,
+);
+
 #[cfg(test)]
 mod tests {
-    use super::{mail::MAIL_COMMANDS, COMMANDS};
+    use super::{accounts::ACCOUNT_COMMANDS, mail::MAIL_COMMANDS, COMMANDS};
 
     #[test]
     fn every_command_is_in_the_manifest_and_allowed_and_nothing_else_is() {
@@ -153,7 +195,9 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert!(capability.get("remote").is_none());
         assert!(capability.get("webviews").is_none());
-        // The mail commands are the rest of the list, in order.
-        assert_eq!(&COMMANDS[2..], MAIL_COMMANDS);
+        // Then the mail commands, then the account commands, in order.
+        let mail_end = 2 + MAIL_COMMANDS.len();
+        assert_eq!(&COMMANDS[2..mail_end], MAIL_COMMANDS);
+        assert_eq!(&COMMANDS[mail_end..], ACCOUNT_COMMANDS);
     }
 }

@@ -95,6 +95,12 @@ pub fn run() -> ExitCode {
             commands::mail_move,
             commands::mail_send,
             commands::mail_sent_copy,
+            commands::account_list,
+            commands::account_detect,
+            commands::account_add,
+            commands::account_add_cancel,
+            commands::account_change_password,
+            commands::account_remove,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the WeMailIt desktop app");

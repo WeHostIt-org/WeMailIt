@@ -1,0 +1,1120 @@
+//! The account commands: the Accounts screens and First Time Setup of the
+//! desktop app (`design/mockups/desktop-accounts.html`), for the local owner
+//! only.
+//!
+//! | Command | Does |
+//! | --- | --- |
+//! | `account_list` | The accounts with their servers, last sync and status. |
+//! | `account_detect` | Looks for an IMAP server at `mail.<domain>`:993 (the Mailcow layout), without signing in. |
+//! | `account_add` | Signs in to the incoming server, then adds the account and saves its password. |
+//! | `account_add_cancel` | Stops the check `account_add` is running, while it can still be stopped. |
+//! | `account_change_password` | Signs in with the new password, then saves it (and the separate sending password, or removes it). |
+//! | `account_remove` | Removes the account, its saved passwords and its downloaded mail from this computer. |
+//!
+//! The server has no routes for these (its mail accounts are added by Mailbox
+//! Login), so these follow its rules where it has them: its `Endpoint` and
+//! `MailAccountView` shapes, its host and email validation
+//! (`crates/wemailit-server/src/settings.rs`, copied below because the desktop
+//! cannot depend on the server crate), its error body and codes, its 15-second
+//! password check (`MailOptions::verify_timeout`). The contract test checks the
+//! shared shapes and every error against `api/openapi.json`.
+//!
+//! **Passwords** arrive only in the arguments of `account_add` and
+//! `account_change_password`, as [`Password`] (`[redacted]` when printed, wiped
+//! when dropped), and go to the engine, which keeps them in the secret store
+//! (Windows Credential Manager in the app). No result and no error contains one;
+//! errors are fixed texts, never the mail server's words; the log gets the
+//! command name and the error code only ([`dispatch`]).
+//!
+//! **Connect policy.** The desktop engine runs with the permissive desktop
+//! policy (it is the person's own computer): host names that resolve to private
+//! networks are allowed, and so is any port. Cloud metadata addresses are still
+//! refused, as by the server's validation.
+//!
+//! **Status.** "Connected", "Password Needed" and "Cannot Connect" come from the
+//! last sync or check of the account since the app started ([`AccountStatus`]);
+//! nothing is stored, so after a restart an account has no status until it
+//! syncs.
+
+use std::fmt;
+use std::net::IpAddr;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use wemailit_core::{
+    Account, AccountConfig, AccountId, ConnectProblem, ErrorCode as MailCode, MailError, Secret,
+    ServerEndpoint, TransportSecurity, VerifyFailure, VerifyFailureKind,
+};
+
+use super::error::{mail_error, CommandError, ErrorCode, FieldError};
+use super::mail::MailHost;
+use super::wire::{AccountArgs, NoArgs};
+
+/// The account command names, in [`dispatch`] order.
+pub const ACCOUNT_COMMANDS: &[&str] = &[
+    "account_list",
+    "account_detect",
+    "account_add",
+    "account_add_cancel",
+    "account_change_password",
+    "account_remove",
+];
+
+/// Longest name shown to recipients (the server's limit on sender names).
+pub const MAX_NAME_CHARS: usize = 256;
+
+/// Longest password accepted (the server's limit on stored secrets).
+pub const MAX_PASSWORD_CHARS: usize = 1024;
+
+/// Largest arguments of an account command, in bytes of JSON.
+pub const MAX_ARGS_BYTES: usize = 16 * 1024;
+
+// ---------------------------------------------------------------------------
+// Wire
+// ---------------------------------------------------------------------------
+
+/// `TransportSecurity`: plain-text connections are not offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Security {
+    /// TLS from the start.
+    Tls,
+    /// STARTTLS on a plain connection.
+    Starttls,
+}
+
+/// The server's `Endpoint`: a host, a port and its security.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Endpoint {
+    /// Host name or IP address, without scheme or path.
+    pub host: String,
+    /// TCP port, 1–65535.
+    pub port: u16,
+    /// `tls` or `starttls`.
+    pub security: Security,
+}
+
+impl From<&ServerEndpoint> for Endpoint {
+    fn from(e: &ServerEndpoint) -> Self {
+        Self {
+            host: e.host.clone(),
+            port: e.port,
+            security: match e.security {
+                TransportSecurity::Tls => Security::Tls,
+                // The engine never stores an unencrypted transport.
+                TransportSecurity::StartTls | TransportSecurity::None => Security::Starttls,
+            },
+        }
+    }
+}
+
+impl Endpoint {
+    fn to_core(&self) -> ServerEndpoint {
+        ServerEndpoint::new(
+            self.host.clone(),
+            self.port,
+            match self.security {
+                Security::Tls => TransportSecurity::Tls,
+                Security::Starttls => TransportSecurity::StartTls,
+            },
+        )
+    }
+}
+
+/// What the last sync or check of an account found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountStatus {
+    /// It worked.
+    Connected,
+    /// The mail server refused the saved password.
+    PasswordNeeded,
+    /// The mail server could not be reached or did not answer.
+    CannotConnect,
+}
+
+impl AccountStatus {
+    /// The status a failed sync leaves, if it says anything about the account.
+    pub fn after_failure(err: &MailError) -> Option<Self> {
+        match err.code {
+            MailCode::AuthenticationFailed => Some(Self::PasswordNeeded),
+            MailCode::ConnectionFailed | MailCode::Timeout => Some(Self::CannotConnect),
+            _ => None,
+        }
+    }
+}
+
+/// [`AccountStatus`] with when it was found.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountStateView {
+    /// What was found.
+    pub status: AccountStatus,
+    /// When (Unix seconds).
+    pub at: i64,
+}
+
+/// Which layout the account's servers follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    /// One host, IMAP 993 with TLS and SMTP 587 with STARTTLS.
+    Mailcow,
+    /// Anything else.
+    Imap,
+}
+
+/// One account on the Accounts page: the server's `MailAccountView` fields plus
+/// its servers, last sync and status. Never a password.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    /// Account id.
+    pub id: String,
+    /// Email address.
+    pub email: String,
+    /// Display name ("Sent As").
+    pub display_name: String,
+    /// Mailcow layout or not.
+    pub kind: AccountKind,
+    /// Incoming server.
+    pub imap: Endpoint,
+    /// Outgoing server.
+    pub smtp: Endpoint,
+    /// Latest successful sync of any of its folders (Unix seconds).
+    pub last_synced_at: Option<i64>,
+    /// What the last sync or check since the app started found.
+    pub state: Option<AccountStateView>,
+}
+
+/// The settings `account_detect` looked for.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectView {
+    /// Whether an IMAP server answered at `imap`.
+    pub found: bool,
+    /// `mail.<domain>`, 993, TLS.
+    pub imap: Endpoint,
+    /// `mail.<domain>`, 587, STARTTLS (not contacted).
+    pub smtp: Endpoint,
+}
+
+/// A password argument: wiped when dropped, `[redacted]` when printed, never
+/// serialised.
+pub struct Password(Secret);
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(|s| Self(Secret::new(s)))
+    }
+}
+
+/// `account_detect`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DetectArgs {
+    /// The email address whose domain is looked at.
+    pub email: String,
+}
+
+/// `account_add`. Without `imap` and `smtp` the Mailcow layout of the
+/// address's domain is used; with them, both must be given.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddArgs {
+    /// Name shown to recipients.
+    pub display_name: String,
+    /// Email address (also the login name).
+    pub email: String,
+    /// Mailbox password or app password.
+    pub password: Password,
+    /// Incoming server.
+    #[serde(default)]
+    pub imap: Option<Endpoint>,
+    /// Outgoing server.
+    #[serde(default)]
+    pub smtp: Option<Endpoint>,
+}
+
+/// `account_change_password`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangePasswordArgs {
+    /// The account.
+    pub account_id: i64,
+    /// The new mailbox password.
+    pub password: Password,
+    /// A separate password for sending; absent or `null`: the mailbox password
+    /// is used for sending too (a separate one saved before is removed).
+    #[serde(default)]
+    pub smtp_password: Option<Password>,
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+// ---------------------------------------------------------------------------
+
+/// Runs account command `name` with `args` (the JSON object `invoke` sent).
+///
+/// # Errors
+///
+/// The command's error; `not_found` for a name that is not an account command.
+pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
+    let result = run(host, name, args).await;
+    if let Err(err) = &result {
+        // The command and the code only: never arguments or content.
+        if err.status >= 500 && err.code != ErrorCode::MailServerUnavailable {
+            tracing::warn!(command = name, code = err.code.as_str(), "command failed");
+        } else {
+            tracing::debug!(command = name, code = err.code.as_str(), "command refused");
+        }
+    }
+    result
+}
+
+async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
+    if json_size(&args) > MAX_ARGS_BYTES {
+        return Err(CommandError::payload_too_large());
+    }
+    match name {
+        "account_list" => to_json(list(host, parse(args)?).await),
+        "account_detect" => to_json(detect(host, parse(args)?).await),
+        "account_add" => to_json(add(host, parse(args)?).await),
+        "account_add_cancel" => {
+            let NoArgs {} = parse(args)?;
+            host.cancel_check();
+            Ok(Value::Null)
+        }
+        "account_change_password" => to_json(change_password(host, parse(args)?).await),
+        "account_remove" => to_json(remove(host, parse(args)?).await),
+        _ => Err(CommandError::not_found()),
+    }
+}
+
+/// The size of `value` as JSON.
+fn json_size(value: &Value) -> usize {
+    // Account arguments are small and flat: the serialised length is exact.
+    serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
+}
+
+fn parse<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, CommandError> {
+    serde_json::from_value(args).map_err(|_| CommandError::invalid_body())
+}
+
+fn to_json<T: Serialize>(result: Result<T, CommandError>) -> Result<Value, CommandError> {
+    serde_json::to_value(result?).map_err(|_| CommandError::internal())
+}
+
+fn id(value: i64) -> Result<AccountId, CommandError> {
+    if value > 0 {
+        Ok(AccountId(value))
+    } else {
+        Err(CommandError::not_found())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Validation (the server's rules, `crates/wemailit-server/src/settings.rs`)
+// ---------------------------------------------------------------------------
+
+/// The server's `parse_host`: a DNS name (lower case, no trailing dot) or an IP
+/// address in its canonical form; names a resolver would read as a number are
+/// refused.
+fn parse_host(value: &str) -> Option<String> {
+    let v = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = v.parse::<IpAddr>() {
+        return Some(ip.to_canonical().to_string());
+    }
+    (is_dns_name(&v) && !looks_numeric(&v)).then_some(v)
+}
+
+fn looks_numeric(v: &str) -> bool {
+    let number = |l: &str| match l.strip_prefix("0x") {
+        Some(h) => h.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()),
+    };
+    let last = v.rsplit('.').next().unwrap_or("");
+    last.bytes().all(|b| b.is_ascii_digit()) || v.split('.').all(number)
+}
+
+fn is_dns_name(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 253
+        && v.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// The server's `parse_domain`.
+fn parse_domain(value: &str) -> Option<String> {
+    let v = value
+        .trim()
+        .trim_start_matches('@')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let tld_ok = v
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_alphabetic()));
+    (v.contains('.') && is_dns_name(&v) && tld_ok).then_some(v)
+}
+
+/// The server's `normalize_email`.
+fn normalize_email(value: &str) -> Option<String> {
+    let v = value.trim().to_ascii_lowercase();
+    if v.len() > 254 {
+        return None;
+    }
+    let (local, domain) = v.rsplit_once('@')?;
+    let local_ok = !local.is_empty()
+        && local.chars().count() <= 64
+        && !local.contains('@')
+        && !local
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"')
+        && local
+            .chars()
+            .all(|c| c.is_ascii() || c.to_lowercase().eq(std::iter::once(c)));
+    let domain = parse_domain(domain)?;
+    local_ok.then(|| format!("{local}@{domain}"))
+}
+
+/// Field problems, collected.
+#[derive(Default)]
+struct Problems(Vec<FieldError>);
+
+impl Problems {
+    fn add(&mut self, field: &str, code: &str, message: &str) {
+        self.0.push(FieldError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message: message.to_owned(),
+        });
+    }
+
+    fn finish(self) -> Result<(), CommandError> {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(CommandError::validation(self.0))
+        }
+    }
+}
+
+const EMAIL_MESSAGE: &str = "Enter a full email address, such as name@example.com.";
+const HOST_MESSAGE: &str =
+    "Enter a host name such as mail.example.com, without https:// or a path.";
+
+fn email(problems: &mut Problems, value: &str) -> String {
+    normalize_email(value).unwrap_or_else(|| {
+        problems.add("email", "invalid", EMAIL_MESSAGE);
+        String::new()
+    })
+}
+
+fn password(problems: &mut Problems, field: &str, value: &Password) {
+    let text = value.0.expose();
+    if text.is_empty() {
+        problems.add(
+            field,
+            "required",
+            "Enter your mailbox password or an app password.",
+        );
+    } else if text.chars().count() > MAX_PASSWORD_CHARS {
+        problems.add(
+            field,
+            "too_long",
+            &format!("Use at most {MAX_PASSWORD_CHARS} characters."),
+        );
+    }
+}
+
+/// The server's `endpoint` rule: a valid host (never a cloud metadata
+/// address) and a port from 1.
+fn endpoint(problems: &mut Problems, field: &str, e: &Endpoint) -> Endpoint {
+    let host_field = format!("{field}.host");
+    let host = if e.host.trim().is_empty() {
+        problems.add(&host_field, "required", "Enter a host name.");
+        String::new()
+    } else if let Some(h) = parse_host(&e.host) {
+        if h.parse::<IpAddr>()
+            .is_ok_and(wemailit_core::is_cloud_metadata)
+        {
+            problems.add(
+                &host_field,
+                "metadata",
+                "Cloud metadata addresses cannot be used as mail servers.",
+            );
+        }
+        h
+    } else {
+        problems.add(&host_field, "invalid", HOST_MESSAGE);
+        String::new()
+    };
+    if e.port == 0 {
+        problems.add(
+            &format!("{field}.port"),
+            "invalid",
+            "Enter a port from 1 to 65535.",
+        );
+    }
+    Endpoint {
+        host,
+        port: e.port,
+        security: e.security,
+    }
+}
+
+/// The Mailcow layout for `email`'s domain: `mail.<domain>`.
+fn mailcow(display_name: &str, email: &str) -> AccountConfig {
+    let domain = email.rsplit_once('@').map_or("", |(_, d)| d);
+    AccountConfig::mailcow(display_name, email, format!("mail.{domain}"))
+}
+
+/// The settings `account_add` was given, checked.
+fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
+    let mut problems = Problems::default();
+    let name = args.display_name.trim();
+    if name.is_empty() {
+        problems.add("displayName", "required", "Enter your name.");
+    } else if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
+        problems.add(
+            "displayName",
+            "invalid",
+            &format!("Use at most {MAX_NAME_CHARS} characters, on one line."),
+        );
+    }
+    let email = email(&mut problems, &args.email);
+    password(&mut problems, "password", &args.password);
+    let servers = match (&args.imap, &args.smtp) {
+        (Some(imap), Some(smtp)) => Some((
+            endpoint(&mut problems, "imap", imap),
+            endpoint(&mut problems, "smtp", smtp),
+        )),
+        (None, None) => None,
+        (None, Some(_)) => {
+            problems.add("imap", "required", "Enter the incoming server too.");
+            None
+        }
+        (Some(_), None) => {
+            problems.add("smtp", "required", "Enter the outgoing server too.");
+            None
+        }
+    };
+    problems.finish()?;
+    let mut config = mailcow(name, &email);
+    if let Some((imap, smtp)) = servers {
+        config.imap = imap.to_core();
+        config.smtp = smtp.to_core();
+    }
+    Ok(config)
+}
+
+// ---------------------------------------------------------------------------
+// Errors of a check
+// ---------------------------------------------------------------------------
+
+/// What a check was for: the texts differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Add,
+    ChangePassword,
+}
+
+/// Which server a connection problem belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Server {
+    Imap,
+    Smtp,
+}
+
+/// `409 conflict`: the check was stopped (`account_add_cancel`).
+pub fn check_stopped() -> CommandError {
+    CommandError::new(
+        409,
+        ErrorCode::Conflict,
+        "The check was stopped. Nothing was saved.",
+    )
+}
+
+fn with_field(err: CommandError, field: &str, code: &str, message: &str) -> CommandError {
+    CommandError {
+        fields: Some(vec![FieldError {
+            field: field.to_owned(),
+            code: code.to_owned(),
+            message: message.to_owned(),
+        }]),
+        ..err
+    }
+}
+
+/// The mail server refused the password.
+fn rejected(purpose: Purpose) -> CommandError {
+    let (message, field) = match purpose {
+        Purpose::Add => (
+            "The mail server did not accept this email address and password. Check both, or \
+             use an app password if your mail provider gives you one.",
+            "password",
+        ),
+        Purpose::ChangePassword => (
+            "The mail server did not accept this password. Check it and try again.",
+            "password",
+        ),
+    };
+    with_field(
+        CommandError::new(422, ErrorCode::MailAuthenticationFailed, message),
+        field,
+        "rejected",
+        message,
+    )
+}
+
+/// The mail server asked to wait, or cannot check passwords now.
+fn try_later() -> CommandError {
+    let message = "The mail server cannot check the password right now. Wait a few minutes, then \
+                   try again.";
+    with_field(
+        CommandError::new(502, ErrorCode::MailServerUnavailable, message),
+        "form",
+        "try_later",
+        message,
+    )
+}
+
+/// A connection problem, on the field of `server`'s host. The code is the
+/// [`ConnectProblem`] name (`unreachable` when the engine does not say).
+fn unreachable(err: &MailError, server: Server) -> CommandError {
+    let field = match server {
+        Server::Imap => "imap.host",
+        Server::Smtp => "smtp.host",
+    };
+    if err.code == MailCode::Timeout {
+        let message = "The mail server did not answer in time.";
+        return with_field(
+            CommandError::new(504, ErrorCode::MailServerTimeout, message),
+            field,
+            ConnectProblem::NoAnswer.as_str(),
+            message,
+        );
+    }
+    let problem = err.connect_problem();
+    let message = match problem {
+        Some(ConnectProblem::NameNotFound) => "No server with this name was found.",
+        Some(ConnectProblem::Certificate) => {
+            "The server's certificate could not be verified. There is no way to skip this check."
+        }
+        Some(ConnectProblem::NotEncrypted) => "The server offers no encrypted connection.",
+        Some(ConnectProblem::NoAnswer) => "The mail server did not answer in time.",
+        Some(ConnectProblem::NotMailServer) => "The server did not answer like a mail server.",
+        _ => "The mail server could not be reached.",
+    };
+    with_field(
+        CommandError::new(502, ErrorCode::MailServerUnavailable, message),
+        field,
+        problem.map_or("unreachable", ConnectProblem::as_str),
+        message,
+    )
+}
+
+/// Maps a failed password check (always against the incoming server).
+fn verify_error(failure: &VerifyFailure, purpose: Purpose) -> CommandError {
+    let err = &failure.error;
+    match (failure.kind, err.code) {
+        (VerifyFailureKind::Rejected, _) | (_, MailCode::AuthenticationFailed) => rejected(purpose),
+        (VerifyFailureKind::Unavailable, _) => try_later(),
+        (_, MailCode::ConnectionFailed | MailCode::Timeout) => unreachable(err, Server::Imap),
+        (_, MailCode::ServerRejected) => with_field(
+            CommandError::new(
+                502,
+                ErrorCode::MailServerUnavailable,
+                "The server did not answer like a mail server.",
+            ),
+            "imap.host",
+            ConnectProblem::NotMailServer.as_str(),
+            "The server did not answer like a mail server.",
+        ),
+        _ => field_or_mail_error(err),
+    }
+}
+
+/// Maps a failed save (`add_account`): it checks the outgoing server's name
+/// and signs in once more, seconds after the check worked, so a connection
+/// problem now is the outgoing server's.
+fn save_error(err: &MailError) -> CommandError {
+    match err.code {
+        MailCode::AuthenticationFailed => rejected(Purpose::Add),
+        MailCode::ConnectionFailed | MailCode::Timeout => unreachable(err, Server::Smtp),
+        MailCode::ServerRejected => try_later(),
+        _ => field_or_mail_error(err),
+    }
+}
+
+/// An invalid setting the engine named, on its field; else the usual mapping.
+fn field_or_mail_error(err: &MailError) -> CommandError {
+    match (err.code, err.field) {
+        (MailCode::InvalidInput, Some(field @ ("imap.host" | "smtp.host"))) => {
+            CommandError::problem(field, "invalid", HOST_MESSAGE)
+        }
+        (MailCode::InvalidInput, Some("email")) => {
+            CommandError::problem("email", "invalid", EMAIL_MESSAGE)
+        }
+        _ => mail_error(err),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+fn kind_of(config: &AccountConfig) -> AccountKind {
+    let layout = AccountConfig::mailcow("", "", config.imap.host.clone());
+    if config.imap == layout.imap && config.smtp == layout.smtp {
+        AccountKind::Mailcow
+    } else {
+        AccountKind::Imap
+    }
+}
+
+async fn view_of(host: &MailHost, account: Account) -> Result<AccountView, CommandError> {
+    let folders = host
+        .mail()?
+        .list_folders(account.id)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    let state = host
+        .account_states()
+        .get(&account.id.0)
+        .map(|(status, at)| AccountStateView {
+            status: *status,
+            at: *at,
+        });
+    Ok(AccountView {
+        id: account.id.0.to_string(),
+        kind: kind_of(&account.config),
+        imap: Endpoint::from(&account.config.imap),
+        smtp: Endpoint::from(&account.config.smtp),
+        last_synced_at: folders.iter().filter_map(|f| f.last_synced_at).max(),
+        state,
+        email: account.config.email,
+        display_name: account.config.display_name,
+    })
+}
+
+async fn list(host: &MailHost, _: NoArgs) -> Result<Vec<AccountView>, CommandError> {
+    let accounts = host.mail()?.accounts().await.map_err(|e| mail_error(&e))?;
+    let mut views = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        match view_of(host, account).await {
+            Ok(view) => views.push(view),
+            // Removed meanwhile.
+            Err(e) if e == CommandError::not_found() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(views)
+}
+
+async fn own_account(host: &MailHost, account: AccountId) -> Result<Account, CommandError> {
+    host.mail()?
+        .accounts()
+        .await
+        .map_err(|e| mail_error(&e))?
+        .into_iter()
+        .find(|a| a.id == account)
+        .ok_or_else(CommandError::not_found)
+}
+
+async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, CommandError> {
+    host.hit_check()?;
+    let email = normalize_email(&args.email)
+        .ok_or_else(|| CommandError::problem("email", "invalid", EMAIL_MESSAGE))?;
+    let config = mailcow("-", &email);
+    let engine = host.engine()?.clone();
+    let (slot, _cancel) = host.check_slot()?;
+    let probe = engine
+        .probe_imap(&config.imap, host.policy().check_timeout)
+        .await;
+    drop(slot);
+    let found = match probe {
+        Ok(()) => true,
+        Err(e) if matches!(e.code, MailCode::ConnectionFailed | MailCode::Timeout) => false,
+        Err(e) => return Err(mail_error(&e)),
+    };
+    Ok(DetectView {
+        found,
+        imap: Endpoint::from(&config.imap),
+        smtp: Endpoint::from(&config.smtp),
+    })
+}
+
+/// Checks the password with the incoming server (stoppable with
+/// `account_add_cancel`), then adds the account in a task of its own that
+/// neither a closed window nor app exit cuts off.
+async fn add(host: &MailHost, args: AddArgs) -> Result<AccountView, CommandError> {
+    host.hit_check()?;
+    let config = add_config(&args)?;
+    let Password(password) = args.password;
+    let mail = host.mail()?;
+    let existing = mail.accounts().await.map_err(|e| mail_error(&e))?;
+    if existing
+        .iter()
+        .any(|a| a.config.email.eq_ignore_ascii_case(&config.email))
+    {
+        return Err(CommandError::problem(
+            "email",
+            "duplicate",
+            "This account is already on this computer.",
+        ));
+    }
+    let engine = host.engine()?.clone();
+    let (slot, cancel) = host.check_slot()?;
+    let limit = host.policy().check_timeout;
+    tokio::select! {
+        Ok(()) = cancel => return Err(check_stopped()),
+        checked = engine.verify_login_within(&config.imap, config.login_name(), &password, Some(limit)) => {
+            checked.map_err(|f| verify_error(&f, Purpose::Add))?;
+        }
+    }
+    host.keep_check();
+    let guard = host.in_flight().start();
+    let task = tokio::spawn(async move {
+        let _held = (slot, guard);
+        mail.add_account(config, password).await
+    });
+    let account = match task.await {
+        Ok(Ok(account)) => account,
+        Ok(Err(e)) => return Err(save_error(&e)),
+        Err(_) => return Err(CommandError::internal()),
+    };
+    host.record_status(account.id, AccountStatus::Connected);
+    view_of(host, account).await
+}
+
+/// Signs in with the new password; only then saves it, and the sending
+/// password (or removes a separate one).
+async fn change_password(
+    host: &MailHost,
+    args: ChangePasswordArgs,
+) -> Result<AccountView, CommandError> {
+    host.hit_check()?;
+    let account_id = id(args.account_id)?;
+    let mut problems = Problems::default();
+    password(&mut problems, "password", &args.password);
+    if let Some(smtp) = &args.smtp_password {
+        password(&mut problems, "smtpPassword", smtp);
+    }
+    problems.finish()?;
+    let account = own_account(host, account_id).await?;
+    let Password(new_password) = args.password;
+    let smtp_password = args.smtp_password.map(|Password(p)| p);
+    let engine = host.engine()?.clone();
+    let mail = host.mail()?;
+    let (slot, _cancel) = host.check_slot()?;
+    let limit = host.policy().check_timeout;
+    engine
+        .verify_login_within(
+            &account.config.imap,
+            account.config.login_name(),
+            &new_password,
+            Some(limit),
+        )
+        .await
+        .map_err(|f| verify_error(&f, Purpose::ChangePassword))?;
+    host.keep_check();
+    let guard = host.in_flight().start();
+    let task = tokio::spawn(async move {
+        let _held = (slot, guard);
+        mail.set_password(account_id, new_password).await?;
+        mail.set_smtp_password(account_id, smtp_password).await
+    });
+    match task.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(mail_error(&e)),
+        Err(_) => return Err(CommandError::internal()),
+    }
+    host.record_status(account_id, AccountStatus::Connected);
+    view_of(host, account).await
+}
+
+/// Removes the account in a task of its own that neither a closed window nor
+/// app exit cuts off. The engine deletes the saved passwords first (the
+/// Credential Manager store checks each delete) and the downloaded mail only
+/// after that; if a password cannot be deleted, nothing is removed and this
+/// fails.
+async fn remove(host: &MailHost, args: AccountArgs) -> Result<(), CommandError> {
+    let account = id(args.account_id)?;
+    let mail = host.mail()?;
+    let guard = host.in_flight().start();
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        mail.remove_account(account).await
+    });
+    match task.await {
+        Ok(Ok(())) => {
+            host.forget_account(account);
+            Ok(())
+        }
+        Ok(Err(e)) => Err(mail_error(&e)),
+        Err(_) => Err(CommandError::internal()),
+    }
+}
+
+/// Every error the account commands build, for the contract test.
+#[cfg(test)]
+pub(super) fn example_errors() -> Vec<CommandError> {
+    let mail = |code, message: &str| MailError {
+        code,
+        message: message.to_owned(),
+        field: Some("imap.host"),
+        rejected: Vec::new(),
+    };
+    let mut all = vec![
+        check_stopped(),
+        rejected(Purpose::Add),
+        rejected(Purpose::ChangePassword),
+        try_later(),
+        CommandError::problem("email", "duplicate", "x"),
+    ];
+    for code in [
+        MailCode::AuthenticationFailed,
+        MailCode::ConnectionFailed,
+        MailCode::Timeout,
+        MailCode::ServerRejected,
+        MailCode::InvalidInput,
+        MailCode::Busy,
+        MailCode::Internal,
+    ] {
+        all.push(save_error(&mail(code, "x")));
+        for kind in [
+            VerifyFailureKind::BeforeCredentials,
+            VerifyFailureKind::Rejected,
+            VerifyFailureKind::Unavailable,
+            VerifyFailureKind::NoAnswer,
+        ] {
+            let failure = VerifyFailure {
+                error: mail(code, "x"),
+                kind,
+            };
+            all.push(verify_error(&failure, Purpose::Add));
+        }
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts_and_addresses_are_checked_like_the_server() {
+        assert_eq!(
+            parse_host(" Mail.Example.COM. ").as_deref(),
+            Some("mail.example.com")
+        );
+        assert_eq!(parse_host("::ffff:10.0.0.1").as_deref(), Some("10.0.0.1"));
+        for bad in [
+            "https://mail.example.com",
+            "mail example",
+            "127.1",
+            "0x7f000001",
+            "a/b",
+            "",
+        ] {
+            assert_eq!(parse_host(bad), None, "{bad}");
+        }
+        assert_eq!(
+            normalize_email(" Ada@Example.ORG ").as_deref(),
+            Some("ada@example.org")
+        );
+        for bad in [
+            "ada",
+            "ada@",
+            "@example.org",
+            "a b@example.org",
+            "ada@example",
+            "ada@1.2",
+        ] {
+            assert_eq!(normalize_email(bad), None, "{bad}");
+        }
+    }
+
+    fn add_args(value: serde_json::Value) -> AddArgs {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn add_settings_default_to_the_mailcow_layout_and_are_validated() {
+        let config = add_config(&add_args(serde_json::json!({
+            "displayName": " Ada ", "email": "Ada@Example.org", "password": "pw"
+        })))
+        .unwrap();
+        assert_eq!(config.display_name, "Ada");
+        assert_eq!(config.email, "ada@example.org");
+        assert_eq!(config.imap.fingerprint(), "tls://mail.example.org:993");
+        assert_eq!(config.smtp.fingerprint(), "starttls://mail.example.org:587");
+        assert_eq!(kind_of(&config), AccountKind::Mailcow);
+
+        let manual = add_config(&add_args(serde_json::json!({
+            "displayName": "Ada", "email": "ada@example.org", "password": "pw",
+            "imap": { "host": "192.168.1.10", "port": 143, "security": "starttls" },
+            "smtp": { "host": "smtp.example.org", "port": 465, "security": "tls" }
+        })))
+        .unwrap();
+        assert_eq!(manual.imap.fingerprint(), "starttls://192.168.1.10:143");
+        assert_eq!(kind_of(&manual), AccountKind::Imap);
+
+        let err = add_config(&add_args(serde_json::json!({
+            "displayName": "", "email": "nope", "password": "",
+            "imap": { "host": "169.254.169.254", "port": 0, "security": "tls" },
+            "smtp": { "host": "https://x", "port": 587, "security": "starttls" }
+        })))
+        .unwrap_err();
+        let fields: Vec<(String, String)> = err
+            .fields
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.field, f.code))
+            .collect();
+        let expected = [
+            ("displayName", "required"),
+            ("email", "invalid"),
+            ("password", "required"),
+            ("imap.host", "metadata"),
+            ("imap.port", "invalid"),
+            ("smtp.host", "invalid"),
+        ];
+        assert_eq!(
+            fields,
+            expected
+                .iter()
+                .map(|(f, c)| ((*f).to_owned(), (*c).to_owned()))
+                .collect::<Vec<_>>()
+        );
+        // One server without the other.
+        let err = add_config(&add_args(serde_json::json!({
+            "displayName": "Ada", "email": "ada@example.org", "password": "pw",
+            "imap": { "host": "imap.example.org", "port": 993, "security": "tls" }
+        })))
+        .unwrap_err();
+        assert_eq!(err.fields.unwrap()[0].field, "smtp");
+    }
+
+    #[test]
+    fn arguments_refuse_plain_text_and_unknown_fields_and_hide_passwords() {
+        let plain = serde_json::from_value::<AddArgs>(serde_json::json!({
+            "displayName": "Ada", "email": "ada@example.org", "password": "pw",
+            "imap": { "host": "x.example", "port": 143, "security": "none" },
+            "smtp": { "host": "x.example", "port": 25, "security": "starttls" }
+        }));
+        assert!(plain.is_err());
+        let extra = serde_json::from_value::<ChangePasswordArgs>(serde_json::json!({
+            "accountId": 1, "password": "pw", "path": "C:\\x"
+        }));
+        assert!(extra.is_err());
+        let args = serde_json::from_value::<ChangePasswordArgs>(serde_json::json!({
+            "accountId": 1, "password": "hunter2", "smtpPassword": "hunter3"
+        }))
+        .unwrap();
+        let printed = format!("{args:?}");
+        assert!(!printed.contains("hunter"), "{printed}");
+    }
+
+    #[test]
+    fn statuses_follow_the_failure() {
+        let err = |code| MailError {
+            code,
+            message: "x".into(),
+            field: None,
+            rejected: Vec::new(),
+        };
+        assert_eq!(
+            AccountStatus::after_failure(&err(MailCode::AuthenticationFailed)),
+            Some(AccountStatus::PasswordNeeded)
+        );
+        assert_eq!(
+            AccountStatus::after_failure(&err(MailCode::Timeout)),
+            Some(AccountStatus::CannotConnect)
+        );
+        assert_eq!(AccountStatus::after_failure(&err(MailCode::Busy)), None);
+    }
+
+    #[test]
+    fn check_errors_carry_a_field_and_no_server_text() {
+        let failure = |code, kind, message: &str| VerifyFailure {
+            error: MailError {
+                code,
+                message: message.to_owned(),
+                field: None,
+                rejected: Vec::new(),
+            },
+            kind,
+        };
+        let secret = "server said hunter2 at 10.1.2.3";
+        let cases = [
+            (
+                failure(
+                    MailCode::AuthenticationFailed,
+                    VerifyFailureKind::Rejected,
+                    secret,
+                ),
+                "password",
+                "rejected",
+            ),
+            (
+                failure(
+                    MailCode::ServerRejected,
+                    VerifyFailureKind::Unavailable,
+                    secret,
+                ),
+                "form",
+                "try_later",
+            ),
+            (
+                failure(
+                    MailCode::ConnectionFailed,
+                    VerifyFailureKind::BeforeCredentials,
+                    "Could not connect to the mail server. The server name was not found.",
+                ),
+                "imap.host",
+                "name_not_found",
+            ),
+            (
+                failure(MailCode::Timeout, VerifyFailureKind::NoAnswer, secret),
+                "imap.host",
+                "no_answer",
+            ),
+        ];
+        for (f, field, code) in cases {
+            let err = verify_error(&f, Purpose::Add);
+            let fields = err.fields.clone().unwrap();
+            assert_eq!(
+                (fields[0].field.as_str(), fields[0].code.as_str()),
+                (field, code)
+            );
+            let json = serde_json::to_string(&err).unwrap();
+            assert!(
+                !json.contains("hunter2") && !json.contains("10.1.2.3"),
+                "{json}"
+            );
+        }
+        let smtp = save_error(&MailError {
+            code: MailCode::ConnectionFailed,
+            message: "Could not connect to the mail server.".into(),
+            field: None,
+            rejected: Vec::new(),
+        });
+        assert_eq!(smtp.fields.unwrap()[0].field, "smtp.host");
+    }
+}

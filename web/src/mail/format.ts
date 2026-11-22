@@ -69,6 +69,11 @@ export function dayMonth(d: Date, now: Date): string {
   return d.getFullYear() === now.getFullYear() ? base : `${base} ${String(d.getFullYear())}`;
 }
 
+/** "18 November 2026" */
+export function longDate(d: Date): string {
+  return `${String(d.getDate())} ${MONTHS_LONG[d.getMonth()] ?? ""} ${String(d.getFullYear())}`;
+}
+
 /** Time column of the message list: "09:42", "Tue 17:20", "Mon", "13 Nov". */
 export function listTime(d: Date, now: Date): string {
   const days = daysBefore(d, now);

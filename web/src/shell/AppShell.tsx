@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { ComposeServices } from "../compose/composeApi.ts";
 import { ComposeProvider } from "../compose/ComposeContext.tsx";
 import { PopOut } from "../compose/PopOut.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
+import type { Person } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
 import { asyncValue, useAsync } from "../ui/useAsync.ts";
 import type { EngineStatus } from "./engineStatus.ts";
@@ -31,6 +32,19 @@ interface AppShellProps {
   onSync?: (() => Promise<SyncReport>) | undefined;
   /** The server's mail: sending (New Message, Reply, Forward). */
   compose?: ComposeServices | undefined;
+  /**
+   * The desktop app's Settings (Accounts, Appearance): its top bar and page, shown in
+   * place of the top bar, the workspace and the status bar. Without it Settings is the
+   * "planned" message.
+   */
+  settings?: ((frame: SettingsFrame) => ReactNode) | undefined;
+}
+
+export interface SettingsFrame {
+  /** Back To Mail. */
+  onBack: () => void;
+  /** The mailbox owner, for the account button. */
+  owner: Person | undefined;
 }
 
 const NO_ACCOUNTS: never[] = [];
@@ -44,6 +58,7 @@ export function AppShell({
   account,
   onSync,
   compose,
+  settings,
 }: AppShellProps) {
   const source = useMailSource();
   const [module, setModule] = useState<ModuleId>("mail");
@@ -133,52 +148,64 @@ export function AppShell({
   return (
     <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
       <PopOut>
-        <div className="app">
-          <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-          <TopBar
-            overview={overview}
-            prefs={prefs}
-            searchRef={searchRef}
-            search={searchBox}
-            account={account}
-            sync={onSync ? { state: syncState, onSync: runSync } : undefined}
-          />
+        {module === "settings" && settings ? (
+          <div className="app app--settings">
+            <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+            {settings({
+              onBack: () => {
+                setModule("mail");
+              },
+              owner: overview?.owner,
+            })}
+          </div>
+        ) : (
+          <div className="app">
+            <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+            <TopBar
+              overview={overview}
+              prefs={prefs}
+              searchRef={searchRef}
+              search={searchBox}
+              account={account}
+              sync={onSync ? { state: syncState, onSync: runSync } : undefined}
+            />
 
-          {module === "mail" ? (
-            overview ? (
-              <MailView
-                overview={overview}
-                onListInfo={setListInfo}
-                search={searchBox ? searchQuery : ""}
-                onClearSearch={clearSearch}
-                {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-              />
+            {module === "mail" ? (
+              overview ? (
+                <MailView
+                  overview={overview}
+                  onListInfo={setListInfo}
+                  search={searchBox ? searchQuery : ""}
+                  onClearSearch={clearSearch}
+                  {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                />
+              ) : (
+                <main className="workspace-message" id="main">
+                  {overviewState.status === "error" ? (
+                    <p role="alert">Cannot load mail: {overviewState.error}</p>
+                  ) : (
+                    <p role="status">Loading Mail…</p>
+                  )}
+                </main>
+              )
             ) : (
               <main className="workspace-message" id="main">
-                {overviewState.status === "error" ? (
-                  <p role="alert">Cannot load mail: {overviewState.error}</p>
-                ) : (
-                  <p role="status">Loading Mail…</p>
+                {activeModule && (
+                  <ModuleEmptyState
+                    module={activeModule}
+                    {...(module === "settings" ? { engine, onRetryEngine } : {})}
+                  />
                 )}
               </main>
-            )
-          ) : (
-            <main className="workspace-message" id="main">
-              {activeModule && (
-                <ModuleEmptyState
-                  module={activeModule}
-                  {...(module === "settings" ? { engine, onRetryEngine } : {})}
-                />
-              )}
-            </main>
-          )}
+            )}
 
-          <StatusBar
-            overview={overview}
-            listInfo={module === "mail" ? listInfo : null}
-            engine={engine}
-          />
-        </div>
+            <StatusBar
+              overview={overview}
+              listInfo={module === "mail" ? listInfo : null}
+              engine={engine}
+            />
+          </div>
+        )}
       </PopOut>
     </ComposeProvider>
   );

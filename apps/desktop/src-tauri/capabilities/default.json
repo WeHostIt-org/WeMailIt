@@ -17,6 +17,12 @@
     "allow-mail-set-flags",
     "allow-mail-move",
     "allow-mail-send",
-    "allow-mail-sent-copy"
+    "allow-mail-sent-copy",
+    "allow-account-list",
+    "allow-account-detect",
+    "allow-account-add",
+    "allow-account-add-cancel",
+    "allow-account-change-password",
+    "allow-account-remove"
   ]
 }

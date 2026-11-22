@@ -904,6 +904,34 @@ async fn password_checks_report_how_far_they_got() {
     assert!(Kind::NoAnswer.may_have_been_checked());
 }
 
+/// `probe_imap` finds an IMAP server without sending credentials, and fails
+/// where nothing answers.
+#[tokio::test]
+async fn probing_finds_a_server_without_signing_in() {
+    let cert = TestCert::new(&["127.0.0.1"]);
+    let config = FakeConfig {
+        tls: FakeTls::Implicit(cert.server_config.clone()),
+        ..FakeConfig::default()
+    };
+    let server = FakeServer::start(config).await;
+    let engine = tls_engine(&cert);
+    let limit = Duration::from_secs(5);
+    let imap = ServerEndpoint::new("127.0.0.1", server.port, TransportSecurity::Tls);
+    engine.probe_imap(&imap, limit).await.unwrap();
+    assert!(
+        server.with(|s| s.passwords.is_empty()),
+        "no password was offered"
+    );
+
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let nowhere = ServerEndpoint::new("127.0.0.1", closed, TransportSecurity::Tls);
+    let err = engine.probe_imap(&nowhere, limit).await.unwrap_err();
+    assert_eq!(err.code, crate::error::ErrorCode::ConnectionFailed);
+}
+
 fn tls_engine(cert: &TestCert) -> Scope {
     let config = config_with_roots(vec![cert.cert.clone()]).unwrap();
     Engine::with_connector(Connector::for_tests(TlsSource::Fixed(config), false))

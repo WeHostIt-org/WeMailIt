@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 
+import { AccountFields } from "../../accounts/AccountFields.tsx";
+import { checkingText, useAccountForm } from "../../accounts/useAccountForm.ts";
+import type { DesktopAccountsClient } from "../../api/tauriAccounts.ts";
 import type { PreferencesApi } from "../../preferences/usePreferences.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { InertButton } from "../../ui/Inert.tsx";
 import { inertProps } from "../../ui/inertProps.ts";
 import { describedBy } from "../aria.ts";
-import { Choice, FieldError, SecretInput } from "../controls.tsx";
+import { Choice, FieldError } from "../controls.tsx";
 import { LanguageSelect } from "../LanguageSelect.tsx";
 import { THEME_LABELS } from "../languages.ts";
 import { PanelHead } from "../PanelHead.tsx";
 import { SetupFrame, WizardFooter } from "../SetupFrame.tsx";
-import { SECURITY_OPTIONS } from "../web/model.ts";
+import { AppearanceFields } from "./AppearanceFields.tsx";
 import {
+  DESKTOP_ACCOUNT_PREFIX,
   DESKTOP_FIELD,
   DESKTOP_STEPS,
   initialDesktopState,
@@ -24,15 +28,35 @@ interface DesktopSetupProps {
   prefs: PreferencesApi;
   /** "Desktop App · Version 0.1" */
   chip: string;
-  onFinish: () => void;
+  /**
+   * The desktop engine's account commands. With them, Continue on Add Mail Account adds
+   * the account; without them (the web build's preview) the form is only checked.
+   */
+  accounts?: DesktopAccountsClient | undefined;
+  /** `added`: an account was added, so the mail window shows its mail. */
+  onFinish: (added: boolean) => void;
 }
+
+/** Stands in for the account commands when there is no desktop engine: never called. */
+const NO_ACCOUNTS: DesktopAccountsClient = {
+  list: () => Promise.reject(new Error("No desktop engine.")),
+  detect: () => Promise.reject(new Error("No desktop engine.")),
+  add: () => Promise.reject(new Error("No desktop engine.")),
+  cancelAdd: () => Promise.resolve(),
+  changePassword: () => Promise.reject(new Error("No desktop engine.")),
+  remove: () => Promise.reject(new Error("No desktop engine.")),
+};
 
 /**
  * The desktop app's first run: Welcome → Add Mail Account → WeMailIt Server →
- * Appearance → Done. The account form is checked but not connected or saved yet.
+ * Appearance → Done. In the desktop app the account is checked with the mail server and
+ * added on Continue; mail is downloaded when Sync is pressed in the mail window.
  */
-export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
+export function DesktopSetup({ prefs, chip, accounts, onFinish }: DesktopSetupProps) {
   const [state, setState] = useState<DesktopState>(initialDesktopState);
+  const form = useAccountForm(accounts ?? NO_ACCOUNTS, DESKTOP_ACCOUNT_PREFIX);
+  /** The address of the account added on this run, if any. */
+  const [added, setAdded] = useState<string | null>(null);
   const [current, setCurrent] = useState(0);
   const [reached, setReached] = useState(0);
   const [attempted, setAttempted] = useState<ReadonlySet<DesktopStepId>>(new Set());
@@ -56,6 +80,7 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
   const last = current === DESKTOP_STEPS.length - 1;
 
   const goTo = (index: number) => {
+    if (form.busy) return;
     const next = Math.max(0, Math.min(DESKTOP_STEPS.length - 1, index));
     setCurrent(next);
     setReached((r) => Math.max(r, next));
@@ -64,9 +89,32 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
 
   const next = () => {
     if (last) {
-      // Nothing from the account form is kept.
+      // Nothing typed is kept (the password was cleared when the check settled).
       setState(initialDesktopState);
-      onFinish();
+      form.reset();
+      onFinish(added !== null);
+      return;
+    }
+    if (stepId === "account") {
+      if (!accounts) {
+        if (form.check()) goTo(current + 1);
+        return;
+      }
+      if (form.busy) return;
+      // Added already on this run (Back, then Continue): not added twice.
+      if (added !== null && added === form.draft.email.trim().toLowerCase()) {
+        goTo(current + 1);
+        return;
+      }
+      const index = current;
+      void form.submit().then((result) => {
+        if (!result.account) return;
+        setAdded(result.account.email.toLowerCase());
+        const following = index + 1;
+        setCurrent(following);
+        setReached((r) => Math.max(r, following));
+        focusNext.current = "heading";
+      });
       return;
     }
     const found = validateDesktopStep(stepId, state);
@@ -88,9 +136,6 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
     goTo(current + 1);
   };
 
-  const setAccount = (patch: Partial<DesktopState["account"]>) => {
-    setState((s) => ({ ...s, account: { ...s.account, ...patch } }));
-  };
   const setServer = (patch: Partial<DesktopState["server"]>) => {
     setState((s) => ({ ...s, server: { ...s.server, ...patch } }));
   };
@@ -110,7 +155,7 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
     done: "Open WeMailIt",
   };
 
-  const a = state.account;
+  const a = form.draft;
   const err = (id: string) => errors[id];
 
   let panel;
@@ -160,16 +205,18 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
               </li>
             </ul>
           </div>
-          <div className="callout callout--spaced">
-            <Icon name="info" />
-            <div>
-              <p>
-                <strong>Early version.</strong> WeMailIt cannot connect to mail servers from this
-                app yet. Setup checks what you enter, but does not save the account or connect to
-                it; the mail window shows sample data until mail sync arrives.
-              </p>
+          {!accounts && (
+            <div className="callout callout--spaced">
+              <Icon name="info" />
+              <div>
+                <p>
+                  <strong>Early version.</strong> WeMailIt cannot connect to mail servers from this
+                  app yet. Setup checks what you enter, but does not save the account or connect to
+                  it; the mail window shows sample data until mail sync arrives.
+                </p>
+              </div>
             </div>
-          </div>
+          )}
           <div className="section">
             <div className="field narrow">
               <label htmlFor="d-language">Language</label>
@@ -192,184 +239,49 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
           <PanelHead eyebrow="Step 2 Of 5" id="h-d-account" title="Add Your Mail Account">
             Enter your email address and WeMailIt looks up the server settings for you.
           </PanelHead>
-          <div className="setup-card">
+          <div className="setup-card" aria-busy={form.busy}>
             <div className="stack">
-              <div className="field narrow">
-                <label htmlFor={DESKTOP_FIELD.name}>Your Name</label>
-                <input
-                  className="input"
-                  id={DESKTOP_FIELD.name}
-                  type="text"
-                  autoComplete="name"
-                  value={a.name}
-                  aria-invalid={Boolean(err(DESKTOP_FIELD.name))}
-                  aria-describedby={describedBy(
-                    err(DESKTOP_FIELD.name) && "d-name-err",
-                    "d-name-help",
-                  )}
-                  onChange={(e) => {
-                    setAccount({ name: e.target.value });
-                  }}
-                />
-                <FieldError id="d-name-err" message={err(DESKTOP_FIELD.name)} />
-                <p className="help" id="d-name-help">
-                  Shown to people who receive your mail.
-                </p>
-              </div>
-              <div className="field">
-                <label htmlFor={DESKTOP_FIELD.email}>Email Address</label>
-                <div className="input-row input-row--wide">
-                  <input
-                    className="input"
-                    id={DESKTOP_FIELD.email}
-                    type="email"
-                    autoComplete="username"
-                    spellCheck={false}
-                    value={a.email}
-                    aria-invalid={Boolean(err(DESKTOP_FIELD.email))}
-                    aria-describedby={describedBy(err(DESKTOP_FIELD.email) && "d-email-err")}
-                    onChange={(e) => {
-                      setAccount({ email: e.target.value });
-                    }}
-                  />
-                  <InertButton label="Detect Settings" className="btn btn-secondary">
-                    <Icon name="wand" size="sm" />
-                    Detect Settings
-                  </InertButton>
-                </div>
-                <FieldError id="d-email-err" message={err(DESKTOP_FIELD.email)} />
-              </div>
-              <div className="field narrow">
-                <label htmlFor={DESKTOP_FIELD.password}>Password</label>
-                <SecretInput
-                  id={DESKTOP_FIELD.password}
-                  label="Password"
-                  autoComplete="current-password"
-                  value={a.password}
-                  invalid={Boolean(err(DESKTOP_FIELD.password))}
-                  describedBy={describedBy(
-                    err(DESKTOP_FIELD.password) && "d-password-err",
-                    "d-password-help",
-                  )}
-                  onChange={(password) => {
-                    setAccount({ password });
-                  }}
-                />
-                <FieldError id="d-password-err" message={err(DESKTOP_FIELD.password)} />
-                <p className="help" id="d-password-help">
-                  Your mailbox password or an app password. In this version it is not saved:
-                  WeMailIt forgets it when setup closes.
-                </p>
-              </div>
-              <div className="check">
-                <input
-                  type="checkbox"
-                  id="d-dav"
-                  checked={a.dav}
-                  aria-describedby="d-dav-help"
-                  onChange={(e) => {
-                    setAccount({ dav: e.target.checked });
-                  }}
-                />
-                <label htmlFor="d-dav">Also Sync Calendars And Contacts</label>
-                <p className="help" id="d-dav-help">
-                  Uses CalDAV and CardDAV when the server offers them.
-                </p>
-              </div>
-              <div>
-                <button
-                  type="button"
-                  className="link-btn"
-                  aria-expanded={a.manual}
-                  aria-controls="d-manual"
-                  onClick={() => {
-                    setAccount({ manual: !a.manual });
-                  }}
-                >
-                  Enter Settings Manually
-                </button>
-              </div>
-              {a.manual && (
-                <div className="fields two" id="d-manual">
-                  <div className="field">
-                    <label htmlFor={DESKTOP_FIELD.imap}>IMAP Host</label>
-                    <input
-                      className="input mono"
-                      id={DESKTOP_FIELD.imap}
-                      type="text"
-                      placeholder="imap.example.org"
-                      spellCheck={false}
-                      autoComplete="off"
-                      value={a.imapHost}
-                      aria-invalid={Boolean(err(DESKTOP_FIELD.imap))}
-                      aria-describedby={describedBy(err(DESKTOP_FIELD.imap) && "d-imap-err")}
-                      onChange={(e) => {
-                        setAccount({ imapHost: e.target.value });
-                      }}
-                    />
-                    <FieldError id="d-imap-err" message={err(DESKTOP_FIELD.imap)} />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="d-imap-sec">IMAP Port And Security</label>
-                    <select
-                      className="select"
-                      id="d-imap-sec"
-                      value={a.imapSecurity}
-                      onChange={(e) => {
-                        const v = SECURITY_OPTIONS.imap.find((o) => o.value === e.target.value);
-                        if (v) setAccount({ imapSecurity: v.value });
-                      }}
-                    >
-                      {SECURITY_OPTIONS.imap.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label htmlFor={DESKTOP_FIELD.smtp}>SMTP Host</label>
-                    <input
-                      className="input mono"
-                      id={DESKTOP_FIELD.smtp}
-                      type="text"
-                      placeholder="smtp.example.org"
-                      spellCheck={false}
-                      autoComplete="off"
-                      value={a.smtpHost}
-                      aria-invalid={Boolean(err(DESKTOP_FIELD.smtp))}
-                      aria-describedby={describedBy(err(DESKTOP_FIELD.smtp) && "d-smtp-err")}
-                      onChange={(e) => {
-                        setAccount({ smtpHost: e.target.value });
-                      }}
-                    />
-                    <FieldError id="d-smtp-err" message={err(DESKTOP_FIELD.smtp)} />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="d-smtp-sec">SMTP Port And Security</label>
-                    <select
-                      className="select"
-                      id="d-smtp-sec"
-                      value={a.smtpSecurity}
-                      onChange={(e) => {
-                        const v = SECURITY_OPTIONS.smtp.find((o) => o.value === e.target.value);
-                        if (v) setAccount({ smtpSecurity: v.value });
-                      }}
-                    >
-                      {SECURITY_OPTIONS.smtp.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              )}
+              <AccountFields
+                idPrefix={DESKTOP_ACCOUNT_PREFIX}
+                draft={a}
+                onChange={form.change}
+                problems={form.problems}
+                passwordHelp={
+                  accounts
+                    ? "Your mailbox password or an app password. Stored in Windows Credential Manager."
+                    : "Your mailbox password or an app password. In this version it is not saved: WeMailIt forgets it when setup closes."
+                }
+                detect={
+                  accounts
+                    ? { state: form.detect, onDetect: form.runDetect }
+                    : {
+                        inert: (
+                          <InertButton label="Detect Settings" className="btn btn-secondary">
+                            <Icon name="wand" size="sm" />
+                            Detect Settings
+                          </InertButton>
+                        ),
+                      }
+                }
+                busy={form.busy}
+              />
             </div>
           </div>
-          <p className="help help--after-card">
-            You can add more accounts later in Settings → Accounts.
-          </p>
+          {form.busy ? (
+            <p className="help help--after-card account-status" role="status">
+              <Icon name="loader" size="sm" className="spin" />
+              <span>{checkingText(a)}</span>
+            </p>
+          ) : form.failed ? (
+            <p className="help help--after-card account-status bad" role="status">
+              <Icon name="alert" size="sm" />
+              <span>Nothing was saved.</span>
+            </p>
+          ) : (
+            <p className="help help--after-card">
+              You can add more accounts later in Settings → Accounts.
+            </p>
+          )}
         </section>
       );
       break;
@@ -465,56 +377,7 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
           <PanelHead eyebrow="Step 4 Of 5" id="h-d-appearance" title="Choose The Look">
             Changes apply straight away so you can see them.
           </PanelHead>
-          <fieldset className="section">
-            <legend className="section-title">Theme</legend>
-            <div className="choices">
-              {(
-                [
-                  ["system", "monitor", "Follows the Windows or desktop setting."],
-                  ["light", "sun", "Near-white surfaces."],
-                  ["dark", "moon", "Charcoal surfaces."],
-                ] as const
-              ).map(([value, icon, description]) => (
-                <Choice
-                  key={value}
-                  name="d-theme"
-                  id={`d-theme-${value}`}
-                  checked={prefs.theme === value}
-                  onSelect={() => {
-                    prefs.setTheme(value);
-                  }}
-                  icon={<Icon name={icon} />}
-                  title={THEME_LABELS[value]}
-                  description={description}
-                />
-              ))}
-            </div>
-          </fieldset>
-          <fieldset className="section">
-            <legend className="section-title">Density</legend>
-            <div className="choices two">
-              <Choice
-                name="d-density"
-                id="d-density-comfortable"
-                checked={prefs.density === "comfortable"}
-                onSelect={() => {
-                  prefs.setDensity("comfortable");
-                }}
-                title="Comfortable"
-                description="Avatars and a preview line in the message list."
-              />
-              <Choice
-                name="d-density"
-                id="d-density-compact"
-                checked={prefs.density === "compact"}
-                onSelect={() => {
-                  prefs.setDensity("compact");
-                }}
-                title="Compact"
-                description="More messages on screen, smaller controls."
-              />
-            </div>
-          </fieldset>
+          <AppearanceFields prefs={prefs} idPrefix="d" />
           <div className="section">
             <div className="check">
               <input
@@ -554,16 +417,20 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
             <Icon name="check" size="lg" />
           </div>
           <PanelHead id="h-d-done" title="WeMailIt Is Ready">
-            Setup is finished on this computer. Connecting to your mail server is not available in
-            this version yet, so the account below was checked but not saved, and the mail window
-            shows sample data.
+            {added !== null
+              ? "Setup is finished on this computer and your mail account was added. Its mail is downloaded when you press Sync in the mail window."
+              : "Setup is finished on this computer. Connecting to your mail server is not available in this version yet, so the account below was checked but not saved, and the mail window shows sample data."}
           </PanelHead>
           <div className="review-group">
             <dl className="review-kv">
               {(
                 [
-                  ["Mail Account", `${a.email.trim() || "—"} · Not connected yet`],
-                  ["Calendars And Contacts", a.dav ? "Not connected yet" : "Off"],
+                  [
+                    "Mail Account",
+                    added !== null
+                      ? `${added} · Added, not synced yet`
+                      : `${a.email.trim() || "—"} · Not connected yet`,
+                  ],
                   [
                     "WeMailIt Server",
                     state.server.mode === "server"
@@ -599,8 +466,9 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
       help={
         <section className="help-box" aria-labelledby="help-desk-title">
           <h2 id="help-desk-title">Everything Can Change Later</h2>
-          Theme and density are in the top bar of the mail window. Accounts and the server
-          connection will be in Settings when they are available.
+          {accounts
+            ? "Theme and density are in the top bar of the mail window. Accounts and Appearance are in Settings. The server connection will be in Settings when it is available."
+            : "Theme and density are in the top bar of the mail window. Accounts and the server connection will be in Settings when they are available."}
         </section>
       }
       footer={
@@ -611,8 +479,9 @@ export function DesktopSetup({ prefs, chip, onFinish }: DesktopSetupProps) {
           onBack={() => {
             goTo(current - 1);
           }}
+          busy={form.busy}
           onSkip={stepId === "server" ? skipServer : undefined}
-          nextLabel={last ? "Open WeMailIt" : "Continue"}
+          nextLabel={last ? "Open WeMailIt" : form.busy ? "Checking The Mail Server" : "Continue"}
           last={last}
         />
       }

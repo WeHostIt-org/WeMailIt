@@ -93,6 +93,13 @@ impl Registry {
         }
     }
 
+    /// Forgets every outcome of `account` (removed).
+    pub fn forget_account(&mut self, account: i64) {
+        self.map.retain(|(a, _), _| *a != account);
+        let map = &self.map;
+        self.order.retain(|(k, _)| map.contains_key(k));
+    }
+
     /// Recorded outcomes.
     pub fn len(&self) -> usize {
         self.map.len()
@@ -131,5 +138,13 @@ mod tests {
         assert!(!r.is_empty());
         // Another account's key is another entry.
         assert_eq!(r.get(&(2, "k0".to_owned()), 20 + SENT_COPY_TTL), None);
+        r.insert((2, "k0".to_owned()), Recorded::SendOutcomeUnknown, 30);
+        r.forget_account(1);
+        assert_eq!(
+            r.len(),
+            1,
+            "only the removed account's outcomes are forgotten"
+        );
+        assert!(r.get(&(2, "k0".to_owned()), 31).is_some());
     }
 }

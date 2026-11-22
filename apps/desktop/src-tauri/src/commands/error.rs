@@ -17,7 +17,7 @@
 //!
 //! Differences from the server: no `401`/`403` (there is no session), and a
 //! rejected stored password is `422 mail_authentication_failed` without deleting
-//! the password (changing passwords from the app is a later step).
+//! the password (the person enters a new one with `account_change_password`).
 
 use serde::Serialize;
 use wemailit_core::{ErrorCode as MailCode, MailError};
@@ -39,6 +39,8 @@ pub enum ErrorCode {
     RateLimited,
     /// A sync is already running.
     SyncInProgress,
+    /// The request was overtaken (an account check that was stopped).
+    Conflict,
     /// The mail server rejected the stored password.
     MailAuthenticationFailed,
     /// The mail server could not be reached or answered badly.
@@ -71,6 +73,7 @@ impl ErrorCode {
             Self::ValidationFailed => "validation_failed",
             Self::RateLimited => "rate_limited",
             Self::SyncInProgress => "sync_in_progress",
+            Self::Conflict => "conflict",
             Self::MailAuthenticationFailed => "mail_authentication_failed",
             Self::MailServerUnavailable => "mail_server_unavailable",
             Self::MailServerTimeout => "mail_server_timeout",

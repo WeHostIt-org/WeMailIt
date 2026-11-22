@@ -17,6 +17,7 @@
 //! `lib.rs`, see [`MailHost::in_flight`]). The engine itself already runs a
 //! send in its own task and records its outcome under the idempotency key.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +29,7 @@ use wemailit_core::{
     FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId, Paging, SearchQuery,
 };
 
+use super::accounts::AccountStatus;
 use super::error::{action_error, mail_error, CommandError};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
 use super::send::{link_not_found, prepare, send_error, Prepared};
@@ -88,10 +90,17 @@ struct State {
     send_recipients: Window,
     searches: Window,
     actions: Window,
+    checks: Window,
     syncing: bool,
     sending: bool,
+    checking: bool,
     searching: usize,
     acting: usize,
+    /// Stops the account check that is running (`account_add_cancel`).
+    cancel_check: Option<tokio::sync::oneshot::Sender<()>>,
+    /// What the last sync or check of each account found, with when (Unix
+    /// seconds). In memory only: empty after a restart.
+    account_states: HashMap<i64, (AccountStatus, i64)>,
 }
 
 /// Which counter a [`Slot`] releases.
@@ -101,11 +110,12 @@ enum SlotKind {
     Send,
     Search,
     Action,
+    Check,
 }
 
-/// One running sync, send, search or action; dropping it frees its place.
+/// One running sync, send, search, action or account check; dropping it frees its place.
 #[derive(Debug)]
-struct Slot {
+pub(super) struct Slot {
     inner: Arc<Inner>,
     kind: SlotKind,
 }
@@ -118,6 +128,10 @@ impl Drop for Slot {
             SlotKind::Send => state.sending = false,
             SlotKind::Search => state.searching = state.searching.saturating_sub(1),
             SlotKind::Action => state.acting = state.acting.saturating_sub(1),
+            SlotKind::Check => {
+                state.checking = false;
+                state.cancel_check = None;
+            }
         }
     }
 }
@@ -168,7 +182,7 @@ impl MailHost {
         &self.inner.in_flight
     }
 
-    fn engine(&self) -> Result<&Engine, CommandError> {
+    pub(super) fn engine(&self) -> Result<&Engine, CommandError> {
         self.inner
             .engine
             .as_ref()
@@ -176,7 +190,7 @@ impl MailHost {
     }
 
     /// The local owner's handle: every command goes through it.
-    fn mail(&self) -> Result<OwnerHandle, CommandError> {
+    pub(super) fn mail(&self) -> Result<OwnerHandle, CommandError> {
         Ok(self.engine()?.for_owner(OwnerId::local()))
     }
 
@@ -227,11 +241,76 @@ impl MailHost {
                 }
                 state.acting += 1;
             }
+            SlotKind::Check => {
+                if state.checking {
+                    return Err(CommandError::mail_busy(
+                        "WeMailIt is already checking a mail server. Wait for it to finish.",
+                    ));
+                }
+                state.checking = true;
+            }
         }
         Ok(Slot {
             inner: self.inner.clone(),
             kind,
         })
+    }
+}
+
+/// What the account commands use of the host.
+impl MailHost {
+    /// The desktop's limits.
+    pub(super) fn policy(&self) -> Policy {
+        self.inner.policy
+    }
+
+    /// Counts one account check (add, password change, detect).
+    pub(super) fn hit_check(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.checks, |p| p.checks)
+    }
+
+    /// The one account check that may run at a time, and the receiver that
+    /// `account_add_cancel` ([`Self::cancel_check`]) stops it with.
+    pub(super) fn check_slot(
+        &self,
+    ) -> Result<(Slot, tokio::sync::oneshot::Receiver<()>), CommandError> {
+        let slot = self.slot(SlotKind::Check)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.inner.lock_state().cancel_check = Some(tx);
+        Ok((slot, rx))
+    }
+
+    /// From here the running check can no longer be stopped.
+    pub(super) fn keep_check(&self) {
+        self.inner.lock_state().cancel_check = None;
+    }
+
+    /// Stops the running account check, if it can still be stopped.
+    pub(super) fn cancel_check(&self) {
+        if let Some(tx) = self.inner.lock_state().cancel_check.take() {
+            let _ = tx.send(());
+        }
+    }
+
+    /// Records what a sync or check of `account` found.
+    pub(super) fn record_status(&self, account: AccountId, status: AccountStatus) {
+        self.inner
+            .lock_state()
+            .account_states
+            .insert(account.0, (status, unix_now()));
+    }
+
+    /// What the last sync or check of each account found.
+    pub(super) fn account_states(&self) -> HashMap<i64, (AccountStatus, i64)> {
+        self.inner.lock_state().account_states.clone()
+    }
+
+    /// Forgets everything kept in memory about a removed account (its status
+    /// and its Sent-copy outcomes), so an account added later under the same id
+    /// inherits nothing.
+    pub(super) fn forget_account(&self, account: AccountId) {
+        self.inner.lock_state().account_states.remove(&account.0);
+        self.inner.lock_copies().forget_account(account.0);
     }
 }
 
@@ -516,12 +595,20 @@ async fn sync_account(host: &MailHost, args: AccountArgs) -> Result<SyncResultVi
     host.hit(|s| &mut s.syncs, |p| p.syncs)?;
     let mail = host.mail()?;
     let slot = host.slot(SlotKind::Sync)?;
+    let task_host = host.clone();
     let task = tokio::spawn(async move {
         let _slot = slot;
-        mail.sync_account(account)
-            .await
-            .map(SyncResultView::from)
-            .map_err(|e| mail_error(&e))
+        let result = mail.sync_account(account).await;
+        // Kept for the Accounts page (also when the command stopped waiting).
+        match &result {
+            Ok(_) => task_host.record_status(account, AccountStatus::Connected),
+            Err(e) => {
+                if let Some(status) = AccountStatus::after_failure(e) {
+                    task_host.record_status(account, status);
+                }
+            }
+        }
+        result.map(SyncResultView::from).map_err(|e| mail_error(&e))
     });
     match tokio::time::timeout(host.inner.policy.sync_wait, task).await {
         Ok(Ok(result)) => result,

@@ -708,14 +708,14 @@ impl Resolver {
         match self {
             Self::System => Ok(tokio::net::lookup_host((host, port))
                 .await
-                .map_err(|e| Error::io("resolving the server name", &e))?
+                .map_err(|e| Error::io(crate::error::RESOLVING, &e))?
                 .collect()),
             #[cfg(test)]
             Self::Fixed(dns) => dns
                 .lookup(host)
                 .map(|ips| ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
                 .ok_or_else(|| Error::Io {
-                    context: "resolving the server name",
+                    context: crate::error::RESOLVING,
                     message: "unknown host".into(),
                 }),
         }
@@ -792,7 +792,7 @@ impl Dialer {
         addrs.retain(|a| seen.insert(*a));
         if addrs.is_empty() {
             return Err(Error::Io {
-                context: "resolving the server name",
+                context: crate::error::RESOLVING,
                 message: "no addresses".into(),
             });
         }

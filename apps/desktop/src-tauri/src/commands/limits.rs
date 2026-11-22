@@ -36,6 +36,15 @@ pub struct Policy {
     /// Flag changes and moves, counted before anything is looked at. Server: 120
     /// per minute.
     pub actions: WindowLimit,
+    /// Account checks: adding an account, changing its password, detecting
+    /// settings. Each signs in to (or connects to) a mail server. Server: a
+    /// person's sign-in budget is 20 password checks, one more every 3 minutes
+    /// (`login_account_budget`); here 20 per 15 minutes, on top of the engine's
+    /// own add-account limit (5 checks, one more each minute).
+    pub checks: WindowLimit,
+    /// How long one account check may take. Server: 15 seconds
+    /// (`MailOptions::verify_timeout`).
+    pub check_timeout: Duration,
     /// Searches running at once. Server: 2 per person.
     pub searches_at_once: usize,
     /// Flag changes and moves running at once. Server: 2 per person.
@@ -73,6 +82,11 @@ impl Policy {
                 max: 120,
                 window: Duration::from_secs(60),
             },
+            checks: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(15),
+            },
+            check_timeout: Duration::from_secs(15),
             searches_at_once: 2,
             actions_at_once: 2,
             sync_wait: Duration::from_secs(20),

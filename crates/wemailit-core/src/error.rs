@@ -385,7 +385,94 @@ pub struct MailError {
     pub rejected: Vec<RejectedRecipient>,
 }
 
+/// The context of an [`Error::Io`] raised while resolving a server name.
+pub(crate) const RESOLVING: &str = "resolving the server name";
+
+/// Hints [`MailError::from_internal`] adds to a connection failure for a host
+/// with detailed connect errors (the desktop policy), with the problem each
+/// stands for. One list, so [`MailError::connect_problem`] cannot drift from the
+/// texts.
+const CONNECT_HINTS: &[(&str, ConnectProblem)] = &[
+    (
+        " The server's certificate could not be verified or TLS failed.",
+        ConnectProblem::Certificate,
+    ),
+    (
+        " The server does not offer a secure connection.",
+        ConnectProblem::NotEncrypted,
+    ),
+    (
+        " Connections to this address are not allowed.",
+        ConnectProblem::NotAllowed,
+    ),
+    (
+        " The server did not answer in time.",
+        ConnectProblem::NoAnswer,
+    ),
+    (
+        " The server name was not found.",
+        ConnectProblem::NameNotFound,
+    ),
+    (
+        " The server could not be reached.",
+        ConnectProblem::Unreachable,
+    ),
+    (
+        " The server did not respond like a mail server.",
+        ConnectProblem::NotMailServer,
+    ),
+];
+
+/// Why a connection to a mail server failed, as far as an engine with detailed
+/// connect errors (the desktop policy) tells: see [`MailError::connect_problem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConnectProblem {
+    /// The server name did not resolve.
+    NameNotFound,
+    /// Nothing accepted the connection (refused, unreachable network).
+    Unreachable,
+    /// The certificate could not be verified, or TLS failed.
+    Certificate,
+    /// The server offers no encrypted connection (no STARTTLS).
+    NotEncrypted,
+    /// The connect policy refused the address.
+    NotAllowed,
+    /// The server did not answer in time while connecting.
+    NoAnswer,
+    /// Something answered, but not like a mail server.
+    NotMailServer,
+}
+
+impl ConnectProblem {
+    /// A stable `snake_case` name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NameNotFound => "name_not_found",
+            Self::Unreachable => "unreachable",
+            Self::Certificate => "certificate",
+            Self::NotEncrypted => "not_encrypted",
+            Self::NotAllowed => "not_allowed",
+            Self::NoAnswer => "no_answer",
+            Self::NotMailServer => "not_mail_server",
+        }
+    }
+}
+
 impl MailError {
+    /// Why connecting failed, for a [`ErrorCode::ConnectionFailed`] error of an
+    /// engine with detailed connect errors (the desktop policy; with the server
+    /// policy every connection failure reads the same and this is `None`).
+    pub fn connect_problem(&self) -> Option<ConnectProblem> {
+        if self.code != ErrorCode::ConnectionFailed {
+            return None;
+        }
+        CONNECT_HINTS
+            .iter()
+            .find(|(hint, _)| self.message.ends_with(hint))
+            .map(|(_, problem)| *problem)
+    }
+
     pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
@@ -443,16 +530,21 @@ impl MailError {
             ),
             Error::Connect { source, .. } => {
                 let hint = if detailed_connect {
-                    match source.as_ref() {
-                        Error::Tls(_) => {
-                            " The server's certificate could not be verified or TLS failed."
+                    let problem = match source.as_ref() {
+                        Error::Tls(_) => ConnectProblem::Certificate,
+                        Error::Insecure(_) => ConnectProblem::NotEncrypted,
+                        Error::PolicyDenied(_) => ConnectProblem::NotAllowed,
+                        Error::Timeout(_) => ConnectProblem::NoAnswer,
+                        Error::Io { context, .. } if *context == RESOLVING => {
+                            ConnectProblem::NameNotFound
                         }
-                        Error::Insecure(_) => " The server does not offer a secure connection.",
-                        Error::PolicyDenied(_) => " Connections to this address are not allowed.",
-                        Error::Timeout(_) => " The server did not answer in time.",
-                        Error::Io { .. } => " The server could not be reached.",
-                        _ => " The server did not respond like a mail server.",
-                    }
+                        Error::Io { .. } => ConnectProblem::Unreachable,
+                        _ => ConnectProblem::NotMailServer,
+                    };
+                    CONNECT_HINTS
+                        .iter()
+                        .find(|(_, p)| *p == problem)
+                        .map_or("", |(hint, _)| hint)
                 } else {
                     ""
                 };
@@ -542,6 +634,35 @@ mod tests {
             err.to_string(),
             "invalid configuration: imap.port: must not be 0"
         );
+    }
+
+    /// The desktop reads why a connection failed from the client error; the
+    /// server policy tells nothing.
+    #[test]
+    fn connect_problems_are_read_back_from_detailed_errors_only() {
+        let io = |context: &'static str| Error::Io {
+            context,
+            message: "os error".into(),
+        };
+        for (cause, problem) in [
+            (io(RESOLVING), ConnectProblem::NameNotFound),
+            (io("connecting to the server"), ConnectProblem::Unreachable),
+            (Error::Tls("bad".into()), ConnectProblem::Certificate),
+            (Error::Insecure("no".into()), ConnectProblem::NotEncrypted),
+            (Error::PolicyDenied("no".into()), ConnectProblem::NotAllowed),
+            (Error::Timeout("connecting"), ConnectProblem::NoAnswer),
+            (Error::protocol("odd"), ConnectProblem::NotMailServer),
+        ] {
+            let err = Error::connect("IMAP")(cause);
+            let desktop = MailError::from_internal(&err, true);
+            assert_eq!(desktop.connect_problem(), Some(problem), "{desktop:?}");
+            assert_eq!(
+                MailError::from_internal(&err, false).connect_problem(),
+                None
+            );
+        }
+        let auth = MailError::from_internal(&Error::AuthenticationFailed(String::new()), true);
+        assert_eq!(auth.connect_problem(), None);
     }
 
     #[test]

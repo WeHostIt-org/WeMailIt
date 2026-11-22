@@ -14,6 +14,11 @@
 //! the other top-level arguments must be the operation's path and query
 //! parameters, no more and no fewer.
 //!
+//! The account commands have no server operation (the server adds mail
+//! accounts through Mailbox Login): their errors are checked like the mail
+//! commands', and the shapes they share with the server (`MailAccountView`,
+//! `Endpoint`) against those schemas.
+//!
 //! The checker is a port of `web/src/api/contract.test.ts`'s.
 
 use std::collections::BTreeSet;
@@ -668,6 +673,7 @@ fn errors() -> Vec<CommandError> {
         CommandError::engine_not_running(),
         super::send::link_not_found(),
     ];
+    all.extend(super::accounts::example_errors());
     for code in [
         C::NotFound,
         C::InvalidInput,
@@ -850,4 +856,63 @@ fn the_checker_itself_catches_drift() {
         &json!({ "accountId": 1 }),
         false
     )));
+}
+
+#[test]
+fn the_account_commands_share_the_server_shapes() {
+    use super::accounts::{
+        AccountKind, AccountStateView, AccountStatus, AccountView, AddArgs, DetectView, Endpoint,
+        Security,
+    };
+    let checker = Checker::new();
+    let endpoint_schema = json!({ "$ref": "#/components/schemas/Endpoint" });
+    let account_schema = json!({ "$ref": "#/components/schemas/MailAccountView" });
+    let imap = Endpoint {
+        host: "mail.example.com".into(),
+        port: 993,
+        security: Security::Tls,
+    };
+    let smtp = Endpoint {
+        host: "mail.example.com".into(),
+        port: 587,
+        security: Security::Starttls,
+    };
+    let view = to_value(AccountView {
+        id: "1".into(),
+        email: "ada@example.com".into(),
+        display_name: "Ada".into(),
+        kind: AccountKind::Mailcow,
+        imap: imap.clone(),
+        smtp: smtp.clone(),
+        last_synced_at: Some(1_700_000_000),
+        state: Some(AccountStateView {
+            status: AccountStatus::Connected,
+            at: 1_700_000_000,
+        }),
+    });
+    // The server's account fields, exactly.
+    let shared =
+        json!({ "id": view["id"], "email": view["email"], "displayName": view["displayName"] });
+    assert_clean(&checker.check(&shared, &account_schema, "AccountView", true));
+    for value in [&view["imap"], &view["smtp"]] {
+        assert_clean(&checker.check(value, &endpoint_schema, "AccountView endpoint", true));
+    }
+    let detect = to_value(DetectView {
+        found: true,
+        imap,
+        smtp,
+    });
+    for value in [&detect["imap"], &detect["smtp"]] {
+        assert_clean(&checker.check(value, &endpoint_schema, "DetectView endpoint", true));
+    }
+    // What the server's Endpoint accepts, account_add accepts.
+    let args = json!({
+        "displayName": "Ada", "email": "ada@example.com", "password": "pw",
+        "imap": { "host": "imap.example.com", "port": 143, "security": "starttls" },
+        "smtp": { "host": "smtp.example.com", "port": 465, "security": "tls" },
+    });
+    for name in ["imap", "smtp"] {
+        assert_clean(&checker.check(&args[name], &endpoint_schema, name, true));
+    }
+    assert!(serde_json::from_value::<AddArgs>(args).is_ok());
 }
