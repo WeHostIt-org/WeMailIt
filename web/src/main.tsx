@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 
 import { App, type AppProps } from "./App.tsx";
 import { applyPreferences, loadPreferences } from "./preferences/preferences.ts";
+import { setUpServiceWorker } from "./pwa/serviceWorker.ts";
 import "./styles/global.css";
 
 // Apply the saved theme and density before the first paint.
@@ -32,3 +33,7 @@ if (import.meta.env.DEV && import.meta.env.VITE_WEMAILIT_FAKE_API) {
 } else {
   render({});
 }
+
+// Installable web app: registers public/sw.js in production web pages only; in the desktop
+// app it removes any older registration instead (src/pwa/serviceWorker.ts).
+void setUpServiceWorker();
