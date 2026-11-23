@@ -1,0 +1,20 @@
+import type { MailClient } from "../api/types.ts";
+
+/** What Settings → Mail needs of the mail client. */
+export type SyncSettingsClient = Required<Pick<MailClient, "syncSettings" | "setSyncSettings">>;
+
+/** A mail client that has the sync settings, or null (no Settings → Mail page). */
+export function syncSettingsClient(
+  client: MailClient | null | undefined,
+): SyncSettingsClient | null {
+  if (!client?.syncSettings || !client.setSyncSettings) return null;
+  const read = client.syncSettings.bind(client);
+  const save = client.setSyncSettings.bind(client);
+  return { syncSettings: read, setSyncSettings: save };
+}
+
+/** The words for one offered choice: "Every 5 Minutes", "Only When I Press Sync". */
+export function choiceLabel(minutes: number | null): string {
+  if (minutes === null) return "Only When I Press Sync";
+  return minutes === 1 ? "Every Minute" : `Every ${String(minutes)} Minutes`;
+}

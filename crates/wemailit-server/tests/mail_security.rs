@@ -1064,3 +1064,74 @@ async fn recovery_and_single_sign_on_sessions_cannot_use_mail_routes() {
     every_mail_route_forbidden(&mut sso, &s).await;
     assert_eq!(servers.real_smtp.messages().len(), 1, "only Bea's own send");
 }
+
+/// How often mail syncs by itself applies to all of a person's accounts: a
+/// Mailbox Login session that opens every one of them may change it, one that
+/// opens only some may read it but not change it (`403 partial_mail_access`).
+#[tokio::test]
+async fn only_a_session_that_opens_every_account_changes_the_sync_choice() {
+    const SETTINGS: &str = "/api/v1/mail/sync-settings";
+    let (_real, attacker, s) = real_and_attacker_servers(None).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    // Bea's session opens her only account: allowed.
+    let r = bea.put(SETTINGS, &json!({ "choice": "every30" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // A session checked by another mail server opens only the account there,
+    // not the one already stored from the first.
+    mailfake::point_mail_server(&s, attacker.port()).await;
+    let mut other = s.client();
+    let r = other.login_mailbox(BEA, ATTACKER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_sync_choices").await, 1);
+    let r = other.put(SETTINGS, &json!({ "choice": "manual" })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "partial_mail_access"),
+        "{}",
+        r.body
+    );
+    // It can still read the choice, which is unchanged.
+    let got = other.get(SETTINGS).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+    assert_eq!(got.json()["choice"], "every30");
+}
+
+/// A Mailbox Login session that opens no account (the person has none: the
+/// mailbox is not added automatically) proves nothing about the person's
+/// mail, so it cannot change the person-wide choice either. A WeMailIt
+/// password session of a person without mail accounts still can.
+#[tokio::test]
+async fn a_mailbox_session_that_opens_no_account_cannot_change_the_sync_choice() {
+    const SETTINGS: &str = "/api/v1/mail/sync-settings";
+    let (_real, _attacker, s) = real_and_attacker_servers(None).await;
+    let mut admin = s.client();
+    admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut mailbox = si["mailboxLogin"].clone();
+    mailbox["autoAddMailbox"] = json!(false);
+    let body = sign_in_body(&si, si["localAccounts"].clone(), mailbox);
+    let r = admin.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let mut bea = s.client();
+    let r = bea.login_mailbox(BEA, BEA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(bea.get("/api/v1/mail/accounts").await.json(), json!([]));
+    let r = bea.put(SETTINGS, &json!({ "choice": "manual" })).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "partial_mail_access"),
+        "{}",
+        r.body
+    );
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_sync_choices").await, 0);
+    let got = bea.get(SETTINGS).await;
+    assert_eq!(got.status, StatusCode::OK, "{}", got.body);
+
+    // The administrator's password session, also without mail accounts: allowed.
+    let r = admin.put(SETTINGS, &json!({ "choice": "every30" })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM mail_sync_choices").await, 1);
+}

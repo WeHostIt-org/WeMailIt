@@ -144,7 +144,11 @@ pub const DEFAULT_PAGE: u32 = 50;
 /// # Errors
 ///
 /// The response to send instead.
-pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Response>> {
+pub async fn authorize(
+    state: &AppState,
+    req: &mut Request,
+    passive: bool,
+) -> Result<(), Box<Response>> {
     if !is_own_read(req.method(), req.headers()) {
         return Err(Box::new(
             AppError::new(
@@ -155,7 +159,7 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
             .into_response(),
         ));
     }
-    super::auth::authorize(state, req, false).await?;
+    super::auth::authorize_session(state, req, false, passive).await?;
     let Some(current) = req.extensions_mut().remove::<super::auth::CurrentSession>() else {
         return Err(Box::new(AppError::unauthenticated().into_response()));
     };
@@ -255,7 +259,9 @@ mod access {
 
     use anyhow::Result;
     use axum::http::StatusCode;
-    use wemailit_core::background::{BackgroundSlot, PressedSync, SyncRunning};
+    use wemailit_core::background::{
+        BackgroundSlot, KeyStatus, PressedSync, SyncChoice, SyncRunning,
+    };
     use wemailit_core::{AccountId, AuthDetail, MailError, OwnerHandle};
 
     use super::super::error::{AppError, ErrorCode};
@@ -600,6 +606,102 @@ mod access {
         /// The engine's draft limits (they are the same for everyone).
         pub fn limits(&self) -> wemailit_core::EngineLimits {
             self.ctx.state.engine().limits().clone()
+        }
+
+        /// The server's clock now (Unix seconds).
+        pub fn now(&self) -> i64 {
+            self.ctx.state.clock().now()
+        }
+
+        /// The server's background sync interval
+        /// (`WEMAILIT_BACKGROUND_SYNC_MINUTES`); `None` while background sync
+        /// does not run.
+        pub fn server_sync_interval(&self) -> Option<std::time::Duration> {
+            self.ctx.state.background_status().map(|r| r.interval)
+        }
+
+        /// The signed-in person's background sync choice (the default when
+        /// they made none).
+        ///
+        /// # Errors
+        ///
+        /// Database errors.
+        pub async fn sync_choice(&self) -> Result<SyncChoice, AppError> {
+            crate::background::choice_of(&self.ctx.state, self.ctx.user_id)
+                .await
+                .map_err(AppError::from)
+        }
+
+        /// Saves the signed-in person's background sync choice. It applies to
+        /// all of their accounts, so a Mailbox Login session must open every
+        /// one of them, and at least one (a person without mail accounts has
+        /// nothing this session proves it may change).
+        ///
+        /// # Errors
+        ///
+        /// `403 partial_mail_access` when this Mailbox Login session opens only
+        /// some of the person's accounts, or none; database errors.
+        pub async fn set_sync_choice(&self, choice: SyncChoice) -> Result<(), AppError> {
+            if self.ctx.checked_by.is_some() {
+                let everything = self
+                    .ctx
+                    .state
+                    .engine()
+                    .for_owner(self.handle.owner().clone());
+                let all = everything
+                    .accounts()
+                    .await
+                    .map_err(|e| super::mail_error(&e))?;
+                let open = self
+                    .handle
+                    .accounts()
+                    .await
+                    .map_err(|e| super::mail_error(&e))?;
+                if open.is_empty() {
+                    return Err(AppError::new(
+                        StatusCode::FORBIDDEN,
+                        ErrorCode::PartialMailAccess,
+                        "This sign-in opens none of your mail accounts, so it cannot \
+                         change how often they sync. Sign in with your WeMailIt \
+                         password to change it.",
+                    ));
+                }
+                if all.iter().any(|a| !open.iter().any(|o| o.id == a.id)) {
+                    return Err(AppError::new(
+                        StatusCode::FORBIDDEN,
+                        ErrorCode::PartialMailAccess,
+                        "This sign-in opens only some of your mail accounts, so it cannot \
+                         change how often all of them sync. Sign in with your WeMailIt \
+                         password to change it.",
+                    ));
+                }
+            }
+            let user = self.ctx.user_id;
+            let now = self.now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| store::set_mail_sync_choice(c, user, choice, now))
+                .await
+                .map_err(AppError::from)
+        }
+
+        /// What background sync publishes for the signed-in person's
+        /// accounts in `accounts` (those this session can open): only their
+        /// own entries are ever looked at. `None` while background sync does
+        /// not run.
+        pub fn background_accounts(
+            &self,
+            accounts: &[AccountId],
+        ) -> Option<Vec<(AccountId, KeyStatus)>> {
+            let user = self.ctx.user_id;
+            self.ctx.state.background_status().map(|r| {
+                r.status
+                    .select(|k| k.user == user && accounts.contains(&k.account))
+                    .into_iter()
+                    .map(|(k, s)| (k.account, s))
+                    .collect()
+            })
         }
 
         /// The fixed part of an attachment download's sending deadline.

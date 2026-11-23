@@ -6,6 +6,7 @@ import type {
   MailClient,
   MailFolderWire,
   MailLimits,
+  ReadOptions,
   SaveOutcome,
   SessionUser,
   SyncResult,
@@ -204,9 +205,19 @@ export class ServerMailSource implements MailSource {
 
   private folderCache: Promise<{ accounts: Account[]; folders: MailFolderWire[] }> | null = null;
 
-  private loadAccounts(): Promise<{ accounts: Account[]; folders: MailFolderWire[] }> {
+  forgetFolders(): void {
+    this.folderCache = null;
+  }
+
+  /**
+   * The accounts and their folders, kept until `forgetFolders` or an action. The load that
+   * finds nothing kept reads them, marked as made by itself when `options` says so.
+   */
+  private loadAccounts(
+    options?: ReadOptions,
+  ): Promise<{ accounts: Account[]; folders: MailFolderWire[] }> {
     this.folderCache ??= (async () => {
-      const wire = await this.client.accounts();
+      const wire = await this.client.accounts(options);
       const accounts: Account[] = wire.map((a, i) => ({
         id: a.id,
         name: a.displayName || a.email,
@@ -214,7 +225,9 @@ export class ServerMailSource implements MailSource {
         serverKind: "imap",
         color: i % 2 === 0 ? 1 : 2,
       }));
-      const folders = (await Promise.all(wire.map((a) => this.client.folders(a.id)))).flat();
+      const folders = (
+        await Promise.all(wire.map((a) => this.client.folders(a.id, options)))
+      ).flat();
       return { accounts, folders };
     })();
     // A failed load is not kept, so the next view tries again.
@@ -224,8 +237,8 @@ export class ServerMailSource implements MailSource {
     return this.folderCache;
   }
 
-  async getOverview(): Promise<MailboxOverview> {
-    const { accounts, folders: wire } = await this.loadAccounts();
+  async getOverview(options?: ReadOptions): Promise<MailboxOverview> {
+    const { accounts, folders: wire } = await this.loadAccounts(options);
     const order = (f: Folder) => {
       const i = ROLE_ORDER.indexOf(f.role);
       return i === -1 ? ROLE_ORDER.length : i;
@@ -264,8 +277,11 @@ export class ServerMailSource implements MailSource {
     };
   }
 
-  async listConversations(query: ConversationQuery): Promise<Conversation[]> {
-    const { accounts, folders } = await this.loadAccounts();
+  async listConversations(
+    query: ConversationQuery,
+    options?: ReadOptions,
+  ): Promise<Conversation[]> {
+    const { accounts, folders } = await this.loadAccounts(options);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
     const selectable = folders.filter((f) => f.selectable);
     const view = query.view;
@@ -279,7 +295,11 @@ export class ServerMailSource implements MailSource {
             : [];
     const pages = await Promise.all(
       targets.map(async (f) => {
-        const page = await this.client.conversations(f.id, { offset: 0, limit: PAGE_SIZE });
+        const page = await this.client.conversations(
+          f.id,
+          { offset: 0, limit: PAGE_SIZE },
+          options,
+        );
         return page.items.map((c) => this.conversation(c, f, own));
       }),
     );
@@ -337,8 +357,8 @@ export class ServerMailSource implements MailSource {
     };
   }
 
-  async getMessages(conversationId: string): Promise<Message[]> {
-    const conv = await this.client.conversation(conversationId);
+  async getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]> {
+    const conv = await this.client.conversation(conversationId, options);
     for (const m of conv.messages)
       for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
     return conv.messages.map((m) => ({

@@ -171,6 +171,11 @@
   color: var(--color-flag);
 }
 
+/* A sync runs (pressed, or by itself: then only the icon turns). */
+.sync-chip--busy svg.icon {
+  color: var(--color-accent-text);
+}
+
 /* The server's mail: the chip is the Sync button. */
 .sync-chip--button {
   cursor: pointer;
@@ -233,6 +238,21 @@
 }
 
 .sync-popover p b {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.sync-popover .sync-results {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+  color: var(--color-text-muted);
+}
+
+.sync-popover .sync-results b {
   color: var(--color-text);
   font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;

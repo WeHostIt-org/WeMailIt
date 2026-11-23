@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { ChangePasswordDialog } from "../accounts/ChangePasswordDialog.tsx";
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
@@ -7,9 +15,13 @@ import { ComposeProvider } from "../compose/ComposeContext.tsx";
 import { PopOut } from "../compose/PopOut.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
+import { BY_ITSELF } from "../mail/source.ts";
 import type { Person } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
-import { asyncValue, useAsync } from "../ui/useAsync.ts";
+import { useAsync, useKeptValue } from "../ui/useAsync.ts";
+import { AccountMarksContext, accountMarks } from "./accountMarks.ts";
+import { useLastUse } from "./useLastUse.ts";
+import { useOnline } from "./useOnline.ts";
 import type { EngineStatus } from "./engineStatus.ts";
 import { ModuleEmptyState } from "./ModuleEmptyState.tsx";
 import { ModuleRail } from "./ModuleRail.tsx";
@@ -17,13 +29,14 @@ import { MODULES, type ModuleId } from "./modules.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
 import { StatusBar, type ListInfo } from "./StatusBar.tsx";
 import { passwordNeeded } from "./passwordNeeded.ts";
-import type { PasswordNeeded, SyncState } from "./SyncChip.tsx";
+import type { PasswordNeeded, SyncControl, SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps, type DrawerButton, type SearchBox } from "./TopBar.tsx";
 import { Drawer } from "./Drawer.tsx";
 import type { PhoneChrome } from "./PhoneBars.tsx";
 import { useWindowLayout } from "../layout/hooks.ts";
 import { LayoutContext } from "../layout/layout.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { useSyncStatus, type SyncProblem, type SyncStatusSource } from "./useSyncStatus.ts";
 
 /** How long typing must pause before the search runs. */
 export const SEARCH_DEBOUNCE_MS = 300;
@@ -41,8 +54,8 @@ interface AppShellProps {
   /** The server's mail: sending (New Message, Reply, Forward). */
   compose?: ComposeServices | undefined;
   /**
-   * The desktop app's Settings (Accounts, Appearance): its top bar and page, shown in
-   * place of the top bar, the workspace and the status bar. Without it Settings is the
+   * Settings (desktop: Accounts, Mail, Appearance; web: Mail): its top bar and page, shown
+   * in place of the top bar, the workspace and the status bar. Without it Settings is the
    * "planned" message.
    */
   settings?: ((frame: SettingsFrame) => ReactNode) | undefined;
@@ -51,6 +64,11 @@ interface AppShellProps {
    * "Password Needed" (kept across restarts) and open Change Password over the mail window.
    */
   desktopAccounts?: DesktopAccountsControl | undefined;
+  /**
+   * Mail that syncs by itself: asked about once a minute; the chip, the status bar and the
+   * lists follow it (design/mockups/background-sync.html).
+   */
+  syncStatus?: SyncStatusSource | undefined;
 }
 
 export interface DesktopAccountsControl {
@@ -63,9 +81,18 @@ export interface SettingsFrame {
   onBack: () => void;
   /** The mailbox owner, for the account button. */
   owner: Person | undefined;
+  /** After the sync choice changed: the next sync time is asked again. */
+  onSyncSaved: () => void;
 }
 
+/**
+ * Back online, a sync starts at once only when the person used the window (pointer, keys
+ * or focus) within this long; otherwise the status is asked and the interval goes on.
+ */
+export const RECENT_USE_MS = 30 * 60 * 1000;
+
 const NO_ACCOUNTS: never[] = [];
+const NO_PROBLEMS: readonly SyncProblem[] = [];
 
 /** Module rail, top bar, the active module and the status bar. */
 export function AppShell({
@@ -78,10 +105,25 @@ export function AppShell({
   compose,
   settings,
   desktopAccounts,
+  syncStatus,
 }: AppShellProps) {
   const source = useMailSource();
   const layout = useWindowLayout();
-  // Desktop: the accounts, read again whenever the source changes (after every sync).
+  const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" });
+  // A sync by itself changed the mail: the folder counts and the list are loaded again
+  // in place (the source stays, so the open conversation and a reply being typed stay).
+  const [backgroundReload, setBackgroundReload] = useState(0);
+  const onNewMail = useCallback(() => {
+    source.forgetFolders?.();
+    setBackgroundReload((n) => n + 1);
+  }, [source]);
+  const background = useSyncStatus(syncStatus, syncState.kind === "syncing", onNewMail);
+  const refreshBackground = background.refresh;
+  const problems = background.status?.problems ?? NO_PROBLEMS;
+  const problemsKey = problems.map((p) => `${p.accountId}:${p.problem}`).join(",");
+  const online = useOnline();
+  // Desktop: the accounts, read again whenever the source changes (after every sync), and
+  // after a sync by itself changed the mail or an account's problem.
   const [accountsRevision, setAccountsRevision] = useState(0);
   const [accountList, setAccountList] = useState<DesktopAccount[]>([]);
   const [changingPassword, setChangingPassword] = useState<DesktopAccount | null>(null);
@@ -99,7 +141,7 @@ export function AppShell({
     return () => {
       live = false;
     };
-  }, [accountsClient, source, accountsRevision]);
+  }, [accountsClient, source, accountsRevision, backgroundReload, problemsKey]);
   const needed = desktopAccounts ? passwordNeeded(accountList) : null;
   const password: PasswordNeeded | undefined = needed
     ? {
@@ -111,20 +153,47 @@ export function AppShell({
       }
     : undefined;
   const [module, setModule] = useState<ModuleId>("mail");
-  const [syncState, setSyncState] = useState<SyncState>({ kind: "idle" });
   const runSync = useCallback(() => {
     if (!onSync) return;
     setSyncState({ kind: "syncing" });
     onSync().then(
       (report) => {
         setSyncState({ kind: "done", report });
+        refreshBackground();
       },
       (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         setSyncState({ kind: "done", report: { kind: "failed", message } });
+        refreshBackground();
       },
     );
-  }, [onSync]);
+  }, [onSync, refreshBackground]);
+  // When the person last used the window (pointer, keys or focus); opening it counts.
+  const lastUse = useLastUse();
+  // Back online (design/mockups/background-sync.html, view 4): the status is asked again
+  // (a passive request). A sync starts at once only when the person used the window within
+  // RECENT_USE_MS, so an unattended window sends nothing in their name; otherwise the
+  // interval goes on. Not with "Only When I Press Sync", which means nothing by itself.
+  const syncsByItself = background.status !== null && background.status.intervalMinutes !== null;
+  const onBackOnline = useEffectEvent(() => {
+    const recent = Date.now() - lastUse.current <= RECENT_USE_MS;
+    if (recent && syncsByItself && syncState.kind !== "syncing") {
+      refreshBackground();
+      runSync();
+    } else {
+      // Mail that synced by itself meanwhile is loaded again by itself.
+      background.poll();
+    }
+  });
+  useEffect(() => {
+    const back = () => {
+      onBackOnline();
+    };
+    window.addEventListener("online", back);
+    return () => {
+      window.removeEventListener("online", back);
+    };
+  }, []);
   const [listInfo, setListInfo] = useState<ListInfo | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -164,9 +233,23 @@ export function AppShell({
       }
     : undefined;
 
-  const loadOverview = useCallback(() => source.getOverview(), [source]);
+  // Loaded again after a sync by itself changed the mail. A failed automatic load keeps
+  // what is shown, silently (the next one tries again); only the first load and a pressed
+  // Sync (a new source) show "Cannot load mail".
+  // A load for the same source after only `backgroundReload` moved is made by itself: it is
+  // marked so (ReadOptions.byItself), and the server does not count it as the person being
+  // active. The first load and a pressed Sync's (a new source) are ordinary.
+  const overviewLoaded = useRef<{ source: unknown; reload: number } | null>(null);
+  const loadOverview = useCallback(() => {
+    const before = overviewLoaded.current;
+    overviewLoaded.current = { source, reload: backgroundReload };
+    const byItself = before?.source === source && before.reload !== backgroundReload;
+    return source.getOverview(byItself ? BY_ITSELF : undefined);
+  }, [source, backgroundReload]);
+  // A new load after each sync by itself that changed the mail.
   const overviewState = useAsync(loadOverview);
-  const overview = asyncValue(overviewState);
+  const kept = useKeptValue(overviewState, [source]);
+  const overview = kept.value;
 
   // Ctrl+K goes to search: the search box, or on a phone the search screen.
   const goToSearch = useEffectEvent(() => {
@@ -223,11 +306,34 @@ export function AppShell({
 
   // The phone's search screen (view 7): Back ends the search, as Escape does.
   if (phoneSearch && !phone) setPhoneSearchState(false);
-  const closePhoneSearch = useCallback(() => {
+  const closePhoneSearch = () => {
     setPhoneSearchState(false);
     clearSearch();
-  }, [clearSearch]);
-  const sync = onSync ? { state: syncState, onSync: runSync } : undefined;
+  };
+  const sync: SyncControl | undefined = onSync
+    ? {
+        state: syncState,
+        onSync: runSync,
+        background: background.status,
+        accounts: overview?.accounts,
+        online,
+        onSignInAgain: account
+          ? () => {
+              void account.onSignOut();
+            }
+          : undefined,
+      }
+    : undefined;
+  // The mark on the heading of each account that is not syncing (view 3).
+  const passwordAccountId =
+    (needed &&
+      overview?.accounts.find((a) => a.address.toLowerCase() === needed.account.email.toLowerCase())
+        ?.id) ??
+    null;
+  const marks = useMemo(
+    () => accountMarks(problems, passwordAccountId),
+    [problems, passwordAccountId],
+  );
   const phoneChrome: PhoneChrome | undefined = phone
     ? {
         drawer: drawerButton,
@@ -244,132 +350,137 @@ export function AppShell({
 
   return (
     <LayoutContext value={layout}>
-      <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
-        <PopOut>
-          {module === "settings" && settings ? (
-            <div className="app app--settings" data-layout={layout.mode}>
-              {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
-              {!narrow && (
-                <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-              )}
-              {settings({
-                onBack: () => {
-                  setModule("mail");
-                },
-                owner: overview?.owner,
-              })}
-            </div>
-          ) : (
-            <div
-              className="app"
-              data-layout={layout.mode}
-              data-keyboard={layout.keyboard ? "open" : undefined}
-            >
-              {!narrow && (
-                <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-              )}
-              {!phone && (
-                <TopBar
-                  overview={overview}
-                  prefs={prefs}
-                  searchRef={searchRef}
-                  search={searchBox}
-                  account={account}
-                  sync={sync}
-                  password={password}
-                  drawer={narrow ? drawerButton : undefined}
-                />
-              )}
-
-              {module === "mail" ? (
-                overview ? (
-                  <MailView
+      <AccountMarksContext value={marks}>
+        <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
+          <PopOut>
+            {module === "settings" && settings ? (
+              <div className="app app--settings" data-layout={layout.mode}>
+                {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
+                {!narrow && (
+                  <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+                )}
+                {settings({
+                  onBack: () => {
+                    setModule("mail");
+                  },
+                  owner: overview?.owner,
+                  onSyncSaved: refreshBackground,
+                })}
+              </div>
+            ) : (
+              <div
+                className="app"
+                data-layout={layout.mode}
+                data-keyboard={layout.keyboard ? "open" : undefined}
+              >
+                {!narrow && (
+                  <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+                )}
+                {!phone && (
+                  <TopBar
                     overview={overview}
-                    onListInfo={setListInfo}
-                    search={searchBox ? searchQuery : ""}
-                    onClearSearch={clearSearch}
-                    {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                    folderSlot={narrow ? folderSlot : null}
-                    onFolderChosen={closeDrawer}
-                    phone={phoneChrome}
+                    prefs={prefs}
+                    searchRef={searchRef}
+                    search={searchBox}
+                    account={account}
+                    sync={sync}
+                    password={password}
+                    drawer={narrow ? drawerButton : undefined}
                   />
+                )}
+
+                {module === "mail" ? (
+                  overview ? (
+                    <MailView
+                      overview={overview}
+                      listReload={backgroundReload}
+                      onListInfo={setListInfo}
+                      search={searchBox ? searchQuery : ""}
+                      onClearSearch={clearSearch}
+                      {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                      folderSlot={narrow ? folderSlot : null}
+                      onFolderChosen={closeDrawer}
+                      phone={phoneChrome}
+                    />
+                  ) : (
+                    <main className="workspace-message" id="main">
+                      {kept.error !== null ? (
+                        <p role="alert">Cannot load mail: {kept.error}</p>
+                      ) : (
+                        <p role="status">Loading Mail…</p>
+                      )}
+                    </main>
+                  )
                 ) : (
                   <main className="workspace-message" id="main">
-                    {overviewState.status === "error" ? (
-                      <p role="alert">Cannot load mail: {overviewState.error}</p>
-                    ) : (
-                      <p role="status">Loading Mail…</p>
+                    {phone && (
+                      <header className="appbar module-appbar">
+                        <button
+                          type="button"
+                          className="icon-btn tap"
+                          aria-label="Folders"
+                          aria-haspopup="dialog"
+                          aria-expanded={drawerOpen}
+                          onClick={drawerButton.onOpen}
+                        >
+                          <Icon name="menu" size="lg" />
+                        </button>
+                        <div className="appbar-title">
+                          <span className="appbar-name">{activeModule?.label}</span>
+                        </div>
+                      </header>
+                    )}
+                    {activeModule && (
+                      <ModuleEmptyState
+                        module={activeModule}
+                        {...(module === "settings" ? { engine, onRetryEngine } : {})}
+                      />
                     )}
                   </main>
-                )
-              ) : (
-                <main className="workspace-message" id="main">
-                  {phone && (
-                    <header className="appbar module-appbar">
-                      <button
-                        type="button"
-                        className="icon-btn tap"
-                        aria-label="Folders"
-                        aria-haspopup="dialog"
-                        aria-expanded={drawerOpen}
-                        onClick={drawerButton.onOpen}
-                      >
-                        <Icon name="menu" size="lg" />
-                      </button>
-                      <div className="appbar-title">
-                        <span className="appbar-name">{activeModule?.label}</span>
-                      </div>
-                    </header>
-                  )}
-                  {activeModule && (
-                    <ModuleEmptyState
-                      module={activeModule}
-                      {...(module === "settings" ? { engine, onRetryEngine } : {})}
-                    />
-                  )}
-                </main>
-              )}
+                )}
 
-              {!narrow && (
-                <StatusBar
-                  overview={overview}
-                  listInfo={module === "mail" ? listInfo : null}
-                  engine={engine}
-                />
-              )}
-              {narrow && (
-                <Drawer
-                  open={drawerOpen}
-                  onClose={closeDrawer}
-                  overview={overview}
-                  prefs={prefs}
-                  account={account}
-                  module={module}
-                  onModule={setModule}
-                  engine={engine}
-                  folderSlot={setFolderSlot}
-                />
-              )}
-            </div>
-          )}
-          {changingPassword && desktopAccounts && (
-            <ChangePasswordDialog
-              client={desktopAccounts.client}
-              account={changingPassword}
-              onClose={() => {
-                setChangingPassword(null);
-              }}
-              onSaved={(saved) => {
-                setChangingPassword(null);
-                setAccountsRevision((n) => n + 1);
-                desktopAccounts.toast(
-                  `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
-                );
-              }}
-            />
-          )}
-        </PopOut>
-      </ComposeProvider>
+                {!narrow && (
+                  <StatusBar
+                    overview={overview}
+                    listInfo={module === "mail" ? listInfo : null}
+                    engine={engine}
+                    nextSync={sync ? background.status?.next : null}
+                  />
+                )}
+                {narrow && (
+                  <Drawer
+                    open={drawerOpen}
+                    onClose={closeDrawer}
+                    overview={overview}
+                    prefs={prefs}
+                    account={account}
+                    module={module}
+                    onModule={setModule}
+                    engine={engine}
+                    folderSlot={setFolderSlot}
+                  />
+                )}
+              </div>
+            )}
+            {changingPassword && desktopAccounts && (
+              <ChangePasswordDialog
+                client={desktopAccounts.client}
+                account={changingPassword}
+                onClose={() => {
+                  setChangingPassword(null);
+                }}
+                onSaved={(saved) => {
+                  setChangingPassword(null);
+                  setAccountsRevision((n) => n + 1);
+                  desktopAccounts.toast(
+                    `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+                  );
+                }}
+              />
+            )}
+          </PopOut>
+        </ComposeProvider>
+      </AccountMarksContext>
     </LayoutContext>
   );
 }

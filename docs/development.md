@@ -193,6 +193,39 @@ Security rules for this code, which reviews should check:
   looks every id up within that owner and scope, so another person's id, an account
   of the person the session does not see, a missing id and a malformed id are the same
   `404`. The engine itself is private to `AppState` (`pub(crate)` accessor).
+  `MailAccess` gives handlers no state and no user id: the sync choice and status are
+  reached through its narrow methods (`sync_choice`, `set_sync_choice`,
+  `background_accounts`, `server_sync_interval`, `now`), which use the session's own
+  person. `set_sync_choice` answers `403 partial_mail_access` for a Mailbox Login
+  session that does not open every account of the person, or opens none (a person
+  without accounts); other sessions may always set it. Routes registered with
+  `Routes::mail_passive` (only `GET /mail/sync-status`; `tests/routes.rs` holds the
+  reviewed list) are passive: the guard checks the session with
+  `store::live_session_passive`, which checks exactly what `live_session` does but does
+  not refresh `last_seen_at`, so polling neither keeps the session from idling out nor
+  keeps the person in background sync (`recent_mail_sessions`). Routes registered with
+  `Routes::mail_read` (`RouteInfo::passive_when_asked`: `GET /mail/accounts`,
+  `/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations`,
+  `/mail/conversations/{conversationId}`; `tests/routes.rs` holds that reviewed list
+  too) are passive only for a `GET` carrying `X-Passive-Request: 1`
+  (`extract::PASSIVE_HEADER`), which the web client sends on the loads it makes by
+  itself after a sync by itself (`ReadOptions.byItself`: AppShell's overview,
+  MailView's list and the reader's `Thread`, each only when nothing but the
+  background reload changed). Every other route and method ignores the header
+  (`tests/background_sync.rs` checks both, and that a marked read is still refused
+  cross-site or without a session). The status.s `changeMarker` sums per-account
+  change counters in the engine (`OwnerHandle::change_marker`, moved by a sync that
+  changed stored mail or failed part-way, and when a background sync gave way) on a
+  random base drawn once per engine from `ring`'s system random source, so it never
+  reveals the start time; a Mailbox Login session.s marker covers only the accounts it
+  opens. `nextSyncAt` and `nextTryAt` are answered only when in the future
+  (`background::unix_if_future`, rounded up; also in the desktop app): a due time that
+  passed while the account waits for another sync of the person is `null`, never
+  "now", which would show when other syncs run. The desktop app keeps its choice in
+  `sync-settings.json`: read through the opened file, at most 1024 bytes plus one (a
+  larger file is not used), and written to a temporary file that is flushed, renamed
+  over it and removed again when any step fails; on Unix the folder is flushed after
+  the rename.
 - **Mail errors** map to fixed client messages, never the engine's or the mail
   server's text:
 
@@ -2778,6 +2811,97 @@ Notes:
   `UnknownIssuer`), and plain 3143 offers no STARTTLS, so it is refused. Both end in the
   uniform `401`, with the cause in the server log. There is no switch to relax this;
   `tests/mail.rs` covers the successful path against the engine's fake server instead.
+
+### Mail Filters: Sieve And ManageSieve
+
+The engine half of mail filters (`design/mockups/filters.html`). Nothing uses it yet:
+there are no server routes, desktop commands or UI.
+
+| File | What it does |
+| --- | --- |
+| `sieve/model.rs` | `Rule`, `Condition`, `Action`: exactly what the rule editor offers. |
+| `sieve/writer.rs` | `validate_rules`, `write_script`, `write_section`. |
+| `sieve/reader.rs` | `read_script`: `Ours(rules)` or `MadeElsewhere { script, reason }`. |
+| `managesieve/wire.rs` | RFC 5804 framing: atoms, quoted strings, literals, with limits. |
+| `managesieve/mod.rs` | `ManageSieveConnector` and `ManageSieveSession`. |
+| `managesieve/fake.rs` | The in-process fake ManageSieve server for tests. |
+
+- **Script format 1.** First line `# WeMailIt filters, format 1. …`, then the `require`
+  line, then the rules between `# --- BEGIN WeMailIt rules ---` and
+  `# --- END WeMailIt rules ---`. Each rule is preceded by `# wemailit:rule {json}`
+  holding the whole rule. CRLF line endings.
+- **Reading back.** The reader is not a Sieve parser: it takes the rules from the JSON
+  lines, writes them again and accepts the script only if the text is identical (CRLF
+  and LF count as the same). Anything else, including a WeMailIt script someone edited,
+  is `MadeElsewhere` and comes back as the caller's own bytes. An empty or blank
+  script is `ScriptReading::Nothing` and may be overwritten; one with only comments is
+  made elsewhere. A newer format number is `Elsewhere::NewerFormat` and must not be
+  overwritten; `OlderFormat` is for formats a later reader can no longer read.
+- **Format stability.** Within one format version, the writer's output for rules that
+  were valid before must never change, and validation may only get looser; anything
+  else needs a new `FORMAT_VERSION`, and the reader keeps reading the old formats.
+  `format_1_output_for_existing_rules_never_changes` and
+  `the_stored_json_shape_is_stable` guard it.
+- **Rules made elsewhere: undecided.** How they are merged with or converted into
+  WeMailIt's rules waits on a look at a real SOGo/Mailcow mailbox. The extension point
+  is `sieve::Elsewhere` (its doc comment) plus `write_section_with`, which returns
+  WeMailIt's marked block on its own for a future merge. Until then a caller treats such
+  a script as read-only. A consequence: one line another tool adds to WeMailIt's own
+  script makes the whole script `Changed`, and its rules are read-only until the merge
+  exists.
+- **No injection.** User text is only ever a Sieve quoted string (`\` and `"` escaped);
+  control characters are refused in every field; Begins With and Ends With escape `*`,
+  `?` and `\`; `variables` and `encoded-character` are never required. Folder names
+  must be decoded UTF-8 (`Folder::name`), never IMAP's modified UTF-7: a name that
+  decodes to non-ASCII as modified UTF-7 is refused (`Problem::EncodedFolder`).
+  Forwarding addresses must be an ASCII dot-atom at a host name (letters, digits,
+  hyphens, at least one dot; international domains in `xn--` form), so no invisible
+  or bidi character can hide in one.
+- **Inserting a section elsewhere.** In a script that requires `variables` or
+  `encoded-character`, `${…}` in a string expands. `SieveSection::check_host_requires`
+  refuses (`WriteError::WouldExpand`) when the host requires either and some user text
+  contains `${`; a future merge must call it.
+- **Case.** Text conditions ignore case for ASCII only (`i;ascii-casemap`) unless the
+  writer is given `WriteOptions::for_server(extensions)` on a server that offers
+  `comparator-i;unicode-casemap`; then every text test carries
+  `:comparator "i;unicode-casemap"` and the script requires it. The reader accepts
+  both shapes.
+- **Forward limit.** `forward_limit_warning(rules, caps.max_redirects)` warns when more
+  enabled rules forward than the server's `MAXREDIRECTS`: if one message matches more
+  `redirect`s than that, Pigeonhole fails the script at run time and cancels all its
+  actions for the message. A warning for the page, not a write error.
+- **Has An Attachment** is `anyof` a Content-Disposition `filename` and a Content-Type
+  `name` parameter (`header :mime :anychild :param`, RFC 5703). Written from the RFC,
+  not yet tried on Pigeonhole.
+- **ManageSieve.** Implicit TLS or STARTTLS only; `TransportSecurity::None` is refused
+  before connecting, and so is a server that does not offer STARTTLS. Capabilities
+  from before STARTTLS are discarded and read again over TLS (servers from before
+  RFC 5804 that do not re-send them are not supported; Pigeonhole does). Sign-in is
+  `AUTHENTICATE "PLAIN"` with the initial response; a user name or password with NUL
+  is refused before anything is sent, and a server challenge is cancelled with `"*"`
+  at once. The password stays in zeroized buffers and never reaches logs or errors.
+  A script the server refuses (`PUTSCRIPT`, `CHECKSCRIPT`: `NO` without a code, or a
+  `QUOTA` code) is `ScriptVerdict::Rejected` with the server's message (control
+  characters removed, line breaks kept, cut at 600 characters); a `NO` with another
+  code (`TRYLATER`, `NONEXISTENT`, `ACTIVE`, …) is `Error::CommandFailed`. The client
+  never deletes, renames or activates a script on its own.
+- **Limits.** Line 16 KiB, quoted string 4 KiB, script literal 1 MiB
+  (`managesieve::MAX_SCRIPT_BYTES`), other literals 64 KiB, 2 000 lines per reply,
+  20 s per read, 60 s per command (plus 1 s per 32 KiB sent). The writer produces at
+  most 512 KiB and 500 rules. The session counts as broken from before a command is
+  written until its completion is parsed, so after a framing error, a timeout, or a
+  command future dropped half way (a caller's timeout), every later command fails
+  instead of reading the leftover reply. Data that arrives before a command is sent
+  also breaks it.
+- **Connect policy.** The server preset allows only the standard mail ports, so an
+  administrator must allow 4190 (`ConnectPolicy::allow_port` or `allow_endpoint`).
+  The session takes no connection permit itself; engine code that opens one must hold
+  one for its lifetime.
+- **Tests.** `cargo test -p wemailit-core sieve` runs the writer and reader tests
+  (golden output for the mockup's rules, validation, injection attempts, generated
+  round trips checked with a small Sieve lexer) and the client tests (hostile servers
+  over an in-memory stream, and every command against the fake over TLS and STARTTLS).
+  Not yet tried against a real Dovecot/Mailcow server.
 
 ## API Contract
 

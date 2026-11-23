@@ -1075,6 +1075,15 @@ fn poisoned<T>(_: T) -> Error {
     Error::Internal("store lock poisoned".into())
 }
 
+/// A random start for an engine's change markers (`Inner::changes_base`),
+/// from the system's random source. Kept below 2^62, so the counts added to it
+/// do not wrap within an engine's life. Without a random source it starts at
+/// zero, which tells nothing either.
+fn random_changes_base() -> u64 {
+    use ring::rand::{generate, SystemRandom};
+    generate::<[u8; 8]>(&SystemRandom::new()).map_or(0, |r| u64::from_le_bytes(r.expose()) >> 2)
+}
+
 impl Db {
     fn new(location: StoreLocation) -> Self {
         let readers = match &location {
@@ -1427,6 +1436,12 @@ struct Inner {
     checks: Mutex<RateLimiter>,
     /// Idempotency keys whose send runs in this process.
     sends_in_flight: Mutex<HashSet<(AccountId, String)>>,
+    /// Syncs that changed stored mail, per account ([`OwnerHandle::change_marker`]).
+    changes: Mutex<HashMap<AccountId, u64>>,
+    /// Where this engine's change markers start: random, so a marker of a
+    /// restarted host differs from the one a window saw before, and a marker
+    /// tells nothing (not when the host started). Fixed for the engine's life.
+    changes_base: u64,
 }
 
 /// A counted reference to an account's gate. The gate is dropped from the map when
@@ -1802,6 +1817,8 @@ impl Engine {
                 verify_connections,
                 checks,
                 sends_in_flight: Mutex::new(HashSet::new()),
+                changes: Mutex::new(HashMap::new()),
+                changes_base: random_changes_base(),
             }),
         }
     }
@@ -2834,7 +2851,7 @@ impl Scope {
                     .time_limited(Box::pin(self.sync_account_locked(&access.account))),
             )
             .await;
-        self.after_account_sync(&result);
+        self.after_account_sync(account_id, &result);
         result
     }
 
@@ -2859,14 +2876,18 @@ impl Scope {
         // once; work that came and went before does not.
         tokio::select! {
             result = work => {
-                self.after_account_sync(&result);
+                self.after_account_sync(account_id, &result);
                 result
             }
             // The gate (and so the sender) lives as long as `access`. Giving way
             // is not a failure of the sync: the display outcomes are kept.
-            _ = yielding.wait_for(|waiting| *waiting > 0) => Err(Error::Busy(
-                "the background sync gave way to other work on the account".into(),
-            )),
+            _ = yielding.wait_for(|waiting| *waiting > 0) => {
+                // What it synced until then is kept.
+                self.note_change(account_id);
+                Err(Error::Busy(
+                    "the background sync gave way to other work on the account".into(),
+                ))
+            }
         }
     }
 
@@ -2876,9 +2897,42 @@ impl Scope {
         self.inner().html_cache.epoch()
     }
 
+    /// Notes that a sync of `account` may have changed stored mail
+    /// ([`OwnerHandle::change_marker`]).
+    fn note_change(&self, account: AccountId) {
+        let mut map = self
+            .inner()
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = map.entry(account).or_insert(0);
+        *n = n.wrapping_add(1);
+    }
+
+    /// The sum of the change counts of `accounts`, from the engine's base.
+    fn change_marker_of(&self, accounts: &[AccountId]) -> u64 {
+        let map = self
+            .inner()
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        accounts.iter().fold(self.inner().changes_base, |sum, a| {
+            sum.wrapping_add(map.get(a).copied().unwrap_or(0))
+        })
+    }
+
     /// After an account sync: messages may have gone, so the remembered display
-    /// outcomes are dropped.
-    fn after_account_sync(&self, result: &Result<AccountSyncReport>) {
+    /// outcomes are dropped; one that changed stored mail (or failed part-way,
+    /// keeping what it synced) moves the account's change marker on.
+    fn after_account_sync(&self, account: AccountId, result: &Result<AccountSyncReport>) {
+        if result.as_ref().map_or(true, |r| {
+            r.removed_folders > 0
+                || r.folders.iter().any(|f| {
+                    f.new_messages > 0 || f.flag_updates > 0 || f.removed > 0 || f.uidvalidity_reset
+                })
+        }) {
+            self.note_change(account);
+        }
         if result.as_ref().map_or(true, |r| {
             r.removed_folders > 0
                 || !r.failed.is_empty()
@@ -3007,6 +3061,11 @@ impl Scope {
         let result = access
             .interruptible(self.engine.time_limited(Box::pin(work)))
             .await;
+        if result.as_ref().map_or(true, |r| {
+            r.new_messages > 0 || r.flag_updates > 0 || r.removed > 0 || r.uidvalidity_reset
+        }) {
+            self.note_change(info.account_id);
+        }
         // Messages may have gone: drop the remembered display outcomes.
         if result
             .as_ref()
@@ -3857,6 +3916,23 @@ impl OwnerHandle {
         self
     }
 
+    /// A number that changes when a sync (pressed, of a folder, or in the
+    /// background) changed this handle's stored mail: new, changed or removed
+    /// messages or folders, or a sync that failed part-way. Equal numbers mean
+    /// nothing synced changed in between, so a window need not load its lists
+    /// again. Only the accounts this handle can open count; it says nothing
+    /// about changes made through the handle's own actions, and starts afresh
+    /// (from a different number) when the engine does.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::accounts`].
+    pub async fn change_marker(&self) -> Result<u64, MailError> {
+        let accounts = self.accounts().await?;
+        let ids: Vec<AccountId> = accounts.iter().map(|a| a.id).collect();
+        Ok(self.scope.change_marker_of(&ids))
+    }
+
     /// The mail store's identifier ([`Engine::store_id`]); the same for every
     /// owner of the engine.
     ///
@@ -4358,6 +4434,26 @@ mod tests {
         assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(engine.info().name, "WeMailIt");
         assert!(engine.policy().is_server(), "secure by default");
+    }
+
+    /// The change marker starts at a random base (not the start time), the
+    /// same for the engine's whole life; another engine starts elsewhere.
+    #[tokio::test]
+    async fn the_change_marker_starts_at_a_random_base_and_stays() {
+        let engine = Engine::new();
+        let handle = engine.for_owner(OwnerId::local());
+        let first = handle.change_marker().await.unwrap();
+        assert_eq!(first, engine.inner.changes_base);
+        assert!(first < 1 << 62);
+        assert_eq!(handle.change_marker().await.unwrap(), first);
+        let other = Engine::new().for_owner(OwnerId::local());
+        assert_ne!(other.change_marker().await.unwrap(), first);
+        // Not a time: far from now in microseconds since 1970 (about 2^50).
+        let micros = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        assert!(u128::from(first).abs_diff(micros) > 1_000_000_000 || first == 0);
     }
 
     #[tokio::test]

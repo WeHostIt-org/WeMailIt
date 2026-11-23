@@ -185,6 +185,11 @@ pub fn run() -> ExitCode {
             let handle = app.handle().clone();
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
             let mail = MailHost::new(state.engine().cloned());
+            // The background sync choice (Settings → Mail), read before
+            // background sync starts.
+            if let EngineState::Running(host) = &state {
+                mail.set_settings_file(host.paths().dir().join(commands::mail::SYNC_SETTINGS_FILE));
+            }
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
             // Stopped before the app exits (see the exit hold below).
@@ -218,6 +223,9 @@ pub fn run() -> ExitCode {
             commands::mail_move,
             commands::mail_send,
             commands::mail_sent_copy,
+            commands::mail_sync_settings,
+            commands::mail_set_sync_settings,
+            commands::mail_sync_status,
             commands::account_list,
             commands::account_detect,
             commands::account_add,

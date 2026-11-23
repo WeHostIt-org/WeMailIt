@@ -51,6 +51,15 @@
 //!   it off) per account, with the scheduler's jitter and backoff; a Sync the
 //!   person pressed that worked pushes the account's next background sync one
 //!   interval on.
+//! - **The person's choice** (Settings → Mail, `store::mail_sync_choice`):
+//!   every 5, 15 or 30 minutes, never more often than the server's interval
+//!   ([`SyncChoice::interval`]); "Only When I Press Sync" leaves all their
+//!   accounts out of background sync (read again at every refresh and before
+//!   each sync, so a change counts within a minute and a sync never starts
+//!   after it). A person whose choice cannot be read is skipped like one whose
+//!   accounts cannot be read, and a sync of theirs waits as when busy.
+//! - **What the mail window learns** (`GET /mail/sync-status`): the loop's
+//!   [`StatusBoard`], kept in [`Running`].
 //! - **A person who cannot be read** (their stored passwords or accounts,
 //!   for example a database error): skipped at that refresh, logged with an
 //!   error code, keeping what was listed for them before; only a failure to
@@ -64,7 +73,7 @@ use std::time::Duration;
 
 use wemailit_core::background::{
     gave_way_error, Attempt, BackgroundHost, BackgroundSync, BackgroundSyncConfig, Candidate,
-    CandidatesUnavailable,
+    CandidatesUnavailable, ManualSyncs, StatusBoard, SyncChoice,
 };
 use wemailit_core::{AccountId, AuthDetail, ErrorCode as MailCode};
 
@@ -112,6 +121,32 @@ impl BackgroundOptions {
             auth_recheck: AUTH_RECHECK,
         })
     }
+}
+
+/// Background sync as it runs ([`crate::AppState::start_background_sync`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Running {
+    /// Where Syncs the person pressed that worked are reported.
+    pub manual: ManualSyncs<Key>,
+    /// What the loop publishes: which accounts sync now, when each is next.
+    pub status: StatusBoard<Key>,
+    /// The server's interval (`WEMAILIT_BACKGROUND_SYNC_MINUTES`): the most
+    /// often a person's choice can sync.
+    pub interval: Duration,
+}
+
+/// The background sync choice of person `user` (the default when none was
+/// made).
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) async fn choice_of(state: &AppState, user: i64) -> anyhow::Result<SyncChoice> {
+    Ok(state
+        .db()
+        .call(move |c| store::mail_sync_choice(c, user))
+        .await?
+        .unwrap_or_default())
 }
 
 /// An account in background sync: its person (server user id) and account.
@@ -233,6 +268,18 @@ impl ServerHost {
         reach: &Reach,
         owner: wemailit_core::OwnerId,
     ) -> PersonRead {
+        let choice = choice_of(&self.state, person.id).await.map_err(|err| {
+            tracing::warn!(error = %err, "background sync: cannot read a person's choice");
+            "store"
+        })?;
+        // "Only When I Press Sync": none of their accounts.
+        let Some(minutes) = choice.minutes() else {
+            return Ok(Vec::new());
+        };
+        // The default follows the server's interval (`None`); the others wait
+        // their own minutes when longer than it (the scheduler takes the max).
+        let interval =
+            (choice != SyncChoice::Every5).then(|| Duration::from_secs(u64::from(minutes) * 60));
         let owner_text = owner.as_str().to_owned();
         let versions: HashMap<i64, i64> = secret_versions(&self.state, &owner_text)
             .await
@@ -266,6 +313,7 @@ impl ServerHost {
                 group: owner_text.clone(),
                 ready: version.is_some(),
                 credential: version.map_or(0, i64::cast_unsigned),
+                interval,
             });
         }
         Ok(out)
@@ -356,6 +404,15 @@ impl BackgroundHost for ServerHost {
         let Ok(owner) = crate::mail::owner_of(&person.public_id) else {
             return Attempt::Skipped;
         };
+        // Checked again too: they may have chosen "Only When I Press Sync".
+        match choice_of(&self.state, person.id).await {
+            Ok(SyncChoice::Manual) => return Attempt::Skipped,
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "background sync: cannot read a person's choice");
+                return Attempt::Busy;
+            }
+        }
         let Ok(accounts) = self
             .state
             .engine()
@@ -520,6 +577,7 @@ mod tests {
             group: format!("user:{user}"),
             ready: true,
             credential: 7,
+            interval: None,
         }
     }
 

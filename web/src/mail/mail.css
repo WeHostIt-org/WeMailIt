@@ -271,6 +271,46 @@
   overflow-y: auto;
   flex: 1;
   min-height: var(--space-0);
+  /* MessageList keeps the rows in view in place itself, in every browser. */
+  overflow-anchor: none;
+}
+
+/* "2 New Messages" (design/mockups/background-sync.html, view 2): floats at the top of
+   the list while it is scrolled down; a zero-height row before it, so it covers no row. */
+.new-pill-wrap {
+  position: relative;
+  z-index: calc(var(--z-sticky) + 1);
+  height: var(--space-0);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.new-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: calc(var(--control-h) - var(--space-2));
+  margin-top: var(--new-pill-top);
+  padding: var(--space-0) var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--color-action);
+  color: var(--color-text-on-accent);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+}
+
+.new-pill:hover {
+  background: var(--color-action-hover);
+}
+
+/* A finger at any width: the hint is a full-size target. */
+@media (pointer: coarse) {
+  .new-pill {
+    height: auto;
+    min-height: var(--touch-min);
+  }
 }
 
 .date-group {
@@ -1493,4 +1533,44 @@
   border-top: var(--border-width) solid var(--color-divider);
   font-size: var(--font-size-2xs);
   color: var(--color-text-faint);
+}
+
+/* An account that is not syncing (design/mockups/background-sync.html, view 3): a key
+   (password needed) or alert mark on its heading; pointing says why. */
+.folder-heading .acct-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-warning-text);
+}
+
+/* "1 New Message Below" (view 2): above the quick reply, for a reply that arrived in the
+   open conversation; and the note for a conversation moved away in another program. */
+.new-below-wrap {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) var(--space-0);
+}
+
+.reader-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  padding: var(--space-3) var(--space-7);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.msg-new-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--space-3);
+  padding: var(--space-0) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
 }

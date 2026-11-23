@@ -231,6 +231,8 @@ describe("contract with api/openapi.json", () => {
       "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
       "/mail/folders/{folderId}/flags",
       "/mail/folders/{folderId}/move",
+      "/mail/sync-settings",
+      "/mail/sync-status",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -266,13 +268,14 @@ describe("contract with api/openapi.json", () => {
       expect(spec.paths[path], path).toBeDefined();
   });
 
-  it("the only mail routes that change anything are sync, send, flags and move", () => {
+  it("the only mail routes that change anything are sync, send, flags, move and the sync choice", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))
       .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
       .filter((route) => !route.startsWith("GET "));
     // Search is a POST only so its words travel in the body, not the URL; it
-    // changes nothing. Nothing deletes mail permanently: Delete is a move to Trash.
+    // changes nothing. Nothing deletes mail permanently: Delete is a move to Trash. The
+    // sync choice changes only how often the person's own mail syncs by itself.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
@@ -280,6 +283,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
       "POST /mail/search",
+      "PUT /mail/sync-settings",
     ]);
   });
 
@@ -1034,6 +1038,45 @@ describe("contract with api/openapi.json", () => {
       offset: 0,
       limit: 1,
     });
+  });
+
+  it("sync settings and status: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const before = await mail.syncStatus?.();
+    expect(before).toMatchObject({ running: false, lastSyncedAt: null, intervalMinutes: 5 });
+    await mail.syncAccount("a1");
+    const settings = await mail.syncSettings?.();
+    expect(settings).toEqual({
+      choice: "every5",
+      choices: [
+        { choice: "every5", minutes: 5 },
+        { choice: "every15", minutes: 15 },
+        { choice: "every30", minutes: 30 },
+        { choice: "manual", minutes: null },
+      ],
+      serverMinutes: 5,
+    });
+    expect((await mail.setSyncSettings?.("every30"))?.choice).toBe("every30");
+    const status = await mail.syncStatus?.();
+    expect(status?.intervalMinutes).toBe(30);
+    expect(status?.nextSyncAt).toBe((status?.lastSyncedAt ?? 0) + 30 * 60);
+    await mail.setSyncSettings?.("manual");
+    expect(await mail.syncStatus?.()).toMatchObject({ nextSyncAt: null, intervalMinutes: null });
+    // A server that syncs every 15 minutes offers nothing more often.
+    fake.backgroundSyncMinutes = 15;
+    const fewer = await mail.syncSettings?.();
+    expect(fewer?.choices.map((c) => c.choice)).toEqual(["every15", "every30", "manual"]);
+    await expect(mail.setSyncSettings?.("every5")).rejects.toMatchObject({
+      status: 422,
+      message: "This server does not sync that often. Choose one of the offered choices.",
+    });
+    // A server that does not sync by itself still keeps the choice, and says so.
+    fake.backgroundSyncMinutes = null;
+    expect((await mail.syncSettings?.())?.serverMinutes).toBeNull();
+    expect(await mail.syncStatus?.()).toMatchObject({ nextSyncAt: null, intervalMinutes: null });
+    expectContract(fake);
   });
 
   it("mail actions: every request and answer matches, and nothing is deleted", async () => {

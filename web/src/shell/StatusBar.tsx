@@ -12,11 +12,13 @@ interface StatusBarProps {
   overview: MailboxOverview | undefined;
   listInfo: ListInfo | null;
   engine: EngineStatus;
+  /** When the next sync by itself is due ("Last Sync 10:20 · Next 10:35"); null: none. */
+  nextSync?: Date | null | undefined;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
 
-export function StatusBar({ overview, listInfo, engine }: StatusBarProps) {
+export function StatusBar({ overview, listInfo, engine, nextSync }: StatusBarProps) {
   const status = overview?.status;
   const usedRatio =
     status && status.storageQuotaBytes > 0
@@ -50,11 +52,19 @@ export function StatusBar({ overview, listInfo, engine }: StatusBarProps) {
               {status.tls}
             </span>
           )}
-          {status.lastSync && (
+          {status.lastSync ? (
             <span className="item">
               <Icon name="cloud" size="sm" />
               Last Sync {clock(status.lastSync)}
+              {nextSync && ` · Next ${clock(nextSync)}`}
             </span>
+          ) : (
+            nextSync && (
+              <span className="item">
+                <Icon name="cloud" size="sm" />
+                Next Sync {clock(nextSync)}
+              </span>
+            )
           )}
         </>
       )}

@@ -1,9 +1,10 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { insideRow, type Point } from "./floating.ts";
-import { groupByDate, listTime } from "./format.ts";
+import { groupByDate, listTime, newMessagesLabel } from "./format.ts";
+import { anchorRow } from "./listAnchor.ts";
 import type { Account, Conversation, Tag } from "./model.ts";
 import { highlight as split, type SearchTerms } from "./searchText.ts";
 
@@ -63,6 +64,26 @@ interface MessageListProps {
   choice?: ListChoice;
   /** Choosing by touch: press and hold, the avatar, taps while choosing. */
   touch?: TouchChoice | undefined;
+  /**
+   * Which list this is (folder, filter, sort, search). A new one starts afresh; the same
+   * one loaded again (after a sync) keeps the rows on screen where they are and counts
+   * the conversations that arrived above them.
+   */
+  listId?: string | undefined;
+}
+
+/** A row in view, and how far down the scrolled box it starts. */
+interface Placed {
+  id: string;
+  /** Its top, from the top of the scrolled box (negative when partly above it). */
+  offset: number;
+}
+
+/** Where the list is scrolled: the rows in view, top first. */
+interface ListAnchor {
+  rows: Placed[];
+  /** Scrolled to the very top: new rows simply appear there. */
+  top: boolean;
 }
 
 /** `text` with the searched words marked, as text nodes (never parsed as HTML). */
@@ -101,9 +122,21 @@ export function MessageList({
   highlight,
   choice,
   touch,
+  listId,
 }: MessageListProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const scrollRef = useRef<HTMLDivElement>(null);
+  // Where the list was scrolled, kept up to date on every scroll and after every change
+  // of its rows.
+  const anchor = useRef<ListAnchor>({ rows: [], top: true });
+  // The rows in view and whether the list is at the top, as last measured.
+  const [inView, setInView] = useState<{ ids: readonly string[]; top: boolean }>({
+    ids: [],
+    top: true,
+  });
+  // Conversations that arrived above the rows in view, not seen yet.
+  const [fresh, setFresh] = useState(0);
   // Press and hold: the timer, where the finger went down, and whether the press was
   // long (the click that follows it is then not a tap).
   const press = useRef<{ id: string; x: number; y: number; timer: number } | null>(null);
@@ -122,6 +155,114 @@ export function MessageList({
   };
 
   const ids = conversations.map((c) => c.id);
+  const idsKey = ids.join("\u0000");
+
+  // The list was loaded again: count what arrived above the row that keeps its place
+  // (one per conversation, also an older one that a new reply moved up). Another list
+  // starts afresh, at the top, with nothing counted.
+  const [shown, setShown] = useState({ ids, listId });
+  if (shown.listId !== listId) {
+    setShown({ ids, listId });
+    setFresh(0);
+  } else if (shown.ids.join("\u0000") !== idsKey) {
+    setShown({ ids, listId });
+    const kept = inView.top ? null : anchorRow(shown.ids, ids, inView.ids);
+    if (kept !== null) {
+      const above = new Set(shown.ids.slice(0, shown.ids.indexOf(kept)));
+      const arrived = ids.slice(0, ids.indexOf(kept)).filter((id) => !above.has(id)).length;
+      if (arrived > 0) setFresh((n) => n + arrived);
+    }
+  }
+
+  /**
+   * Reads where the list is scrolled now: the rows in view, found by a binary search for
+   * the first row whose bottom is below the top of the box (rows are laid out in `ids`
+   * order), so a scroll reads the layout of a few rows, not of every row above.
+   */
+  const measure = (): ListAnchor => {
+    const box = scrollRef.current;
+    if (!box) return { rows: [], top: true };
+    const frame = box.getBoundingClientRect();
+    const top = box.scrollTop <= 0;
+    const rectOf = (id: string | undefined) =>
+      id === undefined ? undefined : rowRefs.current.get(id)?.getBoundingClientRect();
+    let lo = 0;
+    let hi = ids.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const rect = rectOf(ids[mid]);
+      if (rect && rect.bottom > frame.top) hi = mid;
+      else lo = mid + 1;
+    }
+    const rows: Placed[] = [];
+    for (let i = lo; i < ids.length; i++) {
+      const id = ids[i];
+      const rect = rectOf(id);
+      if (id === undefined || !rect) continue;
+      if (rect.top >= frame.bottom) break;
+      rows.push({ id, offset: rect.top - frame.top });
+    }
+    return { rows, top };
+  };
+  /** Keeps `measured` as where the list is, also for the next render's count. */
+  const record = (measured: ListAnchor) => {
+    anchor.current = measured;
+    const seen = measured.rows.map((r) => r.id);
+    if (seen.join("\u0000") !== inView.ids.join("\u0000") || measured.top !== inView.top)
+      setInView({ ids: seen, top: measured.top });
+  };
+  const remember = () => {
+    const measured = measure();
+    record(measured);
+    if (measured.top && fresh > 0) setFresh(0);
+  };
+
+  // When the rows changed (another order, rows added or gone): the row that keeps its
+  // place stays where it was (new rows above it push nothing down), unless the list is
+  // at the top. Another list starts at the top. Nothing else moves the scroll: a render
+  // with the same rows (focus moved by the keyboard, a smooth scroll still going, the
+  // focus put back after a move) leaves it alone.
+  const placed = useRef({ listId, ids, key: idsKey });
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    const was = placed.current;
+    placed.current = { listId, ids, key: idsKey };
+    if (!box) return;
+    if (was.listId !== listId) {
+      box.scrollTop = 0;
+      record(measure());
+      return;
+    }
+    if (was.key === idsKey) {
+      // Only read: where the list is now (a scroll whose event has not come yet).
+      record(measure());
+      return;
+    }
+    const before = anchor.current;
+    if (!before.top) {
+      const kept = anchorRow(
+        was.ids,
+        ids,
+        before.rows.map((r) => r.id),
+      );
+      const place = before.rows.find((r) => r.id === kept);
+      const row = kept === null ? undefined : rowRefs.current.get(kept);
+      if (place && row) {
+        const moved =
+          row.getBoundingClientRect().top - box.getBoundingClientRect().top - place.offset;
+        if (moved !== 0) box.scrollTop += moved;
+      }
+    }
+    record(measure());
+  });
+
+  const showFresh = () => {
+    setFresh(0);
+    const box = scrollRef.current;
+    if (box) box.scrollTop = 0;
+    anchor.current = { rows: [], top: true };
+    focusRow(ids[0]);
+  };
   // The roving tab stop: the focused row if it is still listed, else the open one, else the first.
   const tabStop =
     (focusedId && ids.includes(focusedId) ? focusedId : null) ??
@@ -242,173 +383,189 @@ export function MessageList({
   };
 
   return (
-    <div
-      className="msg-scroll"
-      role="listbox"
-      aria-label="Conversations"
-      aria-orientation="vertical"
-      aria-multiselectable={choice ? true : undefined}
-      data-checking={checking ? "true" : undefined}
-      onKeyDown={onKeyDown}
-    >
-      {groups.map((group) => {
-        const headingId = `group-${group.label.replace(/\W+/g, "-").toLowerCase()}`;
-        return (
-          <div key={group.label} role="group" aria-labelledby={headingId}>
-            <div className="date-group" role="presentation">
-              <span id={headingId}>{group.label}</span>
-              <span className="n" aria-hidden="true">
-                {group.items.length}
-              </span>
-            </div>
-            {group.items.map((c) => {
-              const time = listTime(c.lastDate, now);
-              const first = c.participants[0];
-              const chosen = isChosen(c.id);
-              const classes = [
-                "msg",
-                `acct-${String(accountColor.get(c.accountId) ?? 1)}`,
-                c.unread ? "unread" : "",
-                choice ? "choosable" : "",
-                touch ? "touchable" : "",
-                choice?.menuRowId === c.id && !chosen ? "menu-target" : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
-              return (
-                <div
-                  key={c.id}
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(c.id, el);
-                    else rowRefs.current.delete(c.id);
-                  }}
-                  role="option"
-                  data-conversation-id={c.id}
-                  className={classes}
-                  aria-selected={chosen}
-                  aria-label={rowLabel(c, time)}
-                  tabIndex={c.id === tabStop ? 0 : -1}
-                  onMouseDown={(e) => {
-                    // Shift+click chooses rows; it does not select their text.
-                    if (choice && e.shiftKey) e.preventDefault();
-                  }}
-                  onClick={(e) => {
-                    onRowClick(e, c.id);
-                  }}
-                  onPointerDown={(e) => {
-                    // Only a finger counts: a pen's barrel button is a right-click.
-                    lastPointer.current = e.pointerType === "touch" ? "touch" : "other";
-                    held.current = false;
-                    cancelPress();
-                    if (!touch || e.button !== 0 || e.pointerType === "mouse") return;
-                    const id = c.id;
-                    press.current = {
-                      id,
-                      x: e.clientX,
-                      y: e.clientY,
-                      timer: window.setTimeout(() => {
-                        press.current = null;
-                        longPress(id);
-                      }, LONG_PRESS_MS),
-                    };
-                  }}
-                  onPointerMove={(e) => {
-                    const p = press.current;
-                    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP_PX)
+    <>
+      {fresh > 0 && (
+        <div className="new-pill-wrap">
+          <button type="button" className="new-pill" onClick={showFresh}>
+            <Icon name="arrowUp" size="sm" />
+            {newMessagesLabel(fresh)}
+          </button>
+        </div>
+      )}
+      {/* Only the hint's words are announced, when they change. */}
+      <span className="visually-hidden" role="status">
+        {fresh > 0 ? `${newMessagesLabel(fresh)} above` : ""}
+      </span>
+      <div
+        ref={scrollRef}
+        className="msg-scroll"
+        role="listbox"
+        aria-label="Conversations"
+        aria-orientation="vertical"
+        aria-multiselectable={choice ? true : undefined}
+        data-checking={checking ? "true" : undefined}
+        onKeyDown={onKeyDown}
+        onScroll={remember}
+      >
+        {groups.map((group) => {
+          const headingId = `group-${group.label.replace(/\W+/g, "-").toLowerCase()}`;
+          return (
+            <div key={group.label} role="group" aria-labelledby={headingId}>
+              <div className="date-group" role="presentation">
+                <span id={headingId}>{group.label}</span>
+                <span className="n" aria-hidden="true">
+                  {group.items.length}
+                </span>
+              </div>
+              {group.items.map((c) => {
+                const time = listTime(c.lastDate, now);
+                const first = c.participants[0];
+                const chosen = isChosen(c.id);
+                const classes = [
+                  "msg",
+                  `acct-${String(accountColor.get(c.accountId) ?? 1)}`,
+                  c.unread ? "unread" : "",
+                  choice ? "choosable" : "",
+                  touch ? "touchable" : "",
+                  choice?.menuRowId === c.id && !chosen ? "menu-target" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                return (
+                  <div
+                    key={c.id}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(c.id, el);
+                      else rowRefs.current.delete(c.id);
+                    }}
+                    role="option"
+                    data-conversation-id={c.id}
+                    className={classes}
+                    aria-selected={chosen}
+                    aria-label={rowLabel(c, time)}
+                    tabIndex={c.id === tabStop ? 0 : -1}
+                    onMouseDown={(e) => {
+                      // Shift+click chooses rows; it does not select their text.
+                      if (choice && e.shiftKey) e.preventDefault();
+                    }}
+                    onClick={(e) => {
+                      onRowClick(e, c.id);
+                    }}
+                    onPointerDown={(e) => {
+                      // Only a finger counts: a pen's barrel button is a right-click.
+                      lastPointer.current = e.pointerType === "touch" ? "touch" : "other";
+                      held.current = false;
                       cancelPress();
-                  }}
-                  onPointerUp={cancelPress}
-                  onPointerCancel={cancelPress}
-                  onPointerLeave={cancelPress}
-                  onContextMenu={
-                    choice
-                      ? (e) => {
-                          e.preventDefault();
-                          setFocusedId(c.id);
-                          const fromFinger = lastPointer.current === "touch";
-                          if (touch && fromFinger) {
-                            // Android fires this for a long press (iOS does not): it starts
-                            // choosing, unless the timer did already.
-                            const pending = press.current !== null;
-                            cancelPress();
-                            if (pending || !held.current) longPress(c.id);
-                            return;
+                      if (!touch || e.button !== 0 || e.pointerType === "mouse") return;
+                      const id = c.id;
+                      press.current = {
+                        id,
+                        x: e.clientX,
+                        y: e.clientY,
+                        timer: window.setTimeout(() => {
+                          press.current = null;
+                          longPress(id);
+                        }, LONG_PRESS_MS),
+                      };
+                    }}
+                    onPointerMove={(e) => {
+                      const p = press.current;
+                      if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP_PX)
+                        cancelPress();
+                    }}
+                    onPointerUp={cancelPress}
+                    onPointerCancel={cancelPress}
+                    onPointerLeave={cancelPress}
+                    onContextMenu={
+                      choice
+                        ? (e) => {
+                            e.preventDefault();
+                            setFocusedId(c.id);
+                            const fromFinger = lastPointer.current === "touch";
+                            if (touch && fromFinger) {
+                              // Android fires this for a long press (iOS does not): it starts
+                              // choosing, unless the timer did already.
+                              const pending = press.current !== null;
+                              cancelPress();
+                              if (pending || !held.current) longPress(c.id);
+                              return;
+                            }
+                            if (fromFinger) {
+                              // A long press at desktop width chooses; it opens no menu.
+                              held.current = true;
+                              choice.onToggle(c.id);
+                              return;
+                            }
+                            // The menu gives the focus back here when it closes.
+                            e.currentTarget.focus();
+                            choice.onMenu(c.id, { x: e.clientX, y: e.clientY });
                           }
-                          if (fromFinger) {
-                            // A long press at desktop width chooses; it opens no menu.
-                            held.current = true;
-                            choice.onToggle(c.id);
-                            return;
-                          }
-                          // The menu gives the focus back here when it closes.
-                          e.currentTarget.focus();
-                          choice.onMenu(c.id, { x: e.clientX, y: e.clientY });
-                        }
-                      : undefined
-                  }
-                  onFocus={() => {
-                    setFocusedId(c.id);
-                  }}
-                >
-                  {choice && (
-                    // Pointer only: X chooses with the keyboard, and the row says whether
-                    // it is chosen (aria-selected).
-                    <span
-                      className="row-check"
-                      aria-hidden="true"
-                      title={chosen ? "Unchoose (X)" : "Choose (X)"}
-                    >
-                      <span className={chosen ? "box on" : "box"}>
-                        <Icon name="check" />
-                      </span>
-                    </span>
-                  )}
-                  {first && <Avatar name={first.name} color={first.avatarColor} />}
-                  <span className="msg-line">
-                    <span className="unread-dot" aria-hidden="true" />
-                    <span className="sender">
-                      <Marked
-                        text={c.participants.map((p) => p.name).join(", ")}
-                        terms={highlight}
-                      />
-                    </span>
-                    {c.messageCount > 1 && (
-                      <span className="thread-count" aria-hidden="true">
-                        {c.messageCount}
-                      </span>
-                    )}
-                    <span className="time">{time}</span>
-                  </span>
-                  <span className="msg-line">
-                    <span className="subject">
-                      <Marked text={c.subject} terms={highlight} />
-                    </span>
-                    {(c.hasAttachments || c.flagged) && (
-                      <span className="ind">
-                        {c.hasAttachments && <Icon name="clip" size="sm" />}
-                        {c.flagged && <Icon name="flag" size="sm" className="flag" />}
-                      </span>
-                    )}
-                  </span>
-                  <span className="msg-line line-snippet">
-                    <span className="snippet">
-                      <Marked text={c.snippet} terms={highlight} />
-                    </span>
-                    {c.tagIds.slice(0, 1).map((id) => {
-                      const tag = tagById.get(id);
-                      return tag ? (
-                        <span key={id} className={`tag tag-${tag.color}`}>
-                          {tag.name}
+                        : undefined
+                    }
+                    onFocus={() => {
+                      setFocusedId(c.id);
+                    }}
+                  >
+                    {choice && (
+                      // Pointer only: X chooses with the keyboard, and the row says whether
+                      // it is chosen (aria-selected).
+                      <span
+                        className="row-check"
+                        aria-hidden="true"
+                        title={chosen ? "Unchoose (X)" : "Choose (X)"}
+                      >
+                        <span className={chosen ? "box on" : "box"}>
+                          <Icon name="check" />
                         </span>
-                      ) : null;
-                    })}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        );
-      })}
-    </div>
+                      </span>
+                    )}
+                    {first && <Avatar name={first.name} color={first.avatarColor} />}
+                    <span className="msg-line">
+                      <span className="unread-dot" aria-hidden="true" />
+                      <span className="sender">
+                        <Marked
+                          text={c.participants.map((p) => p.name).join(", ")}
+                          terms={highlight}
+                        />
+                      </span>
+                      {c.messageCount > 1 && (
+                        <span className="thread-count" aria-hidden="true">
+                          {c.messageCount}
+                        </span>
+                      )}
+                      <span className="time">{time}</span>
+                    </span>
+                    <span className="msg-line">
+                      <span className="subject">
+                        <Marked text={c.subject} terms={highlight} />
+                      </span>
+                      {(c.hasAttachments || c.flagged) && (
+                        <span className="ind">
+                          {c.hasAttachments && <Icon name="clip" size="sm" />}
+                          {c.flagged && <Icon name="flag" size="sm" className="flag" />}
+                        </span>
+                      )}
+                    </span>
+                    <span className="msg-line line-snippet">
+                      <span className="snippet">
+                        <Marked text={c.snippet} terms={highlight} />
+                      </span>
+                      {c.tagIds.slice(0, 1).map((id) => {
+                        const tag = tagById.get(id);
+                        return tag ? (
+                          <span key={id} className={`tag tag-${tag.color}`}>
+                            {tag.name}
+                          </span>
+                        ) : null;
+                      })}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }

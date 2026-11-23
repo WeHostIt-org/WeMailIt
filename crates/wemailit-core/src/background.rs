@@ -75,6 +75,16 @@
 //!   background sync did not give way within [`GIVE_WAY_WAIT`] (giving way
 //!   only drops it, so not in practice), or after [`MAX_JOINS`] background
 //!   syncs of the account joined in a row ended without a result.
+//! - **The person's choice** ([`SyncChoice`], design/mockups/background-sync.html,
+//!   view 5): a candidate may carry its own interval
+//!   ([`Candidate::interval`]); it can only make syncing **less** frequent than
+//!   [`BackgroundSyncConfig::interval`] (the host's own setting), never more.
+//!   "Only When I Press Sync" is not a candidate at all (the host leaves the
+//!   account out). A changed interval is planned from the last sync: an account
+//!   due in 2 minutes of 5 that changes to 15 is due in 12.
+//! - **What a window shows** ([`StatusBoard`]): the loop publishes, per
+//!   account, whether a background sync of it runs and when it is due next,
+//!   for the hosts to answer "is it syncing, and when next".
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -199,6 +209,99 @@ impl BackgroundSyncConfig {
     }
 }
 
+/// How often a person wants their accounts to sync by themselves (Settings →
+/// Mail). One choice for all of a person's accounts. The host's own interval
+/// ([`BackgroundSyncConfig::interval`]) is the floor: a choice can only make
+/// syncing less frequent ([`SyncChoice::interval`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SyncChoice {
+    /// Every 5 minutes (the default), or as often as the host when it is set
+    /// more frequent.
+    #[default]
+    Every5,
+    /// Every 15 minutes.
+    Every15,
+    /// Every 30 minutes.
+    Every30,
+    /// Only when the person presses Sync: no background sync at all.
+    Manual,
+}
+
+impl SyncChoice {
+    /// Every choice, most frequent first.
+    pub const ALL: [Self; 4] = [Self::Every5, Self::Every15, Self::Every30, Self::Manual];
+
+    /// The wire name: `every5`, `every15`, `every30` or `manual`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Every5 => "every5",
+            Self::Every15 => "every15",
+            Self::Every30 => "every30",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// The choice named `name` exactly ([`Self::as_str`]); anything else is
+    /// `None`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == name)
+    }
+
+    /// Its own minutes; `None` for [`Self::Manual`].
+    pub fn minutes(self) -> Option<u32> {
+        match self {
+            Self::Every5 => Some(5),
+            Self::Every15 => Some(15),
+            Self::Every30 => Some(30),
+            Self::Manual => None,
+        }
+    }
+
+    /// How often it syncs under the host's interval `floor`: its own minutes,
+    /// but never more often than `floor`; `None` for [`Self::Manual`]. The
+    /// default, [`Self::Every5`], is the host's own interval: under a host set
+    /// more frequent than 5 minutes it follows the host, so a person who made
+    /// no choice syncs as the administrator set.
+    pub fn interval(self, floor: Duration) -> Option<Duration> {
+        match self {
+            Self::Every5 => Some(floor),
+            other => other
+                .minutes()
+                .map(|m| Duration::from_secs(u64::from(m) * 60).max(floor)),
+        }
+    }
+
+    /// The choices to offer under the host's interval `floor`, with how often
+    /// each syncs: one per distinct interval (when several give the same one,
+    /// the one with the most minutes of its own stands for them), most frequent
+    /// first, then [`Self::Manual`]. Under a 5-minute floor, all four.
+    pub fn offered(floor: Duration) -> Vec<(Self, Option<Duration>)> {
+        let mut out: Vec<(Self, Option<Duration>)> = Vec::new();
+        for choice in Self::ALL {
+            let interval = choice.interval(floor);
+            match out
+                .iter_mut()
+                .find(|(_, i)| interval.is_some() && *i == interval)
+            {
+                Some(slot) => slot.0 = choice,
+                None => out.push((choice, interval)),
+            }
+        }
+        out
+    }
+
+    /// The offered choice ([`Self::offered`]) that stands for this one under
+    /// `floor`: the one that syncs as often.
+    #[must_use]
+    pub fn shown(self, floor: Duration) -> Self {
+        let interval = self.interval(floor);
+        Self::offered(floor)
+            .into_iter()
+            .find(|(_, i)| *i == interval)
+            .map_or(self, |(c, _)| c)
+    }
+}
+
 /// An account that takes part in background sync now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate<K> {
@@ -211,6 +314,101 @@ pub struct Candidate<K> {
     /// Changes when the account's password changes; a parked account is tried
     /// again when it does.
     pub credential: u64,
+    /// Its own wait after a successful sync (the person's [`SyncChoice`]):
+    /// used only when longer than [`BackgroundSyncConfig::interval`], so it can
+    /// only make syncing less frequent. `None`: the config's.
+    pub interval: Option<Duration>,
+}
+
+/// What a window can show about one account ([`StatusBoard`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyStatus {
+    /// A background sync of it runs now.
+    pub running: bool,
+    /// When its next background sync is due; `None` while one runs, or while
+    /// it is not synced by itself (parked, not ready, missing from the list).
+    pub next: Option<Instant>,
+    /// Its last background sync failed (it waits longer before the next
+    /// try); cleared when one works.
+    pub failing: bool,
+    /// The mail server refused its password: not synced by itself until the
+    /// password changes.
+    pub password_refused: bool,
+}
+
+/// Several accounts' [`KeyStatus`] summed up ([`StatusBoard::summary`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GroupStatus {
+    /// A background sync of one of them runs now.
+    pub running: bool,
+    /// The earliest next background sync of them, if any.
+    pub next: Option<Instant>,
+}
+
+/// What background sync publishes for the hosts' windows: per account,
+/// whether a background sync of it runs and when it is due next. Updated by
+/// the loop on every turn; emptied when it stops. Cheap to clone.
+#[derive(Debug)]
+pub struct StatusBoard<K> {
+    inner: Arc<Mutex<HashMap<K, KeyStatus>>>,
+}
+
+impl<K> Clone for StatusBoard<K> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash> Default for StatusBoard<K> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<K: Clone + Eq + Hash> StatusBoard<K> {
+    /// An empty board.
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<K, KeyStatus>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What is published for `key`.
+    pub fn get(&self, key: &K) -> Option<KeyStatus> {
+        self.lock().get(key).copied()
+    }
+
+    /// The accounts `include` picks, summed up.
+    pub fn summary(&self, include: impl Fn(&K) -> bool) -> GroupStatus {
+        let board = self.lock();
+        let mut out = GroupStatus::default();
+        for status in board.iter().filter(|(k, _)| include(k)).map(|(_, s)| s) {
+            out.running |= status.running;
+            if let Some(next) = status.next {
+                out.next = Some(out.next.map_or(next, |n: Instant| n.min(next)));
+            }
+        }
+        out
+    }
+
+    /// What is published for the accounts `include` picks, each with its key.
+    pub fn select(&self, include: impl Fn(&K) -> bool) -> Vec<(K, KeyStatus)> {
+        self.lock()
+            .iter()
+            .filter(|(k, _)| include(k))
+            .map(|(k, s)| (k.clone(), *s))
+            .collect()
+    }
+
+    fn publish(&self, snapshot: HashMap<K, KeyStatus>) {
+        *self.lock() = snapshot;
+    }
 }
 
 /// A host could not read its candidates now (a database error): the schedule
@@ -294,6 +492,9 @@ struct Entry {
     group: String,
     /// Since when it is missing from the candidates.
     absent_since: Option<Instant>,
+    /// Its wait after a successful sync: the config's interval, or the
+    /// candidate's own when longer.
+    interval: Duration,
 }
 
 impl Entry {
@@ -347,6 +548,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         let mut seen = HashSet::new();
         for c in candidates {
             seen.insert(c.key.clone());
+            let interval = self.interval_of(c.interval);
             if let Some(entry) = self.entries.get_mut(&c.key) {
                 let unpark = entry.parked.is_some_and(|refused| refused != c.credential)
                     || (entry.parked.is_some() && !entry.ready && c.ready);
@@ -354,6 +556,17 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                     entry.parked = None;
                     entry.failures = 0;
                     entry.due = now;
+                }
+                if entry.interval != interval {
+                    // Planned from the last sync: the part of the old wait that
+                    // has passed counts towards the new one. Waits after
+                    // failures keep their backoff.
+                    if entry.failures == 0 && !self.running.contains_key(&c.key) {
+                        let left = entry.due.saturating_duration_since(now);
+                        let passed = entry.interval.saturating_sub(left);
+                        entry.due = now + interval.saturating_sub(passed);
+                    }
+                    entry.interval = interval;
                 }
                 entry.ready = c.ready;
                 entry.credential = c.credential;
@@ -372,6 +585,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                         credential: c.credential,
                         group: c.group,
                         absent_since: None,
+                        interval,
                     },
                 );
             }
@@ -420,12 +634,12 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
     /// password parks the credential the sync started with.
     pub fn finish(&mut self, key: &K, now: Instant, attempt: Attempt) {
         let started = self.running.remove(key);
-        let interval = self.config.interval;
         let busy = self.config.busy_retry;
-        let cap = self.config.max_backoff;
         let Some(entry) = self.entries.get(key) else {
             return;
         };
+        let interval = entry.interval;
+        let cap = self.config.max_backoff.max(interval);
         let failures = entry.failures;
         let credential = started.map_or(entry.credential, |s| s.credential);
         let (wait, failures) = match attempt {
@@ -434,7 +648,10 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
             Attempt::Busy => (self.jittered(busy), failures),
             Attempt::Failed | Attempt::PasswordRefused => {
                 let failures = failures.saturating_add(1);
-                (self.jittered(self.backoff(failures)).min(cap), failures)
+                (
+                    self.jittered(self.backoff(interval, failures)).min(cap),
+                    failures,
+                )
             }
         };
         let mut group = None;
@@ -484,7 +701,10 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
     /// again one interval from now.
     pub fn manual_synced(&mut self, key: &K, now: Instant) {
         let running = self.running.contains_key(key);
-        let wait = self.jittered(self.config.interval);
+        let Some(interval) = self.entries.get(key).map(|e| e.interval) else {
+            return;
+        };
+        let wait = self.jittered(interval);
         if let Some(entry) = self.entries.get_mut(key) {
             entry.failures = 0;
             entry.parked = None;
@@ -540,14 +760,42 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         self.running.len()
     }
 
-    /// The wait after `failures` failures in a row: interval × 2ⁿ⁻¹, at most
-    /// the longest wait.
-    fn backoff(&self, failures: u32) -> Duration {
+    /// What a window shows of each account ([`StatusBoard`]).
+    pub fn snapshot(&self) -> HashMap<K, KeyStatus> {
+        self.entries
+            .iter()
+            .map(|(k, e)| {
+                let running = self.running.contains_key(k);
+                let status = KeyStatus {
+                    running,
+                    next: (e.startable() && !running).then_some(e.due),
+                    failing: e.failures > 0 && e.parked.is_none(),
+                    password_refused: e.parked.is_some(),
+                };
+                (k.clone(), status)
+            })
+            .collect()
+    }
+
+    /// The wait after a successful sync of `key` (its own interval, or the
+    /// config's).
+    pub fn interval(&self, key: &K) -> Option<Duration> {
+        self.entries.get(key).map(|e| e.interval)
+    }
+
+    /// The config's interval, or `own` when longer.
+    fn interval_of(&self, own: Option<Duration>) -> Duration {
+        own.map_or(self.config.interval, |own| own.max(self.config.interval))
+    }
+
+    /// The wait after `failures` failures in a row of an account synced every
+    /// `interval`: interval × 2ⁿ⁻¹, at most the longest wait (or the interval,
+    /// when that is longer).
+    fn backoff(&self, interval: Duration, failures: u32) -> Duration {
         let factor = 1u32 << failures.saturating_sub(1).min(20);
-        self.config
-            .interval
+        interval
             .saturating_mul(factor)
-            .min(self.config.max_backoff)
+            .min(self.config.max_backoff.max(interval))
     }
 
     /// `base` varied by up to ±`jitter_percent`.
@@ -620,6 +868,23 @@ impl SharedResult for SyncResult {
     fn sync_result(&self) -> &SyncResult {
         self
     }
+}
+
+/// A published time (a [`KeyStatus::next`] or [`GroupStatus::next`]) as Unix
+/// seconds for a status answer: `now` is the Unix time at `instant_now`.
+/// `None` unless it is in the future: a due time that has passed (the account
+/// waits for another sync of the person to end) is not answered at all, so a
+/// status never tells when other syncs run. Rounded up, so a time in the
+/// future is always after `now`.
+#[must_use]
+pub fn unix_if_future(instant: Instant, instant_now: Instant, now: i64) -> Option<i64> {
+    (instant > instant_now).then(|| {
+        let wait = instant.saturating_duration_since(instant_now);
+        let secs = wait
+            .as_secs()
+            .saturating_add(u64::from(wait.subsec_nanos() > 0));
+        now.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX))
+    })
 }
 
 /// The error of a background sync that gave way ([`ErrorCode::Busy`]), for a
@@ -1145,6 +1410,7 @@ pub struct BackgroundSync<K> {
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
     manual: ManualSyncs<K>,
+    status: StatusBoard<K>,
 }
 
 impl<K: Clone + Eq + Hash + Send + Sync + 'static> BackgroundSync<K> {
@@ -1181,17 +1447,25 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> BackgroundSync<K> {
         }
         let (stop, stopped) = oneshot::channel();
         let (tx, manual) = mpsc::unbounded_channel();
-        let task = runtime.spawn(run(host, config, seed, stopped, manual));
+        let status = StatusBoard::new();
+        let task = runtime.spawn(run(host, config, seed, stopped, manual, status.clone()));
         Self {
             stop: Some(stop),
             task: Some(task),
             manual: ManualSyncs { tx },
+            status,
         }
     }
 
     /// Where the host reports syncs the person pressed.
     pub fn manual_syncs(&self) -> ManualSyncs<K> {
         self.manual.clone()
+    }
+
+    /// What the loop publishes for the host's windows: which accounts sync
+    /// now and when each is due next.
+    pub fn status(&self) -> StatusBoard<K> {
+        self.status.clone()
     }
 
     /// Stops the loop and waits until it and every sync it started have ended.
@@ -1226,6 +1500,7 @@ async fn run<H: BackgroundHost>(
     seed: u64,
     mut stopped: oneshot::Receiver<()>,
     mut manual: mpsc::UnboundedReceiver<H::Key>,
+    status: StatusBoard<H::Key>,
 ) {
     let refresh = config.refresh;
     let mut schedule = Schedule::new(config, seed);
@@ -1253,6 +1528,7 @@ async fn run<H: BackgroundHost>(
             let handle = tasks.spawn(async move { task_host.sync(task_key).await });
             keys.insert(handle.id(), key);
         }
+        status.publish(schedule.snapshot());
         let wake = schedule
             .next_wake()
             .map_or(next_refresh, |at| at.min(next_refresh));
@@ -1275,6 +1551,7 @@ async fn run<H: BackgroundHost>(
     }
     // Ends the syncs that still run (dropping one keeps what it synced).
     tasks.shutdown().await;
+    status.publish(HashMap::new());
     tracing::debug!("background sync stopped");
 }
 

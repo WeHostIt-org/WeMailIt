@@ -16,7 +16,7 @@
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
-import { createHttpClients } from "./http.ts";
+import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
   AccountClient,
@@ -34,6 +34,8 @@ import type {
   SignsInWith,
   SsoProviderType,
   SsoTestRequest,
+  SyncChoice,
+  SyncProblemWire,
   TwoStepClient,
   TwoStepPolicy,
 } from "./types.ts";
@@ -366,6 +368,8 @@ export interface Exchange {
   request: unknown;
   status: number;
   response: unknown;
+  /** Sent with `X-Passive-Request: 1`: a read the window made by itself. */
+  byItself: boolean;
 }
 
 /** `file`: a binary answer (a download) instead of a JSON `body`. */
@@ -390,6 +394,14 @@ const err = (
 });
 
 const ok = (body: unknown): Answer => ({ status: 200, body });
+
+/** Settings → Mail's choices and their own minutes, in the server's order. */
+const SYNC_CHOICE_MINUTES: readonly (readonly [SyncChoice, number | null])[] = [
+  ["every5", 5],
+  ["every15", 15],
+  ["every30", 30],
+  ["manual", null],
+];
 
 const normaliseCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
 /** Twelve characters from the setup code alphabet (src/setup_code.rs). */
@@ -525,6 +537,10 @@ export class FakeServer implements ApiClients {
   readonly failingBodies = new Set<string>();
   /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
   readonly failingConversations = new Set<string>();
+  /** Tests: folder conversation lists wait for this before they are answered. */
+  listHold: Promise<void> | null = null;
+  /** Tests: every folder's conversation list answers `502 mail_server_unavailable`. */
+  failingLists = false;
   /** Tests: conversation ids whose message lists come back empty. */
   readonly emptyConversations = new Set<string>();
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
@@ -532,6 +548,18 @@ export class FakeServer implements ApiClients {
   pendingPolls = 2;
   /** The draft limits (`GET /mail/limits`). */
   limits: MailLimits = { ...FAKE_LIMITS };
+  /** The server's own background sync interval in minutes; null: it does not sync by itself. */
+  backgroundSyncMinutes: number | null = 5;
+  /** Tests: a sync by itself is running now (`GET /mail/sync-status`). */
+  backgroundSyncRunning = false;
+  /** How often each person's mail syncs by itself (Settings → Mail), by address. */
+  readonly syncChoices = new Map<string, SyncChoice>();
+  /** Syncs that changed each person's mail, by address (the status's change marker). */
+  readonly mailChanges = new Map<string, number>();
+  /** Tests: accounts background sync cannot sync now (`GET /mail/sync-status`). */
+  syncProblems: SyncProblemWire[] = [];
+  /** Tests: `PUT /mail/sync-settings` answers `403 partial_mail_access`. */
+  partialMailAccess = false;
   /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
   readonly transmitted: {
     from: string;
@@ -742,6 +770,7 @@ export class FakeServer implements ApiClients {
     if (this.bodyHold && /^\/mail\/messages\/[^/]+\/body$/.test(path)) await this.bodyHold;
     if (this.conversationHold && /^\/mail\/conversations\/[^/]+$/.test(path))
       await this.conversationHold;
+    if (this.listHold && /^\/mail\/folders\/[^/]+\/conversations\?/.test(path)) await this.listHold;
     const method = (init.method ?? "GET").toUpperCase();
     const headers = new Headers(init.headers);
     let request: unknown = undefined;
@@ -759,7 +788,14 @@ export class FakeServer implements ApiClients {
     } else {
       answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);
     }
-    this.exchanges.push({ method, path, request, status: answer.status, response: answer.body });
+    this.exchanges.push({
+      method,
+      path,
+      request,
+      status: answer.status,
+      response: answer.body,
+      byItself: headers.get(PASSIVE_HEADER) === "1",
+    });
     // The request was carried out, but the answer never reaches the browser.
     if (this.responseLost()) throw new TypeError("Failed to fetch");
     if (answer.file)
@@ -2900,6 +2936,163 @@ export class FakeServer implements ApiClients {
     });
   }
 
+  /**
+   * Tests: a sync by itself brings one new conversation into `email`'s INBOX, from
+   * `sender`, dated now, and every folder is synced now (as the server's background sync).
+   */
+  deliver(email: string, subject: string, sender = "New Sender"): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    const n = box.conversations.length + 1;
+    const from = { name: sender, address: "new.sender@example.test" };
+    const me = { name: FAKE_MAILBOX.name, address: email };
+    const id = `m-new-${String(n)}`;
+    const conv: FakeMailbox["conversations"][number] = {
+      folderId: "f1",
+      summary: { id: `c-new-${String(n)}`, subject, participants: [from, me] },
+      messages: [
+        {
+          meta: {
+            id,
+            folderId: "f1",
+            date: this.now,
+            subject,
+            from: [from],
+            to: [me],
+            cc: [],
+            flags: { seen: false, answered: false, flagged: false, draft: false },
+            hasAttachments: false,
+            snippet: "Just arrived.",
+            size: 300,
+          },
+          body: { messageId: id, text: "Just arrived.", hasHtml: false, attachments: [] },
+        },
+      ],
+    };
+    refreshSummary(conv);
+    box.conversations.push(conv);
+    recount(box);
+    box.synced = true;
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+    this.changedMail(email);
+  }
+
+  /**
+   * Tests: a sync by itself brings a reply from `sender` into the conversation
+   * `conversationId` of `email`'s mail, dated now.
+   */
+  deliverReply(email: string, conversationId: string, sender = "New Sender"): void {
+    const box = this.mailboxes.get(email);
+    const conv = box?.conversations.find((c) => c.summary.id === conversationId);
+    const last = conv?.messages.at(-1);
+    if (!box || !conv || !last) throw new Error(`no conversation ${conversationId}`);
+    const id = `${conversationId}-reply-${String(conv.messages.length + 1)}`;
+    const from = { name: sender, address: "new.sender@example.test" };
+    conv.messages.push({
+      meta: {
+        ...last.meta,
+        id,
+        date: this.now,
+        from: [from],
+        to: [{ name: FAKE_MAILBOX.name, address: email }],
+        cc: [],
+        flags: { seen: false, answered: false, flagged: false, draft: false },
+        hasAttachments: false,
+        snippet: "A reply that just arrived.",
+      },
+      body: { messageId: id, text: "A reply that just arrived.", hasHtml: false, attachments: [] },
+    });
+    refreshSummary(conv);
+    recount(box);
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+    this.changedMail(email);
+  }
+
+  /** Tests: a sync by itself finds `conversationId` gone (moved or deleted elsewhere). */
+  removeElsewhere(email: string, conversationId: string): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    box.conversations = box.conversations.filter((c) => c.summary.id !== conversationId);
+    recount(box);
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+    this.changedMail(email);
+  }
+
+  /** A sync changed `email`'s stored mail: the status's change marker moves on. */
+  changedMail(email: string): void {
+    this.mailChanges.set(email, (this.mailChanges.get(email) ?? 0) + 1);
+  }
+
+  /**
+   * A sync by itself that found nothing new: the time of the last sync moves on, the
+   * change marker does not.
+   */
+  syncedNothing(email: string): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+  }
+
+  /** The choices as the server offers them: none more frequent than its own interval. */
+  private offeredSyncChoices(): { choice: SyncChoice; minutes: number | null }[] {
+    const floor = this.backgroundSyncMinutes ?? 5;
+    const offered: { choice: SyncChoice; minutes: number | null }[] = [];
+    for (const [choice, own] of SYNC_CHOICE_MINUTES) {
+      const minutes = own === null ? null : Math.max(own, floor);
+      const same = offered.findIndex((o) => o.minutes === minutes);
+      // The choice with more minutes of its own stands for the ones it equals.
+      if (same >= 0) offered[same] = { choice, minutes };
+      else offered.push({ choice, minutes });
+    }
+    return offered;
+  }
+
+  private syncSettingsOf(email: string) {
+    const choices = this.offeredSyncChoices();
+    const chosen = this.syncChoices.get(email) ?? "every5";
+    const own = SYNC_CHOICE_MINUTES.find(([c]) => c === chosen)?.[1] ?? null;
+    const minutes = own === null ? null : Math.max(own, this.backgroundSyncMinutes ?? 5);
+    const shown = choices.find((c) => c.minutes === minutes)?.choice ?? chosen;
+    return { choice: shown, choices, serverMinutes: this.backgroundSyncMinutes };
+  }
+
+  private putSyncSettings(email: string, body: unknown): Answer {
+    const keys = typeof body === "object" && body !== null ? Object.keys(body) : [];
+    const choice = (body as { choice?: unknown } | null)?.choice;
+    if (keys.length !== 1 || !SYNC_CHOICE_MINUTES.some(([c]) => c === choice))
+      return err(400, "invalid_body", "The request could not be read.");
+    if (!this.offeredSyncChoices().some((c) => c.choice === choice))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "choice",
+            code: "not_offered",
+            message: "This server does not sync that often. Choose one of the offered choices.",
+          },
+        ],
+      });
+    this.syncChoices.set(email, choice as SyncChoice);
+    return ok(this.syncSettingsOf(email));
+  }
+
+  private syncStatusOf(email: string, box: FakeMailbox | undefined) {
+    const times = (box?.folders ?? []).flatMap((f) =>
+      f.lastSyncedAt === null ? [] : [f.lastSyncedAt],
+    );
+    const last = times.length > 0 ? Math.max(...times) : null;
+    const settings = this.syncSettingsOf(email);
+    const minutes = settings.choices.find((c) => c.choice === settings.choice)?.minutes ?? null;
+    const interval = this.backgroundSyncMinutes === null ? null : minutes;
+    return {
+      running: this.backgroundSyncRunning,
+      nextSyncAt: interval === null ? null : (last ?? this.now) + interval * 60,
+      lastSyncedAt: last,
+      intervalMinutes: interval,
+      changeMarker: String(this.mailChanges.get(email) ?? 0),
+      problems: interval === null ? [] : this.syncProblems,
+    };
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -2916,6 +3109,15 @@ export class FakeServer implements ApiClients {
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
+    if (route === "GET sync-settings/") return ok(this.syncSettingsOf(session.email));
+    if (route === "PUT sync-settings/" && this.partialMailAccess)
+      return err(
+        403,
+        "partial_mail_access",
+        "This sign-in opens only some of your mail accounts, so it cannot change how often all of them sync. Sign in with your WeMailIt password to change it.",
+      );
+    if (route === "PUT sync-settings/") return this.putSyncSettings(session.email, body);
+    if (route === "GET sync-status/") return ok(this.syncStatusOf(session.email, box));
     if (!box) return notFound;
     if (
       method === "GET" &&
@@ -2958,10 +3160,13 @@ export class FakeServer implements ApiClients {
           f.unreadCount = messages.filter((m) => !(m.meta.flags as { seen: boolean }).seen).length;
           f.lastSyncedAt = this.now;
         }
+        if (fresh > 0) this.changedMail(session.email);
         return ok({ status: "completed", newMessages: fresh, failedFolders: 0, partial: false });
       }
       case "GET folders/{id}/conversations": {
         if (!folder) return notFound;
+        if (this.failingLists)
+          return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
         const params = new URLSearchParams(query);
         const offset = Number(params.get("offset") ?? "0");
         const limit = Number(params.get("limit") ?? "50");

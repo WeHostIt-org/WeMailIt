@@ -36,6 +36,7 @@ import {
   type SaveOutcome,
   type SearchParamsWire,
   type SendRequestWire,
+  type SyncChoice,
 } from "./types.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
 
@@ -237,6 +238,18 @@ export class TauriMailExchange implements MailExchange {
 
   syncAccount(accountId: string): Promise<Reply> {
     return this.call("mail_sync_account", () => ({ accountId: id(accountId) }));
+  }
+
+  syncSettings(): Promise<Reply> {
+    return this.call("mail_sync_settings", () => ({}));
+  }
+
+  setSyncSettings(choice: SyncChoice): Promise<Reply> {
+    return this.call("mail_set_sync_settings", () => ({ request: { choice } }));
+  }
+
+  syncStatus(): Promise<Reply> {
+    return this.call("mail_sync_status", () => ({}));
   }
 }
 

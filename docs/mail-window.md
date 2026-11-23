@@ -43,17 +43,36 @@ You only ever see your own mailboxes; administrators too see only their own.
 10:32", or "Not Synced Yet"). Press it to sync every mailbox now; it says "Syncing…"
 meanwhile, and the folders and lists reload afterwards. While you use WeMailIt your
 mailboxes are also synced in the background every few minutes (see
-[Background Sync](mail-sync.md#background-sync)); the window does not reload by itself
-yet, so mail synced that way appears when the list is next loaded, for example when you
-open a folder, and Sync still shows new mail at once. The chip says so when:
+[Background Sync](mail-sync.md#background-sync)), as often as you choose in
+**Settings → Mail** (or only when you press Sync); the default follows the server's own
+interval, is named by it ("Every 5 Minutes" on a default server) and is marked
+Recommended. The chip's icon turns while such a sync runs (its words and tooltip stay).
+
+**When the window loads again.** The window asks about once a minute whether a
+background sync changed your mail. That ask does not count as using WeMailIt, so a tab
+left open does not keep your session or background sync going. Only when a sync
+changed your stored mail (not when it found nothing new, and not after your own
+actions) do the folder counts and the list load again, once that sync has ended; the
+open conversation and a reply you are typing are left alone, also the focus and the
+caret. The rows you are looking at keep their place, and **N New Messages** above the
+list goes to the new ones; another folder, filter, sort or search starts at the top. A
+new reply in the open conversation is added collapsed and marked **New**, with **1 New
+Message Below** above the quick reply. A conversation moved or deleted in another mail
+program stays open with a note until you leave it. A failed automatic reload keeps
+what is shown, silently; only the first load and a Sync you press show an error.
+
+The chip says so when:
 
 | Chip | Meaning |
 |---|---|
 | Still Syncing on the Server | The sync takes longer than 20 seconds and continues on the server. Press Sync again in a while. |
 | Partly Synced · Sync Again for More | The sync stopped at its time or message limit; the next one continues. |
 | Some Folders Not Synced | Some folders failed; they are tried again next time. Point at the chip for details. |
-| Sync Failed | Point at the chip for the reason: too many syncs in a short time (wait), the mail server cannot be reached, or the mail server no longer accepts your saved password (sign in with your Mail Account again). |
-| Password Needed | Desktop app: the mail server no longer accepts the saved password of one of your accounts (also after a restart). Press the chip for **Change Password**, which opens over the mail window, or **Sync Again**. The other accounts keep syncing. |
+| Sync Failed · 10:20 | A Sync you pressed failed. Press the chip for the reason (too many syncs in a short time, the mail server cannot be reached, or it no longer accepts your saved password), when mail last synced and when it is tried again, and **Sync Again**. |
+| 1 Account Not Synced | A background sync of that account failed. Press the chip for which account, when it is tried again, which accounts did sync, and **Sync Again**. The account's heading in the folder pane has a warning mark. |
+| Sign In Again | Web: the mail server no longer accepts the saved password of your account, so it is not synced in the background. Press the chip for **Sign In Again**. Shown also while other accounts sync; the account's heading has a key mark. |
+| Password Needed | Desktop app: the mail server no longer accepts the saved password of one of your accounts (also after a restart). Press the chip for **Change Password**, which opens over the mail window, or **Sync Again**. The other accounts keep syncing, and the chip stays while they do; the account's heading has a key mark. |
+| Offline · Synced 10:20 | No connection. Pressing it still tries once; when the connection is back the window syncs at once (unless you chose Only When I Press Sync). |
 
 A person can sync at most 20 times in 5 minutes, one sync at a time.
 

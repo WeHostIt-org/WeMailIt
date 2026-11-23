@@ -54,6 +54,9 @@ pub const COMMANDS: &[&str] = &[
     "mail_move",
     "mail_send",
     "mail_sent_copy",
+    "mail_sync_settings",
+    "mail_set_sync_settings",
+    "mail_sync_status",
     "account_list",
     "account_detect",
     "account_add",
@@ -140,6 +143,9 @@ mail_commands!(
     mail_move,
     mail_send,
     mail_sent_copy,
+    mail_sync_settings,
+    mail_set_sync_settings,
+    mail_sync_status,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

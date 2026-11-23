@@ -231,8 +231,10 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 3,
-        "GET /mail/accounts, GET /mail/limits and POST /mail/search"
+        without_ids, 6,
+        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
+         /mail/sync-settings and GET /mail/sync-status (each person's own; see \
+         tests/background_sync.rs)"
     );
     assert_eq!(
         checked,

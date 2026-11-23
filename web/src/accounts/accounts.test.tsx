@@ -868,3 +868,57 @@ describe("desktop sync with a refused password", () => {
     expect(screen.queryByText("Sync Failed")).toBeNull();
   });
 });
+
+describe("desktop settings: mail", () => {
+  const settings = (choice: string) => ({
+    choice,
+    choices: [
+      { choice: "every5", minutes: 5 },
+      { choice: "every15", minutes: 15 },
+      { choice: "every30", minutes: 30 },
+      { choice: "manual", minutes: null },
+    ],
+    serverMinutes: 5,
+  });
+
+  it("sits between Accounts and Appearance and saves the choice in the app", async () => {
+    const engine = desktop([account("1", "dana@example.com")], {
+      mail_sync_settings: () => settings("every5"),
+      mail_set_sync_settings: (args) => settings((args.request as { choice: string }).choice),
+      mail_sync_status: () => ({
+        running: false,
+        nextSyncAt: null,
+        lastSyncedAt: null,
+        intervalMinutes: 5,
+      }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    const nav = screen.getByRole("navigation", { name: "Settings" });
+    expect(
+      within(nav)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Accounts", "Mail", "Appearance"]);
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Mail" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "How WeMailIt shows and syncs your mail, for all accounts on this computer.",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("radio", { name: "Every 15 Minutes" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(calls(engine.invoke, "mail_set_sync_settings")).toEqual([
+      { request: { choice: "every15" } },
+    ]);
+  });
+
+  it("has no Mail page without accounts (the sample data)", async () => {
+    const engine = desktop([]);
+    renderDesktop(engine.host);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const nav = await screen.findByRole("navigation", { name: "Settings" });
+    expect(within(nav).queryByRole("button", { name: "Mail" })).toBeNull();
+  });
+});

@@ -143,6 +143,7 @@
   --folder-pad-y: 5px;
   --toolbar-pad-y: 8px;
   --msg-card-pad: 16px;
+  --new-pill-top: 6px; /* the "New Messages" hint: its gap below the top of the list (background-sync.html) */
 
   /* Radii, borders, shadows (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
   --radius-xs: 6px;

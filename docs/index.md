@@ -58,7 +58,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Saving attachments in the desktop app with its Save dialog, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available; Save All and previews planned |
 | Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
 | Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |
-| Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server and the desktop app (when you press Sync, and in the background every 5 minutes; see [Background Sync](mail-sync.md#background-sync)) |
+| Mail sync from IMAP servers (see [Mail sync](mail-sync.md)) | Available in the web server and the desktop app (when you press Sync, and in the background every 5, 15 or 30 minutes or only on Sync, as chosen in Settings → Mail; the window shows the next sync and reloads by itself; see [Background Sync](mail-sync.md#background-sync)) |
 | Reading real mail in the desktop app | Available: add the account in First Time Setup or Settings → Accounts (see [First Time Setup](first-time-setup.md#desktop-app-accounts)) |
 | Desktop accounts: add (both servers checked, nothing sent), change password, Server Settings, remove; Password Needed kept across restarts and shown on the sync chip | Available |
 | Sending mail over SMTP, with a copy in Sent (see [Sending mail](sending.md)) | Available in the web server |

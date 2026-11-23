@@ -1,7 +1,7 @@
 /**
  * Settings in the desktop app (design/mockups/desktop-accounts.html), opened with the
  * Settings button at the bottom of the rail: a top bar with Back To Mail, and the
- * Settings navigation with Accounts and Appearance. Rendered inside the mail window's
+ * Settings navigation with Accounts, Mail (when the engine runs) and Appearance. Rendered inside the mail window's
  * grid, in place of the top bar and the workspace.
  */
 
@@ -14,13 +14,16 @@ import { AppearanceFields } from "../setup/desktop/AppearanceFields.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
+import { MailSettingsPage } from "../settings/MailSettingsPage.tsx";
+import type { SyncSettingsClient } from "../settings/syncSettings.ts";
 import { AccountsPage } from "./AccountsPage.tsx";
 import { AddAccountPage } from "./AddAccountPage.tsx";
 
-type Page = "accounts" | "add" | "appearance";
+type Page = "accounts" | "add" | "mail" | "appearance";
 
-const NAV: { page: "accounts" | "appearance"; icon: IconName; label: string }[] = [
+const NAV: { page: "accounts" | "mail" | "appearance"; icon: IconName; label: string }[] = [
   { page: "accounts", icon: "mail", label: "Accounts" },
+  { page: "mail", icon: "refresh", label: "Mail" },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
 
@@ -34,6 +37,10 @@ export interface DesktopSettingsProps {
   onAccountsChanged: (count: number) => void;
   /** The person shown on the account button (not available yet). */
   owner?: Person | undefined;
+  /** How often mail syncs by itself (Settings → Mail); without it there is no Mail page. */
+  sync?: SyncSettingsClient | null | undefined;
+  /** After the sync choice was saved. */
+  onSyncSaved?: (() => void) | undefined;
 }
 
 export function DesktopSettings({
@@ -43,6 +50,8 @@ export function DesktopSettings({
   onBack,
   onAccountsChanged,
   owner,
+  sync,
+  onSyncSaved,
 }: DesktopSettingsProps) {
   const [page, setPage] = useState<Page>("accounts");
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
@@ -98,6 +107,8 @@ export function DesktopSettings({
         }}
       />
     );
+  } else if (page === "mail" && sync) {
+    content = <MailSettingsPage client={sync} app="desktop" onSaved={onSyncSaved} />;
   } else if (page === "appearance") {
     content = (
       <>
@@ -155,7 +166,7 @@ export function DesktopSettings({
           <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
             <p className="sub-head">Settings</p>
             <ul>
-              {NAV.map((n) => (
+              {NAV.filter((n) => n.page !== "mail" || sync).map((n) => (
                 <li key={n.page}>
                   <button
                     type="button"

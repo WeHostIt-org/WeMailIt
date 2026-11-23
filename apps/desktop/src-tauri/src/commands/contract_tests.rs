@@ -80,6 +80,9 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
         200,
     ),
+    ("mail_sync_settings", "get", "/mail/sync-settings", 200),
+    ("mail_set_sync_settings", "put", "/mail/sync-settings", 200),
+    ("mail_sync_status", "get", "/mail/sync-status", 200),
 ];
 
 struct Checker {
@@ -484,6 +487,7 @@ fn send_result(full: bool) -> SendResultView {
 
 /// Results of each command: (command, status, value, every optional field
 /// filled).
+#[allow(clippy::too_many_lines)] // One entry per command.
 fn results() -> Vec<(&'static str, u16, Value, bool)> {
     let limits = wemailit_core::EngineLimits::default();
     let mut all = Vec::new();
@@ -533,6 +537,52 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
             ("mail_move", 200, to_value(action_report(full)), full),
             ("mail_send", 200, to_value(send_result(full)), full),
             ("mail_sent_copy", 200, to_value(sent_copy(full)), full),
+            (
+                "mail_sync_settings",
+                200,
+                to_value(SyncSettingsView::of(
+                    wemailit_core::background::SyncChoice::Every15,
+                    super::mail::BACKGROUND_SYNC_INTERVAL,
+                )),
+                full,
+            ),
+            (
+                "mail_set_sync_settings",
+                200,
+                to_value(SyncSettingsView::of(
+                    wemailit_core::background::SyncChoice::Manual,
+                    super::mail::BACKGROUND_SYNC_INTERVAL,
+                )),
+                full,
+            ),
+            (
+                "mail_sync_status",
+                200,
+                to_value(SyncStatusView {
+                    running: !full,
+                    next_sync_at: full.then_some(1_700_000_300),
+                    last_synced_at: full.then_some(1_700_000_000),
+                    interval_minutes: full.then_some(5),
+                    change_marker: "1700000000000001".to_owned(),
+                    problems: if full {
+                        vec![
+                            SyncProblemView {
+                                account_id: "7".to_owned(),
+                                problem: SyncProblemCode::NotSynced,
+                                next_try_at: Some(1_700_000_600),
+                            },
+                            SyncProblemView {
+                                account_id: "8".to_owned(),
+                                problem: SyncProblemCode::PasswordRefused,
+                                next_try_at: None,
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                }),
+                full,
+            ),
         ]);
     }
     all.push((
@@ -557,6 +607,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
 }
 
 /// Arguments of each command with every field given.
+#[allow(clippy::too_many_lines)] // One entry per command.
 fn full_arguments() -> Vec<(&'static str, Value)> {
     vec![
         ("mail_accounts", to_value(NoArgs {})),
@@ -650,6 +701,16 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                 idempotency_key: "k-1".into(),
             }),
         ),
+        ("mail_sync_settings", to_value(NoArgs {})),
+        (
+            "mail_set_sync_settings",
+            to_value(SyncSettingsArgs {
+                request: SyncSettingsRequest {
+                    choice: SyncChoiceName::Every30,
+                },
+            }),
+        ),
+        ("mail_sync_status", to_value(NoArgs {})),
     ]
 }
 

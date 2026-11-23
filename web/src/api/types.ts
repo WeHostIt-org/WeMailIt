@@ -954,8 +954,65 @@ export type SendResult =
   /** Anything else (session ended, account gone …); `message` can be shown as it is. */
   | { kind: "failed"; message: string };
 
+/** How often mail syncs by itself (Settings → Mail). Wire: `SyncChoiceName`. */
+export type SyncChoice = "every5" | "every15" | "every30" | "manual";
+
+/** Wire: `SyncSettingsView`. */
+export interface SyncSettingsWire {
+  /** The choice in force: one of `choices`. */
+  choice: SyncChoice;
+  /**
+   * What can be chosen, in order; `minutes` null for "Only When I Press Sync". Choices
+   * more frequent than the server's own interval are left out.
+   */
+  choices: { choice: SyncChoice; minutes: number | null }[];
+  /** The server's own interval; null when the server does not sync by itself. */
+  serverMinutes: number | null;
+}
+
+/** Wire: `SyncStatusView`. Times are Unix seconds. */
+export interface SyncStatusWire {
+  /** A sync started by itself is running now. */
+  running: boolean;
+  /** When the next sync by itself is due; null when none is planned or the due time has come. */
+  nextSyncAt: number | null;
+  /** When a folder was last synced, by any sync; null before the first. */
+  lastSyncedAt: number | null;
+  /** How often mail syncs by itself now; null for "Only When I Press Sync" or off. */
+  intervalMinutes: number | null;
+  /**
+   * Changes when a sync changed the stored mail; the lists are loaded again only when it
+   * differs from the last one seen. Compared for equality only.
+   */
+  changeMarker: string;
+  /** Accounts that cannot sync by themselves now; empty when every one syncs. */
+  problems: SyncProblemWire[];
+}
+
+/** Wire: `SyncProblemCode`. Never the mail server's own text. */
+export type SyncProblemCode = "not_synced" | "password_refused";
+
+/** Wire: `SyncProblemView`. */
+export interface SyncProblemWire {
+  accountId: string;
+  problem: SyncProblemCode;
+  /** When background sync tries it again (Unix seconds); null when not by itself. */
+  nextTryAt: number | null;
+}
+
 /** How saving an attachment with the desktop app's Save dialog ended. */
 export type SaveOutcome = "saved" | "cancelled";
+
+/**
+ * How a mail read is made. `byItself`: the window loads it again by itself after a sync by
+ * itself, not because the person did something. The server then checks the session without
+ * counting the read as activity (`X-Passive-Request: 1`), so an unattended window lets the
+ * session idle out. Only the accounts, folders, conversation list and conversation reads
+ * take it; the desktop app has no sessions and ignores it.
+ */
+export interface ReadOptions {
+  byItself?: boolean;
+}
 
 /**
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
@@ -967,13 +1024,14 @@ export interface MailClient {
   send(accountId: string, request: SendRequestWire): Promise<SendResult>;
   /** The Sent copy of an earlier send by its key; null when the server no longer knows it. */
   sentCopy(accountId: string, idempotencyKey: string): Promise<SentCopyWire | null>;
-  accounts(): Promise<MailAccountWire[]>;
-  folders(accountId: string): Promise<MailFolderWire[]>;
+  accounts(options?: ReadOptions): Promise<MailAccountWire[]>;
+  folders(accountId: string, options?: ReadOptions): Promise<MailFolderWire[]>;
   conversations(
     folderId: string,
     page: { offset: number; limit: number },
+    options?: ReadOptions,
   ): Promise<ConversationPageWire>;
-  conversation(conversationId: string): Promise<ConversationWire>;
+  conversation(conversationId: string, options?: ReadOptions): Promise<ConversationWire>;
   /**
    * Searches the stored mail. Throws an `ApiError` whose message can be shown as it is
    * (too many words, too broad, too many searches…).
@@ -1010,6 +1068,15 @@ export interface MailClient {
    * Archive folder, a read-only folder, a server that cannot move safely) too.
    */
   moveMessages(folderId: string, request: MoveRequestWire): Promise<ActionReportWire>;
+  /**
+   * How often mail syncs by itself, and what can be chosen. Throws an `ApiError` whose
+   * message can be shown as it is. Clients without it have no Settings → Mail page.
+   */
+  syncSettings?(): Promise<SyncSettingsWire>;
+  /** Saves the choice; answers with the settings now in force. Throws like `syncSettings`. */
+  setSyncSettings?(choice: SyncChoice): Promise<SyncSettingsWire>;
+  /** Whether a sync by itself runs, when the next is due, and when mail last synced. */
+  syncStatus?(): Promise<SyncStatusWire>;
 }
 
 export interface ApiClients {

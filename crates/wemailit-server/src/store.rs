@@ -28,6 +28,7 @@
 //! | `trusted_browsers` | Hashes of trusted-browser tokens, owner, label, 30-day expiry |
 //! | `two_step_settings` | One row: ask after Mailbox Login / single sign-on, trusted browsers allowed |
 //! | `audit_log` | Security-relevant events; never contains secrets; capped by [`AuditLimits`] |
+//! | `mail_sync_choices` | Per person: how often their mail syncs by itself (Settings → Mail: `every5`, `every15`, `every30`, `manual`); no row is the default, `every5` |
 //!
 //! The connection uses `foreign_keys=ON` and `secure_delete=ON` (deleted rows are
 //! overwritten, so replaced secrets and hashes do not linger in free pages).
@@ -539,6 +540,13 @@ CREATE TRIGGER sso_removed_identities_provider_removed AFTER DELETE ON sso_provi
 BEGIN
     DELETE FROM sso_removed_identities WHERE provider_id = OLD.public_id;
 END;
+",
+    r"
+CREATE TABLE mail_sync_choices (
+    user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    choice TEXT NOT NULL CHECK (choice IN ('every5', 'every15', 'every30', 'manual')),
+    updated_at INTEGER NOT NULL
+) STRICT;
 ",
 ];
 
@@ -1231,6 +1239,28 @@ pub fn insert_session(conn: &Connection, s: &NewSession<'_>, now: i64) -> Result
 ///
 /// SQLite errors.
 pub fn live_session(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<Session>> {
+    session_if_live(conn, hash, now, true)
+}
+
+/// [`live_session`] for a passive request (the mail window's status poll, or a
+/// read it makes by itself and marks with `X-Passive-Request`). It checks
+/// exactly what [`live_session`] checks, but never refreshes
+/// `last_seen_at`, so the request neither extends the
+/// session's idle time nor counts as activity for background sync.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn live_session_passive(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<Session>> {
+    session_if_live(conn, hash, now, false)
+}
+
+fn session_if_live(
+    conn: &Connection,
+    hash: &[u8],
+    now: i64,
+    touch: bool,
+) -> Result<Option<Session>> {
     let n = USER_COL_COUNT;
     let row = conn
         .query_row(
@@ -1273,7 +1303,7 @@ pub fn live_session(conn: &Connection, hash: &[u8], now: i64) -> Result<Option<S
     };
     let kind = SessionKind::parse(&kind)?;
     let mut last_seen_at = last_seen_at;
-    if now - last_seen_at >= 60 {
+    if touch && now - last_seen_at >= 60 {
         conn.execute(
             "UPDATE sessions SET last_seen_at = ?2 WHERE token_hash = ?1",
             params![hash, now],
@@ -3465,6 +3495,47 @@ pub fn mail_secret_versions(conn: &Connection, owner: &str) -> Result<Vec<(i64, 
         .query_map(params![owner], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// The background sync choice of person `user` (Settings → Mail), if they
+/// made one; `None` for the default. A stored name this server does not know
+/// (never written by it) reads as the default too.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn mail_sync_choice(
+    conn: &Connection,
+    user: i64,
+) -> Result<Option<wemailit_core::background::SyncChoice>> {
+    let name: Option<String> = conn
+        .query_row(
+            "SELECT choice FROM mail_sync_choices WHERE user_id = ?1",
+            params![user],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(name.and_then(|n| wemailit_core::background::SyncChoice::parse(&n)))
+}
+
+/// Stores the background sync choice of person `user`.
+///
+/// # Errors
+///
+/// SQLite errors (also for a person who does not exist).
+pub fn set_mail_sync_choice(
+    conn: &Connection,
+    user: i64,
+    choice: wemailit_core::background::SyncChoice,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO mail_sync_choices (user_id, choice, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id) DO UPDATE SET choice = excluded.choice,
+                                             updated_at = excluded.updated_at",
+        params![user, choice.as_str(), now],
+    )?;
+    Ok(())
 }
 
 /// Deletes every mail secret of one account of `owner`, but only if its IMAP

@@ -16,6 +16,9 @@ import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
+import { syncSettingsClient } from "./settings/syncSettings.ts";
+import { WebSettings } from "./settings/WebSettings.tsx";
+import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { WebSetup } from "./setup/web/WebSetup.tsx";
 import type { AccountPage } from "./shell/AccountMenu.tsx";
@@ -48,6 +51,7 @@ import "./twostep/twostep.css";
 import "./admin/admin.css";
 import "./accounts/accounts.css";
 import "./layout/narrow.css";
+import "./settings/settings.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -218,6 +222,19 @@ export function App({
         : undefined,
     [source, serverSource, people, clients, localMail, limits],
   );
+  // Mail that syncs by itself: asked about once a minute. A sync that changed the mail
+  // loads the folder counts and the list again in place (the window, see AppShell); the
+  // source is kept, so the open conversation and a reply being typed stay as they are.
+  const statusClient = source === serverSource ? mailClient : null;
+  const syncStatus = useMemo<SyncStatusSource | undefined>(() => {
+    if (!statusClient?.syncStatus || (runtime === "web" && !signedInUser)) return undefined;
+    const client = statusClient;
+    return {
+      load: () => (client.syncStatus ? client.syncStatus() : Promise.reject(new Error("none"))),
+    };
+    // `signedInUser`: asked afresh for the next person who signs in.
+  }, [statusClient, signedInUser, runtime]);
+  const syncSettings = useMemo(() => syncSettingsClient(mailClient), [mailClient]);
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -346,6 +363,7 @@ export function App({
             }
             onSync={source === serverSource ? syncServerMail : undefined}
             compose={composeServices}
+            syncStatus={syncStatus}
             desktopAccounts={
               runtime === "desktop" && desktop && localMail && source === serverSource
                 ? { client: desktop.accounts, toast: showToast }
@@ -353,13 +371,15 @@ export function App({
             }
             settings={
               runtime === "desktop" && desktop
-                ? ({ onBack, owner }) => (
+                ? ({ onBack, owner, onSyncSaved }) => (
                     <DesktopSettings
                       client={desktop.accounts}
                       prefs={prefs}
                       toast={showToast}
                       onBack={onBack}
                       owner={owner}
+                      sync={localMail ? syncSettings : null}
+                      onSyncSaved={onSyncSaved}
                       onAccountsChanged={(count) => {
                         setStart(
                           count > 0
@@ -370,7 +390,20 @@ export function App({
                       }}
                     />
                   )
-                : undefined
+                : runtime === "web" && start.user && syncSettings && source === serverSource
+                  ? ({ onBack, onSyncSaved }) => (
+                      <WebSettings
+                        client={syncSettings}
+                        onBack={onBack}
+                        account={
+                          start.user
+                            ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                            : undefined
+                        }
+                        onSaved={onSyncSaved}
+                      />
+                    )
+                  : undefined
             }
             {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
           />

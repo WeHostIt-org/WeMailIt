@@ -55,6 +55,7 @@ pub mod oidc;
 pub mod send;
 pub mod setup;
 pub mod sso_admin;
+pub mod sync_settings;
 pub mod two_step;
 
 use std::collections::BTreeMap;
@@ -108,6 +109,48 @@ pub struct RouteInfo {
     pub path: &'static str,
     /// Access class.
     pub access: Access,
+    /// A passive request: it does not refresh the session's `last_seen_at`, so
+    /// it neither keeps the session from idling out nor counts as the person
+    /// being active (background sync). Only `GET /mail/sync-status`, which an
+    /// open mail window asks about by itself; `tests/routes.rs` pins it.
+    pub passive: bool,
+    /// Passive when asked: a `GET` mail read that the mail window also makes by
+    /// itself (loading the lists again after a sync by itself). A `GET` request
+    /// that carries [`extract::PASSIVE_HEADER`] is checked as a [`passive`]
+    /// one; without the header, and on every other method, it is ordinary. The
+    /// passive check enforces everything the ordinary one does and differs only
+    /// in not refreshing the idle time. `tests/routes.rs` pins the list.
+    ///
+    /// [`passive`]: RouteInfo::passive
+    pub passive_when_asked: bool,
+}
+
+/// How a route's session check treats the idle time (see [`RouteInfo::passive`]
+/// and [`RouteInfo::passive_when_asked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Idle {
+    /// The check refreshes `last_seen_at`.
+    Ordinary,
+    /// The check never refreshes it.
+    Passive,
+    /// Passive for a `GET` that carries [`extract::PASSIVE_HEADER`]; ordinary
+    /// otherwise.
+    PassiveWhenAsked,
+}
+
+impl Idle {
+    /// Whether this request is checked passively. The header counts only on a
+    /// `GET` to a route marked passive when asked; everywhere else it is
+    /// ignored.
+    fn passive_for(self, req: &Request) -> bool {
+        match self {
+            Self::Ordinary => false,
+            Self::Passive => true,
+            Self::PassiveWhenAsked => {
+                *req.method() == Method::GET && extract::asks_passive(req.headers())
+            }
+        }
+    }
 }
 
 /// Builds the route table. Every route goes through [`Routes::add`].
@@ -145,7 +188,7 @@ impl Routes {
         let Ok(filter) = MethodFilter::try_from(method.clone()) else {
             panic!("unsupported method {method}");
         };
-        self.insert(method, path, access, on(filter, handler))
+        self.insert(method, path, access, Idle::Ordinary, on(filter, handler))
     }
 
     /// Registers a mail handler for `method path` under [`Access::Mail`]. The
@@ -165,7 +208,35 @@ impl Routes {
             panic!("unsupported method {method}");
         };
         let mr: MethodRouter<AppState> = on(filter, handler).with_state(());
-        self.insert(method, path, Access::Mail, mr)
+        self.insert(method, path, Access::Mail, Idle::Ordinary, mr)
+    }
+
+    /// [`Routes::mail`] for a passive `GET` that the mail window sends by
+    /// itself, not because the person did something: it does not refresh the
+    /// session's idle time (see [`RouteInfo::passive`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Routes::add`].
+    fn mail_passive<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        let mr: MethodRouter<AppState> = on(MethodFilter::GET, handler).with_state(());
+        self.insert(Method::GET, path, Access::Mail, Idle::Passive, mr)
+    }
+
+    /// [`Routes::mail`] for a `GET` mail read that the mail window also makes by
+    /// itself: passive when the request asks with [`extract::PASSIVE_HEADER`]
+    /// (see [`RouteInfo::passive_when_asked`]), ordinary otherwise.
+    fn mail_read<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        let mr: MethodRouter<AppState> = on(MethodFilter::GET, handler).with_state(());
+        self.insert(Method::GET, path, Access::Mail, Idle::PassiveWhenAsked, mr)
     }
 
     #[allow(clippy::panic)]
@@ -174,6 +245,7 @@ impl Routes {
         method: Method,
         path: &'static str,
         access: Access,
+        idle: Idle,
         mr: MethodRouter<AppState>,
     ) -> Self {
         assert!(
@@ -185,7 +257,9 @@ impl Routes {
         );
         let mr = mr.route_layer(from_fn_with_state(
             self.state.clone(),
-            move |state: State<AppState>, req: Request, next: Next| guard(access, state, req, next),
+            move |state: State<AppState>, req: Request, next: Next| {
+                guard(access, idle, state, req, next)
+            },
         ));
         let merged = match self.paths.remove(path) {
             Some(existing) => existing.merge(mr),
@@ -196,6 +270,8 @@ impl Routes {
             method,
             path,
             access,
+            passive: idle == Idle::Passive,
+            passive_when_asked: idle == Idle::PassiveWhenAsked,
         });
         self
     }
@@ -500,20 +576,17 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             admin::audit_log,
         )
-        // Mail (the signed-in person's own; see `mail`).
-        .mail(Method::GET, "/mail/accounts", mail::accounts)
-        .mail(
-            Method::GET,
-            "/mail/accounts/{accountId}/folders",
-            mail::folders,
-        )
+        // Mail (the signed-in person's own; see `mail`). `mail_read`: the reads
+        // the mail window also makes by itself after a sync by itself; passive
+        // when a GET asks with `X-Passive-Request: 1` (see `RouteInfo`).
+        .mail_read("/mail/accounts", mail::accounts)
+        .mail_read("/mail/accounts/{accountId}/folders", mail::folders)
         .mail(
             Method::POST,
             "/mail/accounts/{accountId}/sync",
             mail::sync_account,
         )
-        .mail(
-            Method::GET,
+        .mail_read(
             "/mail/folders/{folderId}/conversations",
             mail::conversations,
         )
@@ -522,11 +595,7 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/folders/{folderId}/sync",
             mail::sync_folder,
         )
-        .mail(
-            Method::GET,
-            "/mail/conversations/{conversationId}",
-            mail::conversation,
-        )
+        .mail_read("/mail/conversations/{conversationId}", mail::conversation)
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
         .mail(
             Method::GET,
@@ -540,6 +609,20 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             download::attachment,
         )
         .mail(Method::GET, "/mail/limits", send::limits)
+        // Background sync: the person's choice and its status (see `sync_settings`).
+        .mail(
+            Method::GET,
+            "/mail/sync-settings",
+            sync_settings::get_sync_settings,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/sync-settings",
+            sync_settings::put_sync_settings,
+        )
+        // Passive: an open window asks about it by itself, so it must not keep
+        // the session alive or count as the person being active.
+        .mail_passive("/mail/sync-status", sync_settings::sync_status)
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
             Method::GET,
@@ -624,6 +707,7 @@ pub async fn require_classified(req: Request, next: Next) -> Response {
 /// Enforces a route's [`Access`] class, including the CSRF token for unsafe methods.
 async fn guard(
     access: Access,
+    idle: Idle,
     State(state): State<AppState>,
     mut req: Request,
     next: Next,
@@ -634,7 +718,10 @@ async fn guard(
         Access::PendingSignIn => two_step::authorize(&state, &mut req).await,
         Access::SignedIn => auth::authorize(&state, &mut req, false).await,
         Access::Administrator => auth::authorize(&state, &mut req, true).await,
-        Access::Mail => mail::authorize(&state, &mut req).await,
+        Access::Mail => {
+            let passive = idle.passive_for(&req);
+            mail::authorize(&state, &mut req, passive).await
+        }
     };
     match result {
         Ok(()) => next.run(req).await,
@@ -833,7 +920,12 @@ impl Modify for SecuritySchemes {
         description = "HTTP API of the WeMailIt engine, used by the web client.\n\n\
 Every error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are \
 refused with `csrf_rejected` when they come from another site; with a session they also \
-need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB \
+need the `X-CSRF-Token` header. The mail window sends `X-Passive-Request: 1` on the \
+reads it makes by itself after a sync by itself (`GET /mail/accounts`, \
+`/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations` and \
+`/mail/conversations/{conversationId}`): the session is checked as usual but its idle \
+time is not refreshed, as for `GET /mail/sync-status`; every other route ignores it. \
+Request bodies must be `application/json`, at most 64 KiB \
 (sending mail: `maxRequestBytes` from `GET /mail/limits`), \
 and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are \
 write-only: responses only say whether one is set. Times are Unix seconds."
@@ -907,6 +999,9 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         send::limits,
         send::send,
         send::sent_copy,
+        sync_settings::get_sync_settings,
+        sync_settings::put_sync_settings,
+        sync_settings::sync_status,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

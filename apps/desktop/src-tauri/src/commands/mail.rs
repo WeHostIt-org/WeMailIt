@@ -30,6 +30,7 @@
 //! [`InFlightGuard`]: a sync cut off at exit keeps what it synced.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,7 +39,8 @@ use serde::Serialize;
 use serde_json::Value;
 use wemailit_core::background::{
     gave_way_error, Attempt, BackgroundHost, BackgroundSync, BackgroundSyncConfig, Candidate,
-    CandidatesUnavailable, ManualSyncs, PressedSync, SharedResult, SyncResult, SyncSlots,
+    CandidatesUnavailable, ManualSyncs, PressedSync, SharedResult, SyncChoice, SyncResult,
+    SyncSlots,
 };
 use wemailit_core::{
     AccountId, ActionSelection, AuthDetail, ConversationId, DraftLink, Engine,
@@ -58,7 +60,8 @@ use super::wire::{
     MailAttachmentView, MailFolderView, MailLimitsView, MessageArgs, MessageBodyView,
     MessageHtmlStatus, MessageHtmlView, MoveArgs, MoveRole, NoArgs, RejectedRecipientView,
     SearchArgs, SearchPageView, SendArgs, SendResultView, SentCopyArgs, SentCopyStatus,
-    SentCopyView, SyncResultView, DEFAULT_PAGE, DEFAULT_SEARCH_PAGE, MAX_PAGE,
+    SentCopyView, SyncProblemCode, SyncProblemView, SyncResultView, SyncSettingsArgs,
+    SyncSettingsView, SyncStatusView, DEFAULT_PAGE, DEFAULT_SEARCH_PAGE, MAX_PAGE,
 };
 
 /// The mail command names, in [`dispatch`] order.
@@ -75,6 +78,9 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_move",
     "mail_send",
     "mail_sent_copy",
+    "mail_sync_settings",
+    "mail_set_sync_settings",
+    "mail_sync_status",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -111,6 +117,15 @@ struct Inner {
     background: Mutex<Option<BackgroundSync<AccountId>>>,
     /// The one sync slot, for `mail_sync_account` and background syncs.
     sync_slots: SyncSlots<(), Shared>,
+    /// How often mail syncs by itself (Settings → Mail), as saved.
+    sync_choice: Mutex<SyncChoice>,
+    /// Where the choice is saved ([`MailHost::set_settings_file`]); without
+    /// one (tests) it is kept in memory only.
+    settings_file: OnceLock<PathBuf>,
+    /// Held across a whole save of the choice (write, rename, then the choice
+    /// in use), so two saves never interleave and the file and the choice in
+    /// use always end as the same, the last one.
+    saving_choice: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -226,6 +241,9 @@ impl MailHost {
                 server_confirm: OnceLock::new(),
                 background: Mutex::new(None),
                 sync_slots: SyncSlots::new(),
+                sync_choice: Mutex::new(SyncChoice::default()),
+                settings_file: OnceLock::new(),
+                saving_choice: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -555,6 +573,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_move" => to_json(move_messages(host, parse(args)?).await),
         "mail_send" => to_json(send(host, parse(args)?).await),
         "mail_sent_copy" => to_json(sent_copy(host, parse(args)?).await),
+        "mail_sync_settings" => to_json(sync_settings(host, parse(args)?)),
+        "mail_set_sync_settings" => to_json(set_sync_settings(host, parse(args)?).await),
+        "mail_sync_status" => to_json(sync_status(host, parse(args)?).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -888,9 +909,20 @@ async fn run_account_sync(host: &MailHost, mail: &OwnerHandle, account: AccountI
 // Background sync
 // ---------------------------------------------------------------------------
 
-/// How often each account syncs by itself on the desktop. A constant for now:
-/// a setting needs its place in Settings first.
+/// How often each account syncs by itself on the desktop at most: the
+/// person's choice in Settings → Mail ([`SyncChoice`]) can only make it less
+/// frequent, or turn it off ("Only When I Press Sync").
 pub const BACKGROUND_SYNC_INTERVAL: Duration = wemailit_core::background::DEFAULT_INTERVAL;
+
+/// The file in the data directory that keeps the choice.
+pub const SYNC_SETTINGS_FILE: &str = "sync-settings.json";
+
+/// What [`SYNC_SETTINGS_FILE`] holds.
+#[derive(Debug, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSyncSettings {
+    choice: String,
+}
 
 /// How often the desktop reads its accounts again for background sync.
 pub const BACKGROUND_REFRESH: Duration = Duration::from_secs(15);
@@ -940,6 +972,14 @@ impl BackgroundHost for DesktopSync {
         let Ok(mail) = host.mail() else {
             return Ok(Vec::new());
         };
+        // "Only When I Press Sync": no account syncs by itself.
+        let choice = host.sync_choice();
+        let Some(minutes) = choice.minutes() else {
+            return Ok(Vec::new());
+        };
+        // The default follows the app's own interval (`None`).
+        let interval =
+            (choice != SyncChoice::Every5).then(|| Duration::from_secs(u64::from(minutes) * 60));
         let accounts = mail.accounts().await.map_err(|_| CandidatesUnavailable)?;
         let mut out = Vec::with_capacity(accounts.len());
         for account in accounts {
@@ -954,6 +994,7 @@ impl BackgroundHost for DesktopSync {
                 group: String::new(),
                 ready: !refused,
                 credential: host.password_epoch(account.id),
+                interval,
             });
         }
         Ok(out)
@@ -966,6 +1007,10 @@ impl BackgroundHost for DesktopSync {
         let Ok(mail) = host.mail() else {
             return Attempt::Skipped;
         };
+        // Chosen meanwhile: "Only When I Press Sync" starts nothing more.
+        if host.sync_choice() == SyncChoice::Manual {
+            return Attempt::Skipped;
+        }
         // Read before the slot is taken: waiting for the password lock (a
         // password change or a Server Settings check holds it) never holds
         // the slot, so a Sync pressed meanwhile is not kept waiting.
@@ -1087,6 +1132,63 @@ impl MailHost {
         }
     }
 
+    /// Where the background sync choice is saved (`<data dir>/`
+    /// [`SYNC_SETTINGS_FILE`]), and reads it from there. Only the first call
+    /// counts. A missing, unreadable or unknown file leaves the default
+    /// (every 5 minutes); only an unreadable one is logged, by kind.
+    pub fn set_settings_file(&self, path: PathBuf) {
+        if let Some(choice) = read_sync_settings(&path) {
+            *self.lock_choice() = choice;
+        }
+        let _ = self.inner.settings_file.set(path);
+    }
+
+    fn lock_choice(&self) -> std::sync::MutexGuard<'_, SyncChoice> {
+        self.inner
+            .sync_choice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How often mail syncs by itself, as chosen.
+    pub fn sync_choice(&self) -> SyncChoice {
+        *self.lock_choice()
+    }
+
+    /// Saves `choice` (to the settings file, if there is one) and uses it
+    /// from the next refresh of background sync (within 15 seconds).
+    ///
+    /// # Errors
+    ///
+    /// `internal` when the file cannot be written; the choice in use is then
+    /// unchanged.
+    async fn save_sync_choice(&self, choice: SyncChoice) -> Result<(), CommandError> {
+        // One save at a time, from the write to the choice in use.
+        let _saving = self.inner.saving_choice.lock().await;
+        if let Some(path) = self.inner.settings_file.get().cloned() {
+            tokio::task::spawn_blocking(move || write_sync_settings(&path, choice))
+                .await
+                .map_err(|_| CommandError::internal())?
+                .map_err(|err| {
+                    tracing::warn!(kind = ?err.kind(), "saving the sync choice failed");
+                    CommandError::internal()
+                })?;
+        }
+        *self.lock_choice() = choice;
+        Ok(())
+    }
+
+    /// What background sync publishes now (`None` while it does not run).
+    fn background_status(&self) -> Option<wemailit_core::background::StatusBoard<AccountId>> {
+        self.inner
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|b| !b.is_finished())
+            .map(BackgroundSync::status)
+    }
+
     /// Whether exiting must wait: background sync runs, or sends, Sent copies
     /// or mail changes do ([`Self::wind_down`]).
     pub fn needs_wind_down(&self) -> bool {
@@ -1110,6 +1212,193 @@ impl MailHost {
         }
         work.wait_idle(grace).await
     }
+}
+
+/// The largest settings file read: the app writes a few dozen bytes.
+const MAX_SYNC_SETTINGS_BYTES: u64 = 1024;
+
+/// Why a settings file that exists was not used (logged by kind only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnreadSettings {
+    TooLarge,
+    NotJson,
+    UnknownChoice,
+}
+
+/// The choice in `path`, if it holds one this app knows. A file that exists
+/// but is too large or does not parse is logged by kind (never its content)
+/// and leaves the default.
+fn read_sync_settings(path: &Path) -> Option<SyncChoice> {
+    use std::io::Read as _;
+    // At most one byte more than allowed is ever read, from the file that was
+    // opened (no size check of a path that could change before the read).
+    let read = std::fs::File::open(path).and_then(|file| {
+        let mut bytes = Vec::new();
+        file.take(MAX_SYNC_SETTINGS_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    });
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            tracing::warn!(kind = ?err.kind(), "reading the sync choice failed");
+            return None;
+        }
+    };
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SYNC_SETTINGS_BYTES {
+        tracing::warn!(kind = ?UnreadSettings::TooLarge, "the saved sync choice is not used");
+        return None;
+    }
+    let unread = match serde_json::from_slice::<SavedSyncSettings>(&bytes) {
+        Ok(saved) => match SyncChoice::parse(&saved.choice) {
+            Some(choice) => return Some(choice),
+            None => UnreadSettings::UnknownChoice,
+        },
+        Err(_) => UnreadSettings::NotJson,
+    };
+    tracing::warn!(kind = ?unread, "the saved sync choice is not used");
+    None
+}
+
+/// Writes `choice` to `path`: to a temporary file next to it first, written
+/// out and flushed to disk, then renamed over it, so a crash never leaves
+/// half a file. When the write, the flush or the rename fails, the temporary
+/// file is removed. On Unix the folder is flushed after the rename, so the
+/// new name itself survives a crash.
+fn write_sync_settings(path: &Path, choice: SyncChoice) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let saved = SavedSyncSettings {
+        choice: choice.as_str().to_owned(),
+    };
+    let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(&json)?;
+        file.sync_all()
+    });
+    if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        // Best effort: the error that matters is the write's.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    sync_parent_dir(path);
+    Ok(())
+}
+
+/// Flushes the folder holding `path` to disk (Unix: a rename is durable only
+/// once its folder is). The new file is in place already, so a failure is
+/// logged (by kind) rather than failing the save. Windows has no such step.
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if let Err(err) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+        tracing::warn!(kind = ?err.kind(), "flushing the settings folder failed");
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) {}
+
+/// `mail_sync_settings`: the background sync choice and what can be chosen.
+fn sync_settings(host: &MailHost, _: NoArgs) -> Result<SyncSettingsView, CommandError> {
+    // Like every mail command: nothing to choose without a running engine.
+    host.mail()?;
+    Ok(SyncSettingsView::of(
+        host.sync_choice(),
+        BACKGROUND_SYNC_INTERVAL,
+    ))
+}
+
+/// `mail_set_sync_settings`: saves the choice (counted with mail changes).
+async fn set_sync_settings(
+    host: &MailHost,
+    args: SyncSettingsArgs,
+) -> Result<SyncSettingsView, CommandError> {
+    // Like the getter and every mail command: nothing to change without a
+    // running engine.
+    host.mail()?;
+    host.hit(|s| &mut s.actions, |p| p.actions)?;
+    let choice = SyncChoice::from(args.request.choice);
+    if !SyncChoice::offered(BACKGROUND_SYNC_INTERVAL)
+        .iter()
+        .any(|(c, _)| *c == choice)
+    {
+        return Err(CommandError::problem(
+            "choice",
+            "not_offered",
+            "WeMailIt does not sync that often. Choose one of the offered choices.",
+        ));
+    }
+    host.save_sync_choice(choice).await?;
+    Ok(SyncSettingsView::of(choice, BACKGROUND_SYNC_INTERVAL))
+}
+
+/// `mail_sync_status`: whether a background sync runs, when the next is due,
+/// and when a folder last synced.
+async fn sync_status(host: &MailHost, _: NoArgs) -> Result<SyncStatusView, CommandError> {
+    let mail = host.mail()?;
+    let accounts = mail.accounts().await.map_err(|e| mail_error(&e))?;
+    let mut last: Option<i64> = None;
+    for account in &accounts {
+        let folders = mail
+            .list_folders(account.id)
+            .await
+            .map_err(|e| mail_error(&e))?;
+        for at in folders.iter().filter_map(|f| f.last_synced_at) {
+            last = Some(last.map_or(at, |l| l.max(at)));
+        }
+    }
+    let marker = mail.change_marker().await.map_err(|e| mail_error(&e))?;
+    let interval = host.sync_choice().interval(BACKGROUND_SYNC_INTERVAL);
+    // Only a time in the future is answered, as on the server: a due time
+    // that has passed (waiting for another sync to end) is left out.
+    let (instant_now, now) = (tokio::time::Instant::now(), unix_now());
+    let at = |instant: tokio::time::Instant| {
+        wemailit_core::background::unix_if_future(instant, instant_now, now)
+    };
+    let (running, next, problems) = match host.background_status() {
+        Some(board) => {
+            let all = board.summary(|_| true);
+            let next = interval.and(all.next).and_then(at);
+            let mut entries = if interval.is_some() {
+                board.select(|_| true)
+            } else {
+                Vec::new()
+            };
+            entries.sort_by_key(|(id, _)| id.0);
+            let problems = entries
+                .into_iter()
+                .filter_map(|(id, s)| {
+                    let problem = if s.password_refused {
+                        SyncProblemCode::PasswordRefused
+                    } else if s.failing {
+                        SyncProblemCode::NotSynced
+                    } else {
+                        return None;
+                    };
+                    Some(SyncProblemView {
+                        account_id: id.0.to_string(),
+                        problem,
+                        next_try_at: s.next.and_then(at),
+                    })
+                })
+                .collect();
+            (all.running, next, problems)
+        }
+        None => (false, None, Vec::new()),
+    };
+    Ok(SyncStatusView {
+        running,
+        next_sync_at: next,
+        last_synced_at: last,
+        interval_minutes: interval.and_then(|i| u32::try_from(i.as_secs() / 60).ok()),
+        change_marker: marker.to_string(),
+        problems,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1551,5 +1840,92 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err, CommandError::not_found());
+    }
+
+    #[tokio::test]
+    async fn without_an_engine_the_sync_choice_is_not_changed_nor_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(SYNC_SETTINGS_FILE);
+        let host = MailHost::new(None);
+        host.set_settings_file(file.clone());
+        let err = dispatch(
+            &host,
+            "mail_set_sync_settings",
+            serde_json::json!({ "request": { "choice": "every30" } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, CommandError::engine_not_running());
+        assert_eq!(host.sync_choice(), SyncChoice::Every5);
+        assert!(!file.exists());
+    }
+
+    /// Saves that overlap end with the file and the choice in use agreeing,
+    /// and leave no temporary file behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn overlapping_saves_leave_the_file_and_the_choice_in_use_agreeing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(SYNC_SETTINGS_FILE);
+        let host = MailHost::new(None);
+        host.set_settings_file(file.clone());
+        for _ in 0..20 {
+            let saves: Vec<_> = [
+                SyncChoice::Every15,
+                SyncChoice::Every30,
+                SyncChoice::Manual,
+                SyncChoice::Every5,
+            ]
+            .into_iter()
+            .map(|choice| {
+                let host = host.clone();
+                tokio::spawn(async move { host.save_sync_choice(choice).await })
+            })
+            .collect();
+            for save in saves {
+                save.await.unwrap().unwrap();
+            }
+            assert_eq!(read_sync_settings(&file), Some(host.sync_choice()));
+            assert!(!file.with_extension("json.tmp").exists());
+        }
+    }
+
+    #[test]
+    fn a_settings_file_that_is_too_large_damaged_or_unknown_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(SYNC_SETTINGS_FILE);
+        assert_eq!(read_sync_settings(&file), None, "missing");
+        write_sync_settings(&file, SyncChoice::Every30).unwrap();
+        assert_eq!(read_sync_settings(&file), Some(SyncChoice::Every30));
+        // Exactly the most allowed: read.
+        let mut most = br#"{"choice":"every15"}"#.to_vec();
+        most.resize(usize::try_from(MAX_SYNC_SETTINGS_BYTES).unwrap(), b' ');
+        std::fs::write(&file, &most).unwrap();
+        assert_eq!(read_sync_settings(&file), Some(SyncChoice::Every15));
+        // One byte more: refused (at most that many bytes are read).
+        let mut large = most;
+        large.push(b' ');
+        std::fs::write(&file, &large).unwrap();
+        assert_eq!(read_sync_settings(&file), None);
+        std::fs::write(&file, b"not json").unwrap();
+        assert_eq!(read_sync_settings(&file), None);
+        std::fs::write(&file, br#"{"choice":"every1"}"#).unwrap();
+        assert_eq!(read_sync_settings(&file), None);
+    }
+
+    /// A save that fails (here the rename: a folder holds the file's name)
+    /// leaves no temporary file behind.
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(SYNC_SETTINGS_FILE);
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("keep"), b"x").unwrap();
+        assert!(write_sync_settings(&file, SyncChoice::Every30).is_err());
+        assert!(!file.with_extension("json.tmp").exists());
+        // Saved normally afterwards, nothing is left over either.
+        let file = dir.path().join("other.json");
+        write_sync_settings(&file, SyncChoice::Every30).unwrap();
+        assert_eq!(read_sync_settings(&file), Some(SyncChoice::Every30));
+        assert!(!file.with_extension("json.tmp").exists());
     }
 }

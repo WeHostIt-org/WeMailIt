@@ -123,6 +123,12 @@ pub enum ErrorCode {
     /// Two-step verification cannot be turned off: the policy requires it for
     /// this person (403).
     TwoStepRequired,
+    /// This sign-in (Mailbox Login) opens only some of the person's mail
+    /// accounts, so it cannot change what applies to all of them, such as how
+    /// often their mail syncs by itself (403). Sign in with the WeMailIt
+    /// password, or with Mailbox Login of an account at the same mail server
+    /// as all the others.
+    PartialMailAccess,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

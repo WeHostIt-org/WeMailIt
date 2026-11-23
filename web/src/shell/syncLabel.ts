@@ -2,6 +2,22 @@ import { clock } from "../mail/format.ts";
 import type { SourceStatus } from "../mail/model.ts";
 import type { IconName } from "../ui/Icon.tsx";
 import type { SyncState } from "./SyncChip.tsx";
+import type { BackgroundSync } from "./useSyncStatus.ts";
+
+/**
+ * The Sync button's tooltip: "Sync Now", and when mail syncs by itself how often and
+ * when next ("Sync Now. Syncs every 15 minutes; next at 10:35.").
+ */
+export function backgroundTip(background: BackgroundSync | null | undefined): string {
+  if (!background?.intervalMinutes) return "Sync Now";
+  const every =
+    background.intervalMinutes === 1
+      ? "Syncs every minute"
+      : `Syncs every ${String(background.intervalMinutes)} minutes`;
+  return background.next
+    ? `Sync Now. ${every}; next at ${clock(background.next)}.`
+    : `Sync Now. ${every}.`;
+}
 
 /** What a sync of the server's mail says now: the chip's words, its icon, any problem. */
 export function serverLabel(

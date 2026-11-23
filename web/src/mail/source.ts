@@ -12,7 +12,7 @@ import type {
   SearchQuery,
   SearchResults,
 } from "./model.ts";
-import type { SaveOutcome } from "../api/types.ts";
+import type { ReadOptions, SaveOutcome } from "../api/types.ts";
 
 /**
  * Where the mail view gets its data.
@@ -31,11 +31,20 @@ export interface MailSource {
   /** The source's clock. Date groups ("Today", "Yesterday") are relative to it. */
   now(): Date;
 
-  /** Accounts, folders with counts, tags, quarantine and connection status. */
-  getOverview(): Promise<MailboxOverview>;
+  /**
+   * Accounts, folders with counts, tags, quarantine and connection status. `options.byItself`:
+   * loaded again by itself after a sync by itself (see `ReadOptions`), not for the person.
+   */
+  getOverview(options?: ReadOptions): Promise<MailboxOverview>;
+
+  /**
+   * A sync by itself changed the stored mail: the next loads read the accounts and
+   * folders (counts, last sync) again instead of the ones kept since the source was made.
+   */
+  forgetFolders?(): void;
 
   /** Conversations for a folder, tag or virtual view, filtered and sorted. */
-  listConversations(query: ConversationQuery): Promise<Conversation[]>;
+  listConversations(query: ConversationQuery, options?: ReadOptions): Promise<Conversation[]>;
 
   /**
    * Conversations whose messages match the search, the newest match first (then
@@ -44,8 +53,8 @@ export interface MailSource {
    */
   search?(query: SearchQuery): Promise<SearchResults>;
 
-  /** The messages of one conversation, oldest first. */
-  getMessages(conversationId: string): Promise<Message[]>;
+  /** The messages of one conversation, oldest first (`options`: as for `getOverview`). */
+  getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]>;
 
   /** The body of a message whose `bodyText` is null. Plain text only. */
   getBody(messageId: string): Promise<MessageBody>;
@@ -108,3 +117,6 @@ export interface MailSource {
     options: { excludeId?: string; limit: number },
   ): Promise<Conversation[]>;
 }
+
+/** A load the window makes by itself after a sync by itself (see `ReadOptions`). */
+export const BY_ITSELF: ReadOptions = { byItself: true };

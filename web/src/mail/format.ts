@@ -187,3 +187,8 @@ export function bodyBlocks(text: string): BodyBlock[] {
         : { kind: "paragraph", lines },
     );
 }
+
+/** "2 New Messages": the conversations that arrived above the rows in view. */
+export function newMessagesLabel(n: number): string {
+  return `${String(n)} ${n === 1 ? "New Message" : "New Messages"}`;
+}

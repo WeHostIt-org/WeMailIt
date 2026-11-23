@@ -72,6 +72,87 @@ mail (the sync chip's "last synced" time moves on).
   first time 10 to 40 seconds after it starts, and 10 to 55 seconds after an account is
   added. A Sync you press that works counts as the account's sync: the next background
   sync comes one interval after it.
+- **Your choice.** In **Settings → Mail** choose **Every 5 Minutes**, **Every 15
+  Minutes**, **Every 30 Minutes** or **Only When I Press Sync**. The choice is saved at
+  once ("Saved") and kept: on the web server for you, for all your accounts; in the
+  desktop app for all accounts on that computer. It can only make syncing less frequent
+  than the server's interval: on a server set to 15 minutes, Every 5 Minutes is not
+  offered, and each choice is named by how often it really syncs. The default (when you
+  have chosen nothing) is the first choice offered, which follows the administrator's
+  interval: it syncs as often as the server does, is named by that interval ("Every 5
+  Minutes" on a default server, "Every 15 Minutes" on a server set to 15, "Every Minute"
+  on a server set to 1) and is marked **Recommended**. A choice you saved that the
+  server no longer allows is shown, and used, as the choice that syncs as often as the
+  server. **Only When I Press Sync** takes your accounts out of background sync
+  completely, also when WeMailIt opens; Sync still works. A new choice applies from the
+  next sync (in the desktop app within about 15 seconds). Choices made quickly one
+  after the other (for example with the arrow keys) are saved one at a time, and the
+  one chosen last is always the one saved last. When the web server does not sync by
+  itself (`WEMAILIT_BACKGROUND_SYNC_MINUTES` is 0), the page says so and keeps your
+  choice for when it does. You can read and change only your own choice. A session
+  signed in with a Mail Account that opens only some of your accounts (see
+  [Whose Mail a Session Opens](sign-in.md#whose-mail-a-session-opens)) can read the
+  choice but not change it (`403 partial_mail_access`; the page says to sign in with
+  your WeMailIt password to change it), since the choice is for all your accounts. So
+  can a Mail Account session that opens none of your accounts (you have none yet, for
+  example because the mailbox is not added automatically): it proves nothing about
+  your mail. A session signed in with your WeMailIt password can always change it.
+- **What you see.** The sync chip's icon turns while a background sync runs; the chip
+  keeps its words and its tooltip, stays pressable, and pressing it joins that sync.
+  Its tooltip says how often your mail syncs and when next ("Sync Now. Syncs every 5
+  minutes; next at 10:40."); a next time that has passed is not shown until the next
+  answer. While an account waits for another sync of yours to end, its time has come
+  but its sync has not started: the status then names no next time at all (rather than
+  "now"), in the web server and the desktop app alike. On wide windows the status bar shows it too ("Last Sync 10:35 · Next 10:40").
+- **How the window learns of it.** The mail window asks the status about once a minute
+  (every 10 seconds while a background sync runs, at once when the tab or window
+  becomes visible again, and not while it is hidden). On the web server this ask is
+  *passive*: it does not count as using WeMailIt, so a tab left open does not keep the
+  session from idling out nor keep your accounts in background sync (the 30 minutes
+  below count from your last other request). The answer carries a **change marker**
+  that moves only when a sync changed your stored mail (new, changed or removed
+  messages or folders); a sync that found nothing new moves the last-sync time only.
+  The marker starts at a random number each time the server or the app starts, so it
+  tells nothing but "changed".
+  An answer to an older ask never replaces the answer to a newer one.
+- **When the window loads again.** Only when the change marker moved, and once the
+  background sync has ended: then the folder counts and the list load again in place.
+  Nothing else is replaced: the open conversation stays open, and it loads again only
+  when its own row changed (a new reply). A reply that arrived in it is added at the end,
+  collapsed and marked **New**, with **1 New Message Below** above the quick reply; a
+  reply you are typing keeps its text, the focus and the caret. A conversation that was
+  moved or deleted in another mail program while open stays in the reading pane, with
+  "This conversation was moved or deleted in another mail program.", until you leave
+  it. In the list the rows you are looking at stay where they are (the first row in view
+  that is still listed and did not move up holds its place), and a **1 New Message** (or
+  **N New Messages**) button above the list takes you to the new rows at the top.
+  Another folder, filter, sort or search starts at the top, with nothing counted. If
+  such a reload fails, what is shown stays, without an error (the next one tries
+  again); only the first load and a Sync you press show "Cannot load mail". Actions you
+  take yourself (archive, flag, mark read) do not move the marker; they update the
+  window as they always have. On the web server these loads made by the window itself
+  are passive too: they carry `X-Passive-Request: 1`, so an open tab that only follows
+  mail arriving still lets the session idle out (and your accounts leave background
+  sync) as if it only asked the status. Loads after a Sync you press, a click, choosing
+  another folder and the first load are ordinary requests.
+- **Notices.** When a background sync of an account failed, the chip says **1 Account
+  Not Synced** (or **N Accounts Not Synced**) and opens a notice that names the
+  account, says when it is tried again, lists the accounts that did sync, and offers
+  **Sync Again**; the account's heading in the folder pane gets a warning mark (a key
+  mark when its password was refused), with the reason on pointing. The status carries
+  only a code for this (`not_synced` or `password_refused`), never the mail server's
+  own text. A refused password shows **Sign In Again** on the web (a new sign-in
+  stores the new password) and **Password Needed** in the desktop app, also while your
+  other accounts sync. A Sync you pressed that failed shows **Sync Failed · 10:20** with
+  a notice: the reason, when mail last synced, when it is tried again, and **Sync
+  Again**.
+- **Offline.** Without a connection (the browser's or system's own signal) the chip
+  says **Offline · Synced 10:20**; pressing it still tries once. When the connection is
+  back, the window asks the status at once (a passive ask; mail that synced by itself
+  meanwhile loads as above). It also syncs at once, unless you chose Only When I Press
+  Sync, but only if you used the window (a click or tap, a key, or switching to it) in
+  the last 30 minutes: a window left alone sends nothing in your name; its accounts
+  sync at the usual interval while you count as active.
 - **Whose accounts, on the web server.** Only the accounts of people who used WeMailIt
   in the last 30 minutes: a signed-in session (with a WeMailIt password or a Mail
   Account) that made a request in that time. A Mail Account session takes part only
@@ -306,10 +387,10 @@ kept, until a new password is entered or a Sync you press works.
 ## Not Supported Yet
 
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
-- Push notifications for new mail (IMAP IDLE), and telling an open browser tab that
-  new mail arrived. Mail arrives when a sync runs (in the background every few
-  minutes, or when you press Sync), and the mail window shows it when it next reads
-  the mail.
+- Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs (in the
+  background every few minutes, or when you press Sync); the mail window learns of it
+  within about a minute (see [Background Sync](#background-sync)).
+- A choice per account: the choice in Settings → Mail is for all accounts.
 - Searching on the mail server (IMAP SEARCH), for mail that is not synced yet. Only the
   local copy is searched.
 - Deleting mail permanently, or emptying Trash: WeMailIt never does either (see

@@ -1545,3 +1545,163 @@ async fn winding_down_for_exit_stops_background_sync() {
     assert!(!f.mail.needs_wind_down());
     release.notify_one();
 }
+
+// ---------------------------------------------------------------------------
+// How often mail syncs by itself (Settings, Mail)
+// ---------------------------------------------------------------------------
+
+fn unix_now() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// The choice is read, saved to the data directory, kept across a restart
+/// and checked strictly; an unknown name or an unknown field is refused and
+/// changes nothing; a damaged file is ignored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sync_choice_is_saved_kept_and_checked() {
+    let mut f = fixture().await;
+    let file = f.dir.join(mail::SYNC_SETTINGS_FILE);
+    f.mail.set_settings_file(file.clone());
+    let settings = f.call("mail_sync_settings", json!({})).await;
+    assert_eq!(settings["choice"], "every5", "{settings}");
+    assert_eq!(settings["serverMinutes"], 5);
+    let names: Vec<&str> = settings["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["choice"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["every5", "every15", "every30", "manual"]);
+    assert!(!file.exists(), "nothing is written until a choice is made");
+
+    let saved = f
+        .call(
+            "mail_set_sync_settings",
+            json!({ "request": { "choice": "every30" } }),
+        )
+        .await;
+    assert_eq!(saved["choice"], "every30");
+    assert!(file.is_file());
+    assert_eq!(f.mail.sync_choice().as_str(), "every30");
+
+    for bad in [
+        json!({ "request": { "choice": "every10" } }),
+        json!({ "request": { "choice": "Every5" } }),
+        json!({ "request": { "choice": "every5", "extra": 1 } }),
+        json!({ "request": {} }),
+        json!({}),
+    ] {
+        let e = f.fail("mail_set_sync_settings", bad.clone()).await;
+        assert_eq!((code(&e), e.status), ("invalid_body", 400), "{bad}");
+    }
+    assert_eq!(f.mail.sync_choice().as_str(), "every30", "unchanged");
+
+    // A restart reads it again.
+    f.reopen();
+    f.mail.set_settings_file(file.clone());
+    let settings = f.call("mail_sync_settings", json!({})).await;
+    assert_eq!(settings["choice"], "every30");
+
+    // A damaged or foreign file is ignored: the default applies.
+    std::fs::write(&file, b"{\"choice\":\"every1\"}").unwrap();
+    f.reopen();
+    f.mail.set_settings_file(file.clone());
+    assert_eq!(f.mail.sync_choice().as_str(), "every5");
+    std::fs::write(&file, vec![b' '; 4096]).unwrap();
+    f.reopen();
+    f.mail.set_settings_file(file);
+    assert_eq!(f.mail.sync_choice().as_str(), "every5");
+}
+
+/// "Only When I Press Sync" syncs nothing by itself and shows no next time;
+/// Every 5 Minutes syncs and then waits five minutes (the app's own interval
+/// is a floor, never a ceiling); a changed choice is planned from the last
+/// sync; Sync pressed works with every choice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_sync_follows_the_choice_and_reports_the_next_time() {
+    let f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.call(
+        "mail_set_sync_settings",
+        json!({ "request": { "choice": "manual" } }),
+    )
+    .await;
+    f.mail
+        .start_background_sync(fast_background(), &tokio::runtime::Handle::current());
+    let connections = f.imap.connections();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(f.imap.connections(), connections, "synced by itself");
+    assert_eq!(f.inbox_subjects(id).await, Vec::<String>::new());
+    let status = f.call("mail_sync_status", json!({})).await;
+    assert_eq!(status["running"], false, "{status}");
+    assert_eq!(status["nextSyncAt"], Value::Null);
+    assert_eq!(status["intervalMinutes"], Value::Null);
+    assert_eq!(status["lastSyncedAt"], Value::Null);
+
+    // Sync pressed works with "Only When I Press Sync".
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+    let status = f.call("mail_sync_status", json!({})).await;
+    let last = status["lastSyncedAt"].as_i64().expect("a last sync");
+    assert!((unix_now() - last).abs() < 60, "{status}");
+
+    // Every 15 Minutes: the account is synced by itself after the refresh,
+    // then the next sync is about 15 minutes away (not the app's 1 s; the
+    // default, Every 5 Minutes, would follow the app's own interval).
+    f.call(
+        "mail_set_sync_settings",
+        json!({ "request": { "choice": "every15" } }),
+    )
+    .await;
+    f.imap
+        .add_message("INBOX", "m2@example.net", "Fresh News", "Just in.");
+    f.wait_for_subject(id, "Fresh News").await;
+    let started = std::time::Instant::now();
+    let next = loop {
+        let status = f.call("mail_sync_status", json!({})).await;
+        assert_eq!(status["intervalMinutes"], 15, "{status}");
+        if let Some(next) = status["nextSyncAt"].as_i64() {
+            if status["running"] == false {
+                break next;
+            }
+        }
+        assert!(started.elapsed() < DEADLINE, "no next time: {status}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let wait = next - unix_now();
+    assert!((700..=1100).contains(&wait), "next in {wait} s");
+
+    // Every 30 Minutes: planned from that sync, within the refresh.
+    f.call(
+        "mail_set_sync_settings",
+        json!({ "request": { "choice": "every30" } }),
+    )
+    .await;
+    let started = std::time::Instant::now();
+    loop {
+        let status = f.call("mail_sync_status", json!({})).await;
+        let replanned = status["intervalMinutes"] == 30
+            && status["nextSyncAt"]
+                .as_i64()
+                .is_some_and(|next| next - unix_now() > 1500);
+        if replanned {
+            break;
+        }
+        assert!(started.elapsed() < DEADLINE, "not replanned: {status}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Stopped: no next time any more.
+    f.mail.stop_background_sync().await;
+    let status = f.call("mail_sync_status", json!({})).await;
+    assert_eq!(status["nextSyncAt"], Value::Null);
+    assert_eq!(status["running"], false);
+}

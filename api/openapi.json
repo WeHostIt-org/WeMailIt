@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "WeMailIt API",
-    "description": "HTTP API of the WeMailIt engine, used by the web client.\n\nEvery error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are refused with `csrf_rejected` when they come from another site; with a session they also need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB (sending mail: `maxRequestBytes` from `GET /mail/limits`), and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are write-only: responses only say whether one is set. Times are Unix seconds.",
+    "description": "HTTP API of the WeMailIt engine, used by the web client.\n\nEvery error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are refused with `csrf_rejected` when they come from another site; with a session they also need the `X-CSRF-Token` header. The mail window sends `X-Passive-Request: 1` on the reads it makes by itself after a sync by itself (`GET /mail/accounts`, `/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations` and `/mail/conversations/{conversationId}`): the session is checked as usual but its idle time is not refreshed, as for `GET /mail/sync-status`; every other route ignores it. Request bodies must be `application/json`, at most 64 KiB (sending mail: `maxRequestBytes` from `GET /mail/limits`), and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are write-only: responses only say whether one is set. Times are Unix seconds.",
     "license": {
       "name": "UNLICENSED",
       "identifier": "UNLICENSED"
@@ -4873,6 +4873,193 @@
         ]
       }
     },
+    "/mail/sync-settings": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Your background sync choice (Settings → Mail).",
+        "operationId": "get_sync_settings",
+        "responses": {
+          "200": {
+            "description": "Your choice and what you can choose",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSettingsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Changes how often your mail syncs by itself. Saved at once; the next\nbackground sync is planned from the last one (within a minute).",
+        "operationId": "put_sync_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved; your choice and what you can choose",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncSettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields or an unknown choice)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session), `csrf_rejected`, or `partial_mail_access` (a Mailbox Login session that opens only some of your mail accounts: the choice applies to all of them)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a choice more frequent than this server allows (`choice`, `not_offered`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (counted with changes to your mail, 120 a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/sync-status": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Whether your mail syncs by itself now, when next, when it last synced, and\nwhich accounts it cannot sync. Cheap, and **passive**: an open mail window\nasks about once a minute by itself, so this request neither extends the\nsession's idle time nor counts as you using WeMailIt (for the 30 minutes\nof background sync after you last did). The window loads its lists again\nonly when `changeMarker` differs from the last one it saw.",
+        "operationId": "sync_status",
+        "responses": {
+          "200": {
+            "description": "Background sync now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncStatusView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/setup/complete": {
       "post": {
         "tags": [
@@ -6066,6 +6253,7 @@
           "confirm_required",
           "wrong_step",
           "two_step_required",
+          "partial_mail_access",
           "internal"
         ]
       },
@@ -8791,6 +8979,72 @@
           }
         }
       },
+      "SyncChoiceName": {
+        "type": "string",
+        "description": "How often a person's mail syncs by itself.",
+        "enum": [
+          "every5",
+          "every15",
+          "every30",
+          "manual"
+        ]
+      },
+      "SyncChoiceView": {
+        "type": "object",
+        "description": "One choice the server offers.",
+        "required": [
+          "choice"
+        ],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/SyncChoiceName",
+            "description": "The choice."
+          },
+          "minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How often it syncs here, in minutes (never more often than the\nserver allows); `null` for `manual`.",
+            "minimum": 0
+          }
+        }
+      },
+      "SyncProblemCode": {
+        "type": "string",
+        "description": "Why one of the person's accounts is not syncing by itself now.",
+        "enum": [
+          "not_synced",
+          "password_refused"
+        ]
+      },
+      "SyncProblemView": {
+        "type": "object",
+        "description": "One of the person's accounts that background sync cannot sync now.",
+        "required": [
+          "accountId",
+          "problem"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The account."
+          },
+          "nextTryAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When background sync tries it again (Unix seconds); `null` when it does\nnot until something changes, or when that time has come (it waits for\nanother sync of yours to end)."
+          },
+          "problem": {
+            "$ref": "#/components/schemas/SyncProblemCode",
+            "description": "What is wrong, as a code (never the mail server's text)."
+          }
+        }
+      },
       "SyncResultView": {
         "type": "object",
         "description": "The result of a sync request.",
@@ -8823,6 +9077,50 @@
           }
         }
       },
+      "SyncSettingsRequest": {
+        "type": "object",
+        "description": "The body of `PUT /mail/sync-settings`.",
+        "required": [
+          "choice"
+        ],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/SyncChoiceName",
+            "description": "The new choice; one of the offered `choices`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SyncSettingsView": {
+        "type": "object",
+        "description": "The person's background sync choice and what they can choose.",
+        "required": [
+          "choice",
+          "choices"
+        ],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/SyncChoiceName",
+            "description": "Their choice, as one of `choices`: the default (`every5`) when they\nmade none, and the offered one that syncs as often when theirs is more\nfrequent than this server allows."
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncChoiceView"
+            },
+            "description": "What they can choose: only intervals the server allows, most frequent\nfirst, each once, then `manual`."
+          },
+          "serverMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The server's interval in minutes (`WEMAILIT_BACKGROUND_SYNC_MINUTES`);\n`null` when background sync is off on this server (the choice is kept\nfor when it is on again).",
+            "minimum": 0
+          }
+        }
+      },
       "SyncStatus": {
         "type": "string",
         "description": "Whether a sync finished within the request.",
@@ -8830,6 +9128,57 @@
           "completed",
           "running"
         ]
+      },
+      "SyncStatusView": {
+        "type": "object",
+        "description": "Whether the person's mail syncs by itself now, and when next.",
+        "required": [
+          "running",
+          "changeMarker",
+          "problems"
+        ],
+        "properties": {
+          "changeMarker": {
+            "type": "string",
+            "description": "Changes when a sync changed their stored mail (new, changed or removed\nmessages or folders). The mail window loads its lists again only when\nthis differs from the last one it saw; compare for equality only."
+          },
+          "intervalMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How often their mail syncs by itself now, in minutes; `null` for only\nwhen they press Sync, or when background sync is off on this server.",
+            "minimum": 0
+          },
+          "lastSyncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When one of their folders last synced (Unix seconds), if ever."
+          },
+          "nextSyncAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the next background sync of one of their accounts is due (Unix\nseconds); `null` when none is planned (only when they press Sync,\nbackground sync off, or no account with a stored password), and when\nthe time has come but the sync has not started yet (it waits for another\nsync of yours to end): only a time in the future is answered."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SyncProblemView"
+            },
+            "description": "Their accounts that background sync cannot sync now, with why; empty\nwhen every one syncs (or background sync is off)."
+          },
+          "running": {
+            "type": "boolean",
+            "description": "A background sync of one of their accounts runs now."
+          }
+        }
       },
       "TestSsoRequest": {
         "type": "object",

@@ -115,6 +115,9 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
+    ("GET", "/mail/sync-status"),
+    ("GET", "/mail/sync-settings"),
+    ("PUT", "/mail/sync-settings"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second
@@ -219,6 +222,49 @@ async fn mail_routes_are_exactly_the_reviewed_list() {
         .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
         .collect();
     assert_eq!(mail, expected);
+}
+
+/// Passive routes do not refresh the session's idle time or count as the
+/// person being active; only the mail window's status poll is one.
+#[tokio::test]
+async fn passive_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let passive: Vec<(String, String, Access)> = table
+        .iter()
+        .filter(|r| r.passive)
+        .map(|r| (r.method.to_string(), r.path.to_owned(), r.access))
+        .collect();
+    assert_eq!(
+        passive,
+        [(
+            "GET".to_owned(),
+            "/mail/sync-status".to_owned(),
+            Access::Mail
+        )]
+    );
+
+    // Passive when asked (`X-Passive-Request: 1` on a GET): exactly the mail
+    // reads the mail window makes again by itself after a sync by itself.
+    let when_asked: Vec<(String, String, Access)> = table
+        .iter()
+        .filter(|r| r.passive_when_asked)
+        .map(|r| (r.method.to_string(), r.path.to_owned(), r.access))
+        .collect();
+    let expected: Vec<(String, String, Access)> = [
+        "/mail/accounts",
+        "/mail/accounts/{accountId}/folders",
+        "/mail/folders/{folderId}/conversations",
+        "/mail/conversations/{conversationId}",
+    ]
+    .iter()
+    .map(|p| ("GET".to_owned(), (*p).to_owned(), Access::Mail))
+    .collect();
+    assert_eq!(when_asked, expected);
+    // No route is both, and none of the SSO routes is either.
+    assert!(!table.iter().any(|r| r.passive && r.passive_when_asked));
+    let (_, sso) = sso_routes(&s.state);
+    assert!(!sso.iter().any(|r| r.passive || r.passive_when_asked));
 }
 
 /// Recovery sessions cannot open mail: 403 on every mail route, before any id is

@@ -71,6 +71,10 @@ import {
   type MailClient,
   type MailFolderWire,
   type MailLimits,
+  type ReadOptions,
+  type SyncChoice,
+  type SyncSettingsWire,
+  type SyncStatusWire,
   type MessageBodyWire,
   type MessageHtmlWire,
   type SearchPageWire,
@@ -94,6 +98,12 @@ import {
 export const API_BASE = "/api/v1";
 
 const CSRF_HEADER = "X-CSRF-Token";
+
+/**
+ * Sent (as `1`) on the mail reads the window makes by itself (`ReadOptions.byItself`): the
+ * server then does not count them as the person being active.
+ */
+export const PASSIVE_HEADER = "X-Passive-Request";
 
 /**
  * Which CSRF token a request needs: the setup session's, the session's, the pending
@@ -240,8 +250,16 @@ class Transport {
     return null;
   }
 
-  async request(method: Method, path: string, csrf: Csrf, body?: unknown): Promise<Reply> {
+  async request(
+    method: Method,
+    path: string,
+    csrf: Csrf,
+    body?: unknown,
+    options?: ReadOptions,
+  ): Promise<Reply> {
     const headers: Record<string, string> = { Accept: "application/json" };
+    // Only on reads: the server ignores it everywhere but its marked GET routes.
+    if (options?.byItself === true && method === "GET") headers[PASSIVE_HEADER] = "1";
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (csrf !== "none") {
       const token = this.tokens[csrf];
@@ -1351,11 +1369,15 @@ function sendResult(reply: Reply, texts: MailTexts): SendResult {
  * `ReplyMailClient` reads the replies, so both clients show the same texts.
  */
 export interface MailExchange {
-  accounts(): Promise<Reply>;
-  folders(accountId: string): Promise<Reply>;
-  conversations(folderId: string, page: { offset: number; limit: number }): Promise<Reply>;
+  accounts(options?: ReadOptions): Promise<Reply>;
+  folders(accountId: string, options?: ReadOptions): Promise<Reply>;
+  conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+    options?: ReadOptions,
+  ): Promise<Reply>;
   search(request: SearchParamsWire): Promise<Reply>;
-  conversation(conversationId: string): Promise<Reply>;
+  conversation(conversationId: string, options?: ReadOptions): Promise<Reply>;
   body(messageId: string): Promise<Reply>;
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
@@ -1365,29 +1387,40 @@ export interface MailExchange {
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
   sentCopy(accountId: string, idempotencyKey: string): Promise<Reply>;
   syncAccount(accountId: string): Promise<Reply>;
+  syncSettings(): Promise<Reply>;
+  setSyncSettings(choice: SyncChoice): Promise<Reply>;
+  syncStatus(): Promise<Reply>;
 }
 
 class HttpMailExchange implements MailExchange {
   constructor(private readonly http: Transport) {}
 
-  accounts(): Promise<Reply> {
-    return this.http.request("GET", "/mail/accounts", "none");
+  accounts(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/accounts", "none", undefined, options);
   }
 
-  folders(accountId: string): Promise<Reply> {
+  folders(accountId: string, options?: ReadOptions): Promise<Reply> {
     return this.http.request(
       "GET",
       `/mail/accounts/${encodeURIComponent(accountId)}/folders`,
       "none",
+      undefined,
+      options,
     );
   }
 
-  conversations(folderId: string, page: { offset: number; limit: number }): Promise<Reply> {
+  conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+    options?: ReadOptions,
+  ): Promise<Reply> {
     const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
     return this.http.request(
       "GET",
       `/mail/folders/${encodeURIComponent(folderId)}/conversations?${query}`,
       "none",
+      undefined,
+      options,
     );
   }
 
@@ -1395,11 +1428,13 @@ class HttpMailExchange implements MailExchange {
     return this.http.request("POST", "/mail/search", "session", request);
   }
 
-  conversation(conversationId: string): Promise<Reply> {
+  conversation(conversationId: string, options?: ReadOptions): Promise<Reply> {
     return this.http.request(
       "GET",
       `/mail/conversations/${encodeURIComponent(conversationId)}`,
       "none",
+      undefined,
+      options,
     );
   }
 
@@ -1459,6 +1494,18 @@ class HttpMailExchange implements MailExchange {
       "session",
     );
   }
+
+  syncSettings(): Promise<Reply> {
+    return this.http.request("GET", "/mail/sync-settings", "none");
+  }
+
+  setSyncSettings(choice: SyncChoice): Promise<Reply> {
+    return this.http.request("PUT", "/mail/sync-settings", "session", { choice });
+  }
+
+  syncStatus(): Promise<Reply> {
+    return this.http.request("GET", "/mail/sync-status", "none");
+  }
 }
 
 export interface ReplyMailClientOptions {
@@ -1488,16 +1535,16 @@ export class ReplyMailClient implements MailClient {
   }
 
   /** GET /mail/accounts → 200 `MailAccountView[]`. */
-  async accounts(): Promise<MailAccountWire[]> {
-    const list = objects(await this.get(this.exchange.accounts(), "Loading accounts")) as
+  async accounts(options?: ReadOptions): Promise<MailAccountWire[]> {
+    const list = objects(await this.get(this.exchange.accounts(options), "Loading accounts")) as
       MailAccountWire[] | null;
     if (!list) throw new ApiError("Unexpected accounts from the server", 200);
     return list;
   }
 
   /** GET /mail/accounts/{id}/folders → 200 `MailFolderView[]`; 404 not yours or gone. */
-  async folders(accountId: string): Promise<MailFolderWire[]> {
-    const body = await this.get(this.exchange.folders(accountId), "Loading folders");
+  async folders(accountId: string, options?: ReadOptions): Promise<MailFolderWire[]> {
+    const body = await this.get(this.exchange.folders(accountId, options), "Loading folders");
     const list = objects(body) as MailFolderWire[] | null;
     if (!list) throw new ApiError("Unexpected folders from the server", 200);
     return list;
@@ -1507,9 +1554,10 @@ export class ReplyMailClient implements MailClient {
   async conversations(
     folderId: string,
     page: { offset: number; limit: number },
+    options?: ReadOptions,
   ): Promise<ConversationPageWire> {
     const body = await this.get(
-      this.exchange.conversations(folderId, page),
+      this.exchange.conversations(folderId, page, options),
       "Loading conversations",
     );
     if (!isObject(body) || objects(body.items) === null)
@@ -1563,9 +1611,9 @@ export class ReplyMailClient implements MailClient {
   }
 
   /** GET /mail/conversations/{id} → 200 `ConversationView`. */
-  async conversation(conversationId: string): Promise<ConversationWire> {
+  async conversation(conversationId: string, options?: ReadOptions): Promise<ConversationWire> {
     const body = await this.get(
-      this.exchange.conversation(conversationId),
+      this.exchange.conversation(conversationId, options),
       "Loading the conversation",
     );
     if (!isObject(body) || objects(body.messages) === null)
@@ -1745,6 +1793,82 @@ export class ReplyMailClient implements MailClient {
       };
     throw mailFailure(reply, "Syncing", this.texts);
   }
+
+  /** GET /mail/sync-settings → 200 `SyncSettingsView`. */
+  async syncSettings(): Promise<SyncSettingsWire> {
+    return syncSettingsOf(
+      await this.get(this.exchange.syncSettings(), "Loading the sync settings"),
+    );
+  }
+
+  /**
+   * PUT /mail/sync-settings `SyncSettingsRequest` → 200 `SyncSettingsView`; 422
+   * `not_offered` (more often than the server syncs) with its own text; 429.
+   */
+  async setSyncSettings(choice: SyncChoice): Promise<SyncSettingsWire> {
+    const reply = await this.exchange.setSyncSettings(choice);
+    if (reply.status === 200) return syncSettingsOf(reply.body);
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new ApiError(
+        errorFields(reply.body)[0]?.message ?? "This choice cannot be saved.",
+        422,
+        "validation_failed",
+      );
+    if (reply.status === 403 && errorCode(reply.body) === "partial_mail_access")
+      throw new ApiError(PARTIAL_MAIL_ACCESS, 403, "partial_mail_access");
+    throw mailFailure(reply, "Saving the sync setting", this.texts);
+  }
+
+  /** GET /mail/sync-status → 200 `SyncStatusView`. */
+  async syncStatus(): Promise<SyncStatusWire> {
+    const body = await this.get(this.exchange.syncStatus(), "Checking for new mail");
+    const time = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v));
+    if (
+      !isObject(body) ||
+      typeof body.running !== "boolean" ||
+      !time(body.nextSyncAt) ||
+      !time(body.lastSyncedAt) ||
+      !(body.intervalMinutes === null || typeof body.intervalMinutes === "number") ||
+      typeof body.changeMarker !== "string" ||
+      !(objects(body.problems)?.every(isSyncProblem) ?? false)
+    )
+      throw new ApiError("Unexpected sync status from the server", 200);
+    return body as unknown as SyncStatusWire;
+  }
+}
+
+/** `403 partial_mail_access`: the choice applies to every account; this sign-in opens some. */
+export const PARTIAL_MAIL_ACCESS =
+  "This sign-in opens only some of your mail accounts, so it cannot change how often all of them sync. Sign in with your WeMailIt password to change it.";
+
+function isSyncProblem(p: Record<string, unknown>): boolean {
+  return (
+    typeof p.accountId === "string" &&
+    (p.problem === "not_synced" || p.problem === "password_refused") &&
+    (p.nextTryAt === null || (typeof p.nextTryAt === "number" && Number.isFinite(p.nextTryAt)))
+  );
+}
+
+const SYNC_CHOICES: readonly SyncChoice[] = ["every5", "every15", "every30", "manual"];
+
+function isSyncChoice(v: unknown): v is SyncChoice {
+  return typeof v === "string" && (SYNC_CHOICES as readonly string[]).includes(v);
+}
+
+/** A `SyncSettingsView`, checked; throws on anything else. */
+function syncSettingsOf(body: unknown): SyncSettingsWire {
+  const choices = objects(isObject(body) ? body.choices : null);
+  if (
+    !isObject(body) ||
+    !isSyncChoice(body.choice) ||
+    !choices ||
+    !choices.every(
+      (c) => isSyncChoice(c.choice) && (c.minutes === null || typeof c.minutes === "number"),
+    ) ||
+    !(body.serverMinutes === null || typeof body.serverMinutes === "number")
+  )
+    throw new ApiError("Unexpected sync settings from the server", 200);
+  return body as unknown as SyncSettingsWire;
 }
 
 export function createHttpClients(options: HttpOptions = {}): ApiClients {

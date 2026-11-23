@@ -140,8 +140,9 @@ struct Inner {
     mail_options: MailOptions,
     /// One sync at a time per owner, pressed or in the background.
     sync_slots: wemailit_core::background::SyncSlots<String, api::mail::SharedSyncResult>,
-    /// Where Syncs that worked are reported while background sync runs.
-    manual_syncs: Mutex<Option<wemailit_core::background::ManualSyncs<background::Key>>>,
+    /// Background sync while it runs: where Syncs that worked are reported,
+    /// what it publishes for the mail window, and its interval.
+    background: Mutex<Option<background::Running>>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
@@ -243,7 +244,7 @@ impl AppState {
                 mailbox_clients: Mutex::new(std::collections::HashMap::new()),
                 mail_options: options.mail,
                 sync_slots: wemailit_core::background::SyncSlots::new(),
-                manual_syncs: Mutex::new(None),
+                background: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
                 searching: Mutex::new(std::collections::HashMap::new()),
@@ -322,15 +323,27 @@ impl AppState {
     /// A Sync of `account` that person `user` pressed worked (for the
     /// background sync schedule, if it runs).
     pub(crate) fn report_manual_sync(&self, user: i64, account: wemailit_core::AccountId) {
-        if let Some(manual) = self
+        if let Some(running) = self
             .inner
-            .manual_syncs
+            .background
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
         {
-            manual.synced(background::Key { user, account });
+            running.manual.synced(background::Key { user, account });
         }
+    }
+
+    /// Background sync as it runs now (`None` when it does not): its
+    /// interval and what it publishes for the mail window.
+    pub(crate) fn background_status(&self) -> Option<background::Running> {
+        self.inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|r| !r.manual.is_closed())
+            .cloned()
     }
 
     /// Ends the running background sync of the person with public id
@@ -489,16 +502,20 @@ impl AppState {
         &self,
         options: &background::BackgroundOptions,
     ) -> anyhow::Result<wemailit_core::background::BackgroundSync<background::Key>> {
-        let mut manual = self
+        let mut current = self
             .inner
-            .manual_syncs
+            .background
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if manual.as_ref().is_some_and(|m| !m.is_closed()) {
+        if current.as_ref().is_some_and(|r| !r.manual.is_closed()) {
             anyhow::bail!("background mail sync already runs");
         }
         let running = background::spawn(self, options);
-        *manual = Some(running.manual_syncs());
+        *current = Some(background::Running {
+            manual: running.manual_syncs(),
+            status: running.status(),
+            interval: options.schedule.interval,
+        });
         Ok(running)
     }
 
@@ -523,11 +540,11 @@ impl AppState {
     #[doc(hidden)]
     pub fn background_sync_running(&self) -> bool {
         self.inner
-            .manual_syncs
+            .background
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
-            .is_some_and(|m| !m.is_closed())
+            .is_some_and(|r| !r.manual.is_closed())
     }
 
     /// Rebuilds the mail engine's connect policy from the stored settings. Called

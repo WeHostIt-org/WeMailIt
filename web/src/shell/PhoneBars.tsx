@@ -6,7 +6,7 @@ import { MAX_SEARCH_CHARS } from "../mail/searchText.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import type { PasswordNeeded, SyncControl } from "./SyncChip.tsx";
-import { serverLabel } from "./syncLabel.ts";
+import { backgroundTip, serverLabel } from "./syncLabel.ts";
 import type { DrawerButton, SearchBox } from "./TopBar.tsx";
 
 /**
@@ -94,16 +94,24 @@ function SyncButton({ status, sync }: { status: SourceStatus; sync: SyncControl 
       </button>
     );
   const busy = sync.state.kind === "syncing";
+  // Syncing by itself: the icon turns, and Sync can still be pressed (offline: it tries
+  // once).
+  const turning = !busy && sync.background?.running === true;
   return (
     <button
       type="button"
       className="icon-btn tap sync-btn"
-      aria-label="Sync Now"
-      aria-busy={busy}
+      aria-label={turning ? "Sync Now. Syncing by itself now" : "Sync Now"}
+      title={
+        sync.online === false
+          ? "Offline. Press to try to sync once."
+          : backgroundTip(sync.background)
+      }
+      aria-busy={busy ? true : undefined}
       disabled={busy}
       onClick={sync.onSync}
     >
-      <Icon name="refresh" size="lg" className={busy ? "spin" : ""} />
+      <Icon name="refresh" size="lg" className={busy || turning ? "spin" : ""} />
     </button>
   );
 }
@@ -135,9 +143,11 @@ export function StatusLine({
   let words: string;
   let problem: string | null = null;
   let warn = false;
+  const failing = sync?.background?.problems.filter((p) => p.problem === "not_synced") ?? [];
+  const addressOf = (id: string) => sync?.accounts?.find((a) => a.id === id)?.address ?? id;
   if (status.state === "sample") words = "Sample Data";
-  else if (status.state === "offline")
-    words = status.lastSync ? `Offline · Showing Mail As Of ${clock(status.lastSync)}` : "Offline";
+  else if (status.state === "offline" || sync?.online === false)
+    words = status.lastSync ? `Offline · Synced ${clock(status.lastSync)}` : "Offline";
   else if (status.state === "server" && sync) {
     if (password && sync.state.kind !== "syncing") {
       words = "Password Needed";
@@ -147,6 +157,15 @@ export function StatusLine({
           ? ` Your other accounts synced at ${clock(password.othersSyncedAt)}.`
           : ""
       } Mail already downloaded is still here.`;
+    } else if (failing.length > 0 && sync.state.kind !== "syncing") {
+      words = `${String(failing.length)} ${failing.length === 1 ? "Account Not Synced" : "Accounts Not Synced"}`;
+      warn = true;
+      problem = failing
+        .map(
+          (p) =>
+            `${addressOf(p.accountId)}: could not connect to the mail server.${p.nextTry ? ` WeMailIt tries again at ${clock(p.nextTry)}.` : ""}`,
+        )
+        .join(" ");
     } else {
       const label = serverLabel(status, sync.state);
       words = label.text;
@@ -185,6 +204,21 @@ export function StatusLine({
       {problem && open && (
         <div className="status-strip" id={stripId} role="region" aria-label={words}>
           <p>{problem}</p>
+          {!password && sync && (
+            <div className="acts">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setOpen(false);
+                  sync.onSync();
+                }}
+              >
+                <Icon name="refresh" size="sm" />
+                Sync Again
+              </button>
+            </div>
+          )}
           {password && sync && (
             <div className="acts">
               <button

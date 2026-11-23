@@ -19,6 +19,15 @@ fn candidate(key: u32, group: &str) -> Candidate<u32> {
         group: group.to_owned(),
         ready: true,
         credential: 1,
+        interval: None,
+    }
+}
+
+/// [`candidate`] with its own interval (the person's choice).
+fn every(key: u32, group: &str, interval: Duration) -> Candidate<u32> {
+    Candidate {
+        interval: Some(interval),
+        ..candidate(key, group)
     }
 }
 
@@ -1045,4 +1054,308 @@ async fn a_join_waits_for_the_result_and_gets_none_when_the_sync_stops() {
     let join = stopped.join();
     drop(stopped);
     assert_eq!(join.wait().await, None);
+}
+
+// ---------------------------------------------------------------------------
+// The person's choice and what a window shows
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_choices_have_fixed_names_and_minutes() {
+    let names: Vec<&str> = SyncChoice::ALL.iter().map(|c| c.as_str()).collect();
+    assert_eq!(names, ["every5", "every15", "every30", "manual"]);
+    for c in SyncChoice::ALL {
+        assert_eq!(SyncChoice::parse(c.as_str()), Some(c));
+    }
+    // Only the exact names: no case, spaces, numbers or other spellings.
+    for bad in [
+        "", "Every5", "every5 ", "5", "every10", "never", "MANUAL", "every_5",
+    ] {
+        assert_eq!(SyncChoice::parse(bad), None, "{bad:?}");
+    }
+    assert_eq!(SyncChoice::default(), SyncChoice::Every5);
+    assert_eq!(SyncChoice::Every15.minutes(), Some(15));
+    assert_eq!(SyncChoice::Manual.minutes(), None);
+}
+
+#[test]
+fn a_choice_can_only_make_syncing_less_frequent_than_the_host() {
+    let five = 5 * MIN;
+    assert_eq!(SyncChoice::Every5.interval(five), Some(5 * MIN));
+    assert_eq!(SyncChoice::Every30.interval(five), Some(30 * MIN));
+    assert_eq!(SyncChoice::Manual.interval(five), None);
+    // A server set to 20 minutes: 5 and 15 become 20, 30 stays 30.
+    let twenty = 20 * MIN;
+    assert_eq!(SyncChoice::Every5.interval(twenty), Some(twenty));
+    assert_eq!(SyncChoice::Every15.interval(twenty), Some(twenty));
+    assert_eq!(SyncChoice::Every30.interval(twenty), Some(30 * MIN));
+    // A server set to 1 minute: the default follows it; the others keep
+    // their own minutes.
+    assert_eq!(SyncChoice::Every5.interval(MIN), Some(MIN));
+    assert_eq!(SyncChoice::Every15.interval(MIN), Some(15 * MIN));
+}
+
+#[test]
+fn only_choices_the_host_allows_are_offered_once_each() {
+    let offered = |floor: Duration| -> Vec<(&str, Option<u64>)> {
+        SyncChoice::offered(floor)
+            .into_iter()
+            .map(|(c, i)| (c.as_str(), i.map(|i| i.as_secs() / 60)))
+            .collect()
+    };
+    assert_eq!(
+        offered(5 * MIN),
+        [
+            ("every5", Some(5)),
+            ("every15", Some(15)),
+            ("every30", Some(30)),
+            ("manual", None)
+        ]
+    );
+    // More frequent than the server's 15 minutes is not offered.
+    assert_eq!(
+        offered(15 * MIN),
+        [
+            ("every15", Some(15)),
+            ("every30", Some(30)),
+            ("manual", None)
+        ]
+    );
+    // A server between two choices: the most frequent choice syncs as often
+    // as the server allows.
+    assert_eq!(
+        offered(10 * MIN),
+        [
+            ("every5", Some(10)),
+            ("every15", Some(15)),
+            ("every30", Some(30)),
+            ("manual", None)
+        ]
+    );
+    // A server more frequent than 5 minutes: the default follows it.
+    assert_eq!(
+        offered(MIN),
+        [
+            ("every5", Some(1)),
+            ("every15", Some(15)),
+            ("every30", Some(30)),
+            ("manual", None)
+        ]
+    );
+    assert_eq!(
+        offered(2 * 60 * MIN),
+        [("every30", Some(120)), ("manual", None)]
+    );
+    // What is shown for a stored choice: the offered one that syncs as often.
+    assert_eq!(SyncChoice::Every5.shown(15 * MIN), SyncChoice::Every15);
+    assert_eq!(SyncChoice::Every5.shown(2 * 60 * MIN), SyncChoice::Every30);
+    assert_eq!(SyncChoice::Manual.shown(2 * 60 * MIN), SyncChoice::Manual);
+    assert_eq!(SyncChoice::Every15.shown(5 * MIN), SyncChoice::Every15);
+}
+
+#[test]
+fn an_account_with_a_longer_interval_waits_that_long() {
+    let mut s = schedule(BackgroundSyncConfig::default());
+    let t0 = Instant::now();
+    s.update(t0, [every(1, "a", 15 * MIN)]);
+    assert_eq!(s.interval(&1), Some(15 * MIN));
+    // Shorter than the host's interval: the host's.
+    let mut other = schedule(BackgroundSyncConfig::default());
+    other.update(t0, [every(2, "b", MIN)]);
+    assert_eq!(other.interval(&2), Some(5 * MIN));
+    let start = s.state(&1).unwrap().due;
+    assert_eq!(s.take_due(start), vec![1]);
+    s.finish(&1, start, Attempt::Synced);
+    assert!(within(s.state(&1).unwrap().due, start, 15 * MIN, 10));
+    // Failures back off from its own interval, at most an hour.
+    let now = s.state(&1).unwrap().due;
+    assert_eq!(s.take_due(now), vec![1]);
+    s.finish(&1, now, Attempt::Failed);
+    assert!(within(s.state(&1).unwrap().due, now, 15 * MIN, 10));
+    for _ in 0..6 {
+        let now = s.state(&1).unwrap().due;
+        assert_eq!(s.take_due(now), vec![1]);
+        s.finish(&1, now, Attempt::Failed);
+        assert!(s.state(&1).unwrap().due - now <= 60 * MIN);
+    }
+    // A Sync pressed: one of its own intervals later.
+    s.manual_synced(&1, t0);
+    assert!(within(s.state(&1).unwrap().due, t0, 15 * MIN, 10));
+}
+
+#[test]
+fn a_changed_choice_is_planned_from_the_last_sync() {
+    let config = BackgroundSyncConfig {
+        jitter_percent: 0,
+        ..BackgroundSyncConfig::default()
+    };
+    let mut s = schedule(config);
+    let t0 = Instant::now();
+    s.update(t0, [candidate(1, "a")]);
+    let start = s.state(&1).unwrap().due;
+    assert_eq!(s.take_due(start), vec![1]);
+    s.finish(&1, start, Attempt::Synced);
+    assert_eq!(s.state(&1).unwrap().due, start + 5 * MIN);
+    // Three minutes after the sync the person chooses every 15 minutes: the
+    // next one comes 15 minutes after the last, not after the change.
+    let changed = start + 3 * MIN;
+    s.update(changed, [every(1, "a", 15 * MIN)]);
+    assert_eq!(s.state(&1).unwrap().due, start + 15 * MIN);
+    // Back to every 5 minutes eight minutes after it: due at once.
+    let back = start + 8 * MIN;
+    s.update(back, [candidate(1, "a")]);
+    assert_eq!(s.state(&1).unwrap().due, back);
+    assert_eq!(s.take_due(back), vec![1]);
+}
+
+#[test]
+fn the_snapshot_says_what_runs_and_what_is_due() {
+    let config = BackgroundSyncConfig {
+        max_parallel: 2,
+        ..BackgroundSyncConfig::default()
+    };
+    let mut s = schedule(config);
+    let t0 = Instant::now();
+    s.update(t0, [candidate(1, "a"), candidate(2, "b")]);
+    let snap = s.snapshot();
+    assert_eq!(snap[&1].next, Some(s.state(&1).unwrap().due));
+    assert!(!snap[&1].running);
+    let due = s.state(&1).unwrap().due.max(s.state(&2).unwrap().due);
+    assert_eq!(s.take_due(due).len(), 2);
+    let snap = s.snapshot();
+    assert!(snap[&1].running && snap[&2].running);
+    assert_eq!(snap[&1].next, None, "no next time while it runs");
+    // Parked after a refused password: not synced by itself, so no next time.
+    s.finish(&2, due, Attempt::PasswordRefused);
+    assert_eq!(
+        s.snapshot()[&2],
+        KeyStatus {
+            running: false,
+            next: None,
+            failing: false,
+            password_refused: true,
+        }
+    );
+
+    let board = StatusBoard::new();
+    board.publish(s.snapshot());
+    assert!(board.summary(|_| true).running);
+    s.finish(&1, due, Attempt::Synced);
+    board.publish(s.snapshot());
+    let next = s.state(&1).unwrap().due;
+    assert_eq!(
+        board.summary(|_| true),
+        GroupStatus {
+            running: false,
+            next: Some(next)
+        }
+    );
+    assert_eq!(board.summary(|k| *k == 2), GroupStatus::default());
+    assert_eq!(board.get(&1).map(|k| k.next), Some(Some(next)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_loop_publishes_running_syncs_and_next_times_and_clears_them_when_stopped() {
+    let host = FakeHost::new(
+        vec![candidate(1, "ada"), every(2, "bea", 15 * MIN)],
+        Duration::from_secs(20),
+    );
+    let mut config = BackgroundSyncConfig::every(DEFAULT_INTERVAL);
+    config.max_parallel = 4;
+    let sync =
+        BackgroundSync::spawn_seeded(host.clone(), config, 5, &tokio::runtime::Handle::current());
+    let board = sync.status();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(board.summary(|_| true).next.is_some());
+    // While one syncs, the board says so.
+    let mut seen_running = false;
+    for _ in 0..400 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if board.get(&1).is_some_and(|k| k.running) {
+            seen_running = true;
+            break;
+        }
+    }
+    assert!(seen_running);
+    tokio::time::sleep(Duration::from_secs(25)).await;
+    let after = board.get(&1).unwrap();
+    assert!(!after.running);
+    let next = after.next.unwrap();
+    assert!(
+        next > Instant::now() + 4 * MIN,
+        "{:?}",
+        next - Instant::now()
+    );
+    // Bea's account waits its own 15 minutes after its sync.
+    tokio::time::sleep(6 * MIN).await;
+    let last_two = host
+        .syncs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| *k == 2)
+        .map(|(_, at)| *at)
+        .max()
+        .expect("Bea's account synced in the first interval");
+    let next_two = board.get(&2).unwrap().next.unwrap();
+    assert!(within(
+        next_two,
+        last_two + Duration::from_secs(20),
+        15 * MIN,
+        10
+    ));
+    sync.stop().await;
+    assert_eq!(board.summary(|_| true), GroupStatus::default());
+}
+
+#[test]
+fn the_snapshot_says_which_accounts_fail() {
+    let config = BackgroundSyncConfig {
+        max_parallel: 2,
+        ..BackgroundSyncConfig::default()
+    };
+    let mut s = schedule(config);
+    let t0 = Instant::now();
+    s.update(t0, [candidate(1, "a"), candidate(2, "b")]);
+    let due = s.state(&1).unwrap().due.max(s.state(&2).unwrap().due);
+    assert_eq!(s.take_due(due).len(), 2);
+    s.finish(&1, due, Attempt::Failed);
+    s.finish(&2, due, Attempt::PasswordRefused);
+    let board = StatusBoard::new();
+    board.publish(s.snapshot());
+    let mut picked = board.select(|_| true);
+    picked.sort_by_key(|(k, _)| *k);
+    assert!(picked[0].1.failing && !picked[0].1.password_refused);
+    assert!(picked[0].1.next.is_some(), "a failed one is tried again");
+    assert!(!picked[1].1.failing && picked[1].1.password_refused);
+    assert_eq!(board.select(|k| *k == 2).len(), 1);
+    // A sync that works clears it.
+    let again = s.state(&1).unwrap().due;
+    assert_eq!(s.take_due(again), vec![1]);
+    s.finish(&1, again, Attempt::Synced);
+    assert!(!s.snapshot()[&1].failing);
+}
+
+/// A due time that has come (an account waiting for another sync of the
+/// person to end) is answered as no time, never as "now", so a status does
+/// not tell when other syncs run; a time ahead is always after now.
+#[test]
+fn only_a_time_in_the_future_is_answered() {
+    let base = Instant::now();
+    let now = 1_800_000_000;
+    assert_eq!(unix_if_future(base, base, now), None);
+    assert_eq!(
+        unix_if_future(base, base + Duration::from_secs(5), now),
+        None,
+        "a due time that has passed"
+    );
+    assert_eq!(
+        unix_if_future(base + Duration::from_secs(300), base, now),
+        Some(now + 300)
+    );
+    assert_eq!(
+        unix_if_future(base + Duration::from_millis(400), base, now),
+        Some(now + 1),
+        "less than a second ahead is still after now"
+    );
 }

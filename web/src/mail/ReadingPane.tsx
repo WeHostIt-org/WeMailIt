@@ -2,6 +2,8 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -17,9 +19,10 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
-import { asyncValue, useAsync } from "../ui/useAsync.ts";
+import { asyncValue, useAsync, useKeptValue } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
+import { BY_ITSELF } from "./source.ts";
 import { frameTitle, HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
 import type { ActionNotice } from "./actionNotice.ts";
 import { keyName } from "./floating.ts";
@@ -97,6 +100,27 @@ interface ReadingPaneProps {
   narrow?: NarrowReader | undefined;
   /** The More button of the phone or two-pane toolbar (the focus comes back to it). */
   moreRef?: RefObject<HTMLButtonElement | null> | undefined;
+  /**
+   * The conversation was moved or deleted in another mail program while it was open: it
+   * stays here, with a note, until the person leaves it.
+   */
+  movedAway?: boolean | undefined;
+  /**
+   * The list the conversation comes from was loaded by itself after a sync by itself: when
+   * the conversation changed, its messages load again by itself too (`ReadOptions.byItself`).
+   */
+  listedByItself?: boolean | undefined;
+}
+
+const MOVED_AWAY = "This conversation was moved or deleted in another mail program.";
+
+function MovedAwayNote() {
+  return (
+    <p className="reader-note" role="status">
+      <Icon name="info" size="sm" />
+      {MOVED_AWAY}
+    </p>
+  );
 }
 
 /** A toolbar button that runs `run`, or the "Not Available Yet" one without it. */
@@ -281,6 +305,8 @@ export function ReadingPane({
   phone,
   narrow,
   moreRef,
+  movedAway = false,
+  listedByItself = false,
 }: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
@@ -363,6 +389,7 @@ export function ReadingPane({
         {actions?.notice && (
           <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
         )}
+        {conversation && movedAway && <MovedAwayNote />}
         {conversation && (
           <Thread
             key={conversation.id}
@@ -370,6 +397,7 @@ export function ReadingPane({
             owner={owner}
             tags={tags}
             phone={phone}
+            listedByItself={listedByItself}
           />
         )}
         {toast}
@@ -577,10 +605,17 @@ export function ReadingPane({
         <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
       )}
 
+      {!multi && shown && movedAway && <MovedAwayNote />}
       {multi && several ? (
         <SeveralSummary several={several} />
       ) : shown ? (
-        <Thread key={shown.id} conversation={shown} owner={owner} tags={tags} />
+        <Thread
+          key={shown.id}
+          conversation={shown}
+          owner={owner}
+          tags={tags}
+          listedByItself={listedByItself}
+        />
       ) : (
         <div className="reader-scroll">
           <div className="pane-empty">
@@ -602,43 +637,96 @@ function Thread({
   owner,
   tags,
   phone,
+  listedByItself = false,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
   /** The phone: only the newest message open, and the Reply bar (decisions 13, 14). */
   phone?: PhoneReader | undefined;
+  /** The row comes from a list loaded by itself (see `ReadingPaneProps`). */
+  listedByItself?: boolean | undefined;
 }) {
   const source = useMailSource();
   const compose = useCompose();
   const draftKey = replyKey(conversation.id);
   const hasDraft = compose.drafts.has(draftKey);
-  const load = useCallback(() => source.getMessages(conversation.id), [source, conversation.id]);
-  const messages = useAsync(load);
+  // The conversation's messages load again only when the conversation itself changed (a
+  // background sync brought a reply): the list row's count or date moved. Meanwhile, and
+  // when such a reload fails, the messages shown stay (design/mockups/background-sync.html,
+  // view 2).
+  const revision = `${String(conversation.messageCount)}:${String(conversation.lastDate.getTime())}`;
+  // A reload because the row changed in a list that was loaded by itself is made by itself
+  // too, and marked so (ReadOptions.byItself); the first load, a new source (a pressed Sync)
+  // and a change the person made load as usual. Read by the load, set before it runs.
+  const latest = useRef({ revision, listedByItself });
+  useLayoutEffect(() => {
+    latest.current = { revision, listedByItself };
+  });
+  const loaded = useRef<{ source: unknown; revision: string } | null>(null);
+  const load = useCallback(() => {
+    const now = latest.current;
+    const before = loaded.current;
+    loaded.current = { source, revision: now.revision };
+    const byItself =
+      now.listedByItself && before?.source === source && before.revision !== now.revision;
+    return source.getMessages(conversation.id, byItself ? BY_ITSELF : undefined);
+  }, [source, conversation.id]);
+  const messages = useAsync(load, revision);
+  const kept = useKeptValue(messages, [source, conversation.id]);
   // A reply's defaults and quote once the conversation has loaded, or why there are
   // none when it failed or is empty, so Send is never held for good. Here rather than
-  // in the composer, so a reply that was popped out is settled too.
+  // in the composer, so a reply that was popped out is settled too. A reply that has its
+  // context already is left as it is (withConversation), so typing goes on undisturbed.
   const { update, mine } = compose;
-  const settled = messages.status === "loading" ? null : messages;
+  const settled = useMemo(
+    () =>
+      kept.value !== undefined
+        ? { messages: kept.value }
+        : kept.error !== null
+          ? { error: kept.error }
+          : null,
+    [kept.value, kept.error],
+  );
   useEffect(() => {
     if (!hasDraft || !settled) return;
-    update(draftKey, (d) =>
-      withConversation(
-        d,
-        settled.status === "ready" ? { messages: settled.value } : { error: settled.error },
-        mine,
-      ),
-    );
+    update(draftKey, (d) => withConversation(d, settled, mine));
   }, [hasDraft, settled, update, draftKey, mine]);
   // Messages the user expanded or collapsed, relative to the default (the newest two
   // open; on a phone only the newest).
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const now = source.now();
 
-  const list = messages.status === "ready" ? messages.value : [];
+  const list = kept.value ?? [];
   const openByDefault = phone ? 1 : 2;
-  const isExpanded = (m: Message, index: number) =>
-    index >= list.length - openByDefault !== toggled.has(m.id);
+  // The messages of the first load, and which of them were open by default. Messages that
+  // arrive later are added collapsed and marked New; the ones open stay open.
+  const [first, setFirst] = useState<{
+    ids: ReadonlySet<string>;
+    open: ReadonlySet<string>;
+  } | null>(null);
+  if (first === null && kept.value !== undefined)
+    setFirst({
+      ids: new Set(list.map((m) => m.id)),
+      open: new Set(list.slice(Math.max(0, list.length - openByDefault)).map((m) => m.id)),
+    });
+  const arrived = first ? list.filter((m) => !first.ids.has(m.id)) : [];
+  // How many arrived messages "New Message Below" already pointed to.
+  const [pointed, setPointed] = useState(0);
+  const isExpanded = (m: Message) => (first ? first.open.has(m.id) : false) !== toggled.has(m.id);
+  const isNew = (m: Message) => first !== null && !first.ids.has(m.id);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const showArrived = () => {
+    setPointed(arrived.length);
+    const firstNew = arrived[0];
+    if (!firstNew) return;
+    const card = threadRef.current?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(firstNew.id)}"]`,
+    );
+    card?.scrollIntoView({ block: "start" });
+    card?.querySelector<HTMLElement>(".mail-head")?.focus();
+  };
+  const below = arrived.length - pointed;
   const toggle = (id: string) => {
     setToggled((current) => {
       const next = new Set(current);
@@ -688,19 +776,20 @@ function Thread({
             </div>
           </div>
 
-          {messages.status === "error" && (
+          {kept.error !== null && (
             <p className="reader-error" role="alert">
-              Cannot load this conversation: {messages.error}
+              Cannot load this conversation: {kept.error}
             </p>
           )}
-          <div className="thread">
-            {list.map((m, i) => (
+          <div className="thread" ref={threadRef}>
+            {list.map((m) => (
               <MessageCard
                 key={m.id}
                 message={m}
                 owner={owner}
                 now={now}
-                expanded={isExpanded(m, i)}
+                isNew={isNew(m)}
+                expanded={isExpanded(m)}
                 onToggle={() => {
                   toggle(m.id);
                 }}
@@ -719,6 +808,14 @@ function Thread({
         </div>
       </div>
 
+      {below > 0 && (
+        <div className="new-below-wrap">
+          <button type="button" className="new-pill is-new" onClick={showArrived}>
+            <Icon name="arrowDown" size="sm" />
+            {below === 1 ? "1 New Message Below" : `${String(below)} New Messages Below`}
+          </button>
+        </div>
+      )}
       {phone && (
         <div className="reply-bar" role="toolbar" aria-label="Reply">
           {REPLY_BUTTONS.map((b) =>
@@ -819,6 +916,8 @@ interface MessageCardProps {
   message: Message;
   owner: Person;
   now: Date;
+  /** Arrived by a background sync while the conversation was open. */
+  isNew?: boolean;
   expanded: boolean;
   onToggle: () => void;
 }
@@ -828,7 +927,14 @@ function firstLineOf(text: string): string {
   return blocks[0]?.kind === "paragraph" ? blocks[0].lines.join(" ") : text;
 }
 
-function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCardProps) {
+function MessageCard({
+  message: m,
+  owner,
+  now,
+  isNew = false,
+  expanded,
+  onToggle,
+}: MessageCardProps) {
   const bodyId = `body-${m.id}`;
   const firstLine = m.bodyText === null ? (m.snippet ?? "") : firstLineOf(m.bodyText);
   const recipients = [
@@ -841,7 +947,8 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
   return (
     <section
       className={expanded ? "card mail" : "card mail collapsed"}
-      aria-label={`Message from ${m.from.name}, ${spokenDay(m.date, now)}`}
+      data-message-id={m.id}
+      aria-label={`${isNew ? "New message" : "Message"} from ${m.from.name}, ${spokenDay(m.date, now)}`}
     >
       <button
         type="button"
@@ -855,6 +962,7 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
           <span className="name">
             {m.from.name}
             {expanded && <span className="addr"> &lt;{m.from.address}&gt;</span>}
+            {isNew && <span className="msg-new-badge">New</span>}
           </span>
           {expanded ? (
             recipients && <span className="to">{recipients}</span>

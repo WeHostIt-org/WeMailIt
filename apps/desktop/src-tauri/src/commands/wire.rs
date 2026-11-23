@@ -432,6 +432,127 @@ impl From<wemailit_core::AccountSyncReport> for SyncResultView {
     }
 }
 
+/// `SyncChoiceName`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncChoiceName {
+    /// Every 5 minutes (the default).
+    Every5,
+    /// Every 15 minutes.
+    Every15,
+    /// Every 30 minutes.
+    Every30,
+    /// Only when the person presses Sync.
+    Manual,
+}
+
+impl From<wemailit_core::background::SyncChoice> for SyncChoiceName {
+    fn from(c: wemailit_core::background::SyncChoice) -> Self {
+        use wemailit_core::background::SyncChoice as C;
+        match c {
+            C::Every5 => Self::Every5,
+            C::Every15 => Self::Every15,
+            C::Every30 => Self::Every30,
+            C::Manual => Self::Manual,
+        }
+    }
+}
+
+impl From<SyncChoiceName> for wemailit_core::background::SyncChoice {
+    fn from(c: SyncChoiceName) -> Self {
+        match c {
+            SyncChoiceName::Every5 => Self::Every5,
+            SyncChoiceName::Every15 => Self::Every15,
+            SyncChoiceName::Every30 => Self::Every30,
+            SyncChoiceName::Manual => Self::Manual,
+        }
+    }
+}
+
+/// `SyncChoiceView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncChoiceView {
+    /// The choice.
+    pub choice: SyncChoiceName,
+    /// How often it syncs, in minutes; `null` for `manual`.
+    pub minutes: Option<u32>,
+}
+
+/// `SyncSettingsView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSettingsView {
+    /// The choice, as one of `choices`.
+    pub choice: SyncChoiceName,
+    /// What can be chosen.
+    pub choices: Vec<SyncChoiceView>,
+    /// The app's own interval in minutes (always set on the desktop).
+    pub server_minutes: Option<u32>,
+}
+
+impl SyncSettingsView {
+    /// The view of `choice` under the app's interval `floor`.
+    pub fn of(choice: wemailit_core::background::SyncChoice, floor: std::time::Duration) -> Self {
+        let minutes = |d: std::time::Duration| u32::try_from(d.as_secs().div_ceil(60)).ok();
+        Self {
+            choice: choice.shown(floor).into(),
+            choices: wemailit_core::background::SyncChoice::offered(floor)
+                .into_iter()
+                .map(|(c, i)| SyncChoiceView {
+                    choice: c.into(),
+                    minutes: i.and_then(minutes),
+                })
+                .collect(),
+            server_minutes: minutes(floor),
+        }
+    }
+}
+
+/// `SyncStatusView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatusView {
+    /// A background sync runs now.
+    pub running: bool,
+    /// When the next background sync is due (Unix seconds); only a time in
+    /// the future, so `None` also while a due sync waits for another to end.
+    pub next_sync_at: Option<i64>,
+    /// When a folder last synced (Unix seconds).
+    pub last_synced_at: Option<i64>,
+    /// How often mail syncs by itself now, in minutes; `null` for only when
+    /// Sync is pressed.
+    pub interval_minutes: Option<u32>,
+    /// Changes when a sync changed stored mail; compare for equality only.
+    pub change_marker: String,
+    /// Accounts background sync cannot sync now, with why.
+    pub problems: Vec<SyncProblemView>,
+}
+
+/// `SyncProblemCode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncProblemCode {
+    /// The last background sync failed; tried again at `nextTryAt`.
+    NotSynced,
+    /// The mail server refused the password; not synced by itself until it
+    /// changes.
+    PasswordRefused,
+}
+
+/// `SyncProblemView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProblemView {
+    /// The account.
+    pub account_id: String,
+    /// What is wrong, as a code.
+    pub problem: SyncProblemCode,
+    /// When background sync tries it again (Unix seconds); only a time in the
+    /// future.
+    pub next_try_at: Option<i64>,
+}
+
 /// `SearchResultView`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -740,6 +861,24 @@ pub struct SendResultView {
 #[cfg_attr(test, derive(Serialize))]
 #[serde(deny_unknown_fields)]
 pub struct NoArgs {}
+
+/// The body of the server's `PUT /mail/sync-settings`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncSettingsRequest {
+    /// The new choice.
+    pub choice: SyncChoiceName,
+}
+
+/// `{ request }`: the background sync choice (Settings → Mail).
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SyncSettingsArgs {
+    /// The new choice.
+    pub request: SyncSettingsRequest,
+}
 
 /// `{ accountId }`.
 #[derive(Debug, Deserialize)]

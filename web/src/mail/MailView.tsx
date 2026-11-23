@@ -22,7 +22,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { NOT_AVAILABLE } from "../ui/inertProps.ts";
 import { Sheet, SheetItem } from "../ui/Sheet.tsx";
-import { asyncValue, useAsync } from "../ui/useAsync.ts";
+import { useAsync, useKeptValue } from "../ui/useAsync.ts";
 import {
   addOutcomes,
   flagNotice,
@@ -62,6 +62,7 @@ import {
   type SeveralChosen,
 } from "./ReadingPane.tsx";
 import { parseSearch } from "./searchText.ts";
+import { BY_ITSELF } from "./source.ts";
 
 /** Below this window width the contact sidebar starts collapsed, as in the mockup. */
 const SIDEBAR_MIN_WINDOW = 1280;
@@ -75,6 +76,12 @@ const FILTERS: { value: ListFilter; label: string; icon?: "flag" | "clip" }[] = 
 
 interface MailViewProps {
   overview: MailboxOverview;
+  /**
+   * Counted up after a sync by itself changed the mail: the list is loaded again in
+   * place (rows in view keep their place, the open conversation stays open, and a
+   * failed load keeps the list as it is, silently).
+   */
+  listReload?: number;
   /** Reports list size and selection for the status bar. */
   onListInfo: (info: { total: number; selected: number } | null) => void;
   /** Override the starting sidebar state (tests); defaults to open on wide windows. */
@@ -102,6 +109,19 @@ interface Listing {
   reload: number;
   /** Which load it came from: counted up each time the list is asked for (`loads`). */
   loadedAt: number;
+  /**
+   * Which list its rows are (folder, filter, sort, search): while another list loads,
+   * the rows shown are still this one's, so the list keeps its place and counts nothing
+   * until the new rows are there; then it starts at the top.
+   */
+  listId: string;
+  /** The `listReload` it was loaded for: a new one is a load after a sync by itself. */
+  background: number;
+  /**
+   * It was loaded by itself after a sync by itself (marked `ReadOptions.byItself`): the open
+   * conversation, if its row changed, then loads again by itself too.
+   */
+  byItself: boolean;
 }
 
 const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
@@ -301,6 +321,7 @@ type ActionSheet = "reader-more" | "choice-more" | null;
 
 export function MailView({
   overview,
+  listReload = 0,
   onListInfo,
   initialSidebarOpen,
   search = "",
@@ -381,9 +402,29 @@ export function MailView({
   const [reloads, setReloads] = useState(0);
   // Counted up each time the list is asked for (see `PendingChange.settledAt`).
   const loads = useRef(0);
+  const listId = `${JSON.stringify(view)}\u0000${listKey}`;
+  // What the last load was for: a load of the same list from the same source after only
+  // `listReload` moved is made by itself (after a sync by itself) and marked so
+  // (ReadOptions.byItself). A click, another folder, filter or search, an action's reload
+  // and a pressed Sync (a new source) load as usual.
+  const lastLoad = useRef<{
+    source: unknown;
+    listId: string;
+    reloads: number;
+    listReload: number;
+  } | null>(null);
   const load = useCallback(async (): Promise<Listing> => {
     const loadedAt = ++loads.current;
     const reload = reloads;
+    const background = listReload;
+    const before = lastLoad.current;
+    lastLoad.current = { source, listId, reloads, listReload };
+    const byItself =
+      before !== null &&
+      before.source === source &&
+      before.listId === listId &&
+      before.reloads === reloads &&
+      before.listReload !== listReload;
     if (searching && source.search) {
       const found = await source.search({
         text: search,
@@ -396,16 +437,55 @@ export function MailView({
         found: { total: found.total, returned: found.returned },
         reload,
         loadedAt,
+        listId,
+        background,
+        byItself,
       };
     }
     return {
-      conversations: await source.listConversations({ view, filter, sort }),
+      conversations: await source.listConversations(
+        { view, filter, sort },
+        byItself ? BY_ITSELF : undefined,
+      ),
       reload,
       loadedAt,
+      listId,
+      background,
+      byItself,
     };
-  }, [source, view, filter, sort, searching, search, searchFolderId, reloads]);
+  }, [source, view, filter, sort, searching, search, searchFolderId, reloads, listReload, listId]);
   const listState = useAsync(load);
-  const listing = asyncValue(listState);
+  // A failed load after a sync by itself keeps the rows (the next one tries again); a
+  // failure is shown only for another list, another source (a pressed Sync) or the first.
+  const keptList = useKeptValue(listState, [source, listId]);
+  const listing = keptList.value;
+  const listError = keptList.error;
+
+  // Loaded again after a sync by itself (`listReload`), the open conversation may have
+  // changed elsewhere: a new reply makes it unread, and it stays unread until the person
+  // opens it again; moved or deleted in another mail program, it stays open with a note
+  // until they leave it (design/mockups/background-sync.html, view 2).
+  const [shownListing, setShownListing] = useState(listing);
+  const [gone, setGone] = useState<Conversation | null>(null);
+  if (listing !== shownListing) {
+    setShownListing(listing);
+    const before = shownListing;
+    if (
+      listing &&
+      before &&
+      listing.listId === before.listId &&
+      listing.background !== before.background
+    ) {
+      const openId = selectedId ?? (isPhone ? null : (before.conversations[0]?.id ?? null));
+      const was = openId === null ? undefined : before.conversations.find((c) => c.id === openId);
+      const now = was && listing.conversations.find((c) => c.id === was.id);
+      if (was && !now) {
+        setGone(was);
+        setSelectedId(was.id);
+      } else if (was && now && now.unread && !was.unread) setAutoOpenedId(was.id);
+    }
+  }
+  if (gone !== null && (selectedId !== gone.id || listing?.listId !== listId)) setGone(null);
 
   // Actions show at once and are taken back if the source refuses them.
   const [changes, setChanges] = useState<readonly PendingChange[]>([]);
@@ -468,7 +548,9 @@ export function MailView({
   // Keep the open conversation while it is listed; otherwise open the first one. On a
   // phone nothing opens by itself (decision 1): the list is the home screen.
   const selected =
-    conversations.find((c) => c.id === selectedId) ?? (isPhone ? null : (conversations[0] ?? null));
+    conversations.find((c) => c.id === selectedId) ??
+    (gone !== null && gone.id === selectedId ? gone : null) ??
+    (isPhone ? null : (conversations[0] ?? null));
 
   /**
    * The phone's reading screen is open: a conversation the person tapped. Its actions
@@ -1265,7 +1347,9 @@ export function MailView({
     };
   }, []);
 
-  const ready = listState.status === "ready";
+  // Ready also when an automatic reload failed and the last rows stay (`listError` null).
+  const ready =
+    listState.status === "ready" || (listState.status === "error" && listError === null);
   const total = conversations.length;
   const selectedCount = multi ? chosenList.length : selected !== null ? 1 : 0;
   useEffect(() => {
@@ -1297,7 +1381,7 @@ export function MailView({
   const { title, meta } = searching
     ? searchTitle(
         search,
-        listState.status === "ready" ? listing?.found : undefined,
+        ready ? listing?.found : undefined,
         searchFolderId === undefined
           ? "Except Junk And Trash"
           : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
@@ -1552,12 +1636,12 @@ export function MailView({
   const listMeta = narrowMeta ? `${meta} · ${narrowMeta}` : meta;
 
   const listBody =
-    listState.status === "error" ? (
+    listError !== null ? (
       <div className="pane-empty" role="alert">
         <h3 className="pane-empty__title">
           {searching ? "Cannot Search" : "Cannot Load Conversations"}
         </h3>
-        <p className="pane-empty__text">{listState.error}</p>
+        <p className="pane-empty__text">{listError}</p>
       </div>
     ) : !ready && conversations.length === 0 ? (
       <div className="msg-scroll" aria-busy="true" />
@@ -1590,6 +1674,7 @@ export function MailView({
         now={now}
         choice={choice}
         touch={touch}
+        listId={listing?.listId}
         {...(terms ? { highlight: terms } : {})}
       />
     );
@@ -1893,6 +1978,8 @@ export function MailView({
               conversation={selected}
               owner={overview.owner}
               tags={overview.tags}
+              movedAway={gone !== null && selected.id === gone.id}
+              listedByItself={listing?.byItself === true}
               actions={readerActions}
               phone={{
                 onBack: closeReading,
@@ -2069,6 +2156,8 @@ export function MailView({
           conversation={actionsOn}
           owner={overview.owner}
           tags={overview.tags}
+          movedAway={gone !== null && actionsOn?.id === gone.id}
+          listedByItself={listing?.byItself === true}
           actions={readerActions}
           several={several}
           narrow={
