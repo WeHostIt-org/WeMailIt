@@ -7,7 +7,9 @@ import type {
   ConversationSelection,
   MailboxOverview,
   Message,
+  ImagesFetchedBy,
   MessageBody,
+  RemoteImages,
   MoveDestination,
   SearchQuery,
   SearchResults,
@@ -58,6 +60,22 @@ export interface MailSource {
 
   /** The body of a message whose `bodyText` is null. Plain text only. */
   getBody(messageId: string): Promise<MessageBody>;
+
+  /**
+   * Load Images: the engine (the server, or the desktop app's) fetches the remote
+   * pictures of this one message itself and makes its document with them; the page never
+   * contacts the sender's sites. Not remembered: the message shows blocked again when
+   * opened again. Try Again (calling it again) fetches only the pictures that failed.
+   * Throws an error whose message can be shown as it is (`ApiError.code`: `mail_busy`,
+   * `rate_limited`, `conflict` in Junk…). Sources without it show no Load Images.
+   */
+  loadImages?(messageId: string): Promise<RemoteImages>;
+
+  /**
+   * Who fetches remote images for `loadImages`, so whose address the sender sees: the
+   * WeMailIt server (the web, the default) or this computer (the desktop app).
+   */
+  readonly imagesFetchedBy?: ImagesFetchedBy;
 
   /**
    * The bytes of one attachment of a message from `getBody` (its `Attachment.id`). Throws

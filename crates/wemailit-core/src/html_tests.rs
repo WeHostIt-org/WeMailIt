@@ -1367,11 +1367,11 @@ fn embedded_images_share_a_pixel_total() {
 #[test]
 fn the_attribute_filter_stops_at_the_deadline_and_at_its_byte_budget() {
     let past = Instant::now();
-    let context = Context::new(HashMap::new(), limits(), past, 100, true);
+    let context = Context::new(HashMap::new(), HashMap::new(), limits(), past, 100, true);
     assert_eq!(filter_attribute(&context, "p", "dir", "rtl"), None);
     assert_eq!(context.counts().stop, Some(HtmlProblem::TimedOut));
     let later = Instant::now() + std::time::Duration::from_secs(60);
-    let context = Context::new(HashMap::new(), limits(), later, 0, true);
+    let context = Context::new(HashMap::new(), HashMap::new(), limits(), later, 0, true);
     let style = "color:red;".repeat(400);
     let mut kept = 0;
     while filter_attribute(&context, "b", "style", &style).is_some() {

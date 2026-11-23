@@ -23,12 +23,14 @@ import type {
   ConversationSelection,
   Folder,
   MailboxOverview,
+  ImagesFetchedBy,
   Message,
   ListFilter,
   ListSort,
   MessageBody,
   MoveDestination,
   Person,
+  RemoteImages,
   SearchQuery,
   SearchResults,
 } from "./model.ts";
@@ -172,6 +174,11 @@ function attachment(a: MailAttachmentWire): Attachment {
  */
 export class ServerMailSource implements MailSource {
   readonly kind = "engine";
+
+  /** The WeMailIt server fetches remote images on the web; this computer on the desktop. */
+  get imagesFetchedBy(): ImagesFetchedBy {
+    return this.desktop ? "app" : "server";
+  }
 
   /** The server's download: the bytes, saved by the browser. Absent on the desktop. */
   readonly downloadAttachment?: (messageId: string, attachmentId: string) => Promise<Blob>;
@@ -383,6 +390,11 @@ export class ServerMailSource implements MailSource {
       html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
       attachments: body.attachments.filter((a) => !a.inline).map(attachment),
     };
+  }
+
+  async loadImages(messageId: string): Promise<RemoteImages> {
+    const report = await this.client.loadImages(messageId);
+    return { ...report, src: this.client.htmlUrl(messageId, true) };
   }
 
   private download(messageId: string, attachmentId: string): Promise<Blob> {

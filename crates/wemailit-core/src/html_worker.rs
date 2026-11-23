@@ -173,6 +173,10 @@ pub struct HtmlInput {
     pub html: String,
     /// Inline parts that `cid:` URLs may refer to.
     pub inline: Vec<(String, Vec<u8>)>,
+    /// Pictures the engine fetched for the message's remote images (Load
+    /// Images): an address of [`SafeHtml::remote_sources`] and the bytes
+    /// fetched from it. Empty: every remote image stays blocked.
+    pub remote: Vec<(String, Vec<u8>)>,
 }
 
 /// How long past the deadline the parent waits for a worker before it kills
@@ -203,7 +207,9 @@ const REQUEST_MAGIC: [u8; 4] = *b"WMHq";
 /// The response frame's magic.
 const RESPONSE_MAGIC: [u8; 4] = *b"WMHr";
 /// The protocol version in the preamble.
-const PROTOCOL_VERSION: u32 = 1;
+/// 2: the request carries fetched remote pictures, the response the remote
+/// image counts and addresses (Load Images).
+const PROTOCOL_VERSION: u32 = 2;
 /// Magic, version, memory limit (u64), CPU seconds (u32).
 const PREAMBLE_LEN: usize = 4 + 4 + 8 + 4;
 
@@ -389,21 +395,22 @@ fn request_payload(
         u64::try_from(remaining.as_micros()).unwrap_or(u64::MAX),
     );
     put_u32(&mut head, u32::try_from(input.html.len()).ok()?);
-    let mut pieces = Vec::with_capacity(3 + 2 * input.inline.len());
+    let mut pieces = Vec::with_capacity(4 + 2 * (input.inline.len() + input.remote.len()));
     pieces.push(Cow::Owned(head));
     pieces.push(Cow::Borrowed(input.html.as_bytes()));
-    pieces.push(Cow::Owned(
-        u32::try_from(input.inline.len())
-            .ok()?
-            .to_le_bytes()
-            .to_vec(),
-    ));
-    for (id, data) in &input.inline {
-        let mut fields = Vec::with_capacity(id.len() + 8);
-        put_bytes(&mut fields, id.as_bytes())?;
-        put_u32(&mut fields, u32::try_from(data.len()).ok()?);
-        pieces.push(Cow::Owned(fields));
-        pieces.push(Cow::Borrowed(data.as_slice()));
+    // The inline parts, then the remote pictures: each list a count, then
+    // its key (Content-ID or address) and bytes.
+    for list in [&input.inline, &input.remote] {
+        pieces.push(Cow::Owned(
+            u32::try_from(list.len()).ok()?.to_le_bytes().to_vec(),
+        ));
+        for (key, data) in list {
+            let mut fields = Vec::with_capacity(key.len() + 8);
+            put_bytes(&mut fields, key.as_bytes())?;
+            put_u32(&mut fields, u32::try_from(data.len()).ok()?);
+            pieces.push(Cow::Owned(fields));
+            pieces.push(Cow::Borrowed(data.as_slice()));
+        }
     }
     let len = pieces
         .iter()
@@ -454,17 +461,26 @@ fn parse_request(payload: &[u8]) -> Option<Request> {
     };
     let remaining = Duration::from_micros(c.u64()?);
     let html = c.string()?;
-    let count = usize::try_from(c.u32()?).ok()?;
-    let mut inline = Vec::new();
-    for _ in 0..count {
-        let id = c.string()?;
-        let data = c.bytes()?.to_vec();
-        inline.push((id, data));
-    }
+    let mut list = || -> Option<Vec<(String, Vec<u8>)>> {
+        let count = usize::try_from(c.u32()?).ok()?;
+        let mut items = Vec::new();
+        for _ in 0..count {
+            let key = c.string()?;
+            let data = c.bytes()?.to_vec();
+            items.push((key, data));
+        }
+        Some(items)
+    };
+    let inline = list()?;
+    let remote = list()?;
     c.finished().then_some(Request {
         limits,
         remaining,
-        input: HtmlInput { html, inline },
+        input: HtmlInput {
+            html,
+            inline,
+            remote,
+        },
     })
 }
 
@@ -514,6 +530,22 @@ pub fn encode_html_response(result: &Result<SafeHtml, HtmlProblem>) -> Vec<u8> {
             payload.push(1);
             put_u32(&mut payload, safe.remote_images_blocked);
             put_u32(&mut payload, safe.images_removed);
+            put_u32(&mut payload, safe.remote_images_loaded);
+            put_u32(&mut payload, safe.remote_images_over_limit);
+            let sources = safe
+                .remote_sources
+                .iter()
+                .take(crate::html::MAX_REMOTE_PICTURES);
+            put_u32(
+                &mut payload,
+                u32::try_from(sources.len()).unwrap_or(u32::MAX),
+            );
+            for source in sources {
+                if put_bytes(&mut payload, source.address.as_bytes()).is_none() {
+                    return encode_html_response(&Err(HtmlProblem::TooComplex));
+                }
+                put_u32(&mut payload, source.images);
+            }
             if put_bytes(&mut payload, safe.html.as_bytes()).is_none() {
                 // Over 4 GiB: cannot be framed (and is far past any limit).
                 return encode_html_response(&Err(HtmlProblem::TooComplex));
@@ -546,7 +578,7 @@ pub(crate) fn decode_response(
         return None;
     }
     let mut p = Cursor { rest: payload };
-    let (remote_images_blocked, images_removed, html) = match p.u8()? {
+    let (mut safe, html) = match p.u8()? {
         0 => {
             let problem = problem_of(p.u8()?)?;
             return p.finished().then_some(Err(problem));
@@ -554,24 +586,49 @@ pub(crate) fn decode_response(
         1 => {
             let remote_images_blocked = p.u32()?;
             let images_removed = p.u32()?;
+            let remote_images_loaded = p.u32()?;
+            let remote_images_over_limit = p.u32()?;
+            let count = usize::try_from(p.u32()?).ok()?;
+            if count > crate::html::MAX_REMOTE_PICTURES {
+                return None;
+            }
+            let mut remote_sources = Vec::with_capacity(count);
+            let mut listed = 0usize;
+            for _ in 0..count {
+                let address = String::from_utf8(p.bytes()?.to_vec()).ok()?;
+                listed = listed.saturating_add(address.len());
+                if address.len() > crate::html::MAX_HREF_BYTES
+                    || listed > crate::html::MAX_REMOTE_SOURCE_BYTES
+                {
+                    return None;
+                }
+                let images = p.u32()?;
+                remote_sources.push(crate::html::RemoteSource { address, images });
+            }
             let html_len = p.bytes()?.len();
             if !p.finished() {
                 return None;
             }
             // The HTML is the end of the payload.
             let end = HEAD + len;
-            (remote_images_blocked, images_removed, end - html_len..end)
+            (
+                SafeHtml {
+                    html: String::new(),
+                    remote_images_blocked,
+                    images_removed,
+                    remote_images_loaded,
+                    remote_sources,
+                    remote_images_over_limit,
+                },
+                end - html_len..end,
+            )
         }
         _ => return None,
     };
     bytes.truncate(html.end);
     bytes.drain(..html.start);
-    let html = String::from_utf8(bytes).ok()?;
-    Some(Ok(SafeHtml {
-        html,
-        remote_images_blocked,
-        images_removed,
-    }))
+    safe.html = String::from_utf8(bytes).ok()?;
+    Some(Ok(safe))
 }
 
 // -------------------------------------------------------------- the worker
@@ -759,9 +816,10 @@ fn serve(
                 let request = read_request(&mut stdin)?;
                 let deadline = Instant::now() + request.remaining;
                 let Request { limits, input, .. } = request;
-                Some(crate::html::sanitize(
+                Some(crate::html::sanitize_with(
                     &input.html,
                     input.inline,
+                    input.remote,
                     limits,
                     deadline,
                 ))
@@ -1071,6 +1129,7 @@ pub async fn self_check(worker: &HtmlWorker, limits: &EngineLimits) -> Result<()
     let input = HtmlInput {
         html: SELF_CHECK_HTML.to_owned(),
         inline: Vec::new(),
+        remote: Vec::new(),
     };
     match sanitize_html(worker, input, limits).await {
         Ok(Ok(safe)) if safe.html == SELF_CHECK_HTML => Ok(()),
@@ -1098,9 +1157,10 @@ pub async fn sanitize_html(
     match worker {
         HtmlWorker::InProcess => {
             crate::engine::blocking(move || {
-                Ok(crate::html::sanitize(
+                Ok(crate::html::sanitize_with(
                     &input.html,
                     input.inline,
+                    input.remote,
                     html_limits,
                     deadline,
                 ))
@@ -1143,6 +1203,7 @@ mod tests {
                     ("logo@example.org".into(), b"\x89PNG....".to_vec()),
                     ("empty@example.org".into(), Vec::new()),
                 ],
+                remote: vec![("https://pics.example/a.png".into(), b"\x89PNG....".to_vec())],
             },
         }
     }
@@ -1194,11 +1255,22 @@ mod tests {
                 html: "<p>x</p>".into(),
                 remote_images_blocked: 3,
                 images_removed: 7,
+                remote_images_loaded: 2,
+                remote_sources: vec![
+                    crate::html::RemoteSource {
+                        address: "https://pics.example/a.png".into(),
+                        images: 2,
+                    },
+                    crate::html::RemoteSource {
+                        address: "http://pics.example/b.gif".into(),
+                        images: 1,
+                    },
+                ],
+                remote_images_over_limit: 4,
             }),
             Ok(SafeHtml {
                 html: String::new(),
-                remote_images_blocked: 0,
-                images_removed: 0,
+                ..SafeHtml::default()
             }),
             Err(HtmlProblem::TooLarge),
             Err(HtmlProblem::TooComplex),
@@ -1224,8 +1296,7 @@ mod tests {
         let max = max_response_payload(limits());
         let good = encode_html_response(&Ok(SafeHtml {
             html: "<p>a whole document</p>".into(),
-            remote_images_blocked: 0,
-            images_removed: 0,
+            ..SafeHtml::default()
         }));
         for n in 0..good.len() {
             assert_eq!(decode(&good[..n], max), None, "cut at {n}");
@@ -1249,8 +1320,7 @@ mod tests {
         let html = "x".repeat(100);
         let good = encode_html_response(&Ok(SafeHtml {
             html,
-            remote_images_blocked: 0,
-            images_removed: 0,
+            ..SafeHtml::default()
         }));
         assert!(decode(&good, 200).is_some());
         assert_eq!(decode(&good, 50), None, "over the reader's limit");

@@ -217,6 +217,7 @@ pub fn run() -> ExitCode {
             commands::mail_conversation,
             commands::mail_search,
             commands::mail_body,
+            commands::mail_load_images,
             commands::mail_limits,
             commands::mail_sync_account,
             commands::mail_set_flags,

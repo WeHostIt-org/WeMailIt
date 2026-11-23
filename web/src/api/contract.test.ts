@@ -225,6 +225,8 @@ describe("contract with api/openapi.json", () => {
       "/mail/conversations/{conversationId}",
       "/mail/messages/{messageId}/body",
       "/mail/messages/{messageId}/attachments/{index}",
+      "/mail/messages/{messageId}/images",
+      "/mail/messages/{messageId}/html/with-images",
       "/mail/limits",
       "/mail/search",
       "/mail/accounts/{accountId}/send",
@@ -276,12 +278,14 @@ describe("contract with api/openapi.json", () => {
     // Search is a POST only so its words travel in the body, not the URL; it
     // changes nothing. Nothing deletes mail permanently: Delete is a move to Trash. The
     // sync choice changes only how often the person's own mail syncs by itself.
+    // Load Images changes no mail: the server fetches one stored message's pictures.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
+      "POST /mail/messages/{messageId}/images",
       "POST /mail/search",
       "PUT /mail/sync-settings",
     ]);
@@ -438,10 +442,54 @@ describe("contract with api/openapi.json", () => {
     const page = await mail.conversations(inbox, { offset: 0, limit: 50 });
     const conversation = await mail.conversation(page.items[0]?.id ?? "");
     for (const m of conversation.messages) await mail.body(m.id);
+    // Load Images names the message only (no body); its answers, refusals included.
+    const html = conversation.messages.find((m) => m.id === "m2")?.id ?? "";
+    expect(await mail.loadImages(html)).toEqual({
+      total: 3,
+      loaded: 3,
+      failed: 0,
+      leftOut: 0,
+      reasons: [],
+      asked: true,
+    });
+    fake.imagesAnswers.push(
+      {
+        total: 3,
+        loaded: 1,
+        failed: 2,
+        leftOut: 0,
+        reasons: ["not_found", "unreachable", "limited"],
+        asked: true,
+      },
+      409,
+      429,
+      430,
+    );
+    expect(await mail.loadImages(html)).toMatchObject({ failed: 2 });
+    await expect(mail.loadImages(html)).rejects.toMatchObject({ status: 409, code: "conflict" });
+    await expect(mail.loadImages(html)).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+      message: "Images were not loaded: the server is busy.",
+    });
+    await expect(mail.loadImages(html)).rejects.toMatchObject({
+      status: 429,
+      code: "rate_limited",
+    });
+    await expect(mail.loadImages("not-mine")).rejects.toMatchObject({ status: 404 });
+    for (const e of fake.exchanges.filter((x) => x.path.endsWith("/images")))
+      expect(e.request).toBeUndefined();
+    fake.imagesAnswers.length = 0;
     // The frame document is loaded by the sandboxed frame, not fetched: its address is
     // the contract's path, and only GET is offered.
     const framed = new FakeServer({ htmlFrames: true }).mail.htmlUrl("m/2");
     expect(framed).toBe("/api/v1/mail/messages/m%2F2/html");
+    expect(new FakeServer({ htmlFrames: true }).mail.htmlUrl("m/2", true)).toBe(
+      "/api/v1/mail/messages/m%2F2/html/with-images",
+    );
+    expect(Object.keys(spec.paths["/mail/messages/{messageId}/html/with-images"] ?? {})).toEqual([
+      "get",
+    ]);
     expect(Object.keys(spec.paths["/mail/messages/{messageId}/html"] ?? {})).toEqual(["get"]);
     expect(mail.htmlUrl("m2")).toBeNull();
     await expect(mail.conversations(inbox, { offset: 0, limit: 0 })).rejects.toThrow();

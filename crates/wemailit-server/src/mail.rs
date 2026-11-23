@@ -115,6 +115,9 @@ pub struct MailOptions {
     /// [`HtmlWorker::Process`] with its own executable unless
     /// `WEMAILIT_HTML_WORKER` is `in-process` (see `wemailit_core::html_worker`).
     pub html_worker: HtmlWorker,
+    /// Addresses Load Images never fetches pictures from, on top of the
+    /// built-in refusals (`WEMAILIT_IMAGES_DENY`). Default: none.
+    pub picture_deny: wemailit_core::PictureDenyList,
     /// Test hooks; empty (and inert) in every production build.
     pub test_hooks: TestHooks,
 }
@@ -135,6 +138,7 @@ impl Default for MailOptions {
             verify_per_client: 2,
             max_mailbox_people: 1000,
             html_worker: HtmlWorker::InProcess,
+            picture_deny: wemailit_core::PictureDenyList::default(),
             test_hooks: TestHooks::default(),
         }
     }

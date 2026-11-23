@@ -50,6 +50,7 @@ pub mod extract;
 pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
+pub mod mail_images;
 pub mod mailbox_login;
 pub mod oidc;
 pub mod send;
@@ -602,6 +603,16 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/html",
             mail_html::message_document,
         )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/html/with-images",
+            mail_html::message_document_with_images,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/images",
+            mail_images::load_images,
+        )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
             Method::GET,
@@ -992,6 +1003,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::conversation,
         mail::body,
         mail_html::message_document,
+        mail_html::message_document_with_images,
+        mail_images::load_images,
         mail::search,
         mail_actions::set_flags,
         mail_actions::move_messages,

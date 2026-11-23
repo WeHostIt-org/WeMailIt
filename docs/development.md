@@ -1398,9 +1398,147 @@ in the dark theme the frame is a light panel with a border. The frame's `title` 
 "Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
 the message header.
 
-**Not built** (the approved mockup has no control for them): loading remote images
-(they are always blocked; the count is shown), and a switch between the formatted and
-the plain-text version.
+**Not built**: a switch between the formatted and the plain-text version, and "Always
+Load From This Sender" (see [Load Images](#load-images)).
+
+### Load Images
+
+Remote pictures are blocked when a message opens; Load Images (design:
+`design/mockups/load-images.html`) loads them for one message, on request. The engine
+fetches them (the server, or the desktop app's own engine), never the browser or the
+webview, so the page never contacts the sender's sites or sees their addresses.
+
+**Flow.** The sanitiser lists the fetchable picture addresses of the stored message
+(`SafeHtml::remote_sources`: `http`/`https`, a plain host, no user name or password,
+the fragment dropped, at most 50 distinct addresses, `html::MAX_REMOTE_PICTURES`; the
+rest are counted in `remote_images_over_limit`). `POST
+/mail/messages/{messageId}/images` (`api/mail_images.rs`; desktop command
+`mail_load_images`) runs `OwnerHandle::load_remote_images`: the owner-scoped lookup,
+then **Junk** (the message's folder role) refuses with `Error::Refused` (`409
+conflict`), then one load per owner, then the blocked document is prepared (the
+message downloaded from the mail server if needed and sanitised), and only then one of
+the engine's 8 load slots is taken (waited for 2 s, else `429 mail_busy`), so a slow
+mail server never holds one; then `remote_images::Fetcher` fetches the listed addresses
+not fetched already, and the message is sanitised again with them (`html::sanitize_with`, in the
+helper process like every sanitisation; protocol version 2 carries the pictures). Each
+picture is judged exactly like an inline part (PNG, JPEG, GIF or WebP by its bytes,
+never SVG; the pixel, byte and total limits) and embedded as a `data:` URL, so the frame
+document's policy stays `img-src data:` and neither the web CSP nor the Tauri config
+changes. The answer, `RemoteImagesView`, has counts of images (`total`, `loaded`,
+`failed`, `leftOut`), the failure reasons (`not_found`, `not_picture`, `too_large`,
+`timed_out`, `unreachable`, `limited`, each once) and `asked` (whether any site was asked). The
+frame then loads `GET /mail/messages/{messageId}/html/with-images` (desktop:
+`wemailit-mail` scheme, `/{messageId}-images`), which serves the kept document (never
+fetches) or, without one or in Junk, exactly the plain document.
+
+**Not an open proxy.** No route or command takes an address: the client names a
+message, and only the addresses the sanitiser listed from that stored message are
+fetched, within the session's own accounts (`MailAccess`; a Mailbox Login session only
+its account). Both routes are in the reviewed list in `tests/routes.rs`, so the
+route-table tests in `tests/mail.rs` and `tests/mail_security.rs` cover them for another
+person's ids, recovery and single sign-on sessions, and other accounts.
+
+**Every request** (`wemailit-core/src/remote_images.rs`):
+
+- `http` or `https` on port 80 or 443 only; the host resolved **once**, and refused when
+  any answer is not a public unicast address (`net::classify`: loopback, private,
+  link-local, shared/CGNAT, multicast, broadcast, unspecified, documentation and other
+  reserved ranges, cloud metadata addresses and platform service networks (Azure's
+  `168.63.129.16`, IBM Cloud's `161.26.0.0/16` and `166.8.0.0/14`, in `net.rs`
+  `METADATA_V4`/`METADATA_V4_NETS`, so the mail connect policy refuses them too), and
+  IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms of those; on the server also the
+  operator's `WEMAILIT_IMAGES_DENY` (`net::PictureDenyList`, `EngineOptions::picture_deny`:
+  addresses and CIDRs, v4 and v6, also matched in their IPv6 forms; bad syntax stops the
+  server at start; it only adds refusals; the desktop has none). The lookup has its own
+  5 s limit (`DNS_TIMEOUT`, `timed_out`); then connects to the checked address and checks the peer is
+  exactly it (no second lookup, so DNS rebinding cannot move it). `https` verifies the
+  certificate like the mail connections.
+- `GET` with only `Host`, `User-Agent: WeMailIt`, `Accept` of the four picture types,
+  `Accept-Encoding: identity` and `Connection: close`: no cookie, `Referer`,
+  `Authorization`, client address or anything naming the person or the message.
+- At most 3 redirects per picture (301, 302, 303, 307, 308), each checked again from the
+  start, never from `https` to `http`, and at most 20 for the whole message
+  (`MESSAGE_REDIRECTS`): a message sends at most 70 requests (`MESSAGE_REQUESTS`, 50
+  pictures and 20 redirects).
+- The body is counted while it streams in: at most `max_html_image_size` (2 MiB) per
+  picture and `max_html_images_total` (5 MiB) for the message; a `Content-Length` over
+  the cap stops it early but is never trusted. Kept only when PNG, JPEG, GIF or WebP by
+  its signature (the declared type is ignored); SVG and anything else is `not_picture`.
+- Connect within 5 s; the answer's head within 5 s of the request (`HEAD_TIMEOUT`); then at
+  most 5 s between two parts of the body (`BODY_IDLE_TIMEOUT`) and on average at least
+  16 KiB/s once 3 s have passed (`MIN_BODY_RATE`, `BODY_RATE_GRACE`), so a site that
+  accepts and stalls frees its slot early (`timed_out`); the whole message within 15 s
+  (`MESSAGE_TIME_LIMIT`).
+- **Fairness and floods.** 6 requests per message at once, and 48 in the engine
+  (`PARALLEL_ENGINE` = 8 loads × 6, so a load never waits for an engine slot because of
+  another owner's stalled load; a wait is anyway at most 2 s, `SLOT_WAIT`). Per host
+  (the lower-case name or address), engine-wide: 6 requests at once and 600 a minute
+  (`HOST_PARALLEL`, `HOST_REQUESTS_PER_MINUTE`; at most 4096 hosts tracked, entries go
+  when their minute has passed and nothing runs). Per owner (on the server: per person)
+  300 requests a minute, pictures and redirects together (`OWNER_REQUESTS_PER_MINUTE`,
+  `remote_images::OwnerBudget`, spent as soon as the fetch ends, also when the load then
+  fails), on top of the server's 30 loads a minute. A picture over one of these, or
+  waiting longer than 2 s for a slot, is not requested: reason `limited` ("held back by
+  WeMailIt's limits on fetching pictures. Try Again in a minute."). So one person sends
+  at most 300 requests a minute to any site (was 30 loads × 50 pictures × 4 hops), and
+  the whole server at most 600 a minute to one site.
+- Failures are logged at debug level with the host only (never the path, query or the
+  site's answer). The server's own logs and errors carry no address.
+
+The server adds a per-person rate limit, `mail_images` (30 a minute, `Scope::MailImages`,
+`429 rate_limited`), counted before the message is looked at; the desktop command has the
+same window (`Policy::image_loads`, 30 a minute). Its answer has the API's
+headers (`nosniff`, `Cache-Control: no-store`, the API's CSP).
+
+**Kept for a while.** The fetched pictures and the document made with them are kept in
+memory per owner and message for 10 minutes (at most 4 per owner, 64 and 128 MiB in
+the engine, counting the pictures, their addresses and the document with its listed
+addresses; never shared between owners, nothing on disk), dropped at once with the HTML
+cache's entries of the owner (`KeptLoads::forget_owner`: an account removed or pointed
+at another server, messages gone in a sync) and, on the server, when a session of the
+person signs out (`Engine::forget_loaded_images`, from `POST /auth/logout`: the cheap
+hook there is; a session that only expires keeps them until the 10 minutes end). A load
+that was running when they were dropped keeps nothing (an epoch). When preparing the
+document with the pictures fails (for example `429 mail_busy`), the pictures fetched and
+`asked` are kept for Try Again. The listed addresses of one message are capped at 32 KiB
+in total (`html::MAX_REMOTE_SOURCE_BYTES`; past it they are left out like those past
+50), and the HTML cache counts them in an entry's cost. so the frame can show them
+and Try Again fetches only the pictures that failed. The web client does not remember a
+load: collapsing the message or opening it again shows it blocked.
+
+**In the window** (`ReadingPane.tsx` `WithRemoteImages`, texts in `htmlFrame.ts`
+`imagesStrip`): the strip above the frame (`.img-note`, `role="status"`) shows the
+blocked count and **Load Images**, "Loading N images…" with the frame still shown,
+then "Images loaded." (accent icon), or the partial, all-failed, too-many and busy
+states with **Try Again** (amber flag colour, never red), or the Junk note with no
+button. The frame is shown again once (a new `key`) when pictures arrived. The sender's
+view is worded by who fetched: the WeMailIt server's address on the web, the person's
+own on the desktop (`MailSource.imagesFetchedBy`).
+
+**Tests.** Unit tests in `wemailit-core/src/remote_images_tests.rs` (a local listener
+on 127.0.0.1, names resolved by a fixed test resolver; nothing reaches the internet):
+the refused-address table, a redirect to a private address, another port, `ftp:` or
+`file:`, the redirect limit, DNS answers checked whole and used once, the byte caps
+with and without `Content-Length`, the message's total, sniffing (SVG labelled PNG
+refused, PNG labelled HTML kept), 404, 500, the time limit, the 50-picture limit, the
+sanitiser's list and embedding (no remote address left), the report, the kept loads'
+owner isolation and limits, and engine tests for Try Again and Junk; also a site that
+accepts and says nothing, a body that stalls and one that trickles, a slow lookup, one
+owner's stalling load not starving another and a bounded slot wait, the per-message
+redirect and request budget, the per-site minute, the https-to-http redirect, the
+operator deny list, the per-owner minute, forgetting an owner (also a load running
+meanwhile, and removing the account) and the 32 KiB address cap. The loopback
+listener is reachable only through `Fetcher::for_tests` and the server's
+`TestHooks::allow_picture_loopback_port` (feature `test-support`, absent from release
+builds; not settable from configuration or a client). Server tests in
+`tests/load_images.rs`: the headers and policy of both routes, that nothing about the
+person reaches the site, Try Again, Junk, another person's message, the rate limit,
+CSRF, `WEMAILIT_IMAGES_DENY` and signing out dropping the kept pictures. Web tests in `mail/htmlMail.test.tsx`, the contract in `api/contract.test.ts`,
+the desktop command in `api/tauri.test.ts` and `commands/contract_tests.rs`, and the
+frame address in `mail_frame.rs`.
+
+**Not built**: "Always Load From This Sender" and the list in Settings → Mail (the
+mockup's decision: ship Load Images first).
 
 ### Trying Setup And Sign-In Without A Server
 
@@ -1782,6 +1920,7 @@ for one route of the server and returns that route's result shape:
 | `mail_conversation` | `{conversationId}` | `ConversationView` | `GET /mail/conversations/{id}` |
 | `mail_search` | `{request: SearchRequest}` | `SearchPageView` | `POST /mail/search` |
 | `mail_body` | `{messageId}` | `MessageBodyView` (text and the HTML status, never HTML) | `GET /mail/messages/{id}/body` |
+| `mail_load_images` | `{messageId}` | `RemoteImagesView` (Load Images; `409 conflict` in Junk, `429 mail_busy`) | `POST /mail/messages/{id}/images` |
 | `mail_limits` | `{}` | `MailLimitsView` | `GET /mail/limits` |
 | `mail_sync_account` | `{accountId}` | `SyncResultView` (`running` after 20 s; the sync goes on) | `POST /mail/accounts/{id}/sync` |
 | `mail_set_flags` | `{folderId, request: FlagsRequest}` | `ActionReportView` | `POST /mail/folders/{id}/flags` |
@@ -1791,7 +1930,9 @@ for one route of the server and returns that route's result shape:
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
-(see **In the desktop app** under [HTML Mail](#html-mail)).
+(see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
+pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
+[Load Images](#load-images)).
 
 - **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
   only the message id and the attachment's `index` from `mail_body`, never a path or a

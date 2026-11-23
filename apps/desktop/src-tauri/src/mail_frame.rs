@@ -5,7 +5,11 @@
 //! **Address.** One message per address, by its id only:
 //! `http://wemailit-mail.localhost/{messageId}` on Windows (how Tauri presents a
 //! custom scheme to `WebView2`), `wemailit-mail://localhost/{messageId}` elsewhere.
-//! The window builds it from the id (`web/src/api/tauri.ts`).
+//! The window builds it from the id (`web/src/api/tauri.ts`). The same
+//! address with `-images` after the id (`/{messageId}-images`) is the document
+//! with the pictures Load Images fetched (`mail_load_images`), the server's
+//! `GET /mail/messages/{messageId}/html/with-images`; nothing is fetched by
+//! showing it.
 //!
 //! **What it answers** ([`answer`]): for `GET` of a plain positive id (digits,
 //! no sign, no leading zero, no query) of a message of the local owner, the same
@@ -52,6 +56,11 @@ use crate::commands::MailHost;
 /// The scheme's name.
 pub const SCHEME: &str = "wemailit-mail";
 
+/// The path suffix of the document with the images Load Images fetched
+/// (`/{messageId}-images`; a suffix, not a second path segment, because the
+/// window builds the address with `convertFileSrc`, which encodes `/`).
+pub const IMAGES_SUFFIX: &str = "-images";
+
 /// The scheme's host on Windows (and Android), where Tauri serves custom
 /// schemes as `http://<scheme>.localhost`.
 pub const WINDOWS_HOST: &str = "wemailit-mail.localhost";
@@ -78,14 +87,15 @@ pub fn frame_origin(windows: bool, https: bool) -> String {
     }
 }
 
-/// The message a request asks for, or the status of its refusal: `400` for
+/// The message a request asks for and whether with the images Load Images
+/// fetched (`/{messageId}-images`), or the status of its refusal: `400` for
 /// another method or a query, `404` for anything else that is not
-/// `/{messageId}` on the scheme's host.
+/// `/{messageId}` or `/{messageId}-images` on the scheme's host.
 ///
 /// # Errors
 ///
 /// The refusal's status.
-pub fn parse_request(method: &Method, uri: &Uri) -> Result<MessageId, StatusCode> {
+pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, bool), StatusCode> {
     if method != Method::GET || uri.query().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -97,13 +107,17 @@ pub fn parse_request(method: &Method, uri: &Uri) -> Result<MessageId, StatusCode
     if !host_ok || uri.port().is_some() {
         return Err(StatusCode::NOT_FOUND);
     }
-    let digits = uri.path().strip_prefix('/').unwrap_or_default();
+    let path = uri.path().strip_prefix('/').unwrap_or_default();
+    let (digits, with_images) = match path.strip_suffix(IMAGES_SUFFIX) {
+        Some(digits) => (digits, true),
+        None => (path, false),
+    };
     let plain = !digits.is_empty()
         && digits.len() <= 18
         && digits.bytes().all(|b| b.is_ascii_digit())
         && !digits.starts_with('0');
     match digits.parse::<i64>() {
-        Ok(id) if plain && id > 0 => Ok(MessageId(id)),
+        Ok(id) if plain && id > 0 => Ok((MessageId(id), with_images)),
         _ => Err(StatusCode::NOT_FOUND),
     }
 }
@@ -154,14 +168,14 @@ pub async fn answer(
     method: &Method,
     uri: &Uri,
 ) -> Response<Vec<u8>> {
-    let id = match parse_request(method, uri) {
-        Ok(id) => id,
+    let (id, with_images) = match parse_request(method, uri) {
+        Ok(request) => request,
         Err(status) => return refusal(status),
     };
     let Some(host) = host else {
         return refusal(StatusCode::NOT_FOUND);
     };
-    let built = match tokio::time::timeout(DEADLINE, build(host, id)).await {
+    let built = match tokio::time::timeout(DEADLINE, build(host, id, with_images)).await {
         Ok(built) => built,
         Err(_) => Err(CommandError::new(
             504,
@@ -193,11 +207,16 @@ pub async fn answer(
 }
 
 /// The document of message `id` (the server's `build`).
-async fn build(host: &MailHost, id: MessageId) -> Result<String, CommandError> {
+async fn build(host: &MailHost, id: MessageId, with_images: bool) -> Result<String, CommandError> {
     let mail = host.mail()?;
     // The single owner-scoped lookup.
     mail.message(id).await.map_err(|e| mail_error(&e))?;
-    let notice = match mail.render_html(id).await {
+    let rendered = if with_images {
+        mail.render_html_with_images(id).await
+    } else {
+        mail.render_html(id).await
+    };
+    let notice = match rendered {
         Ok(r) => match r.outcome {
             HtmlOutcome::Shown(safe) => return Ok(document(&safe.html)),
             HtmlOutcome::NoHtml => None,
@@ -230,7 +249,14 @@ mod tests {
         }
         assert_eq!(
             parse_request(&Method::GET, &uri("http://wemailit-mail.localhost/42")),
-            Ok(MessageId(42))
+            Ok((MessageId(42), false))
+        );
+        assert_eq!(
+            parse_request(
+                &Method::GET,
+                &uri("http://wemailit-mail.localhost/42-images")
+            ),
+            Ok((MessageId(42), true))
         );
         for (method, raw, status) in [
             (Method::POST, "http://wemailit-mail.localhost/1", 400),
@@ -248,6 +274,25 @@ mod tests {
             (Method::GET, "http://wemailit-mail.localhost/%31", 404),
             (Method::GET, "http://wemailit-mail.localhost/1/", 404),
             (Method::GET, "http://wemailit-mail.localhost/1/html", 404),
+            (
+                Method::GET,
+                "http://wemailit-mail.localhost/1-images?x",
+                400,
+            ),
+            (Method::GET, "http://wemailit-mail.localhost/-images", 404),
+            (Method::GET, "http://wemailit-mail.localhost/0-images", 404),
+            (
+                Method::GET,
+                "http://wemailit-mail.localhost/1-images-images",
+                404,
+            ),
+            (Method::GET, "http://wemailit-mail.localhost/1-IMAGES", 404),
+            (Method::GET, "http://wemailit-mail.localhost/1/images", 404),
+            (
+                Method::GET,
+                "http://wemailit-mail.localhost/1%2Dimages",
+                404,
+            ),
             (
                 Method::GET,
                 "http://wemailit-mail.localhost/messages/1",

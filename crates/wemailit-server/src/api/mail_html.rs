@@ -169,14 +169,66 @@ pub async fn message_document(
     mail: MailAccess,
     Path(message): Path<String>,
 ) -> Response {
-    if method == Method::HEAD {
+    serve(&method, &headers, &mail, &message, false).await
+}
+
+/// The same document with the remote images that Load Images
+/// (`POST /mail/messages/{messageId}/images`) fetched in the last 10 minutes
+/// embedded as `data:` URLs; without such a load (or for a message in Junk),
+/// exactly `GET /mail/messages/{messageId}/html`. Nothing is fetched by this
+/// request, and the document's policy is the same (`img-src data:`): it still
+/// loads nothing.
+#[utoipa::path(
+    get,
+    path = "/mail/messages/{messageId}/html/with-images",
+    tag = "mail",
+    security(("session" = [])),
+    params(("messageId" = String, Path, description = "Message id")),
+    responses(
+        (status = 200, description = "The document", content_type = "text/html", body = MessageDocument,
+            headers(
+                ("Content-Security-Policy" = String, description = "The same policy as `GET /mail/messages/{messageId}/html`"),
+                ("X-Frame-Options" = String, description = "`SAMEORIGIN`"),
+                ("X-Content-Type-Options" = String, description = "`nosniff`"),
+                ("Cache-Control" = String, description = "`no-store`"),
+                ("Referrer-Policy" = String, description = "`no-referrer`"),
+                ("Accept-Ranges" = String, description = "`none`"),
+            )),
+        (status = 401, description = "As `GET /mail/messages/{messageId}/html`", body = super::error::ApiError),
+        (status = 403, description = "`forbidden` (JSON): a recovery or single sign-on session, or not a same-origin frame load", body = super::error::ApiError),
+        (status = 404, description = "A document: no such message of yours", content_type = "text/html", body = MessageDocument),
+        (status = 405, description = "`HEAD` is not supported; empty body, `Allow: GET`"),
+        (status = 413, description = "A document: the message is larger than this server downloads", content_type = "text/html", body = MessageDocument),
+        (status = 422, description = "A document: the mail server rejected the stored password", content_type = "text/html", body = MessageDocument),
+        (status = 429, description = "A document: the mail connections are busy", content_type = "text/html", body = MessageDocument),
+        (status = 502, description = "A document: the mail server could not be reached", content_type = "text/html", body = MessageDocument),
+        (status = 504, description = "A document: the mail server did not answer in time", content_type = "text/html", body = MessageDocument),
+    )
+)]
+pub async fn message_document_with_images(
+    method: Method,
+    headers: HeaderMap,
+    mail: MailAccess,
+    Path(message): Path<String>,
+) -> Response {
+    serve(&method, &headers, &mail, &message, true).await
+}
+
+async fn serve(
+    method: &Method,
+    headers: &HeaderMap,
+    mail: &MailAccess,
+    message: &str,
+    with_images: bool,
+) -> Response {
+    if *method == Method::HEAD {
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
         res.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET"));
         return res;
     }
-    if !is_frame_load(&headers) {
+    if !is_frame_load(headers) {
         return AppError::new(
             StatusCode::FORBIDDEN,
             ErrorCode::Forbidden,
@@ -184,19 +236,24 @@ pub async fn message_document(
         )
         .into_response();
     }
-    match build(&mail, &message).await {
+    match build(mail, message, with_images).await {
         Ok(html) => respond(StatusCode::OK, html),
         Err(err) => error_document(err),
     }
 }
 
-async fn build(mail: &MailAccess, message: &str) -> Result<String, AppError> {
+async fn build(mail: &MailAccess, message: &str, with_images: bool) -> Result<String, AppError> {
     let id = MessageId(parse_id(message).map_err(|_| super::mail::not_found())?);
     // The single owner-scoped lookup; also tells which account a rejected
     // password belongs to.
     let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
     let rejected = |e: &wemailit_core::MailError| e.code == MailCode::AuthenticationFailed;
-    let notice = match mail.mail().render_html(id).await {
+    let rendered = if with_images {
+        mail.mail().render_html_with_images(id).await
+    } else {
+        mail.mail().render_html(id).await
+    };
+    let notice = match rendered {
         Ok(r) => match r.outcome {
             HtmlOutcome::Shown(safe) => return Ok(document(&safe.html)),
             HtmlOutcome::NoHtml => None,

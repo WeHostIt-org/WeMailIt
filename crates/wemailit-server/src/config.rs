@@ -29,6 +29,7 @@
 //! | `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` | `false` | Lets a release build start with `WEMAILIT_HTML_WORKER=in-process` |
 //! | `WEMAILIT_HTML_WORKER_MEMORY_MB` | `256` | Memory limit of one HTML mail helper process, in MiB (250–65536) |
 //! | `WEMAILIT_BACKGROUND_SYNC_MINUTES` | `5` | How often the mail accounts of people who used WeMailIt in the last 30 minutes sync by themselves, in minutes (1–1440); `0` turns background sync off |
+//! | `WEMAILIT_IMAGES_DENY` | unset | Comma-separated IPs/CIDRs (IPv4 and IPv6) Load Images never fetches pictures from, on top of the built-in refusals; list the server's own public addresses |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -92,6 +93,9 @@ pub struct Config {
     /// `WEMAILIT_BACKGROUND_SYNC_MINUTES`: minutes between background syncs of
     /// an account (0: off). See [`crate::background`].
     pub background_sync_minutes: u32,
+    /// `WEMAILIT_IMAGES_DENY`: addresses Load Images never fetches pictures
+    /// from, on top of the built-in refusals (it can only refuse more).
+    pub images_deny: wemailit_core::PictureDenyList,
 }
 
 /// The mail engine limits an operator can change (`WEMAILIT_MAIL_*`).
@@ -298,6 +302,18 @@ fn parse_bool(name: &str, value: Option<&str>) -> Result<bool> {
     }
 }
 
+/// `WEMAILIT_IMAGES_DENY`: the addresses Load Images never fetches from, on top
+/// of the built-in refusals.
+fn parse_images_deny(value: Option<&str>) -> Result<wemailit_core::PictureDenyList> {
+    wemailit_core::PictureDenyList::parse(value.unwrap_or_default()).map_err(|e| {
+        anyhow::anyhow!(
+            "WEMAILIT_IMAGES_DENY must be a comma-separated list of IP addresses or CIDR ranges \
+             (IPv4 or IPv6), at most {}: {e}",
+            wemailit_core::PictureDenyList::MAX_ENTRIES
+        )
+    })
+}
+
 fn parse_origin(value: &str) -> Result<String> {
     let url = url::Url::parse(value.trim())
         .context("WEMAILIT_PUBLIC_URL must be a URL like https://webmail.example.com")?;
@@ -408,6 +424,7 @@ impl Config {
                 crate::background::MAX_MINUTES
             );
         }
+        let images_deny = parse_images_deny(lookup("WEMAILIT_IMAGES_DENY").as_deref())?;
         Ok(Self {
             bind,
             web_dir,
@@ -422,6 +439,7 @@ impl Config {
             sso_max_people,
             html_in_process,
             background_sync_minutes,
+            images_deny,
         })
     }
 }
@@ -589,6 +607,29 @@ mod tests {
         assert!(with("-1").is_err());
         assert!(with("often").is_err());
         assert!(with("2.5").is_err());
+    }
+
+    #[test]
+    fn the_images_deny_list_is_checked_at_start() {
+        let with = |v: &'static str| {
+            Config::from_lookup(move |k| (k == "WEMAILIT_IMAGES_DENY").then(|| v.into()))
+        };
+        assert!(Config::from_lookup(|_| None)
+            .unwrap()
+            .images_deny
+            .is_empty());
+        assert!(with("").unwrap().images_deny.is_empty());
+        let list = with(" 203.0.113.7, 198.51.100.0/24,2001:db8::/32 ")
+            .unwrap()
+            .images_deny;
+        assert!(list.contains("203.0.113.7".parse().unwrap()));
+        assert!(list.contains("198.51.100.9".parse().unwrap()));
+        assert!(list.contains("2001:db8::1".parse().unwrap()));
+        assert!(!list.contains("8.8.8.8".parse().unwrap()));
+        for bad in ["everyone", "10.0.0.0/40", "1.2.3.4;5.6.7.8", "example.com"] {
+            let err = with(bad).unwrap_err().to_string();
+            assert!(err.contains("WEMAILIT_IMAGES_DENY"), "{bad}: {err}");
+        }
     }
 
     #[test]

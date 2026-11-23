@@ -220,6 +220,43 @@ describe("TauriMailClient", () => {
     expect(other.htmlUrl("7")).toBe("wemailit-mail://localhost/7");
     // Outside the app (no `convertFileSrc`): no frame, the text is shown.
     expect(new TauriMailClient(fakeInvoke({}).invoke).htmlUrl("11")).toBeNull();
+    // With the pictures Load Images fetched: `{id}-images`, from plain ids only.
+    expect(mail.htmlUrl("11", true)).toBe("http://wemailit-mail.localhost/11-images");
+    expect(other.htmlUrl("7", true)).toBe("wemailit-mail://localhost/7-images");
+    for (const bad of ["0", "a", "11-images", "11/x"]) expect(mail.htmlUrl(bad, true)).toBeNull();
+  });
+
+  it("loads images with the message id only, and reads the engine's refusals", async () => {
+    let answer: unknown = {
+      total: 2,
+      loaded: 1,
+      failed: 1,
+      leftOut: 0,
+      reasons: ["timed_out"],
+      asked: true,
+    };
+    const { invoke, calls } = fakeInvoke({ mail_load_images: () => answer });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.loadImages("11")).toEqual({
+      total: 2,
+      loaded: 1,
+      failed: 1,
+      leftOut: 0,
+      reasons: ["timed_out"],
+      asked: true,
+    });
+    expect(calls).toEqual([{ command: "mail_load_images", args: { messageId: 11 } }]);
+    answer = new Rejection(commandError(429, "mail_busy"));
+    await expect(mail.loadImages("11")).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+      message: "Images were not loaded: WeMailIt is busy.",
+    });
+    answer = new Rejection(commandError(409, "conflict"));
+    await expect(mail.loadImages("11")).rejects.toMatchObject({ status: 409, code: "conflict" });
+    // An id that is not a plain number never reaches the app.
+    await expect(mail.loadImages("x")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(3);
   });
 
   it("saves attachments through the app with the two ids only, and reads its errors", async () => {

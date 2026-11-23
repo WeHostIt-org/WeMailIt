@@ -59,6 +59,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
     ),
     ("mail_search", "post", "/mail/search", 200),
     ("mail_body", "get", "/mail/messages/{messageId}/body", 200),
+    (
+        "mail_load_images",
+        "post",
+        "/mail/messages/{messageId}/images",
+        200,
+    ),
     ("mail_limits", "get", "/mail/limits", 200),
     (
         "mail_sync_account",
@@ -528,6 +534,30 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
             ("mail_search", 200, to_value(search_page(full)), full),
             ("mail_body", 200, to_value(body(full)), full),
             (
+                "mail_load_images",
+                200,
+                to_value(RemoteImagesView {
+                    total: 4,
+                    loaded: 2,
+                    failed: 2,
+                    left_out: u32::from(!full),
+                    reasons: if full {
+                        vec![
+                            PictureFailureView::NotFound,
+                            PictureFailureView::NotPicture,
+                            PictureFailureView::TooLarge,
+                            PictureFailureView::TimedOut,
+                            PictureFailureView::Unreachable,
+                            PictureFailureView::Limited,
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    asked: full,
+                }),
+                full,
+            ),
+            (
                 "mail_limits",
                 200,
                 to_value(MailLimitsView::of(&limits)),
@@ -637,6 +667,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
         ("mail_body", to_value(MessageArgs { message_id: 11 })),
+        ("mail_load_images", to_value(MessageArgs { message_id: 11 })),
         ("mail_limits", to_value(NoArgs {})),
         ("mail_sync_account", to_value(AccountArgs { account_id: 1 })),
         (
@@ -733,6 +764,7 @@ fn errors() -> Vec<CommandError> {
         CommandError::internal(),
         CommandError::engine_not_running(),
         super::send::link_not_found(),
+        super::mail::images_in_junk(),
     ];
     all.extend(super::accounts::example_errors());
     for code in [

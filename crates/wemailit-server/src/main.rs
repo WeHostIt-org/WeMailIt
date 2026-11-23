@@ -297,6 +297,7 @@ async fn serve(config: Config) -> Result<()> {
     options.public_origin = config.public_origin.clone();
     options.audit_limits = config.audit_limits;
     options.mail = config.mail.options();
+    options.mail.picture_deny = config.images_deny.clone();
     options.mail.html_worker = html_worker_setting(&config)?;
     check_html_worker(&options.mail.html_worker, &options.mail.limits).await;
     options.sso.max_people = config.sso_max_people;

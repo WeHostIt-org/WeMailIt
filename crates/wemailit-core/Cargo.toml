@@ -31,6 +31,13 @@ ammonia = { version = "4.2.5", default-features = false }
 html5ever = { version = "0.40", default-features = false }
 cssparser = { version = "0.38", default-features = false }
 url = "2"
+# Load Images (src/remote_images.rs): the same HTTP/1 client the server's
+# single sign-on uses (already in the workspace), over connections the engine
+# vets and opens itself. No HTTP client crate with its own resolver, proxy or
+# cookie handling.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util.workspace = true
 
 # The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
 # Object that kills the worker with the server on Windows. `rustix` (Linux

@@ -395,6 +395,70 @@ pub enum SyncStatus {
     Running,
 }
 
+/// `PictureFailureView`: why remote images could not be loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureFailureView {
+    /// The site answered that there is no such picture.
+    NotFound,
+    /// Not a PNG, JPEG, GIF or WebP picture.
+    NotPicture,
+    /// Larger than the image limits.
+    TooLarge,
+    /// The site did not answer in time.
+    TimedOut,
+    /// The site could not be reached, or is not one WeMailIt fetches from.
+    Unreachable,
+    /// Held back by WeMailIt's own limits on fetching: nothing was asked of
+    /// the site for it.
+    Limited,
+}
+
+impl From<wemailit_core::PictureFailure> for PictureFailureView {
+    fn from(f: wemailit_core::PictureFailure) -> Self {
+        use wemailit_core::PictureFailure as F;
+        match f {
+            F::NotFound => Self::NotFound,
+            F::NotPicture => Self::NotPicture,
+            F::TooLarge => Self::TooLarge,
+            F::TimedOut => Self::TimedOut,
+            F::Unreachable => Self::Unreachable,
+            F::Limited => Self::Limited,
+        }
+    }
+}
+
+/// `RemoteImagesView`: what Load Images did (`mail_load_images`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteImagesView {
+    /// Remote images in the message.
+    pub total: u32,
+    /// Shown now (the frame's `-images` document).
+    pub loaded: u32,
+    /// Could not be loaded.
+    pub failed: u32,
+    /// Past the first 50 addresses: never fetched.
+    pub left_out: u32,
+    /// Why images failed, each reason once.
+    pub reasons: Vec<PictureFailureView>,
+    /// Whether any remote site was asked.
+    pub asked: bool,
+}
+
+impl From<wemailit_core::RemoteImagesReport> for RemoteImagesView {
+    fn from(r: wemailit_core::RemoteImagesReport) -> Self {
+        Self {
+            total: r.total,
+            loaded: r.loaded,
+            failed: r.failed,
+            left_out: r.left_out,
+            reasons: r.reasons.into_iter().map(Into::into).collect(),
+            asked: r.asked,
+        }
+    }
+}
+
 /// `SyncResultView`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

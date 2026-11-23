@@ -221,6 +221,7 @@ impl AppState {
         engine_options.limits = options.mail.limits.clone();
         engine_options.policy = policy;
         engine_options.html_worker = options.mail.html_worker.clone();
+        engine_options.picture_deny = options.mail.picture_deny.clone();
         engine_options.test_hooks = options.mail.test_hooks.clone();
         // Test builds only: the engine's test hooks (never in a release build) may
         // trust a test certificate; the single sign-on client uses the same.
@@ -344,6 +345,16 @@ impl AppState {
             .as_ref()
             .filter(|r| !r.manual.is_closed())
             .cloned()
+    }
+
+    /// Drops the pictures Load Images keeps for the person with public id
+    /// `public_id` (and the documents made with them) when a session of
+    /// theirs signs out: the cheap hook there is. Other sessions of theirs
+    /// then show the message with images blocked until Load Images again.
+    pub(crate) fn forget_loaded_images_of(&self, public_id: &str) {
+        if let Ok(owner) = mail::owner_of(public_id) {
+            self.inner.engine.forget_loaded_images(&owner);
+        }
     }
 
     /// Ends the running background sync of the person with public id

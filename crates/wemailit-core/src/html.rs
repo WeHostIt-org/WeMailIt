@@ -45,7 +45,12 @@
 //!   [`HtmlLimits::max_image_bytes`] each and [`HtmlLimits::max_images_total`]
 //!   together. Remote images (an absolute URL with a host, such as `https:`,
 //!   or a protocol-relative `//host/…`) lose their `src` and are counted
-//!   ([`SafeHtml::remote_images_blocked`]); anything else loses its `src` and
+//!   ([`SafeHtml::remote_images_blocked`]); the `http`/`https` ones are listed
+//!   ([`SafeHtml::remote_sources`], at most [`MAX_REMOTE_PICTURES`] distinct
+//!   addresses). Only when the engine fetched a listed address's picture for
+//!   Load Images ([`sanitize_with`]) is that picture judged like an inline
+//!   part and embedded as a `data:` URL; the document never refers to a
+//!   remote address. Anything else loses its `src` and
 //!   is counted as removed. An image without `src` shows its `alt` text.
 //! - **Inline styles**: parsed with `cssparser` and kept only for an allow-list
 //!   of properties with checked values ([`sanitize_style`]). `<style>` elements
@@ -321,7 +326,7 @@ pub enum HtmlProblem {
 }
 
 /// Sanitised HTML (a `<body>` fragment) and what was removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SafeHtml {
     /// The fragment. Safe to put in a document's body; shown only inside the
     /// sandboxed frame.
@@ -332,6 +337,46 @@ pub struct SafeHtml {
     /// are missing or not PNG/JPEG/GIF/WebP, `data:` URLs that are not, images
     /// over the size limits, and any other scheme.
     pub images_removed: u32,
+    /// Remote images shown from pictures the engine fetched for this message
+    /// ([`sanitize_with`]'s `remote`); 0 when none were given.
+    pub remote_images_loaded: u32,
+    /// The remote images WeMailIt may fetch (`http`/`https` addresses without
+    /// a user name or password), distinct, in document order, at most
+    /// [`MAX_REMOTE_PICTURES`], each with how many images use it. Only these
+    /// addresses are ever fetched: a client never names an address itself.
+    pub remote_sources: Vec<RemoteSource>,
+    /// Remote images whose address would be fetchable but comes after the
+    /// first [`MAX_REMOTE_PICTURES`] distinct ones (or past
+    /// [`MAX_REMOTE_SOURCE_BYTES`] of addresses): never fetched.
+    pub remote_images_over_limit: u32,
+}
+
+/// One address remote images of a message load from (see
+/// [`SafeHtml::remote_sources`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteSource {
+    /// The address, as the URL parser serialises it (no fragment, no
+    /// credentials, `http` or `https`).
+    pub address: String,
+    /// Images of the message that use it.
+    pub images: u32,
+}
+
+/// Most distinct remote picture addresses of one message that are listed, and
+/// so ever fetched (Load Images; the design's limit of 50 pictures).
+pub const MAX_REMOTE_PICTURES: usize = 50;
+
+/// Most bytes of all listed remote picture addresses of one message together
+/// (each is at most [`MAX_HREF_BYTES`]); addresses past it are left out like
+/// those past [`MAX_REMOTE_PICTURES`].
+pub const MAX_REMOTE_SOURCE_BYTES: usize = 32 * 1024;
+
+/// Bytes of the remote picture addresses `safe` lists.
+pub(crate) fn listed_bytes(safe: &SafeHtml) -> usize {
+    safe.remote_sources
+        .iter()
+        .map(|s| s.address.len())
+        .fold(0, usize::saturating_add)
 }
 
 /// Most inline parts of one message judged as images; `cid:` references to
@@ -359,6 +404,15 @@ enum Verdict {
 #[derive(Debug, Default)]
 struct Counts {
     remote_blocked: u32,
+    remote_loaded: u32,
+    /// Fetchable remote addresses, distinct, in document order (at most
+    /// [`MAX_REMOTE_PICTURES`]), and where each is in the list.
+    remote_listed: Vec<RemoteSource>,
+    remote_index: HashMap<String, usize>,
+    /// Images of fetchable addresses past the list.
+    remote_over_limit: u32,
+    /// Bytes of the listed addresses ([`MAX_REMOTE_SOURCE_BYTES`]).
+    remote_listed_bytes: usize,
     removed: u32,
     /// Decoded image bytes embedded so far.
     embedded_bytes: usize,
@@ -378,6 +432,9 @@ struct Counts {
 struct Context {
     /// Lower-cased Content-ID (without `<>`) to verdict.
     images: HashMap<String, Verdict>,
+    /// Remote address ([`remote_address`]) to the verdict on the picture the
+    /// engine fetched from it (Load Images); empty otherwise.
+    remote: HashMap<String, Verdict>,
     limits: HtmlLimits,
     deadline: Instant,
     /// Most image bytes and pixels embedded (no limit in later passes, whose
@@ -393,6 +450,7 @@ impl Context {
     /// The context of a pass over `base` bytes; `first` for the first pass.
     fn new(
         images: HashMap<String, Verdict>,
+        remote: HashMap<String, Verdict>,
         limits: HtmlLimits,
         deadline: Instant,
         base: usize,
@@ -400,6 +458,7 @@ impl Context {
     ) -> Arc<Self> {
         Arc::new(Self {
             images,
+            remote,
             limits,
             deadline,
             max_images_total: if first {
@@ -454,9 +513,31 @@ fn guarded<T>(f: impl FnOnce() -> T) -> Result<T, HtmlProblem> {
 /// # Errors
 ///
 /// The [`HtmlProblem`] that keeps it from being shown.
+#[cfg(test)]
 pub(crate) fn sanitize(
     html: &str,
     inline: impl IntoIterator<Item = (String, Vec<u8>)>,
+    limits: HtmlLimits,
+    deadline: Instant,
+) -> Result<SafeHtml, HtmlProblem> {
+    sanitize_with(html, inline, Vec::new(), limits, deadline)
+}
+
+/// [`sanitize`] with the pictures the engine fetched for the message's remote
+/// images (Load Images): `remote` maps an address of
+/// [`SafeHtml::remote_sources`] to the bytes fetched from it. Each is judged
+/// exactly like an inline part (PNG, JPEG, GIF or WebP by its bytes, the
+/// header's size, the byte and pixel limits, shared with the inline images);
+/// an image whose address has no picture, or one that is refused, stays
+/// blocked. Empty: every remote image is blocked.
+///
+/// # Errors
+///
+/// The [`HtmlProblem`] that keeps it from being shown.
+pub(crate) fn sanitize_with(
+    html: &str,
+    inline: impl IntoIterator<Item = (String, Vec<u8>)>,
+    remote: Vec<(String, Vec<u8>)>,
     limits: HtmlLimits,
     deadline: Instant,
 ) -> Result<SafeHtml, HtmlProblem> {
@@ -464,14 +545,24 @@ pub(crate) fn sanitize(
         return Err(HtmlProblem::TooLarge);
     }
     let images = guarded(|| judge_images(inline, limits, deadline))??;
+    let remote = guarded(|| judge_remote(remote, limits, deadline))??;
     let filtered = guarded(|| filter::run(html, deadline))?.ok_or(HtmlProblem::TimedOut)?;
-    let context = Context::new(images, limits, deadline, html.len(), true);
+    let context = Context::new(images, remote, limits, deadline, html.len(), true);
     // The first pass's attribute bytes are charged against the message's own
     // length: the filter only escapes, so its output can be longer.
     let mut current = clean(&filtered.html, html.len(), &context)?;
     // Later passes see images that are already `data:` URLs (or gone), so they
     // need no inline parts, and their bytes were counted once already.
-    let again = |base: usize| Context::new(HashMap::new(), limits, deadline, base, false);
+    let again = |base: usize| {
+        Context::new(
+            HashMap::new(),
+            HashMap::new(),
+            limits,
+            deadline,
+            base,
+            false,
+        )
+    };
     // Sanitise the result again until it no longer changes. The second pass
     // usually gives the canonical form (when the first removes an attribute,
     // `ammonia` may leave the others in another order); a few inputs take
@@ -498,12 +589,34 @@ pub(crate) fn sanitize(
     if elements > limits.max_elements || depth > limits.max_depth {
         return Err(HtmlProblem::TooComplex);
     }
-    let counts = context.counts();
+    let mut counts = context.counts();
     Ok(SafeHtml {
         html: current,
         remote_images_blocked: counts.remote_blocked,
         images_removed: counts.removed,
+        remote_images_loaded: counts.remote_loaded,
+        remote_sources: std::mem::take(&mut counts.remote_listed),
+        remote_images_over_limit: counts.remote_over_limit,
     })
+}
+
+/// The judged remote pictures: at most [`MAX_REMOTE_PICTURES`], keyed by
+/// address, the first of equal addresses kept.
+fn judge_remote(
+    remote: Vec<(String, Vec<u8>)>,
+    limits: HtmlLimits,
+    deadline: Instant,
+) -> Result<HashMap<String, Verdict>, HtmlProblem> {
+    let mut judged = HashMap::new();
+    for (address, data) in remote.into_iter().take(MAX_REMOTE_PICTURES) {
+        if Instant::now() >= deadline {
+            return Err(HtmlProblem::TimedOut);
+        }
+        judged
+            .entry(address)
+            .or_insert_with(|| judge(&data, limits.max_image_bytes));
+    }
+    Ok(judged)
 }
 
 /// Most `ammonia` passes over one message (see [`sanitize`]).
@@ -900,7 +1013,60 @@ fn is_remote_source(value: &str) -> bool {
     }
 }
 
+/// The address WeMailIt may fetch a remote image from (Load Images): an
+/// `http` or `https` URL (a protocol-relative `//host/…` is `https`) with a
+/// plain host ([`is_plain_link_host`]) and without a user name or password,
+/// serialised by the URL parser without its fragment, at most
+/// [`MAX_HREF_BYTES`]. `None` for anything else, which is never fetched.
+pub(crate) fn remote_address(value: &str) -> Option<String> {
+    if value.len() > MAX_HREF_BYTES * 4 {
+        return None;
+    }
+    let v = value.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control());
+    let mut chars = v.chars();
+    let relative = matches!(
+        (chars.next(), chars.next()),
+        (Some('/' | '\\'), Some('/' | '\\'))
+    );
+    let mut url = if relative {
+        url::Url::parse(&format!("https:{v}")).ok()?
+    } else {
+        url::Url::parse(v).ok()?
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !is_plain_link_host(&url)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    let address = String::from(url);
+    (address.len() <= MAX_HREF_BYTES).then_some(address)
+}
+
 impl Counts {
+    /// Notes one image of the fetchable remote `address`: whether the address
+    /// is in the list (it is added while there is room).
+    fn list_remote(&mut self, address: String) -> bool {
+        if let Some(&i) = self.remote_index.get(&address) {
+            if let Some(source) = self.remote_listed.get_mut(i) {
+                source.images = source.images.saturating_add(1);
+            }
+            return true;
+        }
+        let bytes = self.remote_listed_bytes.saturating_add(address.len());
+        if self.remote_listed.len() >= MAX_REMOTE_PICTURES || bytes > MAX_REMOTE_SOURCE_BYTES {
+            self.remote_over_limit = self.remote_over_limit.saturating_add(1);
+            return false;
+        }
+        self.remote_listed_bytes = bytes;
+        self.remote_index
+            .insert(address.clone(), self.remote_listed.len());
+        self.remote_listed.push(RemoteSource { address, images: 1 });
+        true
+    }
+
     /// Whether `bytes` more image bytes fit the message's total.
     fn bytes_fit(&self, context: &Context, bytes: usize) -> bool {
         self.embedded_bytes
@@ -953,6 +1119,18 @@ fn image_source(context: &Context, counts: &mut Counts, value: &str) -> Option<S
                 .then(|| data_url(kind, &data))
         }),
         _ if is_remote_source(value) => {
+            if let Some(address) = remote_address(value) {
+                if counts.list_remote(address.clone()) {
+                    if let Some(Verdict::Accepted { url, bytes, pixels }) =
+                        context.remote.get(&address)
+                    {
+                        if counts.embed(context, *bytes, *pixels) {
+                            counts.remote_loaded += 1;
+                            return Some(url.clone());
+                        }
+                    }
+                }
+            }
             counts.remote_blocked += 1;
             return None;
         }

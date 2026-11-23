@@ -46,6 +46,8 @@
 //! - `mime` (private): MIME parsing with `mail-parser`.
 //! - `html` (private): the allow-list HTML sanitiser for displaying mail
 //!   ([`OwnerHandle::render_html`]).
+//! - [`remote_images`]: Load Images, the fetcher of a message's remote
+//!   pictures ([`OwnerHandle::load_remote_images`]).
 
 pub mod background;
 pub mod compose;
@@ -64,6 +66,7 @@ pub mod model;
 pub mod net;
 pub mod owner;
 pub mod protocols;
+pub mod remote_images;
 mod search;
 pub mod secret;
 pub mod sieve;
@@ -115,7 +118,7 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result};
-pub use html::{is_plain_link_host, HtmlProblem, SafeHtml, MAX_HREF_BYTES};
+pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
@@ -125,8 +128,9 @@ pub use model::{
     MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
     SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
-pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
+pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
+pub use remote_images::{PictureFailure, RemoteImagesReport};
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 
 pub(crate) use engine::Db;

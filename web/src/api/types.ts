@@ -763,10 +763,32 @@ export interface MessageHtmlWire {
    * server was busy).
    */
   status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
-  /** Remote images not loaded (always blocked). */
+  /** Remote images not loaded (blocked until Load Images). */
   remoteImagesBlocked: number;
   /** Other images left out (missing, unsupported or too large). */
   imagesRemoved: number;
+}
+
+/** Wire: `PictureFailureView`: why remote images could not be loaded. */
+export type PictureFailureWire =
+  "not_found" | "not_picture" | "too_large" | "timed_out" | "unreachable" | "limited";
+
+/**
+ * Wire: `RemoteImagesView`: what Load Images did for one message (counts of images, one
+ * address used twice counts twice). The client named the message only; the server (or
+ * the desktop engine) fetched its pictures itself.
+ */
+export interface RemoteImagesWire {
+  total: number;
+  /** Shown now, in the frame document from `htmlUrl(messageId, true)`. */
+  loaded: number;
+  failed: number;
+  /** Past the first 50 picture addresses: never fetched, still blocked. */
+  leftOut: number;
+  /** Why images failed, each reason once. */
+  reasons: PictureFailureWire[];
+  /** Whether any remote site was asked (the sender may know the message was opened). */
+  asked: boolean;
 }
 
 /**
@@ -1040,10 +1062,18 @@ export interface MailClient {
   body(messageId: string): Promise<MessageBodyWire>;
   /**
    * The address of the message's frame document (sanitised HTML, or its text), to be used
-   * only as the `src` of the sandboxed frame. null: this client cannot serve one (the
+   * only as the `src` of the sandboxed frame. `withImages`: the document with the
+   * pictures Load Images fetched (the same document when none were). null: this client cannot serve one (the
    * fake API), so the text is shown instead.
    */
-  htmlUrl(messageId: string): string | null;
+  htmlUrl(messageId: string, withImages?: boolean): string | null;
+  /**
+   * Load Images: the server fetches the remote pictures of this message (never in Junk)
+   * and keeps the document with them for a while; then `htmlUrl(messageId, true)` shows
+   * it. Throws an `ApiError` whose message can be shown as it is (`code`: `mail_busy`,
+   * `rate_limited`, `conflict` in Junk…).
+   */
+  loadImages(messageId: string): Promise<RemoteImagesWire>;
   /**
    * The bytes of one attachment (`index` from `MailAttachmentWire`). Throws an `ApiError`
    * whose message can be shown as it is (too large, busy, gone…).

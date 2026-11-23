@@ -112,6 +112,10 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/conversations/{conversationId}"),
     ("GET", "/mail/messages/{messageId}/body"),
     ("GET", "/mail/messages/{messageId}/html"),
+    // Load Images: names a message, never an address (no open proxy); the
+    // server fetches only that stored message's pictures, never in Junk.
+    ("POST", "/mail/messages/{messageId}/images"),
+    ("GET", "/mail/messages/{messageId}/html/with-images"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),

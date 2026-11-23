@@ -1210,6 +1210,8 @@ pub async fn logout(State(state): State<AppState>, current: CurrentSession) -> A
     // A background sync of theirs ends now (it is tried again later, and only
     // while another session of theirs is still active).
     state.stop_background_sync_of(&current.session.user.public_id);
+    // Pictures loaded with Load Images are not kept past signing out.
+    state.forget_loaded_images_of(&current.session.user.public_id);
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, clear_cookie(session_cookie(&state)))],

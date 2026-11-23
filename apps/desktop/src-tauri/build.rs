@@ -35,6 +35,7 @@ fn main() {
             "mail_conversation",
             "mail_search",
             "mail_body",
+            "mail_load_images",
             "mail_limits",
             "mail_sync_account",
             "mail_set_flags",

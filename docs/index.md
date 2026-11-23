@@ -53,8 +53,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Desktop app on Linux | Not yet tested |
 | Mail window: folders, threaded list, reading pane, theme, density | Available |
 | Reading your own mail in the web client (Sync, and background sync every few minutes; see [The Mail Window](mail-window.md)) | Available |
-| Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; loading remote images and a plain-text switch planned |
-| Formatted (HTML) messages in the desktop app, sanitised on your computer, same frame and blocked remote images; links open in your default browser or mail program (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available |
+| Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; a plain-text switch planned |
+| Load Images: one message's remote pictures, fetched by the server (web) or your computer (desktop), never in Junk (see [Loading Remote Images](mail-window.md#loading-remote-images)) | Available; "always load from this sender" planned |
+| Formatted (HTML) messages in the desktop app, sanitised on your computer, same frame, remote images blocked until Load Images; links open in your default browser or mail program (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available |
 | Saving attachments in the desktop app with its Save dialog, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-desktop-app)) | Available; Save All and previews planned |
 | Searching your synced mail in the web client (see [The Mail Window](mail-window.md#searching)) | Available; searching on the mail server and advanced search planned |
 | Downloading attachments in the web client, up to 40 MB each (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; Save All and previews planned |

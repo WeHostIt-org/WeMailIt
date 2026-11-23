@@ -273,8 +273,14 @@ impl HtmlCache {
         outcome: &HtmlOutcome,
         now: Instant,
     ) {
+        // The document and the remote picture addresses it lists.
+        let shown_bytes = |safe: &crate::SafeHtml| {
+            safe.html
+                .len()
+                .saturating_add(crate::html::listed_bytes(safe))
+        };
         let remembered = match outcome {
-            HtmlOutcome::Shown(safe) if safe.html.len() > self.caps.entry_html => {
+            HtmlOutcome::Shown(safe) if shown_bytes(safe) > self.caps.entry_html => {
                 Remembered::ShownNotKept {
                     remote_images_blocked: safe.remote_images_blocked,
                     images_removed: safe.images_removed,
@@ -286,7 +292,7 @@ impl HtmlCache {
         let bytes = ENTRY_OVERHEAD
             + owner.as_str().len()
             + match &remembered {
-                Remembered::Outcome(HtmlOutcome::Shown(safe)) => safe.html.len(),
+                Remembered::Outcome(HtmlOutcome::Shown(safe)) => shown_bytes(safe),
                 _ => 0,
             };
         let mut state = self.lock();
@@ -379,6 +385,7 @@ mod tests {
             html: html.to_owned(),
             remote_images_blocked: 1,
             images_removed: 2,
+            ..SafeHtml::default()
         })
     }
 

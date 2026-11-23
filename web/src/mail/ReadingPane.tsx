@@ -23,10 +23,19 @@ import { asyncValue, useAsync, useKeptValue } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import { BY_ITSELF } from "./source.ts";
-import { frameTitle, HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
+import {
+  frameTitle,
+  HTML_FRAME_SANDBOX,
+  HTML_PROBLEM_NOTES,
+  imagesNote,
+  imagesStrip,
+  type ImagesState,
+  type ImagesStripView,
+} from "./htmlFrame.ts";
+import { ApiError } from "../api/types.ts";
 import type { ActionNotice } from "./actionNotice.ts";
 import { keyName } from "./floating.ts";
-import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
+import type { Attachment, Conversation, Message, MessageHtml, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
 
 /**
@@ -398,6 +407,7 @@ export function ReadingPane({
             tags={tags}
             phone={phone}
             listedByItself={listedByItself}
+            inJunk={actions?.notJunk ?? false}
           />
         )}
         {toast}
@@ -615,6 +625,7 @@ export function ReadingPane({
           owner={owner}
           tags={tags}
           listedByItself={listedByItself}
+          inJunk={actions?.notJunk ?? false}
         />
       ) : (
         <div className="reader-scroll">
@@ -638,10 +649,13 @@ function Thread({
   tags,
   phone,
   listedByItself = false,
+  inJunk = false,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
+  /** The conversation is in Junk: remote images are never loaded (Load Images). */
+  inJunk?: boolean | undefined;
   /** The phone: only the newest message open, and the Reply bar (decisions 13, 14). */
   phone?: PhoneReader | undefined;
   /** The row comes from a list loaded by itself (see `ReadingPaneProps`). */
@@ -790,6 +804,7 @@ function Thread({
                 now={now}
                 isNew={isNew(m)}
                 expanded={isExpanded(m)}
+                inJunk={inJunk}
                 onToggle={() => {
                   toggle(m.id);
                 }}
@@ -920,6 +935,8 @@ interface MessageCardProps {
   isNew?: boolean;
   expanded: boolean;
   onToggle: () => void;
+  /** In Junk: remote images are never loaded. */
+  inJunk?: boolean;
 }
 
 function firstLineOf(text: string): string {
@@ -934,6 +951,7 @@ function MessageCard({
   isNew = false,
   expanded,
   onToggle,
+  inJunk = false,
 }: MessageCardProps) {
   const bodyId = `body-${m.id}`;
   const firstLine = m.bodyText === null ? (m.snippet ?? "") : firstLineOf(m.bodyText);
@@ -975,7 +993,7 @@ function MessageCard({
 
       {expanded &&
         (m.bodyText === null ? (
-          <LoadedContent messageId={m.id} bodyId={bodyId} sender={m.from.name} />
+          <LoadedContent messageId={m.id} bodyId={bodyId} sender={m.from.name} inJunk={inJunk} />
         ) : (
           <MessageContent
             messageId={m.id}
@@ -1000,6 +1018,7 @@ function MessageContent({
   signature,
   attachments,
   note,
+  strip,
   frame,
 }: {
   messageId?: string;
@@ -1008,7 +1027,10 @@ function MessageContent({
   signature?: string | undefined;
   attachments: Attachment[];
   note?: string | undefined;
-  frame?: { src: string; title: string } | undefined;
+  /** The Load Images strip, shown where the note would be. */
+  strip?: ReactNode;
+  /** `key`: a new one shows the document again (after Load Images). */
+  frame?: { src: string; title: string; key?: string } | undefined;
 }) {
   // Text is rendered as React text nodes, never as HTML; HTML only ever reaches the
   // sandboxed frame, as the server's sanitised document. The attachments' names are the
@@ -1019,8 +1041,9 @@ function MessageContent({
   return (
     <>
       <div className="mail-body" id={bodyId}>
+        {strip}
         {note && <p className="sig">{note}</p>}
-        {frame && <HtmlFrame src={frame.src} title={frame.title} />}
+        {frame && <HtmlFrame key={frame.key ?? frame.src} src={frame.src} title={frame.title} />}
         {!frame &&
           blocks.map((block, i) =>
             block.kind === "list" ? (
@@ -1174,6 +1197,128 @@ function HtmlFrame({ src, title }: { src: string; title: string }) {
 }
 
 /**
+ * Load Images (design/mockups/load-images.html): a shown HTML message with remote images,
+ * blocked as it opens, with the strip that loads them for this message only. The engine
+ * fetches them (the server, or the desktop app's own) and makes the document again with
+ * them embedded; the page never contacts the sender's sites and never sees their
+ * addresses. Nothing is remembered: collapsing the message or opening it again shows it
+ * blocked. In Junk nothing is offered (and the engine refuses anyway).
+ */
+function WithRemoteImages({
+  messageId,
+  bodyId,
+  sender,
+  inJunk,
+  html,
+  attachments,
+}: {
+  messageId: string;
+  bodyId: string;
+  sender: string;
+  inJunk: boolean;
+  html: MessageHtml & { src: string };
+  attachments: Attachment[];
+}) {
+  const source = useMailSource();
+  const [state, setState] = useState<ImagesState>(inJunk ? { kind: "junk" } : { kind: "blocked" });
+  // The frame shows the document again once per answer with new pictures.
+  const [shown, setShown] = useState<{ src: string; loads: number }>({ src: html.src, loads: 0 });
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const loadImages = source.loadImages?.bind(source);
+  const load = useCallback(async () => {
+    if (!loadImages) return;
+    setState({ kind: "loading" });
+    try {
+      const result = await loadImages(messageId);
+      if (!mounted.current) return;
+      setState({ kind: "done", result });
+      if (result.loaded > 0 && result.src !== null) {
+        const src = result.src;
+        setShown((s) => ({ src, loads: s.loads + 1 }));
+      }
+    } catch (error) {
+      if (!mounted.current) return;
+      const code = error instanceof ApiError ? error.code : undefined;
+      const text =
+        error instanceof Error && error.message ? error.message : "Something went wrong.";
+      setState(
+        code === "conflict"
+          ? { kind: "junk" }
+          : code === "mail_busy"
+            ? { kind: "busy", text }
+            : { kind: "failed", text },
+      );
+    }
+  }, [loadImages, messageId]);
+  return (
+    <MessageContent
+      messageId={messageId}
+      bodyId={bodyId}
+      text=""
+      attachments={attachments}
+      strip={
+        <ImagesStrip
+          view={imagesStrip(
+            state,
+            { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
+            source.imagesFetchedBy ?? "server",
+          )}
+          onLoad={() => {
+            void load();
+          }}
+        />
+      }
+      frame={{
+        src: shown.src,
+        title: frameTitle(sender),
+        key: `${shown.src}#${String(shown.loads)}`,
+      }}
+    />
+  );
+}
+
+/** The Load Images strip above the frame (`role="status"`: its changes are announced). */
+function ImagesStrip({ view, onLoad }: { view: ImagesStripView; onLoad: () => void }) {
+  const tone = view.tone === "plain" ? "" : ` ${view.tone}`;
+  return (
+    <div className={`img-note${tone}`} role="status">
+      <Icon name={view.icon} {...(view.icon === "loader" ? { className: "spin" } : {})} />
+      <div className="txt">
+        <p>{view.text}</p>
+        <p className="faint">{view.faint}</p>
+      </div>
+      {view.action && (
+        <div className="acts">
+          {view.action === "load" && (
+            <button type="button" className="btn btn-secondary" onClick={onLoad}>
+              <Icon name="image" size="sm" />
+              Load Images
+            </button>
+          )}
+          {view.action === "loading" && (
+            <button type="button" className="btn btn-secondary" disabled aria-busy="true">
+              Loading…
+            </button>
+          )}
+          {view.action === "retry" && (
+            <button type="button" className="btn btn-secondary" onClick={onLoad}>
+              <Icon name="refresh" size="sm" />
+              Try Again
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * A body loaded on its own (the server's mail). A message with HTML that the server could
  * sanitise is shown in the sandboxed frame, with a note when images were left out;
  * otherwise its plain text is shown, with a note saying why the formatting is not.
@@ -1182,10 +1327,12 @@ function LoadedContent({
   messageId,
   bodyId,
   sender,
+  inJunk = false,
 }: {
   messageId: string;
   bodyId: string;
   sender: string;
+  inJunk?: boolean;
 }) {
   const source = useMailSource();
   const load = useCallback(() => source.getBody(messageId), [source, messageId]);
@@ -1206,7 +1353,18 @@ function LoadedContent({
       </div>
     );
   const html = body.html;
-  if (html?.status === "ready" && html.src !== null)
+  if (html?.status === "ready" && html.src !== null) {
+    if (html.remoteImagesBlocked > 0 && source.loadImages)
+      return (
+        <WithRemoteImages
+          messageId={messageId}
+          bodyId={bodyId}
+          sender={sender}
+          inJunk={inJunk}
+          html={{ ...html, src: html.src }}
+          attachments={body.attachments}
+        />
+      );
     return (
       <MessageContent
         messageId={messageId}
@@ -1217,6 +1375,7 @@ function LoadedContent({
         frame={{ src: html.src, title: frameTitle(sender) }}
       />
     );
+  }
   const problem = html && html.status !== "ready" ? HTML_PROBLEM_NOTES[html.status] : undefined;
   const missing =
     body.text === null

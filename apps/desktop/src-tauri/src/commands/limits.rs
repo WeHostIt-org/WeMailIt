@@ -70,6 +70,9 @@ pub struct Policy {
     pub download_send_time: Duration,
     /// See `download_send_time`, in bytes per second.
     pub download_min_rate: u64,
+    /// Load Images requests (`mail_load_images`), counted before anything is
+    /// looked at. Server: 30 per minute (`mail_images`).
+    pub image_loads: WindowLimit,
 }
 
 impl Policy {
@@ -114,6 +117,10 @@ impl Policy {
             download_fetch_time: Duration::from_secs(30),
             download_send_time: Duration::from_secs(60),
             download_min_rate: 64 * 1024,
+            image_loads: WindowLimit {
+                max: 30,
+                window: Duration::from_secs(60),
+            },
         }
     }
 }

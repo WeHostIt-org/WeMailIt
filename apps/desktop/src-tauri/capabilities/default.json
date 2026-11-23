@@ -12,6 +12,7 @@
     "allow-mail-conversation",
     "allow-mail-search",
     "allow-mail-body",
+    "allow-mail-load-images",
     "allow-mail-limits",
     "allow-mail-sync-account",
     "allow-mail-set-flags",

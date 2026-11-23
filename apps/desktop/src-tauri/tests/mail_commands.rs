@@ -646,6 +646,31 @@ async fn the_limits_refuse_a_runaway_loop() {
     assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
 }
 
+/// Load Images has a rate window like the server's `mail_images`: every
+/// request counts before anything is looked at, also one for no message.
+#[tokio::test]
+async fn load_images_requests_are_rate_limited() {
+    let policy = Policy {
+        image_loads: WindowLimit {
+            max: 2,
+            window: Duration::from_secs(60),
+        },
+        ..Policy::desktop()
+    };
+    let mail = MailHost::with_policy(None, policy);
+    for _ in 0..2 {
+        let e = dispatch(&mail, "mail_load_images", json!({ "messageId": 1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), "internal");
+    }
+    let e = dispatch(&mail, "mail_load_images", json!({ "messageId": 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    assert_eq!(Policy::desktop().image_loads.max, 30);
+}
+
 #[tokio::test]
 async fn without_an_engine_the_commands_fail_with_internal() {
     let mail = MailHost::new(None);

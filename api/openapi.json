@@ -4765,6 +4765,293 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/html/with-images": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The same document with the remote images that Load Images\n(`POST /mail/messages/{messageId}/images`) fetched in the last 10 minutes\nembedded as `data:` URLs; without such a load (or for a message in Junk),\nexactly `GET /mail/messages/{messageId}/html`. Nothing is fetched by this\nrequest, and the document's policy is the same (`img-src data:`): it still\nloads nothing.",
+        "operationId": "message_document_with_images",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`none`"
+              },
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The same policy as `GET /mail/messages/{messageId}/html`"
+              },
+              "Referrer-Policy": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-referrer`"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              },
+              "X-Frame-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`SAMEORIGIN`"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "As `GET /mail/messages/{messageId}/html`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (JSON): a recovery or single sign-on session, or not a same-origin frame load",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "A document: no such message of yours",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`HEAD` is not supported; empty body, `Allow: GET`"
+          },
+          "413": {
+            "description": "A document: the message is larger than this server downloads",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A document: the mail server rejected the stored password",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A document: the mail connections are busy",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A document: the mail server could not be reached",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "A document: the mail server did not answer in time",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageDocument"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/images": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Load the remote images of one message (Load Images), for this message only.",
+        "description": "The server fetches the pictures the message names itself; the browser\nnever contacts the sender's sites. Try Again (the same request) fetches\nonly the pictures that failed. Then show\n`GET /mail/messages/{messageId}/html/with-images` in the frame.",
+        "operationId": "load_images",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done; see the counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteImagesView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the message is in Junk, where images are never loaded. Nothing was fetched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`message_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (too many loads in the last minute) or `mail_busy` (another load of yours, or as many as the server runs at once, is running). Nothing was fetched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/search": {
       "post": {
         "tags": [
@@ -7359,6 +7646,18 @@
           }
         }
       },
+      "PictureFailureView": {
+        "type": "string",
+        "description": "Why remote images could not be loaded.",
+        "enum": [
+          "not_found",
+          "not_picture",
+          "too_large",
+          "timed_out",
+          "unreachable",
+          "limited"
+        ]
+      },
       "ProviderChangeEffects": {
         "type": "object",
         "description": "What saving a provider change would do. Nothing is saved.",
@@ -7622,6 +7921,55 @@
           "administrator",
           "password"
         ]
+      },
+      "RemoteImagesView": {
+        "type": "object",
+        "description": "What Load Images did. Counts are of images in the message (one address\nused twice counts twice).",
+        "required": [
+          "total",
+          "loaded",
+          "failed",
+          "leftOut",
+          "reasons",
+          "asked"
+        ],
+        "properties": {
+          "asked": {
+            "type": "boolean",
+            "description": "Whether any remote site was asked: the sender may then know the\nmessage was opened, even if no picture arrived."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Could not be loaded; `reasons` says why.",
+            "minimum": 0
+          },
+          "leftOut": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Past the first 50 picture addresses: never fetched, still blocked.",
+            "minimum": 0
+          },
+          "loaded": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Shown now: load `GET /mail/messages/{messageId}/html/with-images` in\nthe frame.",
+            "minimum": 0
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PictureFailureView"
+            },
+            "description": "Why images failed, each reason once."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Remote images in the message.",
+            "minimum": 0
+          }
+        }
       },
       "RemoveProviderInput": {
         "type": "object",

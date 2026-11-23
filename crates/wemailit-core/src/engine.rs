@@ -761,6 +761,10 @@ pub struct EngineOptions {
     /// [`HtmlWorker::InProcess`]; the server passes [`HtmlWorker::Process`]
     /// (see `html_worker.rs`).
     pub html_worker: HtmlWorker,
+    /// Addresses Load Images never fetches pictures from, on top of the
+    /// built-in refusals ([`crate::remote_images`]). Default: none; the server
+    /// passes `WEMAILIT_IMAGES_DENY`.
+    pub picture_deny: crate::net::PictureDenyList,
     /// Test hooks. Without the `test-support` feature (every production build)
     /// this is an empty value with nothing to set, so it changes nothing.
     pub test_hooks: TestHooks,
@@ -776,6 +780,7 @@ impl EngineOptions {
             limits: EngineLimits::default(),
             policy: ConnectPolicy::server(),
             html_worker: HtmlWorker::InProcess,
+            picture_deny: crate::net::PictureDenyList::default(),
             test_hooks: TestHooks::default(),
         }
     }
@@ -794,6 +799,11 @@ impl EngineOptions {
 pub struct TestHooks {
     #[cfg(feature = "test-support")]
     tls: Option<Arc<rustls::ClientConfig>>,
+    /// Load Images may fetch pictures from loopback addresses on this one
+    /// port (a test's local listener); every other address and port stays
+    /// refused.
+    #[cfg(feature = "test-support")]
+    picture_loopback_port: Option<u16>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -838,7 +848,17 @@ impl TestHooks {
             .collect();
         Ok(Self {
             tls: Some(crate::tls::config_with_roots(roots)?),
+            picture_loopback_port: None,
         })
+    }
+
+    /// Lets Load Images fetch pictures from loopback addresses on exactly
+    /// `port` (a test's local listener; in production only public addresses
+    /// on ports 80 and 443 are fetched from). Every other check still applies.
+    #[must_use]
+    pub fn allow_picture_loopback_port(mut self, port: u16) -> Self {
+        self.picture_loopback_port = Some(port);
+        self
     }
 }
 
@@ -1438,6 +1458,15 @@ struct Inner {
     sends_in_flight: Mutex<HashSet<(AccountId, String)>>,
     /// Syncs that changed stored mail, per account ([`OwnerHandle::change_marker`]).
     changes: Mutex<HashMap<AccountId, u64>>,
+    /// Load Images: the picture fetcher, the loads kept per owner and
+    /// message, the owners with a load running, the engine-wide load slots
+    /// and each owner's picture requests per minute (see
+    /// [`crate::remote_images`]).
+    pictures: Arc<crate::remote_images::Fetcher>,
+    kept_loads: crate::remote_images::KeptLoads,
+    load_claims: crate::remote_images::LoadClaims,
+    load_slots: Arc<Semaphore>,
+    picture_budget: crate::remote_images::OwnerBudget,
     /// Where this engine's change markers start: random, so a marker of a
     /// restarted host differs from the one a window saw before, and a marker
     /// tells nothing (not when the host started). Fixed for the engine's life.
@@ -1715,6 +1744,7 @@ impl Engine {
             SmtpConnector::default(),
             EngineLimits::default(),
             HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
         )
     }
 
@@ -1734,6 +1764,12 @@ impl Engine {
         let connector = Connector::default().with_dialer(dialer.clone());
         let smtp = SmtpConnector::default().with_dialer(dialer);
         #[cfg(feature = "test-support")]
+        let pictures = crate::remote_images::Fetcher::for_tests(
+            options.test_hooks.tls.clone(),
+            crate::net::Resolver::default(),
+            options.test_hooks.picture_loopback_port,
+        );
+        #[cfg(feature = "test-support")]
         let (connector, smtp) = match options.test_hooks.tls {
             Some(tls) => (
                 connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
@@ -1743,6 +1779,9 @@ impl Engine {
         };
         #[cfg(not(feature = "test-support"))]
         let TestHooks {} = options.test_hooks;
+        #[cfg(not(feature = "test-support"))]
+        let pictures = crate::remote_images::Fetcher::default();
+        let pictures = pictures.with_deny(options.picture_deny);
         Ok(Self::build(
             db,
             options.secrets,
@@ -1750,6 +1789,7 @@ impl Engine {
             smtp,
             options.limits,
             options.html_worker,
+            pictures,
         ))
     }
 
@@ -1760,6 +1800,7 @@ impl Engine {
         smtp: SmtpConnector,
         limits: EngineLimits,
         html_worker: HtmlWorker,
+        pictures: crate::remote_images::Fetcher,
     ) -> Self {
         let body_fetches = Arc::new(Semaphore::new(
             limits
@@ -1818,6 +1859,11 @@ impl Engine {
                 checks,
                 sends_in_flight: Mutex::new(HashSet::new()),
                 changes: Mutex::new(HashMap::new()),
+                pictures: Arc::new(pictures),
+                kept_loads: crate::remote_images::KeptLoads::default(),
+                load_claims: crate::remote_images::LoadClaims::default(),
+                load_slots: Arc::new(Semaphore::new(crate::remote_images::LOADS_AT_ONCE)),
+                picture_budget: crate::remote_images::OwnerBudget::default(),
                 changes_base: random_changes_base(),
             }),
         }
@@ -1831,6 +1877,13 @@ impl Engine {
         OwnerHandle {
             scope: self.scope(owner),
         }
+    }
+
+    /// Drops the pictures Load Images keeps for `owner` (and the documents
+    /// made with them), at once: for example when the person signs out. A
+    /// load of theirs running now keeps nothing.
+    pub fn forget_loaded_images(&self, owner: &OwnerId) {
+        self.inner.kept_loads.forget_owner(owner);
     }
 
     pub(crate) fn scope(&self, owner: OwnerId) -> Scope {
@@ -2206,6 +2259,26 @@ impl Engine {
             smtp,
             limits,
             HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
+        )
+        .scope(OwnerId::local())
+    }
+
+    /// An ephemeral engine with custom connectors and picture fetcher (Load
+    /// Images tests), for the local owner.
+    pub(crate) fn with_fetcher(
+        connector: Connector,
+        smtp: SmtpConnector,
+        pictures: crate::remote_images::Fetcher,
+    ) -> Scope {
+        Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            smtp,
+            EngineLimits::default(),
+            HtmlWorker::InProcess,
+            pictures,
         )
         .scope(OwnerId::local())
     }
@@ -2259,6 +2332,12 @@ impl std::ops::Deref for Scope {
 impl Scope {
     fn inner(&self) -> &Inner {
         &self.engine.inner
+    }
+
+    /// Load Images loads kept, of every owner (tests).
+    #[cfg(test)]
+    pub(crate) fn kept_loads_for_tests(&self) -> usize {
+        self.inner().kept_loads.len()
     }
 
     fn db(&self) -> &Db {
@@ -2756,6 +2835,7 @@ impl Scope {
         }
         if mail_removed {
             self.inner().html_cache.forget_owner(&self.owner);
+            self.inner().kept_loads.forget_owner(&self.owner);
         }
         tracing::info!(
             owner = %self.owner,
@@ -2810,6 +2890,7 @@ impl Scope {
             return Err(account_not_found(id));
         }
         self.inner().html_cache.forget_owner(&self.owner);
+        self.inner().kept_loads.forget_owner(&self.owner);
         tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
     }
@@ -2941,6 +3022,7 @@ impl Scope {
                     .any(|f| f.removed > 0 || f.uidvalidity_reset)
         }) {
             self.inner().html_cache.forget_owner(&self.owner);
+            self.inner().kept_loads.forget_owner(&self.owner);
         }
     }
 
@@ -3072,6 +3154,7 @@ impl Scope {
             .map_or(true, |r| r.removed > 0 || r.uidvalidity_reset)
         {
             self.inner().html_cache.forget_owner(&self.owner);
+            self.inner().kept_loads.forget_owner(&self.owner);
         }
         result
     }
@@ -3239,6 +3322,185 @@ impl Scope {
         })
     }
 
+    /// Whether `folder` (of this owner) is the account's Junk folder.
+    async fn is_junk(&self, folder: FolderId) -> Result<bool> {
+        let owner = self.owner.clone();
+        let folder = self.db().read(move |s| s.folder(&owner, folder)).await?;
+        Ok(folder.is_some_and(|f| f.role == Some(FolderRole::Junk)))
+    }
+
+    pub(crate) async fn load_remote_images(
+        &self,
+        id: MessageId,
+    ) -> Result<crate::remote_images::RemoteImagesReport> {
+        use crate::remote_images::{report, Kept, LOAD_SLOT_WAIT};
+        // The single owner-scoped lookup (also within a restricted scope).
+        let summary = self.message(id).await?;
+        if self.is_junk(summary.folder_id).await? {
+            return Err(Error::Refused("Images are never loaded in Junk.".into()));
+        }
+        let inner = self.inner();
+        let _claim = inner.load_claims.claim(&self.owner).ok_or_else(|| {
+            Error::Busy("the images of another message of yours are being loaded".into())
+        })?;
+        // An account removed meanwhile: this load keeps nothing.
+        let epoch = inner.kept_loads.epoch();
+        // No HTML, or HTML that is not shown: nothing to load. The message is
+        // downloaded and sanitised before one of the engine's load slots is
+        // taken, so a slow mail server never holds one.
+        let Remembered::Outcome(HtmlOutcome::Shown(blocked)) = self.html_outcome(id, true).await?
+        else {
+            return Ok(crate::remote_images::RemoteImagesReport::default());
+        };
+        if blocked.remote_images_blocked == 0 {
+            return Ok(report(&blocked, &HashMap::new(), None, false));
+        }
+        let _slot = tokio::time::timeout(LOAD_SLOT_WAIT, inner.load_slots.clone().acquire_owned())
+            .await
+            .map_err(|_| Error::Busy("many messages' images are being loaded".into()))?
+            .map_err(|_| Error::Internal("image limiter closed".into()))?;
+        let kept = inner.kept_loads.take(&self.owner, id);
+        let (mut pictures, mut asked, at, earlier) = kept.map_or_else(
+            || (HashMap::new(), false, None, None),
+            |k| (k.pictures, k.asked, Some(k.at), k.document),
+        );
+        let (mut failures, fetched_asked) = self.fetch_missing(&blocked, &mut pictures).await;
+        asked |= fetched_asked;
+        // Not fetched at all (a task that ended without a result).
+        for source in &blocked.remote_sources {
+            if !pictures.contains_key(&source.address) {
+                failures
+                    .entry(source.address.clone())
+                    .or_insert(crate::remote_images::PictureFailure::Unreachable);
+            }
+        }
+        let remote: Vec<(String, Vec<u8>)> = blocked
+            .remote_sources
+            .iter()
+            .filter_map(|s| {
+                pictures
+                    .get(&s.address)
+                    .map(|p| (s.address.clone(), p.as_ref().clone()))
+            })
+            .collect();
+        let document = match self.document_with_pictures(id, remote).await {
+            Ok(document) => document,
+            Err(e) => {
+                // The pictures fetched (now and before) and whether a site was
+                // asked are kept, with the document shown so far: Try Again
+                // then fetches only what is still missing.
+                inner.kept_loads.put(
+                    Kept {
+                        owner: self.owner.clone(),
+                        message: id,
+                        at: at.unwrap_or_else(std::time::Instant::now),
+                        pictures,
+                        asked,
+                        document: earlier,
+                    },
+                    epoch,
+                );
+                return Err(e);
+            }
+        };
+        let outcome = report(&blocked, &failures, document.as_deref(), asked);
+        inner.kept_loads.put(
+            Kept {
+                owner: self.owner.clone(),
+                message: id,
+                at: std::time::Instant::now(),
+                pictures,
+                asked,
+                document,
+            },
+            epoch,
+        );
+        Ok(outcome)
+    }
+
+    /// Fetches the pictures `blocked` lists that are not in `pictures` yet
+    /// (Try Again: only those), within the owner's requests left this minute,
+    /// and adds them to `pictures`. Returns why the others failed, by address,
+    /// and whether any site was asked.
+    async fn fetch_missing(
+        &self,
+        blocked: &crate::html::SafeHtml,
+        pictures: &mut HashMap<String, Arc<Vec<u8>>>,
+    ) -> (HashMap<String, crate::remote_images::PictureFailure>, bool) {
+        let inner = self.inner();
+        // Only the addresses the sanitiser listed from the stored message.
+        let missing: Vec<String> = blocked
+            .remote_sources
+            .iter()
+            .filter(|s| !pictures.contains_key(&s.address))
+            .map(|s| s.address.clone())
+            .collect();
+        let limits = &inner.limits;
+        let kept_bytes: usize = pictures.values().map(|p| p.len()).sum();
+        // One load per owner runs at a time, so nothing else spends the
+        // owner's requests meanwhile.
+        let allowed = inner.picture_budget.left(&self.owner);
+        let fetched = inner
+            .pictures
+            .fetch_all(
+                missing,
+                limits.max_html_image_size,
+                limits.max_html_images_total.saturating_sub(kept_bytes),
+                allowed,
+            )
+            .await;
+        // Spent at once, whatever happens next.
+        inner.picture_budget.spend(&self.owner, fetched.requests);
+        let mut failures = HashMap::new();
+        for (address, result) in fetched.results {
+            match result {
+                Ok(bytes) => {
+                    pictures.insert(address, Arc::new(bytes));
+                }
+                Err(failure) => {
+                    failures.insert(address, failure);
+                }
+            }
+        }
+        (failures, fetched.asked)
+    }
+
+    /// Message `id` sanitised again with the fetched pictures `remote`
+    /// (`None` when there are none, or it is not shown).
+    async fn document_with_pictures(
+        &self,
+        id: MessageId,
+        remote: Vec<(String, Vec<u8>)>,
+    ) -> Result<Option<Arc<crate::html::SafeHtml>>> {
+        if remote.is_empty() {
+            return Ok(None);
+        }
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        Ok(
+            match self.sanitise_now(raw, remote, Box::new(|_| {})).await? {
+                HtmlOutcome::Shown(safe) => Some(Arc::new(safe)),
+                HtmlOutcome::NoHtml | HtmlOutcome::NotShown(_) => None,
+            },
+        )
+    }
+
+    pub(crate) async fn render_html_with_images(&self, id: MessageId) -> Result<MessageHtml> {
+        // The single owner-scoped lookup (also within a restricted scope).
+        let summary = self.message(id).await?;
+        // Never in Junk, also for pictures loaded before it was moved there.
+        if !self.is_junk(summary.folder_id).await? {
+            if let Some(safe) = self.inner().kept_loads.document(&self.owner, id) {
+                return Ok(MessageHtml {
+                    message_id: id,
+                    outcome: HtmlOutcome::Shown(safe.as_ref().clone()),
+                });
+            }
+        }
+        self.render_html(id).await
+    }
+
     pub(crate) async fn html_status(&self, id: MessageId) -> Result<HtmlStatus> {
         Ok(match self.html_outcome(id, false).await? {
             Remembered::Outcome(HtmlOutcome::NoHtml) => HtmlStatus::NoHtml,
@@ -3279,6 +3541,32 @@ impl Scope {
                 return Ok(found);
             }
         }
+        let remember = remember_html_outcome(
+            inner.html_cache.clone(),
+            inner.html_starts.clone(),
+            self.owner.clone(),
+            id,
+            version,
+            epoch,
+        );
+        let outcome = self
+            .sanitise_now(raw, Vec::new(), Box::new(remember))
+            .await?;
+        Ok(Remembered::Outcome(outcome))
+    }
+
+    /// Sanitises the complete message `raw` now, with the pictures fetched
+    /// for its remote images (`remote`, see [`crate::html::sanitize_with`];
+    /// empty: blocked), within the owner's and the engine's display limits.
+    /// `done` sees the outcome when the work has really ended, also when this
+    /// call stopped waiting for it.
+    pub(crate) async fn sanitise_now(
+        &self,
+        raw: Vec<u8>,
+        remote: Vec<(String, Vec<u8>)>,
+        done: Box<dyn FnOnce(&HtmlOutcome) + Send + 'static>,
+    ) -> Result<HtmlOutcome> {
+        let inner = self.inner();
         let busy = |what: &str| Error::Busy(what.into());
         let running = HtmlRunning::claim(
             &inner.html_running,
@@ -3306,14 +3594,7 @@ impl Scope {
         .map_err(|_| Error::Internal("display limiter closed".into()))?;
         let limits = inner.limits.html_limits();
         let budget = inner.limits.html_time_budget;
-        let remember = remember_html_outcome(
-            inner.html_cache.clone(),
-            inner.html_starts.clone(),
-            self.owner.clone(),
-            id,
-            version,
-            epoch,
-        );
+        let remember = done;
         // The work keeps its slots until it has really ended (with a worker
         // process: until the worker has been reaped), and remembers its
         // outcome itself, also when this call stops waiting for it.
@@ -3322,7 +3603,8 @@ impl Scope {
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let _running = running;
-                    let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
+                    let outcome =
+                        sanitized_html(&raw, remote, limits, std::time::Instant::now() + budget)?;
                     remember(&outcome);
                     Ok::<_, Error>(outcome)
                 }),
@@ -3339,7 +3621,8 @@ impl Scope {
                             blocking(move || prepare_html(&raw, limits, deadline)).await?;
                         let outcome = match prepared {
                             HtmlPrepared::Done(outcome) => outcome,
-                            HtmlPrepared::Sanitise(input) => {
+                            HtmlPrepared::Sanitise(mut input) => {
+                                input.remote = remote;
                                 // Not started: not remembered, so the next
                                 // display tries again.
                                 match crate::html_worker::run(
@@ -3367,7 +3650,7 @@ impl Scope {
             Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
             Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),
         };
-        Ok(Remembered::Outcome(outcome))
+        Ok(outcome)
     }
 
     /// The complete message: from the body cache, or downloaded (and cached)
@@ -4301,6 +4584,39 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::render_html`].
     HtmlStatus => fn html_status(id: MessageId) -> HtmlStatus;
+
+    /// Load Images, for message `id` only: fetches the pictures of its remote
+    /// images (only the addresses the sanitiser listed from the stored
+    /// message, at most [`crate::remote_images::MAX_PICTURES`], under the
+    /// rules of [`crate::remote_images`]) and prepares the message again with
+    /// them, embedded like inline pictures. The result is kept for
+    /// [`crate::remote_images::KEEP_FOR`] for this owner and message only
+    /// ([`OwnerHandle::render_html_with_images`] shows it); a second call
+    /// fetches only the pictures that failed (Try Again). Nothing is
+    /// remembered beyond that: the message opens blocked again later.
+    ///
+    /// A message without remote images (or whose HTML is not shown) gives an
+    /// empty report and fetches nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::message`];
+    /// [`ErrorCode::Refused`] for a message in the Junk folder (images are
+    /// never loaded there); [`ErrorCode::Busy`] while another load of the
+    /// owner runs, when the engine's load slots stay taken, or as
+    /// [`OwnerHandle::render_html`]. Picture failures are never errors: the
+    /// report says which failed and why.
+    LoadRemoteImages => fn load_remote_images(id: MessageId) -> crate::remote_images::RemoteImagesReport;
+
+    /// [`OwnerHandle::render_html`] with the pictures of the owner's last
+    /// [`OwnerHandle::load_remote_images`] of message `id`, while it is kept
+    /// (and never for a message in Junk); otherwise exactly
+    /// [`OwnerHandle::render_html`] (remote images blocked). Fetches nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::render_html`].
+    RenderHtmlWithImages => fn render_html_with_images(id: MessageId) -> MessageHtml;
 
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///

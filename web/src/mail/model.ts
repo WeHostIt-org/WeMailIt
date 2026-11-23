@@ -101,10 +101,35 @@ export interface MessageHtml {
   status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
   /** The frame document's address; null when the source cannot serve one (the fake API). */
   src: string | null;
-  /** Remote images not loaded (always blocked). */
+  /** Remote images not loaded (blocked until Load Images). */
   remoteImagesBlocked: number;
   /** Other images left out (missing, unsupported or too large). */
   imagesRemoved: number;
+}
+
+/** Why remote images could not be loaded (Load Images). */
+export type PictureFailure =
+  "not_found" | "not_picture" | "too_large" | "timed_out" | "unreachable" | "limited";
+
+/**
+ * What Load Images did for one message: counts of images (one address used twice counts
+ * twice), why some failed, and the frame document with the loaded ones.
+ */
+/** Who fetches remote images, so whose address the sender sees. */
+export type ImagesFetchedBy = "server" | "app";
+
+export interface RemoteImages {
+  total: number;
+  loaded: number;
+  failed: number;
+  /** Past the first 50 picture addresses: never fetched, still blocked. */
+  leftOut: number;
+  /** Why images failed, each reason once. */
+  reasons: PictureFailure[];
+  /** Whether any remote site was asked (the sender may know the message was opened). */
+  asked: boolean;
+  /** The frame document with the loaded images; null when the source cannot serve one. */
+  src: string | null;
 }
 
 /**

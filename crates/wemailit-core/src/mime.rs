@@ -141,13 +141,21 @@ pub(crate) fn extract_attachment(
 /// [`Error::Mime`] for a message that cannot be parsed.
 pub(crate) fn sanitized_html(
     raw: &[u8],
+    remote: Vec<(String, Vec<u8>)>,
     limits: HtmlLimits,
     deadline: std::time::Instant,
 ) -> Result<HtmlOutcome> {
     Ok(match prepare_html(raw, limits, deadline)? {
         HtmlPrepared::Done(outcome) => outcome,
-        HtmlPrepared::Sanitise(input) => {
-            match crate::html::sanitize(&input.html, input.inline, limits, deadline) {
+        HtmlPrepared::Sanitise(mut input) => {
+            input.remote = remote;
+            match crate::html::sanitize_with(
+                &input.html,
+                input.inline,
+                input.remote,
+                limits,
+                deadline,
+            ) {
                 Ok(safe) => HtmlOutcome::Shown(safe),
                 Err(problem) => HtmlOutcome::NotShown(problem),
             }
@@ -231,6 +239,7 @@ pub(crate) fn prepare_html(
     Ok(HtmlPrepared::Sanitise(HtmlInput {
         html: html.into_owned(),
         inline,
+        remote: Vec::new(),
     }))
 }
 
@@ -374,7 +383,7 @@ PHA+YQAAAGI8L3A+\r\n";
         assert_eq!(part.text().as_deref(), Some("<p>a\0\0\0b</p>"));
         let limits = crate::engine::EngineLimits::default().html_limits();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        match sanitized_html(raw, limits, deadline).unwrap() {
+        match sanitized_html(raw, Vec::new(), limits, deadline).unwrap() {
             HtmlOutcome::Shown(safe) => assert_eq!(safe.html, "<p>ab</p>"),
             other => panic!("{other:?}"),
         }

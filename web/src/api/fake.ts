@@ -535,6 +535,15 @@ export class FakeServer implements ApiClients {
   failingSearch = false;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
   readonly failingBodies = new Set<string>();
+  /**
+   * Tests: the answers of Load Images (`POST /mail/messages/{id}/images`), in order (the
+   * last one repeats). A number is an error status (`409 conflict`, `429 mail_busy`,
+   * `429 rate_limited` when given as 430); an object is the `RemoteImagesView`. Empty:
+   * every image of the message loads. A message in Junk always answers `409`.
+   */
+  readonly imagesAnswers: (number | Record<string, unknown>)[] = [];
+  /** Tests: Load Images waits for this before it answers. */
+  imagesHold: Promise<void> | null = null;
   /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
   readonly failingConversations = new Set<string>();
   /** Tests: folder conversation lists wait for this before they are answered. */
@@ -768,6 +777,7 @@ export class FakeServer implements ApiClients {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^.*?\/api\/v1/, "");
     if (this.bodyHold && /^\/mail\/messages\/[^/]+\/body$/.test(path)) await this.bodyHold;
+    if (this.imagesHold && /^\/mail\/messages\/[^/]+\/images$/.test(path)) await this.imagesHold;
     if (this.conversationHold && /^\/mail\/conversations\/[^/]+$/.test(path))
       await this.conversationHold;
     if (this.listHold && /^\/mail\/folders\/[^/]+\/conversations\?/.test(path)) await this.listHold;
@@ -2613,6 +2623,36 @@ export class FakeServer implements ApiClients {
    * headers (the recorded `response` is undefined: the answer is not JSON). The same 404
    * for a missing message, a foreign one and a missing attachment, as on the server.
    */
+  /**
+   * POST /mail/messages/{id}/images (Load Images) like the server's: `404` for a message
+   * that is not there, `409 conflict` in Junk, else the next of `imagesAnswers` (by
+   * default every remote image of the message loads).
+   */
+  private loadImages(box: FakeMailbox, messageId: string): Answer {
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    if (!message) return err(404, "not_found", "Not found.");
+    const folder = box.folders.find((f) => f.id === message.meta.folderId);
+    if (folder?.role === "junk") return err(409, "conflict", "Images are never loaded in Junk.");
+    const answer =
+      this.imagesAnswers.length > 1 ? this.imagesAnswers.shift() : this.imagesAnswers[0];
+    if (answer === 409) return err(409, "conflict", "Images are never loaded in Junk.");
+    if (answer === 429)
+      return err(429, "mail_busy", "Images were not loaded: the server is busy.", {
+        retryAfterSeconds: 5,
+      });
+    if (answer === 430)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: 30,
+      });
+    if (typeof answer === "number") return err(answer, "internal", "Something went wrong.");
+    if (answer) return ok(answer);
+    const html = (message.body as { html?: { remoteImagesBlocked?: number } | null }).html;
+    const total = html?.remoteImagesBlocked ?? 0;
+    return ok({ total, loaded: total, failed: 0, leftOut: 0, reasons: [], asked: total > 0 });
+  }
+
   private download(box: FakeMailbox, messageId: string, index: string): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!/^\d{1,10}$/.test(index)) return notFound;
@@ -3199,6 +3239,8 @@ export class FakeServer implements ApiClients {
         return this.mailAction(box, folder, "flags", body);
       case "POST folders/{id}/move":
         return this.mailAction(box, folder, "move", body);
+      case "POST messages/{id}/images":
+        return this.loadImages(box, id);
       case "GET messages/{id}/body": {
         if (this.failingBodies.has(id))
           return err(502, "mail_server_unavailable", "The mail server cannot be reached.");

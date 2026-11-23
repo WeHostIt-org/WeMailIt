@@ -93,10 +93,11 @@ your mailbox was added but has never been synced: press Sync.
   styling), and the box is locked down so that nothing in it can reach WeMailIt or your
   sign-in. What stays: text, headings, lists, tables, links, colours and simple
   formatting, and pictures sent inside the message (PNG, JPEG, GIF or WebP).
-  - **Remote images are always blocked**: pictures the sender would load from the
-    internet (often used to see when and where you read a message) are not loaded. The
-    message says how many were blocked, for example "3 remote images blocked to protect
-    your privacy." There is no button to load them yet. Embedded pictures that are
+  - **Remote images are blocked**: pictures the sender would load from the internet
+    (often used to see when and where you read a message) are not loaded when you open
+    a message. A strip above the message says how many were blocked, for example "3
+    remote images blocked to protect your privacy.", and offers **Load Images**. See
+    [Loading Remote Images](#loading-remote-images) below. Embedded pictures that are
     missing, of another type (such as SVG), too large (in bytes, or in size: more than
     40 megapixels or 8192 pixels on a side), animated with too many frames, or that
     cannot be read are left out and counted too ("could not be shown"), as are
@@ -166,6 +167,51 @@ If something cannot be loaded, the list or reading pane says why, for example "Y
 session has ended. Sign in again." A recovery sign-in cannot open mail; the window says
 so.
 
+### Loading Remote Images
+
+Press **Load Images** in the strip above a message to show its remote pictures, for
+that one message only:
+
+- **WeMailIt fetches the pictures, not your browser.** The server (or, in the desktop
+  app, WeMailIt on your computer) fetches them from the sender's sites and shows the
+  message again with the pictures inside it. Your browser never contacts those sites.
+  The strip says what that means: on the web the sender can see that you opened the
+  message, and when, and sees the WeMailIt server's address, not yours; in the desktop
+  app they also see your internet address.
+- **For this message only, and not remembered.** Other messages stay blocked, and this
+  one is blocked again when you open it again later. There is no "always load from
+  this sender" yet.
+- **Never in Junk.** In the Junk folder the strip says "Images are never loaded in
+  Junk." and has no button: junk mail often uses pictures to check that your address
+  is read. Press **Not Junk** first if the message is not junk.
+- **Limits.** WeMailIt fetches at most 50 different pictures for one message (the rest
+  stay blocked, and the strip says so), within 15 seconds. Only PNG, JPEG, GIF and
+  WebP pictures are shown (never SVG), with the same size limits as embedded pictures.
+  Pictures are fetched only from public internet addresses with ordinary web
+  addresses (`http` or `https`, the usual ports), never from your own network, never
+  from an `https` address that redirects to a plain `http` one, and on a server never
+  from the addresses its administrator lists in `WEMAILIT_IMAGES_DENY` (see
+  [Install](install.md)). A site that accepts the request and then sends nothing, or
+  sends the picture very slowly, is given up after about 5 seconds.
+- **Fair to everyone.** So that one person, or many messages, cannot flood a site or
+  keep the pictures of others waiting, WeMailIt fetches at most 300 pictures a minute
+  for one person (redirects included; about ten newsletters of 30 pictures), at most
+  20 redirects for one message, and at most 600 requests a minute to one site from the
+  whole server. Reading normally never comes near these. A picture held back by them
+  is not asked for at all; the strip says "held back by WeMailIt's limits on fetching
+  pictures" and **Try Again** a minute later loads it.
+- **When some fail**, the strip says how many and why (not found, not a picture type
+  WeMailIt shows, too large, the site did not answer in time, or held back by the
+  limits above) and offers **Try Again**, which fetches only the ones that failed.
+  When WeMailIt is busy loading other messages' pictures, nothing is fetched and the
+  strip says so; try again in a moment.
+- **Kept briefly.** The pictures are kept in the server's (or the app's) memory for
+  up to 10 minutes so that Try Again fetches only what failed; they are dropped at
+  once when you sign out, or when the account is removed or pointed at another mail
+  server.
+- While the pictures load, the message stays readable; the message is shown again once
+  with all the pictures in place.
+
 ## Your Mail in the Desktop App
 
 Once the desktop app has an account, the mail window works as described above for the
@@ -173,7 +219,8 @@ web client, with your computer doing the server's part. The differences:
 
 - **Formatted (HTML) messages** are cleaned on your computer, in the same way and with
   the same limits as on the server, and shown in the same locked-down box. Remote
-  images are always blocked; there is no button to load them. When many messages are
+  images are blocked until you press Load Images, as above; your computer fetches them
+  itself, so the sender sees your internet address. When many messages are
   being prepared at once, the note says "WeMailIt is busy…" instead of "The server is
   busy…".
 - **Clicking a link** in a message never opens a page inside WeMailIt and never opens a
@@ -458,7 +505,7 @@ You can browse folders, filter and sort the list, search, open conversations, ex
 and collapse messages, sync (web client), write, reply to and forward messages (web
 client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
 junk, move, mark read or unread and flag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard), collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
+toolbar, the right-click menu or the keyboard), load a message's remote images, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),

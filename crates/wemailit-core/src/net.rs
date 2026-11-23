@@ -46,13 +46,28 @@ const MAX_ADDRESSES: usize = 8;
 /// Well-known cloud metadata service addresses. Refused by the `server` preset even
 /// when a network entry of the allow-list covers them; only an entry for exactly
 /// that address allows one.
-const METADATA_V4: [Ipv4Addr; 5] = [
+const METADATA_V4: [Ipv4Addr; 6] = [
     Ipv4Addr::new(169, 254, 169, 254), // AWS, Azure, GCP, OpenStack, DigitalOcean …
     Ipv4Addr::new(169, 254, 170, 2),   // AWS ECS task metadata
     Ipv4Addr::new(169, 254, 169, 253), // AWS DNS
     Ipv4Addr::new(100, 100, 100, 200), // Alibaba Cloud
     Ipv4Addr::new(192, 0, 0, 192),     // Oracle Cloud
+    Ipv4Addr::new(168, 63, 129, 16),   // Azure WireServer (a public address)
 ];
+/// Cloud platform service networks in public ranges, treated like the
+/// metadata addresses: IBM Cloud's service endpoints.
+const METADATA_V4_NETS: [([u8; 4], u32); 2] = [
+    ([161, 26, 0, 0], 16), // IBM Cloud service network
+    ([166, 8, 0, 0], 14),  // IBM Cloud private service endpoints
+];
+
+/// Whether `ip` is a cloud metadata address or in a platform service network.
+fn is_metadata_v4(ip: Ipv4Addr) -> bool {
+    METADATA_V4.contains(&ip)
+        || METADATA_V4_NETS
+            .iter()
+            .any(|(net, prefix)| in_v4(ip, *net, *prefix))
+}
 const METADATA_V6: [Ipv6Addr; 1] = [
     Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254), // AWS IMDS over IPv6
 ];
@@ -112,7 +127,7 @@ pub(crate) fn classify_v4(ip: Ipv4Addr) -> AddressClass {
     use AddressClass::{
         Broadcast, Loopback, Metadata, Multicast, Private, Public, Reserved, Shared, Unspecified,
     };
-    if METADATA_V4.contains(&ip) {
+    if is_metadata_v4(ip) {
         return Metadata;
     }
     if ip.is_unspecified() {
@@ -196,7 +211,7 @@ fn local_nat64_embeds_metadata(ip: Ipv6Addr) -> bool {
         [o[12], o[13], o[14], o[15]], // /96
     ]
     .into_iter()
-    .any(|v4| METADATA_V4.contains(&Ipv4Addr::from(v4)))
+    .any(|v4| is_metadata_v4(Ipv4Addr::from(v4)))
 }
 
 pub(crate) fn classify_v6(ip: Ipv6Addr) -> AddressClass {
@@ -305,6 +320,68 @@ impl Network {
 impl fmt::Display for Network {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.addr, self.prefix)
+    }
+}
+
+/// Addresses and networks an operator refuses for Load Images picture fetches
+/// ([`crate::remote_images`]), on top of the built-in refusals (everything
+/// that is not a public unicast address, and the cloud metadata addresses).
+/// It can only add refusals: nothing in it allows an address. The server
+/// reads it from `WEMAILIT_IMAGES_DENY`; the desktop app has none.
+///
+/// Typical entries are the server's own public addresses, and any public
+/// address of the operator's network that should never be fetched from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PictureDenyList(Vec<Network>);
+
+impl PictureDenyList {
+    /// Most entries.
+    pub const MAX_ENTRIES: usize = 1000;
+
+    /// Parses a comma-separated list of IPv4 and IPv6 addresses and CIDR
+    /// networks (`203.0.113.7, 198.51.100.0/24, 2001:db8::/32`). Blanks
+    /// around entries and empty entries are ignored; an empty list refuses
+    /// nothing more.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] naming the first entry that is not an address
+    /// or network, or when there are more than [`Self::MAX_ENTRIES`].
+    pub fn parse(list: &str) -> Result<Self> {
+        let mut networks = Vec::new();
+        for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            let network = Network::parse(entry).ok_or_else(|| {
+                Error::invalid_config(
+                    "images deny list",
+                    format!("{entry:?} is not an IP address or CIDR network"),
+                )
+            })?;
+            networks.push(network);
+        }
+        if networks.len() > Self::MAX_ENTRIES {
+            return Err(Error::invalid_config(
+                "images deny list",
+                format!("at most {} entries", Self::MAX_ENTRIES),
+            ));
+        }
+        Ok(Self(networks))
+    }
+
+    /// Whether nothing is listed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether `ip` is listed, also in an IPv6 form that stands for or embeds
+    /// a listed IPv4 address (IPv4-mapped, IPv4-compatible, NAT64, 6to4).
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let embedded = match ip {
+            IpAddr::V6(v6) => embedded_v4(v6).map(IpAddr::V4),
+            IpAddr::V4(_) => None,
+        };
+        self.0
+            .iter()
+            .any(|n| n.contains(ip) || embedded.is_some_and(|v4| n.contains(v4)))
     }
 }
 
@@ -663,6 +740,8 @@ pub(crate) enum Resolver {
 pub(crate) struct FixedDns {
     map: Mutex<HashMap<String, Vec<IpAddr>>>,
     lookups: std::sync::atomic::AtomicUsize,
+    /// How long each lookup of a name takes (a slow resolver).
+    delay: Mutex<Option<Duration>>,
 }
 
 #[cfg(test)]
@@ -676,6 +755,17 @@ impl FixedDns {
         if let Ok(mut map) = self.map.lock() {
             map.insert(normalize_host(host), ips.to_vec());
         }
+    }
+
+    /// Makes every lookup of a name take `delay` from now on.
+    pub fn set_delay(&self, delay: Duration) {
+        if let Ok(mut d) = self.delay.lock() {
+            *d = Some(delay);
+        }
+    }
+
+    fn delay(&self) -> Option<Duration> {
+        self.delay.lock().ok().and_then(|d| *d)
     }
 
     /// Lookups of names (not IP literals) so far.
@@ -701,7 +791,7 @@ impl fmt::Debug for Resolver {
 }
 
 impl Resolver {
-    async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    pub(crate) async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         if let Ok(ip) = host.parse::<IpAddr>() {
             return Ok(vec![SocketAddr::new(ip, port)]);
         }
@@ -711,13 +801,17 @@ impl Resolver {
                 .map_err(|e| Error::io(crate::error::RESOLVING, &e))?
                 .collect()),
             #[cfg(test)]
-            Self::Fixed(dns) => dns
-                .lookup(host)
-                .map(|ips| ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
-                .ok_or_else(|| Error::Io {
-                    context: crate::error::RESOLVING,
-                    message: "unknown host".into(),
-                }),
+            Self::Fixed(dns) => {
+                if let Some(delay) = dns.delay() {
+                    tokio::time::sleep(delay).await;
+                }
+                dns.lookup(host)
+                    .map(|ips| ips.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
+                    .ok_or_else(|| Error::Io {
+                        context: crate::error::RESOLVING,
+                        message: "unknown host".into(),
+                    })
+            }
         }
     }
 }

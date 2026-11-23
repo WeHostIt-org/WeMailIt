@@ -345,6 +345,20 @@ const PATHS = {
   ),
   upload: <path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4.5 19.5h15" />,
   loader: <path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5" />,
+  image: (
+    <>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2" />
+      <circle cx="9" cy="9.5" r="1.6" />
+      <path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4" />
+    </>
+  ),
+  imageOff: (
+    <>
+      <path d="M8 4.5h10.5a2 2 0 0 1 2 2V17M19 19.4a2 2 0 0 1-.5.1h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 1-1.7" />
+      <path d="m4 17 5-4.5 3.5 3" />
+      <path d="m3.5 3.5 17 17" />
+    </>
+  ),
   arrowUp: <path d="M12 19V5.5M6.5 11 12 5.5l5.5 5.5" />,
   arrowDown: <path d="M12 5v13.5M6.5 13 12 18.5l5.5-5.5" />,
   cloudOff: (

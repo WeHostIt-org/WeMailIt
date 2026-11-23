@@ -15,7 +15,8 @@
  *   404 `not_found`.
  * - HTML mail's frame document comes from the app's own scheme (`htmlUrl`:
  *   `http://wemailit-mail.localhost/{id}` on Windows, `wemailit-mail://localhost/{id}`
- *   elsewhere), not from `/mail/messages/{id}/html`.
+ *   elsewhere; `{id}-images` with the pictures Load Images fetched), not from
+ *   `/mail/messages/{id}/html`.
  * - Attachments are not handed to the page: `saveAttachment` asks the app to save one,
  *   and the app shows its own Save dialog and writes the file (`mail_save_attachment`).
  * - A refused password is not fixed by signing in again (`DESKTOP_MAIL_TEXTS`).
@@ -59,6 +60,7 @@ export const DESKTOP_MAIL_TEXTS: MailTexts = {
     "The mail server no longer accepts the password saved on this computer for this account.",
   sendAuthenticationFailed:
     "The mail server no longer accepts the password saved on this computer for this account. Nothing was sent.",
+  imagesBusy: "Images were not loaded: WeMailIt is busy.",
 };
 
 const tauriInvoke: Invoke = async (command, args) => {
@@ -168,6 +170,10 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_body", () => ({ messageId: id(messageId) }));
   }
 
+  loadImages(messageId: string): Promise<Reply> {
+    return this.call("mail_load_images", () => ({ messageId: id(messageId) }));
+  }
+
   /** The bytes never reach the page in the desktop app: see `saveAttachment`. */
   attachment(): Promise<Reply & { file: Blob | null }> {
     return Promise.resolve({
@@ -275,14 +281,18 @@ function tauriConvertFileSrc(): ConvertFileSrc | undefined {
 /**
  * The address of a message's frame document on the app's scheme, from its id only: null
  * for an id that is not a positive whole number, or outside the app (the text is shown).
+ * `withImages`: the document with the pictures Load Images fetched (`{id}-images`).
  */
 export function mailFrameUrl(
   messageId: string,
   convert: ConvertFileSrc | undefined = tauriConvertFileSrc(),
+  withImages = false,
 ): string | null {
   if (!/^[1-9][0-9]{0,15}$/.test(messageId) || !Number.isSafeInteger(Number(messageId)))
     return null;
-  return convert ? convert(messageId, MAIL_FRAME_SCHEME) : null;
+  return convert
+    ? convert(withImages ? `${messageId}-images` : messageId, MAIL_FRAME_SCHEME)
+    : null;
 }
 
 /** The mail client of the desktop app (see the module docs). */
@@ -293,7 +303,7 @@ export class TauriMailClient extends ReplyMailClient {
   constructor(invoke: Invoke = tauriInvoke, convert?: ConvertFileSrc) {
     const exchange = new TauriMailExchange(invoke);
     super(exchange, {
-      htmlUrl: (messageId) => mailFrameUrl(messageId, convert),
+      htmlUrl: (messageId, withImages) => mailFrameUrl(messageId, convert, withImages),
       texts: DESKTOP_MAIL_TEXTS,
     });
     this.desktop = exchange;

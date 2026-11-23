@@ -77,6 +77,8 @@ import {
   type SyncStatusWire,
   type MessageBodyWire,
   type MessageHtmlWire,
+  type PictureFailureWire,
+  type RemoteImagesWire,
   type SearchPageWire,
   type SearchParamsWire,
   type MethodAvailability,
@@ -157,6 +159,29 @@ export function parseHtmlStatus(value: unknown): MessageHtmlWire | null {
     status,
     remoteImagesBlocked: count(value.remoteImagesBlocked),
     imagesRemoved: count(value.imagesRemoved),
+  };
+}
+
+const PICTURE_FAILURES: readonly PictureFailureWire[] = [
+  "not_found",
+  "not_picture",
+  "too_large",
+  "timed_out",
+  "unreachable",
+  "limited",
+];
+
+/** A `RemoteImagesView`, or null when it is not one (unknown reasons are dropped). */
+export function parseRemoteImages(value: unknown): RemoteImagesWire | null {
+  if (!isObject(value) || !Array.isArray(value.reasons)) return null;
+  const reasons = PICTURE_FAILURES.filter((r) => (value.reasons as unknown[]).includes(r));
+  return {
+    total: count(value.total),
+    loaded: count(value.loaded),
+    failed: count(value.failed),
+    leftOut: count(value.leftOut),
+    reasons,
+    asked: value.asked === true,
   };
 }
 
@@ -1216,6 +1241,8 @@ export interface MailTexts {
   authenticationFailed: string;
   /** A send refused with `mail_authentication_failed`. */
   sendAuthenticationFailed: string;
+  /** Load Images refused because the engine is busy (`mail_busy`). */
+  imagesBusy: string;
 }
 
 export const SERVER_MAIL_TEXTS: MailTexts = {
@@ -1223,6 +1250,7 @@ export const SERVER_MAIL_TEXTS: MailTexts = {
     "The mail server no longer accepts the saved password. Sign out and sign in with your Mail Account again.",
   sendAuthenticationFailed:
     "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
+  imagesBusy: "Images were not loaded: the server is busy.",
 };
 
 /** A failed mail reply as an `ApiError` whose message can be shown as it is. */
@@ -1379,6 +1407,7 @@ export interface MailExchange {
   search(request: SearchParamsWire): Promise<Reply>;
   conversation(conversationId: string, options?: ReadOptions): Promise<Reply>;
   body(messageId: string): Promise<Reply>;
+  loadImages(messageId: string): Promise<Reply>;
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
   moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
@@ -1440,6 +1469,14 @@ class HttpMailExchange implements MailExchange {
 
   body(messageId: string): Promise<Reply> {
     return this.http.request("GET", `/mail/messages/${encodeURIComponent(messageId)}/body`, "none");
+  }
+
+  loadImages(messageId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/images`,
+      "session",
+    );
   }
 
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
@@ -1510,7 +1547,7 @@ class HttpMailExchange implements MailExchange {
 
 export interface ReplyMailClientOptions {
   /** The frame document's address; null when the client cannot serve one (text is shown). */
-  htmlUrl: (messageId: string) => string | null;
+  htmlUrl: (messageId: string, withImages: boolean) => string | null;
   texts?: MailTexts;
 }
 
@@ -1632,9 +1669,29 @@ export class ReplyMailClient implements MailClient {
     return { ...(body as unknown as MessageBodyWire), html: parseHtmlStatus(body.html) };
   }
 
-  /** GET /mail/messages/{id}/html: the frame document, loaded only by the sandboxed frame. */
-  htmlUrl(messageId: string): string | null {
-    return this.options.htmlUrl(messageId);
+  /**
+   * GET /mail/messages/{id}/html (or `.../html/with-images`): the frame document,
+   * loaded only by the sandboxed frame.
+   */
+  htmlUrl(messageId: string, withImages = false): string | null {
+    return this.options.htmlUrl(messageId, withImages);
+  }
+
+  /**
+   * POST /mail/messages/{id}/images → 200 `RemoteImagesView`; 409 `conflict` in Junk;
+   * 429 `mail_busy` (another load, or the server is busy) or `rate_limited`; 404 gone or
+   * not yours. The request names the message only.
+   */
+  async loadImages(messageId: string): Promise<RemoteImagesWire> {
+    const reply = await this.exchange.loadImages(messageId);
+    const code = errorCode(reply.body);
+    if (reply.status === 409) throw new ApiError("Images are never loaded in Junk.", 409, code);
+    if (reply.status === 429 && code === "mail_busy")
+      throw new ApiError(this.texts.imagesBusy, 429, "mail_busy");
+    if (reply.status !== 200) throw mailFailure(reply, "Loading images", this.texts);
+    const report = parseRemoteImages(reply.body);
+    if (!report) throw new ApiError("Unexpected answer from the server", 200);
+    return report;
   }
 
   /**
@@ -1883,7 +1940,8 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
         }),
     ),
     mail: new ReplyMailClient(new HttpMailExchange(transport), {
-      htmlUrl: (messageId) => `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html`,
+      htmlUrl: (messageId, withImages) =>
+        `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html${withImages ? "/with-images" : ""}`,
     }),
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),

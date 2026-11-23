@@ -881,6 +881,23 @@ mod access {
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 
+        /// Takes a Load Images request from the person's rate limit
+        /// (`mail_images`). Called first thing, before the message is looked
+        /// at, so every request counts, also one that only probes ids.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_images(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_images;
+            state
+                .throttle()
+                .hit(Scope::MailImages, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
         /// Counts a mail action as running and takes a server-wide action permit
         /// (the request was counted by [`Self::count_action`]).
         ///

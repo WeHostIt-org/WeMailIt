@@ -712,8 +712,87 @@
   outline-offset: var(--focus-offset);
 }
 
-.mail-body .sig + .mail-frame {
+.mail-body .sig + .mail-frame,
+.mail-body .img-note + .mail-frame {
   margin-top: var(--space-4);
+}
+
+.mail-body .img-note + .sig {
+  margin-top: var(--space-3);
+}
+
+/* Load Images (design/mockups/load-images.html): the strip above the frame when the
+   message has remote images. Failures are amber (the flag colour), never red. */
+.img-note {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.img-note > .icon {
+  margin-top: var(--space-1);
+  color: var(--color-text-muted);
+}
+
+.img-note .txt {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.img-note .txt p {
+  margin: var(--space-0);
+}
+
+.img-note .txt p + p {
+  margin-top: var(--space-1);
+}
+
+.img-note .faint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.img-note .acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+}
+
+.img-note.loaded > .icon {
+  color: var(--color-accent-text);
+}
+
+.img-note.problem > .icon,
+.img-note.junk > .icon {
+  color: var(--color-flag);
+}
+
+.img-note .btn {
+  height: calc(var(--control-h) - var(--space-2));
+}
+
+.img-note > .icon.spin {
+  animation: img-note-spin var(--spin);
+}
+
+@keyframes img-note-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .img-note > .icon.spin {
+    animation: none;
+  }
 }
 
 .mail.collapsed {

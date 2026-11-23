@@ -223,6 +223,15 @@ async fn attempt(
             handle.render_html(ids.cached).await.map(drop),
             handle.render_html(ids.message).await.map(drop),
         ],
+        // Another owner's message: not found before anything is fetched.
+        Operation::LoadRemoteImages => vec![
+            handle.load_remote_images(ids.cached).await.map(drop),
+            handle.load_remote_images(ids.message).await.map(drop),
+        ],
+        Operation::RenderHtmlWithImages => vec![
+            handle.render_html_with_images(ids.cached).await.map(drop),
+            handle.render_html_with_images(ids.message).await.map(drop),
+        ],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)

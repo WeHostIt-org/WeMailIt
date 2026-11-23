@@ -50,7 +50,7 @@ use wemailit_core::{
 
 use super::accounts::{AccountStatus, ServerConfirm};
 use super::attachments::SaveDialog;
-use super::error::{action_error, mail_error, CommandError};
+use super::error::{action_error, mail_error, CommandError, ErrorCode};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
 use super::send::{link_not_found, prepare, send_error, Prepared};
 use super::sent_copies::{Recorded, Registry};
@@ -59,9 +59,10 @@ use super::wire::{
     ConversationView, ConversationsArgs, DraftLinkKind, FlagsArgs, MailAccountView,
     MailAttachmentView, MailFolderView, MailLimitsView, MessageArgs, MessageBodyView,
     MessageHtmlStatus, MessageHtmlView, MoveArgs, MoveRole, NoArgs, RejectedRecipientView,
-    SearchArgs, SearchPageView, SendArgs, SendResultView, SentCopyArgs, SentCopyStatus,
-    SentCopyView, SyncProblemCode, SyncProblemView, SyncResultView, SyncSettingsArgs,
-    SyncSettingsView, SyncStatusView, DEFAULT_PAGE, DEFAULT_SEARCH_PAGE, MAX_PAGE,
+    RemoteImagesView, SearchArgs, SearchPageView, SendArgs, SendResultView, SentCopyArgs,
+    SentCopyStatus, SentCopyView, SyncProblemCode, SyncProblemView, SyncResultView,
+    SyncSettingsArgs, SyncSettingsView, SyncStatusView, DEFAULT_PAGE, DEFAULT_SEARCH_PAGE,
+    MAX_PAGE,
 };
 
 /// The mail command names, in [`dispatch`] order.
@@ -72,6 +73,7 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_conversation",
     "mail_search",
     "mail_body",
+    "mail_load_images",
     "mail_limits",
     "mail_sync_account",
     "mail_set_flags",
@@ -137,6 +139,7 @@ struct State {
     actions: Window,
     checks: Window,
     downloads: Window,
+    image_loads: Window,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -354,6 +357,11 @@ impl MailHost {
         self.hit(|s| &mut s.downloads, |p| p.downloads)
     }
 
+    /// Counts one Load Images request, before anything is looked at.
+    pub(super) fn hit_load_images(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.image_loads, |p| p.image_loads)
+    }
+
     /// One of the saves that may run at once.
     pub(super) fn download_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Download)
@@ -567,6 +575,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_conversation" => to_json(conversation(host, parse(args)?).await),
         "mail_search" => to_json(search(host, parse(args)?).await),
         "mail_body" => to_json(body(host, parse(args)?).await),
+        "mail_load_images" => to_json(load_images(host, parse(args)?).await),
         "mail_limits" => to_json(limits(host, parse(args)?)),
         "mail_sync_account" => to_json(sync_account(host, parse(args)?).await),
         "mail_set_flags" => to_json(set_flags(host, parse(args)?).await),
@@ -764,6 +773,33 @@ async fn search(host: &MailHost, args: SearchArgs) -> Result<SearchPageView, Com
         )),
         Err(e) => Err(mail_error(&e)),
     }
+}
+
+/// Load Images (the server's `POST /mail/messages/{messageId}/images`): the
+/// engine fetches the pictures of this message itself (never the webview),
+/// never in Junk; the frame then shows `/{messageId}-images`
+/// ([`crate::mail_frame`]).
+async fn load_images(host: &MailHost, args: MessageArgs) -> Result<RemoteImagesView, CommandError> {
+    // Every request counts, also one that only probes ids (the server's
+    // `mail_images` limit).
+    host.hit_load_images()?;
+    let message = MessageId(id(args.message_id)?);
+    let mail = host.mail()?;
+    // The owner-scoped lookup first, as on the server.
+    mail.message(message).await.map_err(|e| mail_error(&e))?;
+    match mail.load_remote_images(message).await {
+        Ok(report) => Ok(report.into()),
+        Err(e) if e.code == MailCode::Refused => Err(images_in_junk()),
+        Err(e) if e.code == MailCode::Busy => Err(CommandError::mail_busy(
+            "Images were not loaded: WeMailIt is busy.",
+        )),
+        Err(e) => Err(mail_error(&e)),
+    }
+}
+
+/// Load Images in Junk (the server's `409 conflict`).
+pub(super) fn images_in_junk() -> CommandError {
+    CommandError::new(409, ErrorCode::Conflict, "Images are never loaded in Junk.")
 }
 
 async fn body(host: &MailHost, args: MessageArgs) -> Result<MessageBodyView, CommandError> {
