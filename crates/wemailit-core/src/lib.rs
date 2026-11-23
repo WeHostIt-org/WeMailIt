@@ -34,6 +34,10 @@
 //!   shared by the server and the desktop app.
 //! - [`frame_document`]: the document and headers of the reading pane's mail
 //!   frame, shared by the server and the desktop app.
+//! - [`sieve`]: mail filter rules and WeMailIt's Sieve scripts (writer and
+//!   reader).
+//! - [`managesieve`]: the ManageSieve client that stores those scripts on
+//!   the mail server.
 //! - `store` (private): the SQLite store. All SQL lives there.
 //! - `imap` (private): the IMAP client.
 //! - `smtp` (private): the SMTP submission client.
@@ -54,6 +58,7 @@ mod html;
 mod html_cache;
 pub mod html_worker;
 mod imap;
+pub mod managesieve;
 mod mime;
 pub mod model;
 pub mod net;
@@ -61,6 +66,7 @@ pub mod owner;
 pub mod protocols;
 mod search;
 pub mod secret;
+pub mod sieve;
 mod smtp;
 mod store;
 mod sync;
