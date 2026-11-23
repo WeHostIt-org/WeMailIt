@@ -62,13 +62,41 @@ export interface SeveralChosen {
   onClear: () => void;
 }
 
+/** The phone layout's reading screen (design/mockups/phone-layout.html, view 3). */
+export interface PhoneReader {
+  /** Back to the list. */
+  onBack: () => void;
+  /** Opens the More sheet (Flag, Move To, Junk, Contact Details, Tag). */
+  onMore: () => void;
+  moreOpen: boolean;
+  /** Reply, Reply All or Forward from the bottom bar: the full-screen composer. */
+  onReply: (mode: ReplyMode) => void;
+}
+
+/**
+ * The two-pane layout (720 to 1099 px): More is a working menu, with Contact Details, Tag
+ * and Open In New Window, and Junk and Flag when they do not fit (decision 38).
+ */
+export interface NarrowReader {
+  onMore: () => void;
+  moreOpen: boolean;
+  /** Junk (or Not Junk) is in More instead of the toolbar. */
+  junkInMore: boolean;
+  /** Flag is in More instead of the toolbar. */
+  flagInMore: boolean;
+}
+
 interface ReadingPaneProps {
   conversation: Conversation | null;
   owner: Person;
   tags: Tag[];
   actions?: ReaderActions | undefined;
-  /** While two or more conversations are chosen: shown instead of a conversation. */
+  /** While conversations are chosen: shown instead of a conversation. */
   several?: SeveralChosen | null | undefined;
+  phone?: PhoneReader | undefined;
+  narrow?: NarrowReader | undefined;
+  /** The More button of the phone or two-pane toolbar (the focus comes back to it). */
+  moreRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
 /** A toolbar button that runs `run`, or the "Not Available Yet" one without it. */
@@ -151,7 +179,13 @@ function ActionButton({
 }
 
 /** The strip under the toolbar after an action that failed or partly failed. */
-function NoticeStrip({ notice, onDismiss }: { notice: ActionNotice; onDismiss: () => void }) {
+export function NoticeStrip({
+  notice,
+  onDismiss,
+}: {
+  notice: ActionNotice;
+  onDismiss: () => void;
+}) {
   return (
     <div className="reader-error action-error" role="alert">
       <div className="msgs">
@@ -238,10 +272,109 @@ const REPLY_BUTTONS: { mode: ReplyMode; label: string; icon: "reply" | "replyAll
     { mode: "forward", label: "Forward", icon: "forward" },
   ];
 
-export function ReadingPane({ conversation, owner, tags, actions, several }: ReadingPaneProps) {
+export function ReadingPane({
+  conversation,
+  owner,
+  tags,
+  actions,
+  several,
+  phone,
+  narrow,
+  moreRef,
+}: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
   const toast = notice?.kind === "sent" ? <SentToast notice={notice} /> : null;
+
+  // The phone's reading screen: Back, Archive, Delete, Mark Read or Unread and More on
+  // top; Reply, Reply All and Forward at the bottom (view 3).
+  if (phone)
+    return (
+      <article
+        className="reader reader--phone"
+        data-mail-reader="true"
+        aria-labelledby={conversation ? "conv-title" : undefined}
+        aria-label={conversation ? undefined : "Conversation"}
+      >
+        <div className="appbar reader-bar" role="toolbar" aria-label="Message Actions">
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Back"
+            title="Back"
+            onClick={phone.onBack}
+          >
+            <Icon name="arrowLeft" size="lg" />
+          </button>
+          <span className="spacer" />
+          <ActionButton
+            label="Archive"
+            shortcut="E"
+            className="icon-btn tap"
+            run={actions?.onArchive}
+            enabled={conversation !== null}
+          >
+            <Icon name="archive" size="lg" />
+          </ActionButton>
+          <ActionButton
+            label="Delete"
+            shortcut="Del"
+            className="icon-btn tap btn-danger"
+            run={actions?.onDelete}
+            enabled={conversation !== null}
+          >
+            <Icon name="trash" size="lg" />
+          </ActionButton>
+          {actions?.markRead === false ? (
+            <ActionButton
+              label="Mark Unread"
+              shortcut="Shift+U"
+              className="icon-btn tap"
+              run={actions.onToggleRead}
+              enabled={conversation !== null}
+            >
+              <Icon name="mailDot" size="lg" />
+            </ActionButton>
+          ) : (
+            <ActionButton
+              label="Mark Read"
+              shortcut="Shift+I"
+              className="icon-btn tap"
+              run={actions?.onToggleRead}
+              enabled={conversation !== null}
+            >
+              <Icon name="mailOpen" size="lg" />
+            </ActionButton>
+          )}
+          <button
+            ref={moreRef}
+            type="button"
+            className="icon-btn tap"
+            aria-label="More"
+            title="More"
+            aria-haspopup="dialog"
+            aria-expanded={phone.moreOpen}
+            disabled={conversation === null}
+            onClick={phone.onMore}
+          >
+            <Icon name="moreV" size="lg" />
+          </button>
+        </div>
+        {actions?.notice && (
+          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+        )}
+        {conversation && (
+          <Thread
+            key={conversation.id}
+            conversation={conversation}
+            owner={owner}
+            tags={tags}
+            phone={phone}
+          />
+        )}
+        {toast}
+      </article>
+    );
 
   // New Message is docked here (or shows where it went while popped out).
   if (compose.newOpen && compose.drafts.has(NEW_DRAFT))
@@ -266,7 +399,8 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
       </article>
     );
 
-  const multi = (several?.conversations.length ?? 0) > 1;
+  // (One chosen conversation is a choice too while choosing by touch.)
+  const multi = (several?.conversations.length ?? 0) > 0;
   const shown = multi ? null : conversation;
   const draft = shown ? compose.drafts.get(replyKey(shown.id)) : undefined;
   const enabled = multi || shown !== null;
@@ -333,7 +467,7 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
           <Icon name="trash" />
           <span className="lbl-opt">Delete</span>
         </ActionButton>
-        {actions?.notJunk ? (
+        {narrow?.junkInMore ? null : actions?.notJunk ? (
           <ActionButton
             label="Not Junk"
             shortcut="Ctrl+Alt+J"
@@ -372,10 +506,12 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
           <span className="lbl-opt">Move To</span>
           <Icon name="chevronDown" size="sm" />
         </ActionButton>
-        <InertButton label="Tag" className="btn btn-ghost opt-narrow">
-          <Icon name="tag" />
-          <span className="lbl-opt">Tag</span>
-        </InertButton>
+        {!narrow && (
+          <InertButton label="Tag" className="btn btn-ghost opt-narrow">
+            <Icon name="tag" />
+            <span className="lbl-opt">Tag</span>
+          </InertButton>
+        )}
         <span className="spacer" />
         {actions?.markRead === false ? (
           <ActionButton
@@ -398,23 +534,44 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
             <Icon name="mailOpen" />
           </ActionButton>
         )}
-        <ActionButton
-          label="Flag"
-          title={actions?.flagged ? "Remove Flag" : "Flag"}
-          className="icon-btn"
-          run={actions?.onToggleFlag}
-          enabled={enabled}
-          pressed={actions?.flagged ?? false}
-        >
-          <Icon name="flag" />
-        </ActionButton>
-        <InertButton label="Open in New Window" className="icon-btn opt-narrow">
-          <Icon name="expand" />
-        </InertButton>
-        <InertButton label="More Actions" className="btn btn-ghost">
-          <Icon name="more" />
-          <span className="lbl-core">More</span>
-        </InertButton>
+        {!narrow?.flagInMore && (
+          <ActionButton
+            label="Flag"
+            title={actions?.flagged ? "Remove Flag" : "Flag"}
+            className="icon-btn"
+            run={actions?.onToggleFlag}
+            enabled={enabled}
+            pressed={actions?.flagged ?? false}
+          >
+            <Icon name="flag" />
+          </ActionButton>
+        )}
+        {narrow ? (
+          <button
+            ref={moreRef}
+            type="button"
+            className="btn btn-ghost"
+            aria-label="More"
+            title="More"
+            aria-haspopup="menu"
+            aria-expanded={narrow.moreOpen}
+            disabled={!enabled}
+            onClick={narrow.onMore}
+          >
+            <Icon name="more" />
+            <span className="lbl-core">More</span>
+          </button>
+        ) : (
+          <>
+            <InertButton label="Open in New Window" className="icon-btn opt-narrow">
+              <Icon name="expand" />
+            </InertButton>
+            <InertButton label="More Actions" className="btn btn-ghost">
+              <Icon name="more" />
+              <span className="lbl-core">More</span>
+            </InertButton>
+          </>
+        )}
       </div>
       {actions?.notice && (
         <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
@@ -444,10 +601,13 @@ function Thread({
   conversation,
   owner,
   tags,
+  phone,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
+  /** The phone: only the newest message open, and the Reply bar (decisions 13, 14). */
+  phone?: PhoneReader | undefined;
 }) {
   const source = useMailSource();
   const compose = useCompose();
@@ -470,12 +630,15 @@ function Thread({
       ),
     );
   }, [hasDraft, settled, update, draftKey, mine]);
-  // Messages the user expanded or collapsed, relative to the default (the newest two open).
+  // Messages the user expanded or collapsed, relative to the default (the newest two
+  // open; on a phone only the newest).
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const now = source.now();
 
   const list = messages.status === "ready" ? messages.value : [];
-  const isExpanded = (m: Message, index: number) => index >= list.length - 2 !== toggled.has(m.id);
+  const openByDefault = phone ? 1 : 2;
+  const isExpanded = (m: Message, index: number) =>
+    index >= list.length - openByDefault !== toggled.has(m.id);
   const toggle = (id: string) => {
     setToggled((current) => {
       const next = new Set(current);
@@ -495,7 +658,9 @@ function Thread({
       <div className="reader-scroll">
         <div className="reader-inner">
           <div className="conv-head">
-            <h1 id="conv-title">{threadTitle(conversation.subject)}</h1>
+            <h1 id="conv-title" {...(phone ? { tabIndex: -1 } : {})}>
+              {threadTitle(conversation.subject)}
+            </h1>
             <div className="conv-meta">
               <span className="participants" aria-hidden="true">
                 {others.map((p) => (
@@ -514,6 +679,12 @@ function Thread({
                   {t.name}
                 </span>
               ))}
+              {phone && conversation.flagged && (
+                <span className="conv-flagged">
+                  <Icon name="flag" size="sm" />
+                  Flagged
+                </span>
+              )}
             </div>
           </div>
 
@@ -535,7 +706,7 @@ function Thread({
                 }}
               />
             ))}
-            {hasDraft && (
+            {hasDraft && !phone && (
               <div className="inline-reply">
                 {compose.popped === draftKey ? (
                   <PopPlaceholder />
@@ -548,7 +719,31 @@ function Thread({
         </div>
       </div>
 
-      {!hasDraft && (
+      {phone && (
+        <div className="reply-bar" role="toolbar" aria-label="Reply">
+          {REPLY_BUTTONS.map((b) =>
+            compose.available ? (
+              <button
+                key={b.mode}
+                type="button"
+                className="reply-bar__btn"
+                onClick={() => {
+                  phone.onReply(b.mode);
+                }}
+              >
+                <Icon name={b.icon} size="lg" />
+                {b.label}
+              </button>
+            ) : (
+              <InertButton key={b.mode} label={b.label} className="reply-bar__btn">
+                <Icon name={b.icon} size="lg" />
+                {b.label}
+              </InertButton>
+            ),
+          )}
+        </div>
+      )}
+      {!hasDraft && !phone && (
         <form
           className="quick-reply"
           aria-label="Quick Reply"

@@ -1,6 +1,9 @@
-import type { ReactNode, RefObject, SubmitEvent } from "react";
+import { useRef, useState, type ReactNode, type RefObject, type SubmitEvent } from "react";
 
+import { useMediaQuery } from "../layout/hooks.ts";
+import { PHONE_QUERY } from "../layout/layout.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { Sheet, SheetItem } from "../ui/Sheet.tsx";
 
 export interface StepInfo {
   name: string;
@@ -52,6 +55,17 @@ export function SetupFrame({
     e.preventDefault();
     onSubmit();
   };
+  // A phone: the step list becomes one line ("Step 2 Of 5 · Mail Server") with a Steps
+  // button that opens the list as a sheet (design/mockups/phone-layout.html).
+  const phone = useMediaQuery(PHONE_QUERY);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const stepsButton = useRef<HTMLButtonElement>(null);
+  const shown = Math.min(current, steps.length - 1);
+  const stateOf = (i: number) => ({
+    isCurrent: !finished && i === current,
+    done: finished || (i !== current && i <= reached),
+    locked: finished || i > reached,
+  });
 
   return (
     <div className="setup-window">
@@ -68,6 +82,61 @@ export function SetupFrame({
           <span>{chip}</span>
         </span>
       </header>
+
+      {phone && (
+        <div className="setup-stepline">
+          <span className="setup-stepline__text" role="status">
+            {finished
+              ? "All Steps Done"
+              : `Step ${String(shown + 1)} Of ${String(steps.length)} · ${steps[shown]?.name ?? ""}`}
+          </span>
+          <button
+            ref={stepsButton}
+            type="button"
+            className="btn btn-ghost btn-sm"
+            aria-haspopup="dialog"
+            aria-expanded={stepsOpen}
+            onClick={() => {
+              setStepsOpen(true);
+            }}
+          >
+            Steps
+          </button>
+          <progress
+            className="setup-stepline__bar"
+            max={steps.length}
+            value={finished ? steps.length : shown + 1}
+            aria-hidden="true"
+          />
+        </div>
+      )}
+      {phone && stepsOpen && (
+        <Sheet
+          title={heading}
+          closeButton
+          returnFocusTo={stepsButton}
+          onClose={() => {
+            setStepsOpen(false);
+          }}
+        >
+          {steps.map((step, i) => {
+            const { isCurrent, done, locked } = stateOf(i);
+            return (
+              <SheetItem
+                key={step.name}
+                icon={done ? "check" : locked ? "lock" : "chevronRight"}
+                label={`${String(i + 1)}. ${step.name}`}
+                hint={isCurrent ? "Current" : step.sub}
+                disabled={locked}
+                onClick={() => {
+                  setStepsOpen(false);
+                  onGoTo(i);
+                }}
+              />
+            );
+          })}
+        </Sheet>
+      )}
 
       <aside className="steps-pane">
         <nav className="steps" aria-label="Setup Steps">

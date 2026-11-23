@@ -1,0 +1,290 @@
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+
+import { clock } from "../mail/format.ts";
+import type { SourceStatus } from "../mail/model.ts";
+import { MAX_SEARCH_CHARS } from "../mail/searchText.ts";
+import { Icon } from "../ui/Icon.tsx";
+import { InertButton } from "../ui/Inert.tsx";
+import type { PasswordNeeded, SyncControl } from "./SyncChip.tsx";
+import { serverLabel } from "./syncLabel.ts";
+import type { DrawerButton, SearchBox } from "./TopBar.tsx";
+
+/**
+ * What the app shell hands the mail window for the phone layout's own bars: the drawer's
+ * Folders button, search, Sync and "Password Needed".
+ */
+export interface PhoneChrome {
+  drawer: DrawerButton;
+  /** Without it (a source that cannot search) Search is "Not Available Yet". */
+  search: SearchBox | undefined;
+  searchOpen: boolean;
+  onOpenSearch: () => void;
+  /** Back from the search screen: ends the search. */
+  onCloseSearch: () => void;
+  sync: SyncControl | undefined;
+  password: PasswordNeeded | undefined;
+}
+
+/** The phone list's app bar: Folders, the folder and account, Search and Sync (view 1). */
+export function PhoneAppBar({
+  chrome,
+  title,
+  sub,
+  status,
+}: {
+  chrome: PhoneChrome;
+  title: string;
+  sub: string;
+  status: SourceStatus;
+}) {
+  return (
+    <header className="appbar">
+      <button
+        type="button"
+        className="icon-btn tap"
+        aria-label="Folders"
+        aria-haspopup="dialog"
+        aria-expanded={chrome.drawer.open}
+        onClick={chrome.drawer.onOpen}
+      >
+        <Icon name="menu" size="lg" />
+      </button>
+      <div className="appbar-title">
+        <h2 id="list-title">{title}</h2>
+        {sub && <span className="appbar-sub">{sub}</span>}
+      </div>
+      {chrome.search ? (
+        <button
+          type="button"
+          className="icon-btn tap"
+          aria-label="Search"
+          aria-keyshortcuts="Control+K"
+          onClick={chrome.onOpenSearch}
+        >
+          <Icon name="search" size="lg" />
+        </button>
+      ) : (
+        <InertButton label="Search" className="icon-btn tap">
+          <Icon name="search" size="lg" />
+        </InertButton>
+      )}
+      <SyncButton status={status} sync={chrome.sync} />
+    </header>
+  );
+}
+
+/** Sync as an icon: it turns while a sync runs; the words are in the status line. */
+function SyncButton({ status, sync }: { status: SourceStatus; sync: SyncControl | undefined }) {
+  if (status.state === "sample")
+    return (
+      <InertButton label="Sync" className="icon-btn tap">
+        <Icon name="refresh" size="lg" />
+      </InertButton>
+    );
+  if (status.state === "offline" || !sync)
+    return (
+      <button
+        type="button"
+        className="icon-btn tap"
+        aria-label="Sync Now"
+        title={status.state === "offline" ? "Offline: Sync Is Not Possible Now" : "Sync Now"}
+        disabled
+      >
+        <Icon name="refresh" size="lg" />
+      </button>
+    );
+  const busy = sync.state.kind === "syncing";
+  return (
+    <button
+      type="button"
+      className="icon-btn tap sync-btn"
+      aria-label="Sync Now"
+      aria-busy={busy}
+      disabled={busy}
+      onClick={sync.onSync}
+    >
+      <Icon name="refresh" size="lg" className={busy ? "spin" : ""} />
+    </button>
+  );
+}
+
+/**
+ * The line above the phone's list (view 1): how many are listed and unread, and the sync
+ * chip's words. When the sync warns, a tap shows the reason in a strip; "Password
+ * Needed" offers Change Password and Sync Again there.
+ */
+export function StatusLine({
+  status,
+  sync,
+  password,
+  listed,
+  unread,
+}: {
+  status: SourceStatus;
+  sync: SyncControl | undefined;
+  password: PasswordNeeded | undefined;
+  listed: number | null;
+  unread: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const stripId = useId();
+  const counts =
+    listed === null
+      ? ""
+      : `${String(listed)} ${listed === 1 ? "Conversation" : "Conversations"}${unread > 0 ? ` · ${String(unread)} Unread` : ""}`;
+  let words: string;
+  let problem: string | null = null;
+  let warn = false;
+  if (status.state === "sample") words = "Sample Data";
+  else if (status.state === "offline")
+    words = status.lastSync ? `Offline · Showing Mail As Of ${clock(status.lastSync)}` : "Offline";
+  else if (status.state === "server" && sync) {
+    if (password && sync.state.kind !== "syncing") {
+      words = "Password Needed";
+      warn = true;
+      problem = `The mail server no longer accepts the saved password for ${password.email}.${
+        password.othersSyncedAt
+          ? ` Your other accounts synced at ${clock(password.othersSyncedAt)}.`
+          : ""
+      } Mail already downloaded is still here.`;
+    } else {
+      const label = serverLabel(status, sync.state);
+      words = label.text;
+      problem = label.problem ?? null;
+      warn = problem !== null;
+    }
+  } else words = status.lastSync ? `Synced · ${clock(status.lastSync)}` : "Not Synced Yet";
+
+  // Only the sync words are announced (a sync finished, failed, went offline); the
+  // counts change with every list change and are read with the list itself.
+  const text = (
+    <>
+      {counts}
+      {counts && words ? " · " : ""}
+      <span role="status">{words}</span>
+    </>
+  );
+  return (
+    <div className="status-line-wrap">
+      {problem ? (
+        <button
+          type="button"
+          className={warn ? "status-line warn" : "status-line"}
+          aria-expanded={open}
+          aria-controls={stripId}
+          onClick={() => {
+            setOpen((o) => !o);
+          }}
+        >
+          <Icon name={password ? "key" : "alert"} size="sm" />
+          {text}
+        </button>
+      ) : (
+        <p className="status-line">{text}</p>
+      )}
+      {problem && open && (
+        <div className="status-strip" id={stripId} role="region" aria-label={words}>
+          <p>{problem}</p>
+          {password && sync && (
+            <div className="acts">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setOpen(false);
+                  password.onChangePassword();
+                }}
+              >
+                <Icon name="key" size="sm" />
+                Change Password
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setOpen(false);
+                  sync.onSync();
+                }}
+              >
+                <Icon name="refresh" size="sm" />
+                Sync Again
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The search screen's bar (view 7): Back, the search field with the keyboard open, and
+ * Clear. Back ends the search; the keyboard's Search key searches at once and closes the
+ * keyboard; Clear empties the field and keeps the keyboard.
+ */
+export function PhoneSearchBar({ chrome }: { chrome: PhoneChrome }) {
+  const search = chrome.search;
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    input.current?.focus();
+  }, []);
+  if (!search) return null;
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      search.onSubmit();
+      e.currentTarget.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      chrome.onCloseSearch();
+    }
+  };
+  return (
+    <header className="appbar appbar--search" role="search">
+      <button
+        type="button"
+        className="icon-btn tap"
+        aria-label="Back"
+        title="Back"
+        onClick={chrome.onCloseSearch}
+      >
+        <Icon name="arrowLeft" size="lg" />
+      </button>
+      <label className="visually-hidden" htmlFor="phone-search">
+        Search All Mail
+      </label>
+      <input
+        ref={input}
+        id="phone-search"
+        className="appbar-search"
+        type="search"
+        enterKeyHint="search"
+        placeholder="Search Mail"
+        autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        maxLength={MAX_SEARCH_CHARS}
+        value={search.value}
+        onChange={(e) => {
+          search.onChange(e.target.value);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      {search.value !== "" && (
+        <button
+          type="button"
+          className="icon-btn tap"
+          aria-label="Clear Search"
+          onClick={() => {
+            search.onChange("");
+            input.current?.focus();
+          }}
+        >
+          <Icon name="x" size="lg" />
+        </button>
+      )}
+    </header>
+  );
+}

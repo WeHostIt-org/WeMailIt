@@ -260,6 +260,34 @@
   --picker-list-h: 272px; /* picker folder list, scrolls beyond */
   --summary-w: 440px; /* reading pane while several are chosen */
 
+  /* Phone and narrow windows (design/mockups/phone-layout.html) */
+  --touch-min: 44px; /* smallest target for a finger */
+  --appbar-h: 56px; /* the phone's top bar */
+  --actionbar-h: 56px; /* the phone's bottom bars (Reply) */
+  --fab-size: 56px; /* New Message button */
+  --avatar-touch: 40px; /* list avatar, also the choose target */
+  --gutter-touch: 16px; /* side margin on a phone */
+  --row-touch-pad-y: 12px;
+  --chip-touch-h: 32px; /* filter chips */
+  --sheet-item-h: 48px; /* one row of a bottom sheet */
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --sheet-max-h: 85%; /* of the visible height; Move To grows to full while typing */
+  --drawer-w: 312px;
+  --drawer-max-w: 85%; /* of the window */
+  --cf-label-w: 64px; /* composer field labels on a phone */
+  --pane-list-w-two: 340px; /* list pane with two panes */
+  --mail-frame-touch-h: 400px; /* HTML mail frame on a phone, never taller than the screen */
+  --pull-max: 96px; /* pull to refresh: the list follows this far at most */
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px; /* 16px keeps iOS from zooming into a field */
+  --z-fab: 5;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
   /* Motion and states */
   --transition-fast: 120ms ease;
 
@@ -407,5 +435,38 @@
     --list-w: 320px;
     --search-w: 300px;
     --sidebar-w: 240px;
+  }
+}
+
+/* Two panes or one (design/mockups/phone-layout.html): below the desktop width the
+   window no longer needs the desktop's minimum width, and neither does setup. */
+@media (max-width: 1099.98px) {
+  :root {
+    --app-min-w: 0px;
+    --setup-min-w: 0px;
+  }
+}
+
+/* A finger (design/mockups/phone-layout.html, "Breakpoints And Touch"): every control
+   at least 44px, whatever the window's width; a touch laptop at full width gets them too. */
+@media (pointer: coarse) {
+  :root,
+  :root[data-density="compact"] {
+    --control-h: var(--touch-min);
+    --topbar-h: var(--appbar-h);
+    --avatar-md: var(--avatar-touch);
+    --row-pad-y: var(--row-touch-pad-y);
+    --row-pad-x: var(--gutter-touch);
+  }
+}
+
+/* A phone: the touch type sizes. */
+@media (pointer: coarse) and (max-width: 719.98px) {
+  :root,
+  :root[data-density="compact"] {
+    --font-size-xs: var(--font-size-touch-xs);
+    --font-size-sm: var(--font-size-touch-sm);
+    --font-size-md: var(--font-size-touch-md);
+    --font-size-lg: var(--font-size-touch-lg);
   }
 }

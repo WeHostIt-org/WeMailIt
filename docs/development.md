@@ -92,6 +92,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
+| `background.rs` | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
@@ -206,8 +207,92 @@ Security rules for this code, which reviews should check:
   | `connection_failed`, `server_rejected`, `outcome_unknown` | `502 mail_server_unavailable` |
   | anything else | `500 internal` (logged) |
 
-  A second sync of the same person is `409 sync_in_progress`; a sync not finished in
-  20 seconds answers `202` with `status: running` and continues.
+  A second Sync of the same account while the person's first runs is `409
+  sync_in_progress`; a Sync of another account or of a folder waits for it (presses
+  take turns), so `202` if that takes long. At most `MAX_WAITING_PRESSES` (3) presses
+  wait per person, each at most `QUEUE_WAIT` (25 minutes) behind other presses; past
+  either it is `409`. The only other `409`s: a background sync
+  that did not give way within `GIVE_WAY_WAIT`, or `MAX_JOINS` joined background syncs
+  in a row that ended without a result (neither happens in practice).
+  Background sync never otherwise makes a Sync answer `409`: a Sync of an account that is syncing
+  in the background joins it, and one of another account or of a folder makes it give
+  way (see below). A sync not finished in 20 seconds answers `202` with
+  `status: running` and continues.
+
+  **Background sync** (`background.rs`, `WEMAILIT_BACKGROUND_SYNC_MINUTES`, default 5,
+  `0` off, at most 1440) runs the engine's scheduler (see
+  [Background Sync Scheduler](#background-sync-scheduler)) with `ServerHost`.
+  `main.rs` starts it with `AppState::start_background_sync` and stops it after `serve`
+  returns, so no sync outlives the server. Candidates are the accounts of people with
+  a live standard session (`local_accounts` or `mailbox_login`; recovery and SSO
+  sessions never) whose `last_seen_at` is within `ACTIVE_WINDOW_SECONDS` (30 minutes;
+  `store::recent_mail_sessions`), limited to what those sessions' `MailScope` opens,
+  with the stored password's version as the credential token (no stored password: not
+  ready); a database error while listing the active people is `CandidatesUnavailable`
+  (the schedule is kept as it was), while one person whose stored passwords or
+  accounts cannot be read is skipped with an error log carrying a code, keeping the
+  candidates listed for them last time (`merge_candidates`), so their schedule entries
+  stay as they were. `main.rs` goes through `AppState::start_configured_background_sync`
+  (`0` minutes: no loop). A sync checks the person is still active and the
+  password still stored, builds a `MailAccess` as the `Mail` guard does
+  (`MailAccess::new`), takes the person's slot in `AppState::sync_slots` (a
+  `wemailit_core::background::SyncSlots<String>`, the group is the owner) without the
+  Sync rate limit (`begin_background_sync`; taken: `Busy`), and runs
+  `sync_account_in_background` inside `BackgroundSlot::until_give_way`, raced against
+  `ServerHost::until_not_allowed` (every `AUTH_RECHECK`, 15 s: the person still has an
+  active session that reaches the account and the stored password is still the
+  version it started with). Ended either way, it counts as `Busy` and is checked from
+  the start at the next try. A refused sign-in (except no stored password) deletes
+  nothing and ends no session: `MailAccess::background_password_refused` writes
+  `mail.background_password_refused` (actor `background-sync`, no actor id or client
+  address, the person's address as `details.target`, merged per target and account by
+  `audit_coalesced_for_account`), and the scheduler parks the account. Sign-out, and
+  Mailbox Login storing a new password (`add_mailbox`), call
+  `AppState::stop_background_sync_of` (`SyncSlots::stop_background`) for an immediate
+  stop; a session revoked otherwise,
+  a person disabled (a database trigger) or the Mail Server's trust withdrawn is seen
+  by the 15-second check, so that is how long a background sync can run on an
+  authorization that has ended (there is no single place all of those pass through).
+  A Sync the person presses goes through `MailAccess::sync_pressed` (rate limit, then
+  `SyncSlots::sync_pressed`): an account Sync first checks its own session sees the
+  account (`list_folders`), then joins a background sync of that account or runs; a
+  background sync of anything else is asked to give way and the slot waited for (at
+  most `GIVE_WAY_WAIT`, 10 s); another pressed Sync is waited for (per-group `Notify`,
+  at most `MAX_WAITING_PRESSES` waiting, `QUEUE_WAIT` each). Once it has the slot, or
+  a joined result, `sync_in_slot` checks the session again (`still_authorized`,
+  `store::session_opens_mail`: standard, unexpired, not idle, person enabled, still
+  the same sign-in method and checking Mail Server); if not, `401` and nothing runs.
+  Whether it ran or joined, its result is handled by the Sync route's own code: an
+  `authentication_failed` goes through `password_rejected` (in one transaction:
+  deleting the version this request read; if that deleted nothing while a password is
+  still stored, the refusal is stale: nothing else happens, `mail.password_refusal_stale`
+  with `details.background`, answer `502 mail_server_unavailable` to try again;
+  otherwise ending Mailbox Login sessions created up to the request's start second,
+  `mail.password_rejected`; never for `NoSavedPassword`), and a success is reported to the schedule
+  (`AppState::report_manual_sync`). A joined result is a `SharedSyncResult` carrying
+  the password version the background sync started with: its refusal goes through
+  `joined_password_rejected` for that version (audited with `"background": true`), or,
+  when a newer password is stored now (`JoinedRefusal::Stale`), deletes nothing and
+  the Sync runs once more itself (`sync_in_slot`, not taken from the rate limit); a
+  second stale joined refusal goes to `stale_refusal` (audited as stale, `502`). A
+  joined background sync that gave way or was stopped lets the Sync press again (at
+  most `MAX_JOINS` joins, then `409`). `start_background_sync` refuses a second start while one runs.
+  At most `max_connections / 4` background syncs in all. Results stay visible through
+  `lastSyncedAt` and the account state; nothing was added to the API. Tests:
+  `tests/background_sync.rs`: new mail without Sync on a one-second interval; with a
+  one-hour interval and the first sync at once, an account Sync joining a held
+  background sync (released only once `AppState::joined_background_syncs` shows the
+  join; `200`, no login of its own) and a folder Sync making it give way (`200`); a
+  plain `NO` and then a changed password parking it (nothing deleted, no session
+  ended, the audit row, not offered again), a pressed Sync bringing it back, a
+  pressed Sync deleting the refused password as always, a new Mailbox Login resuming
+  it; sign-out and a deleted session ending a held background sync; the 30-minute
+  rule on the manual clock, an account without a stored password (not ready, skipped
+  without a login); `0` off, a second start refused, stopping and starting again; a
+  pressed Sync's refusal of the old password answered after a Mailbox Login (the clock
+  advanced while it was checked) stored a new one (`502`, new session and password
+  kept, `mail.password_refusal_stale`); a waiting Sync whose session was deleted
+  answering `401` without a login.
 
   **Search** (`POST /mail/search`, JSON body `SearchRequest { q, accountId?,
   folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
@@ -1343,6 +1428,65 @@ test fails until `types.ts`, `http.ts` and `fake.ts` are updated.
 To try the real thing, build the UI and run `wemailit-server` (see
 [Web UI And Server](#web-ui-and-server)): the server prints the Setup Code to its log.
 
+### Installable Web App
+
+`web/public/` holds the manifest (`manifest.webmanifest`), the icons (`icons/`, made by
+`node scripts/gen-placeholder-icons.mjs`), the service worker (`sw.js`) and its offline
+page (`offline.html`, `offline.css`); Vite copies them to `web/dist` unchanged.
+`src/pwa/serviceWorker.ts` registers `/sw.js` only in a production build, in a secure
+context, outside the desktop app (where it removes any older registration instead);
+`pnpm dev` never registers it. The server sends `/sw.js` with `Cache-Control: no-cache`
+and never a `Service-Worker-Allowed` header, and the web UI's CSP has `manifest-src
+'self'; worker-src 'self'` (`headers.rs`). The desktop app has no service worker.
+
+Rules for `sw.js` (tested in `src/pwa/sw.test.ts` and `crates/wemailit-server/tests/web_app.rs`):
+
+- Never answer, read or store anything under `/api/` or `/auth/`, any request that is
+  not a same-origin GET, or anything that could hold mail or session data.
+- Store only `offline.html` and `offline.css`, at install, and only a same-origin
+  `200` of type `basic` that was not redirected. Pages always come from the network
+  (no cached `index.html`) and the hashed assets are not cached, so an old app shell can
+  never run against a newer server.
+- Change `CACHE_VERSION` when the offline page or its CSS change. To remove the worker
+  from every browser, ship a `sw.js` that unregisters itself; do not just delete the file.
+
+### Phone And Narrow Windows
+
+`design/mockups/phone-layout.html` is the spec. `src/layout/`:
+
+- `layout.ts`: the three modes, `phone` (below 720 px), `two` (720 to 1099 px) and
+  `desktop` (1100 px and wider), and the `matchMedia` queries. `useLayoutMode()`
+  (`hooks.ts`) follows the window live; `AppShell` puts the result in `LayoutContext`
+  and on `.app` as `data-layout`, which `narrow.css` uses for the structure. Without
+  `matchMedia` (jsdom) the mode is `desktop`, so ordinary tests see the desktop
+  unchanged. Touch sizes follow `(pointer: coarse)` instead, in `tokens.css`
+  (`--control-h` becomes `--touch-min`, and so on), so they apply at any width.
+- `backStack.ts`: the phone's Back. Each open step (a sheet, the drawer, the reading
+  screen, choosing, search, the composer) calls `useBackStep(open, onBack)`. The stack
+  keeps exactly one history entry per open step (`history.state.wemailitDepth`): it
+  pushes for a new step, goes back with `history.go()` when a step closes in the app,
+  and closes the top steps on `popstate`. Changes are reconciled in a microtask, so
+  closing one sheet and opening the next in the same click leaves the history alone. A
+  reload on a step's entry goes back to the page's own entry, so it lands on the list.
+  `App` makes one stack for the whole page (`usePageBackStack`, `BackContext`), so
+  setup and settings have Back too, and a screen that goes away with a step open (the
+  drawer, then Sign Out) still gives its entry back. On the desktop the stack is live
+  but pushes nothing, as no step opens there. Outside `App` (component tests) there is
+  no stack and `useBackStep` does nothing. A step's entry keeps whatever else another
+  script keeps in `history.state`. Tested in `backStack.test.ts` with a fake history.
+- `hooks.ts` also sets `--app-h` on `<html>` from `visualViewport` (the height above
+  the on-screen keyboard) and guesses whether the keyboard is open (`data-keyboard` on
+  `.app`), through the CSSOM, as the CSP forbids inline styles.
+- `ui/Sheet.tsx` is the bottom sheet (portalled to `<body>`: `.reader` has
+  `container-type`, which would capture fixed children). The drawer
+  (`shell/Drawer.tsx`) stays mounted while closed; the mail window portals its folder
+  pane into it, so its Escape, Tab and swipe listeners are native ones on the panel
+  (React would pass the folder pane's events to the mail window instead).
+- `test/media.ts` fakes `matchMedia` and the width (`fakeWindow`, `resizeWindow`,
+  `restoreWindow`); `layout/phone.test.tsx` covers the modes, the drawer, reading and
+  Back, touch choosing, Move To, the composer, search, focus, layout switches with
+  something open, and that the desktop pushes no history.
+
 ### Design Tokens
 
 All colours, spacing, type and radii live in `web/src/styles/tokens.css` as CSS custom
@@ -1857,7 +2001,48 @@ seconds, or null) and `state` (`{status, at}` or null).
   sync; an account with `password_needed` turns the sync chip into "Password Needed"
   with a notice (Change Password over the mail window, Sync Again). A desktop sync skips
   an account whose saved password is refused and syncs the others.
-- **Not available yet.** Changing the name an account sends as, and background sync.
+- **Background sync.** `commands/mail.rs` runs the engine's scheduler (see
+  [Background Sync Scheduler](#background-sync-scheduler)) with `DesktopSync`, which
+  holds the `MailHost` weakly. `setup` starts it (`background_sync_config()`: every
+  `BACKGROUND_SYNC_INTERVAL`, 5 minutes, accounts read again every
+  `BACKGROUND_REFRESH`, 15 s, an account's first sync 10–40 s after it is first seen:
+  10–40 s after start, 10–55 s after it is added; one sync at a time). Every account
+  takes part except one whose recorded outcome is `password_needed`; the password epoch
+  is the credential token, so Change Password brings a parked account back, and so does
+  a Sync that works (it records a new outcome, so the account turns ready again, which
+  unparks it, and it is reported to the schedule with `ManualSyncs::synced`). The one
+  sync slot is a `SyncSlots<(), Shared>` (`Shared` carries the result and the password
+  epoch the background sync started at). A background sync reads the epoch first
+  (under the password lock, before it holds the slot), then takes it
+  (`begin_background`; taken: `Busy`), runs `sync_account_in_background` inside
+  `until_give_way`, and records with `after_sync(.., SyncMode::Background)` in a task
+  of its own awaited inside `until_give_way` (so waiting for the password lock never
+  keeps a pressed Sync waiting; it counts in `in_flight`, so `wind_down` waits for it,
+  and holds the host only as a `Weak`), which never records Cannot Connect and never removes
+  a password (`to_record`: a refusal records Password Needed and parks the account;
+  only a pressed or joined Sync removes it). A `mail_sync_account` goes through
+  `sync_pressed`: of the same account it joins (and records the joined result as its
+  own with `after_sync(.., SyncMode::Manual)` at the background sync's epoch, so a
+  password changed meanwhile makes it count for nothing); of another account it makes
+  the background sync give way and runs (`run_account_sync`); a joined sync that gave
+  way or was stopped lets it press again and run itself (at most `MAX_JOINS` joins,
+  then `sync_in_progress`). A `mail_sync_account` of another account still running is
+  waited for (at most `MAX_WAITING_PRESSES` waiting, `QUEUE_WAIT` each); one of the
+  same account answers `sync_in_progress`, as do those past that cap or wait (and the
+  `GIVE_WAY_WAIT` / `MAX_JOINS` cases). The exit hold (`hold_exit` in `lib.rs`) calls
+  `MailHost::wind_down`: background sync stops first (at most `BACKGROUND_STOP_WAIT`,
+  10 s), then sends and mail changes are waited for; if the window was opened again
+  meanwhile it starts background sync again. Tests (`tests/account_commands.rs`,
+  `background_sync_*` and the tests after them, against the fake IMAP server, waits
+  polled up to 60 s): new mail arrives without Sync (a one-second interval); with a
+  one-hour interval and the first sync at once, a Sync joining a held background sync
+  (released once `joined_background_syncs` shows the join; no login of its own) and a
+  Sync of another account making it give way; a refused password removed and not
+  tried again until Change Password; a plain `NO` parking an account (password kept)
+  until a pressed Sync works; nothing after stop; `wind_down` ending a held background
+  sync; an account showing Password Needed after a restart left alone until a Sync
+  works. `to_record` has a unit test (Cannot Connect only from a pressed Sync).
+- **Not available yet.** Changing the name an account sends as.
 
 ## Checks
 
@@ -1896,6 +2081,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 |---|---|
 | `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending, mail actions (`engine/actions.rs`); fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
 | `owner.rs` | `OwnerId`, the tenant an account belongs to. |
+| `background.rs`, `background_tests.rs` | The background sync scheduler both hosts run (see [Background Sync Scheduler](#background-sync-scheduler)) and its fake-clock tests. |
 | `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
 | `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
 | `config.rs` | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials). |
@@ -2333,6 +2519,110 @@ ended. The operation is in `owner_operations!`, so the cross-owner test covers i
 
 One sync per account runs at a time; a second `sync_account` / `sync_folder` request
 for the account is refused as `busy` rather than queued.
+
+### Background Sync Scheduler
+
+`background.rs` holds the scheduler both hosts use to sync accounts by themselves;
+each host only says which accounts take part and how one is synced.
+
+- **`Schedule<K>`** is pure: it never reads a clock (every method takes `now`, a
+  `tokio::time::Instant`) and draws jitter from a seeded SplitMix64, so its tests are
+  exact. `update(now, candidates)` adds and refreshes accounts, and forgets one only
+  after it has been missing from the candidates for `max_backoff` (until then it is
+  kept, with its backoff and parking, and not taken); `take_due(now)` hands out the
+  due ones and remembers the credential each started with; `finish(now, key,
+  Attempt)` books the result; `manual_synced(key, now)` books a Sync the person
+  pressed that worked; `next_wake()` says when to look again.
+- **Numbers** (`BackgroundSyncConfig`, checked by `validate()`): `DEFAULT_INTERVAL`
+  5 minutes, `JITTER_PERCENT` ±10 % (at most 50), a new account's first sync after
+  `first_delay` plus a random part of `first_spread` (`every(interval)` spreads it over
+  the first interval), `BUSY_RETRY` 1 minute, `MAX_BACKOFF` 1 hour (at least the
+  interval), the candidate list re-read every `REFRESH` 60 s, and `max_parallel` syncs at
+  once.
+- **Results.** `Synced`: next after the interval ± jitter, failures reset. `Failed`:
+  interval × 2ⁿ⁻¹ ± jitter, capped at `max_backoff` (5, 10, 20, 40, 60, 60 … minutes
+  at the default: the first retry after one interval). `PasswordRefused`: the same
+  backoff, and the account is parked with the `credential` token its sync started with
+  (a token that changed while it ran is not parked); it is not taken again until
+  `update` sees a different token (a new password) or sees it turn from not ready to
+  ready, or `manual_synced` books a pressed Sync that worked; each makes it due (the
+  last one interval later) with the failures reset. `Busy` (another sync, or it gave
+  way): `busy_retry` ± jitter, not a failure. `Skipped`: the interval, not a failure. A
+  candidate with `ready: false` is never taken. `Attempt::of` maps an engine result
+  (`busy`, `not_found` and no stored password skipped, any other refused sign-in a
+  refused password, the rest failed). A credential change while an account is only
+  backing off (not parked) changes nothing. A `Synced` of an account that had failures
+  (the connection is back) brings the same group's other accounts that are backing off
+  (not parked, not running) forward to `busy_retry` ± jitter, their failures kept
+  (`bring_forward`); a `Synced` of an account without failures brings nothing forward.
+- **Groups.** Each candidate names a `group` (the server's owner): at most one sync
+  per group runs, and at most `max_parallel` in all.
+- **Sync slots.** `SyncSlots<G, R>` is the hosts' "one sync at a time per group" mark
+  for syncs the person presses and background syncs alike (the server: per owner; the
+  desktop: one group `()`); `R` is what a background sync shares with the presses that
+  join it (`SharedResult`: the `SyncResult`, plus anything the host needs; the desktop
+  adds the password epoch). `begin_background(group, account)` takes a free slot for a
+  background sync and returns a `BackgroundSlot`: `until_give_way(work)` runs the
+  engine's sync until a press asks it to give way or `stop_background(group)` is
+  called (then `None`; dropping the engine's sync keeps what it synced, and the host
+  answers with `gave_way_error()`, `busy`), and `finish(result)` lets the slot go
+  first, then hands the result to every press that joined (`Joinable` / `Join`, a
+  `watch` channel), logs a failure by its code and returns the `Attempt`.
+  `sync_pressed(group, account, run)` is a pressed sync: a free slot is taken and
+  `run` runs in it; a background sync of the same account is joined (its result comes
+  back as `PressedSync::Joined`, and the host handles it exactly like a result of its
+  own); a background sync of anything else is asked to give way and the slot is waited
+  for, at most `GIVE_WAY_WAIT` (10 s); a pressed sync of another account or a folder
+  is waited for without a limit (presses take turns; `Running::Pressed` carries its
+  account), and while a press waits (`waiting_presses`) `begin_background` refuses. A
+  joined sync that gave way or was stopped lets the press press again (it takes the
+  slot, or waits behind a press that came meanwhile), at most `MAX_JOINS` (3) joins. A
+  press answers `SyncRunning` (the hosts' `sync_in_progress`) only for a pressed sync
+  of the same account still running, a background sync that did not give way within
+  `GIVE_WAY_WAIT`, or `MAX_JOINS`.
+  The slots live in the hosts, not in the engine, because the "one sync at a time"
+  mark is the hosts' (per person on the server, one for the desktop), above the
+  engine's per-account sync lock. `joined(group)` and `is_running(group)` let tests
+  wait for a join or a release instead of sleeping.
+- **`BackgroundHost`** (`candidates() -> Result<_, CandidatesUnavailable>`, `sync(key)
+  -> Attempt`) is what a host implements; an unavailable list leaves the schedule as
+  it was. **`BackgroundSync::spawn(host, config, &Handle)`** runs the loop on the
+  given runtime: it re-reads the candidates every `refresh`, starts due syncs in a
+  `JoinSet`, and sleeps until the next due time, the next refresh, a finished sync, a
+  pressed Sync reported through `manual_syncs()` (`ManualSyncs::synced`) or the stop
+  signal. `stop().await` signals and waits for the loop, which shuts the `JoinSet`
+  down (running syncs are dropped, which the engine handles like any cancelled sync);
+  dropping the handle aborts it. It logs one `debug` line per sync (`outcome`);
+  `BackgroundSlot::finish` logs failures at `warn` with the engine's error code.
+- **Giving way.** `OwnerHandle::sync_account_in_background` is `sync_account` taken
+  with `Access::Background`: it takes the account's sync lock with `try_lock` like a
+  Sync (so the engine's own `sync_account` meeting it is `busy`; the hosts never let
+  that happen, see **Sync slots**), and watches the account gate's `lock_waiters`
+  count. Mail actions (`SyncWaitFor`) and the Sent copy (`SyncWait`) count themselves
+  there while they wait for the lock (`LockWaiter`, also when the wait is cancelled),
+  and the background sync, once it holds the lock, ends as soon as the count is above
+  zero: at once for work already waiting, never for work that came and went before.
+  It returns `Busy`; what it synced is kept, and the remembered display outcomes are
+  not dropped (only a sync that ran to its end drops them). It is in
+  `owner_operations!`, so the cross-owner test covers it.
+- **Tests.** `background_tests.rs` checks the schedule with exact instants (spread,
+  jitter bounds, the backoff sequence and its reset, busy and skipped not counting,
+  parking until the credential changes or the account turns ready again, parking
+  with the credential a sync started with, a credential change during backoff,
+  `manual_synced`, not-ready accounts, groups and `max_parallel`, accounts missing
+  from a list kept for the longest wait), the loop with `tokio::time::pause` and a
+  fake host (interval counts, parking, one per group, a running sync dropped by
+  `stop`, nothing after `stop`, a new account joining at a refresh, dropping the
+  handle, an unavailable list keeping the schedule, a reported pressed Sync pushing
+  the next one), and the slots (a press joining, a press of another account or a
+  folder making the background sync give way, a joined sync that gave way or was
+  stopped, a press meeting a pressed sync, the bounded wait, `stop_background`,
+  `Attempt::of`). No test sleeps in real time. `action_tests.rs`
+  (`a_background_sync_gives_way_to_a_mail_action`) holds a background sync on `LIST`
+  in the fake IMAP server and checks that a Sync meanwhile is `busy` and a flag change
+  gets through; `a_background_sync_ignores_actions_that_ended_before_it` checks that
+  actions that finished, or were cancelled while waiting, before a background sync
+  took the lock do not end it.
 
 The store has one writer connection behind a mutex. A file database also has up to
 four read-only connections (WAL, `query_only`) for reads, so listing, reading

@@ -23,6 +23,8 @@ import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
 import { RecoveryPage } from "./signin/RecoveryPage.tsx";
 import { SignInPage } from "./signin/SignInPage.tsx";
+import { usePageBackStack } from "./layout/hooks.ts";
+import { BackContext } from "./layout/layout.ts";
 import { InertTooltip, NotAvailableDescription } from "./ui/Inert.tsx";
 import { localFirstRunStore, type FirstRunStore } from "./start/firstRun.ts";
 import {
@@ -45,6 +47,7 @@ import "./signin/signin.css";
 import "./twostep/twostep.css";
 import "./admin/admin.css";
 import "./accounts/accounts.css";
+import "./layout/narrow.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -86,6 +89,8 @@ export function App({
   desktop: desktopProp,
 }: AppProps) {
   const prefs = usePreferences();
+  // One back stack for the whole page: the mail window, setup, sign-in and settings.
+  const back = usePageBackStack();
   const [clients] = useState<ApiClients>(() => clientsProp ?? createHttpClients());
   const [runtime] = useState<Runtime>(() => runtimeProp ?? (isTauri() ? "desktop" : "web"));
   const [desktop] = useState<DesktopHost | undefined>(
@@ -375,11 +380,13 @@ export function App({
   }
 
   return (
-    <ClientsContext value={clients}>
-      {screen}
-      {toast}
-      <NotAvailableDescription />
-      <InertTooltip />
-    </ClientsContext>
+    <BackContext value={back}>
+      <ClientsContext value={clients}>
+        {screen}
+        {toast}
+        <NotAvailableDescription />
+        <InertTooltip />
+      </ClientsContext>
+    </BackContext>
   );
 }

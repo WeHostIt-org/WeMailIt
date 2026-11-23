@@ -27,6 +27,29 @@ export interface ListChoice {
   menuRowId: string | null;
 }
 
+/**
+ * Choosing by touch (design/mockups/phone-layout.html, view 4): press and hold a row, or
+ * tap its avatar, to start; then a tap adds or removes a row and never opens one.
+ */
+export interface TouchChoice {
+  /** Choosing has started: the checkboxes show, taps add or remove. */
+  choosing: boolean;
+  /** Press and hold, a tap on the avatar, or the long press's `contextmenu` (Android). */
+  onStart: (id: string) => void;
+  /** A tap while choosing. */
+  onTap: (id: string) => void;
+  /**
+   * The phone layout: every `contextmenu` starts choosing (the right-click menu is
+   * replaced there). Otherwise only one from a finger does; a mouse gets the menu.
+   */
+  phone: boolean;
+}
+
+/** How long a finger must stay on a row to start choosing. */
+export const LONG_PRESS_MS = 500;
+/** A finger that moves this far is scrolling, not pressing. */
+const LONG_PRESS_SLOP_PX = 10;
+
 interface MessageListProps {
   conversations: Conversation[];
   selectedId: string | null;
@@ -38,6 +61,8 @@ interface MessageListProps {
   highlight?: SearchTerms;
   /** Without it, one conversation at a time (no checkboxes, no right-click menu). */
   choice?: ListChoice;
+  /** Choosing by touch: press and hold, the avatar, taps while choosing. */
+  touch?: TouchChoice | undefined;
 }
 
 /** `text` with the searched words marked, as text nodes (never parsed as HTML). */
@@ -75,9 +100,26 @@ export function MessageList({
   now,
   highlight,
   choice,
+  touch,
 }: MessageListProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  // Press and hold: the timer, where the finger went down, and whether the press was
+  // long (the click that follows it is then not a tap).
+  const press = useRef<{ id: string; x: number; y: number; timer: number } | null>(null);
+  const held = useRef(false);
+  const lastPointer = useRef<string>("mouse");
+  const cancelPress = () => {
+    if (press.current) window.clearTimeout(press.current.timer);
+    press.current = null;
+  };
+  const longPress = (id: string) => {
+    held.current = true;
+    // Not every phone can vibrate (iOS Safari has no vibrate).
+    if ("vibrate" in navigator) navigator.vibrate(10);
+    if (touch?.choosing) touch.onTap(id);
+    else touch?.onStart(id);
+  };
 
   const ids = conversations.map((c) => c.id);
   // The roving tab stop: the focused row if it is still listed, else the open one, else the first.
@@ -86,7 +128,7 @@ export function MessageList({
     (selectedId && ids.includes(selectedId) ? selectedId : null) ??
     ids[0] ??
     null;
-  const checking = (choice?.chosen.size ?? 0) >= 2;
+  const checking = (touch?.choosing ?? false) || (choice?.chosen.size ?? 0) >= 2;
   const isChosen = (id: string) =>
     checking ? (choice?.chosen.has(id) ?? false) : id === selectedId;
 
@@ -101,6 +143,8 @@ export function MessageList({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // The Menu key or Shift+F10 opens the menu, also right after a tap.
+    lastPointer.current = "keyboard";
     if (e.altKey || e.metaKey) return;
     const index = tabStop ? ids.indexOf(tabStop) : -1;
     // Letters are matched by the key's place (`code`), so they work on every layout.
@@ -156,7 +200,8 @@ export function MessageList({
       case " ":
         if (tabStop) {
           e.preventDefault();
-          onOpen(tabStop);
+          if (touch?.choosing) touch.onTap(tabStop);
+          else onOpen(tabStop);
         }
         break;
       case "Choose":
@@ -176,7 +221,21 @@ export function MessageList({
 
   const onRowClick = (e: MouseEvent<HTMLDivElement>, id: string) => {
     setFocusedId(id);
+    // The click after a long press is not a tap.
+    if (held.current) {
+      held.current = false;
+      return;
+    }
     const onBox = e.target instanceof Element && e.target.closest(".row-check") !== null;
+    const onAvatar = e.target instanceof Element && e.target.closest(".avatar") !== null;
+    if (touch?.choosing && !(e.shiftKey && choice)) {
+      touch.onTap(id);
+      return;
+    }
+    if (touch && (onBox || onAvatar) && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      touch.onStart(id);
+      return;
+    }
     if (choice && (e.ctrlKey || e.metaKey || onBox)) choice.onToggle(id);
     else if (choice && e.shiftKey) choice.onRange(id);
     else onOpen(id);
@@ -211,6 +270,7 @@ export function MessageList({
                 `acct-${String(accountColor.get(c.accountId) ?? 1)}`,
                 c.unread ? "unread" : "",
                 choice ? "choosable" : "",
+                touch ? "touchable" : "",
                 choice?.menuRowId === c.id && !chosen ? "menu-target" : "",
               ]
                 .filter(Boolean)
@@ -235,11 +295,51 @@ export function MessageList({
                   onClick={(e) => {
                     onRowClick(e, c.id);
                   }}
+                  onPointerDown={(e) => {
+                    // Only a finger counts: a pen's barrel button is a right-click.
+                    lastPointer.current = e.pointerType === "touch" ? "touch" : "other";
+                    held.current = false;
+                    cancelPress();
+                    if (!touch || e.button !== 0 || e.pointerType === "mouse") return;
+                    const id = c.id;
+                    press.current = {
+                      id,
+                      x: e.clientX,
+                      y: e.clientY,
+                      timer: window.setTimeout(() => {
+                        press.current = null;
+                        longPress(id);
+                      }, LONG_PRESS_MS),
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    const p = press.current;
+                    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_SLOP_PX)
+                      cancelPress();
+                  }}
+                  onPointerUp={cancelPress}
+                  onPointerCancel={cancelPress}
+                  onPointerLeave={cancelPress}
                   onContextMenu={
                     choice
                       ? (e) => {
                           e.preventDefault();
                           setFocusedId(c.id);
+                          const fromFinger = lastPointer.current === "touch";
+                          if (touch && fromFinger) {
+                            // Android fires this for a long press (iOS does not): it starts
+                            // choosing, unless the timer did already.
+                            const pending = press.current !== null;
+                            cancelPress();
+                            if (pending || !held.current) longPress(c.id);
+                            return;
+                          }
+                          if (fromFinger) {
+                            // A long press at desktop width chooses; it opens no menu.
+                            held.current = true;
+                            choice.onToggle(c.id);
+                            return;
+                          }
                           // The menu gives the focus back here when it closes.
                           e.currentTarget.focus();
                           choice.onMenu(c.id, { x: e.clientX, y: e.clientY });

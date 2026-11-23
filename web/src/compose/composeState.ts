@@ -70,6 +70,8 @@ export interface Draft {
   editedAt: Date | null;
   /** Bytes being handed over while sending (for the banner). */
   sendingBytes: number;
+  /** A question the composer is asking (Send Without A Subject?, Discard?, Insert Link). */
+  question?: "subject" | "attach" | "discard" | "link" | null;
 }
 
 export function emptyDraft(key: DraftKey, accountId: string): Draft {

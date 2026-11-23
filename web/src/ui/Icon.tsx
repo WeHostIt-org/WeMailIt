@@ -294,6 +294,15 @@ const PATHS = {
     </>
   ),
   chevronLeft: <path d="m15 6-6 6 6 6" />,
+  arrowLeft: <path d="M19.5 12h-15M10.5 6l-6 6 6 6" />,
+  menu: <path d="M4.5 7h15M4.5 12h15M4.5 17h15" />,
+  moreV: (
+    <>
+      <circle cx="12" cy="5.5" r=".9" />
+      <circle cx="12" cy="12" r=".9" />
+      <circle cx="12" cy="18.5" r=".9" />
+    </>
+  ),
   chevronRight: <path d="m9 6 6 6-6 6" />,
   x: <path d="m6.5 6.5 11 11M17.5 6.5l-11 11" />,
   xCircle: (

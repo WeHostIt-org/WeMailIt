@@ -3,7 +3,8 @@ import { useState, type KeyboardEvent } from "react";
 import { clock } from "../mail/format.ts";
 import type { SourceStatus } from "../mail/model.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
-import { Icon, type IconName } from "../ui/Icon.tsx";
+import { Icon } from "../ui/Icon.tsx";
+import { serverLabel } from "./syncLabel.ts";
 
 /** The manual sync of the server's mail, as the chip shows it. */
 export type SyncState =
@@ -98,28 +99,6 @@ function PasswordChip({ needed, onSync }: { needed: PasswordNeeded; onSync: () =
       )}
     </div>
   );
-}
-
-function serverLabel(
-  status: SourceStatus,
-  state: SyncState,
-): { icon: IconName; text: string; problem?: string } {
-  if (state.kind === "syncing") return { icon: "loader", text: "Syncing…" };
-  if (state.kind === "done") {
-    const r = state.report;
-    if (r.kind === "failed") return { icon: "alert", text: "Sync Failed", problem: r.message };
-    if (r.kind === "running") return { icon: "cloud", text: "Still Syncing on the Server" };
-    if (r.failedFolders > 0)
-      return {
-        icon: "alert",
-        text: "Some Folders Not Synced",
-        problem: `${String(r.failedFolders)} folders could not be synced. They are tried again next time.`,
-      };
-    if (r.partial) return { icon: "cloud", text: "Partly Synced · Sync Again for More" };
-  }
-  return status.lastSync
-    ? { icon: "checkCircle", text: `Synced · ${clock(status.lastSync)}` }
-    : { icon: "info", text: "Not Synced Yet" };
 }
 
 /**

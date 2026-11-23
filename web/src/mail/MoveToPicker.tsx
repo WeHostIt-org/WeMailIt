@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "re
 
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { useCloseOutside, useFloatingPosition, type Point } from "./floating.ts";
+import { matchingFolders } from "./folderFilter.ts";
 import type { Folder } from "./model.ts";
 
 /** A folder the picker offers. */
@@ -32,7 +33,7 @@ interface MoveToPickerProps {
 }
 
 /** `text` with the part that matches `q` (lower case) in bold, as text nodes. */
-function Match({ text, q }: { text: string; q: string }) {
+export function Match({ text, q }: { text: string; q: string }) {
   const at = q ? text.toLowerCase().indexOf(q) : -1;
   if (at < 0) return text;
   return (
@@ -78,9 +79,7 @@ export function MoveToPicker({
   }, []);
 
   const q = filter.trim().toLowerCase();
-  const shown = folders.filter(
-    (f) => !q || `${f.folder.name} ${f.parentName ?? ""}`.toLowerCase().includes(q),
-  );
+  const shown = matchingFolders(folders, filter);
   const offered = shown.filter((f) => !f.current);
   const activeIndex = Math.min(active, Math.max(0, offered.length - 1));
   const activeFolder = offered[activeIndex];

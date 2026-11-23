@@ -44,7 +44,13 @@ export function useCloseOutside(
       if (ref.current?.contains(e.target) || keep?.current?.contains(e.target)) return;
       closeRef.current();
     };
+    // Only a change of width moves things: an on-screen keyboard opening (a touch
+    // tablet, the page resized to the space above it) changes only the height, and must
+    // not close a picker whose filter has just taken the focus.
+    let width = window.innerWidth;
     const onResize = () => {
+      if (window.innerWidth === width) return;
+      width = window.innerWidth;
       closeRef.current();
     };
     document.addEventListener("pointerdown", onDown, true);

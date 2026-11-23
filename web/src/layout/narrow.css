@@ -1,0 +1,882 @@
+/*
+ * The phone and two-pane layouts (design/mockups/phone-layout.html). The layout comes
+ * from `data-layout` on `.app` ("phone" below 720px, "two" from 720 to 1099px; nothing
+ * here applies to "desktop"); touch sizes come from the pointer (tokens.css). Values come
+ * from styles/tokens.css only; positions set by script go through the CSSOM.
+ */
+
+/* ---------- The window ---------- */
+.app[data-layout="two"],
+.app[data-layout="phone"] {
+  /* The visible height: above the on-screen keyboard (set from visualViewport). */
+  height: var(--app-h, 100dvh);
+}
+
+.app[data-layout="two"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  grid-template-areas:
+    "top"
+    "main";
+}
+
+.app[data-layout="phone"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: "main";
+}
+
+/* Two panes: the list and the reading pane; folders are in the drawer. */
+.app[data-layout="two"] .workspace,
+.app[data-layout="two"] .workspace[data-sidebar],
+.app[data-layout="two"] .workspace[data-composing="true"] {
+  grid-template-columns: var(--pane-list-w-two) minmax(0, 1fr);
+}
+
+.app[data-layout="two"] .topbar {
+  gap: var(--space-4);
+}
+
+.app[data-layout="two"] .list-header .meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The phone: one screen at a time over the list. */
+.workspace--phone {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.workspace--phone > .list-pane {
+  border-right: var(--space-0);
+}
+
+.phone-screen {
+  position: absolute;
+  inset: var(--space-0);
+  z-index: var(--z-fab);
+  display: flex;
+  flex-direction: column;
+  min-height: var(--space-0);
+  background: var(--color-bg-app);
+}
+
+.phone-screen > .reader,
+.phone-screen > .composer,
+.phone-screen > .contact-page {
+  flex: 1;
+  min-height: var(--space-0);
+}
+
+.app[data-layout="phone"] .workspace-message {
+  display: flex;
+  flex-direction: column;
+  place-items: stretch;
+  padding: var(--space-0);
+}
+
+.app[data-layout="phone"] .workspace-message > :not(.appbar) {
+  margin: auto;
+  padding: var(--space-9) var(--gutter-touch);
+}
+
+/* The browser's own pull-to-reload would lose a draft kept in this tab. */
+.app[data-layout="phone"] .msg-scroll,
+.app[data-layout="phone"] .reader-scroll,
+.app[data-layout="phone"] .cmp-scroll,
+.sheet-body,
+.drawer {
+  overscroll-behavior: contain;
+}
+
+/* ---------- App bars ---------- */
+.appbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  min-height: var(--appbar-h);
+  padding: env(safe-area-inset-top, var(--space-0)) var(--space-2) var(--space-0);
+  padding-left: max(var(--space-2), env(safe-area-inset-left, var(--space-0)));
+  padding-right: max(var(--space-2), env(safe-area-inset-right, var(--space-0)));
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.appbar .spacer {
+  flex: 1;
+}
+
+.appbar-title {
+  flex: 1;
+  min-width: var(--space-0);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: var(--space-0) var(--space-2);
+}
+
+.appbar-title h2,
+.appbar-name,
+h2.appbar-title {
+  margin: var(--space-0);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.appbar-sub {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon-btn.tap {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  flex: none;
+}
+
+.appbar-search {
+  flex: 1;
+  min-width: var(--space-0);
+  height: var(--control-h);
+  padding: var(--space-0) var(--space-4);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--font-size-touch-input);
+}
+
+.appbar-search:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--space-0);
+}
+
+.appbar--choice {
+  background: var(--color-surface-selected);
+}
+
+.choice-count {
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+
+.module-appbar {
+  align-self: stretch;
+}
+
+/* The status line under the phone's app bar (the status bar's words). */
+.status-line-wrap {
+  flex: none;
+  border-bottom: var(--border-width) solid var(--color-divider);
+  background: var(--color-surface);
+}
+
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  margin: var(--space-0);
+  min-height: var(--touch-min);
+  padding: var(--space-0) var(--gutter-touch);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  text-align: left;
+}
+
+.status-line.warn {
+  color: var(--color-danger);
+}
+
+.status-strip {
+  padding: var(--space-4) var(--gutter-touch) var(--space-6);
+  font-size: var(--font-size-sm);
+}
+
+.status-strip .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+/* ---------- The list on a phone ---------- */
+.app[data-layout="phone"] .list-toolbar {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app[data-layout="phone"] .kbd,
+.app[data-layout="phone"] .hint {
+  display: none;
+}
+
+.res-h {
+  padding-left: var(--gutter-touch);
+  padding-right: var(--gutter-touch);
+}
+
+/* Long press chooses: no text selection or callout menu on the row. */
+.msg.touchable {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+/* Pull to refresh. */
+.pull {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: var(--space-0);
+}
+
+.pull > .msg-scroll,
+.pull > .pane-empty {
+  transform: translateY(var(--pull, var(--space-0)));
+}
+
+.pull-ind {
+  position: absolute;
+  top: var(--space-0);
+  left: var(--space-0);
+  right: var(--space-0);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  height: var(--pull, var(--space-0));
+  max-height: var(--pull-max);
+  overflow: hidden;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.pull[data-pulling="true"] .pull-ind {
+  display: flex;
+}
+
+/* New Message. */
+.fab {
+  position: absolute;
+  right: max(var(--gutter-touch), env(safe-area-inset-right, var(--space-0)));
+  bottom: calc(var(--gutter-touch) + env(safe-area-inset-bottom, var(--space-0)));
+  z-index: var(--z-fab);
+  width: var(--fab-size);
+  height: var(--fab-size);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-lg);
+  background: var(--color-accent);
+  color: var(--color-text-on-accent);
+  border: var(--space-0);
+}
+
+.fab[aria-disabled="true"] {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-faint);
+}
+
+.fab:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.app[data-keyboard="open"] .fab,
+.app[data-keyboard="open"] .reply-bar {
+  display: none;
+}
+
+/* ---------- Reading on a phone ---------- */
+.reader--phone .reader-scroll {
+  padding: var(--space-6) var(--gutter-touch) var(--space-8);
+  padding-bottom: calc(var(--space-8) + env(safe-area-inset-bottom, var(--space-0)));
+}
+
+/* The formatted mail: the full width, never taller than the screen; wide mail scrolls
+   sideways inside the frame. */
+.reader--phone .mail-frame {
+  width: calc(100% + 2 * var(--gutter-touch));
+  margin-left: calc(-1 * var(--gutter-touch));
+  height: min(
+    var(--mail-frame-touch-h),
+    calc(var(--app-h, 100dvh) - var(--appbar-h) - var(--actionbar-h))
+  );
+  max-height: calc(var(--app-h, 100dvh) - var(--appbar-h) - var(--actionbar-h));
+  border-left: var(--space-0);
+  border-right: var(--space-0);
+  border-radius: var(--space-0);
+  resize: none;
+}
+
+.conv-flagged {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-flag, var(--color-danger));
+  font-size: var(--font-size-xs);
+}
+
+.reply-bar {
+  display: flex;
+  flex: none;
+  min-height: var(--actionbar-h);
+  padding: var(--space-2) var(--space-4);
+  padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, var(--space-0)));
+  gap: var(--space-4);
+  background: var(--color-surface);
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.reply-bar__btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: var(--touch-min);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  font-weight: var(--font-weight-semibold);
+}
+
+.reply-bar__btn[aria-disabled="true"] {
+  color: var(--color-text-faint);
+}
+
+.reply-bar__btn:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+/* The contact page (phone and two panes, from More). */
+.contact-page {
+  display: flex;
+  flex-direction: column;
+  min-width: var(--space-0);
+  min-height: var(--space-0);
+  background: var(--color-surface);
+}
+
+.contact-page__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-6) var(--gutter-touch) var(--space-8);
+}
+
+/* ---------- The composer on a phone ---------- */
+.composer--phone {
+  border: var(--space-0);
+}
+
+.composer--phone .cmp-appbar .send {
+  flex: none;
+}
+
+.cmp-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-height: var(--touch-min);
+  font: inherit;
+}
+
+.composer--phone .frow {
+  grid-template-columns: var(--cf-label-w) minmax(0, 1fr) auto;
+}
+
+.composer--phone .cmp-fields,
+.composer--phone .editor,
+.composer--phone .cmp-banners,
+.composer--phone .cmp-attach {
+  padding-left: var(--gutter-touch);
+  padding-right: var(--gutter-touch);
+}
+
+.composer--phone .cmp-actions {
+  padding-bottom: calc(var(--space-2) + env(safe-area-inset-bottom, var(--space-0)));
+}
+
+/* The formatting row sits above the keyboard while writing, all buttons in one row. */
+.fmt--phone {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.fmt--phone .fmt-extra {
+  display: inline-flex;
+}
+
+/* ---------- Sheets ---------- */
+.sheet-layer {
+  position: fixed;
+  top: var(--space-0);
+  left: var(--space-0);
+  right: var(--space-0);
+  height: var(--app-h, 100dvh);
+  z-index: var(--z-sheet);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.sheet-scrim,
+.drawer-scrim {
+  position: absolute;
+  inset: var(--space-0);
+  background: var(--color-scrim);
+}
+
+.sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--sheet-max-h);
+  padding-bottom: env(safe-area-inset-bottom, var(--space-0));
+  background: var(--color-surface-raised);
+  border-top: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0);
+  transform: translateY(var(--sheet-drag, var(--space-0)));
+}
+
+.sheet--full {
+  height: 100%;
+  max-height: 100%;
+  border-radius: var(--space-0);
+}
+
+.sheet-handle {
+  display: grid;
+  place-items: center;
+  min-height: var(--space-8);
+  touch-action: none;
+  cursor: grab;
+}
+
+.sheet-handle > span {
+  width: var(--sheet-handle-w);
+  height: var(--sheet-handle-h);
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+}
+
+.sheet-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-0) var(--gutter-touch) var(--space-4);
+}
+
+.sheet-titles {
+  flex: 1;
+  min-width: var(--space-0);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.sheet-title {
+  margin: var(--space-0);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  overflow-wrap: anywhere;
+}
+
+.sheet-title:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.sheet-sub {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.sheet-body {
+  flex: 1;
+  min-height: var(--space-0);
+  overflow-y: auto;
+  padding-bottom: var(--space-4);
+}
+
+.sheet-list {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.sheet-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  width: 100%;
+  min-height: var(--sheet-item-h);
+  padding: var(--space-0) var(--gutter-touch);
+  text-align: left;
+  font-size: var(--font-size-md);
+}
+
+.sheet-item:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+.sheet-item:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-width));
+}
+
+.sheet-item.danger {
+  color: var(--color-danger);
+}
+
+.sheet-item:disabled,
+.sheet-item[aria-disabled="true"] {
+  color: var(--color-text-faint);
+}
+
+.sheet-item.indent {
+  padding-left: calc(var(--gutter-touch) + var(--space-9));
+}
+
+/* Move To: the first match, which Enter (the keyboard's Go) moves to. */
+.sheet-item.first-match {
+  background: var(--color-surface-selected);
+}
+
+.sheet-item__label {
+  flex: 1;
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.sheet-item__hint {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.sheet-sep {
+  height: var(--border-width);
+  margin: var(--space-2) var(--space-0);
+  background: var(--color-divider);
+}
+
+.sheet-filter {
+  margin: var(--space-0) var(--gutter-touch) var(--space-4);
+  width: calc(100% - 2 * var(--gutter-touch));
+}
+
+.sheet-filter input {
+  font-size: var(--font-size-touch-input);
+}
+
+.sheet-text {
+  margin: var(--space-0);
+  padding: var(--space-0) var(--gutter-touch) var(--space-6);
+  color: var(--color-text-muted);
+}
+
+.sheet-acts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-0) var(--gutter-touch) var(--space-4);
+}
+
+.sheet-acts .btn {
+  justify-content: center;
+  min-height: var(--touch-min);
+}
+
+/* A question: the safe choice (the composer's primary button) on top. */
+.sheet--confirm .sheet-acts {
+  flex-direction: column-reverse;
+}
+
+.sheet-form .dialog-field {
+  padding: var(--space-0) var(--gutter-touch) var(--space-6);
+}
+
+.sheet-form .input {
+  width: 100%;
+  font-size: var(--font-size-touch-input);
+}
+
+/* ---------- The drawer ---------- */
+.drawer-layer:not([hidden]) {
+  position: fixed;
+  top: var(--space-0);
+  left: var(--space-0);
+  right: var(--space-0);
+  height: var(--app-h, 100dvh);
+  z-index: var(--z-sheet);
+}
+
+/* pan-y: the browser keeps vertical scrolling but leaves a sideways swipe (to close)
+   to the page, so it does not cancel the pointer. */
+.drawer {
+  position: absolute;
+  top: var(--space-0);
+  bottom: var(--space-0);
+  left: var(--space-0);
+  touch-action: pan-y;
+  width: min(var(--drawer-w), var(--drawer-max-w));
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding-top: env(safe-area-inset-top, var(--space-0));
+  padding-bottom: env(safe-area-inset-bottom, var(--space-0));
+  background: var(--color-bg-chrome);
+  border-right: var(--border-width) solid var(--color-border);
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--gutter-touch);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.drawer-who {
+  flex: 1;
+  min-width: var(--space-0);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.drawer-who__text {
+  min-width: var(--space-0);
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-who__name {
+  font-weight: var(--font-weight-semibold);
+}
+
+.drawer-who__address,
+.drawer-status {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.drawer-modules {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  overflow-x: auto;
+}
+
+.drawer-module {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+
+.drawer-module[aria-current="page"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+.drawer-module__label {
+  font-size: var(--font-size-2xs);
+}
+
+.drawer-folders > .folders {
+  border-right: var(--space-0);
+  overflow: visible;
+}
+
+.drawer-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-6) var(--gutter-touch);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.drawer-row__label {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.drawer-links {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.drawer-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  width: 100%;
+  min-height: var(--touch-min);
+  text-align: left;
+}
+
+.drawer-error {
+  color: var(--color-danger);
+  font-size: var(--font-size-sm);
+}
+
+.drawer-module:focus-visible,
+.drawer-link:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+/* ---------- Setup on a phone ---------- */
+@media (max-width: 719.98px) {
+  .setup-window {
+    height: var(--app-h, 100dvh);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--topbar-h) auto minmax(0, 1fr);
+    grid-template-areas:
+      "top"
+      "stepline"
+      "main";
+  }
+
+  .setup-window .steps-pane,
+  .setup-topbar__sep,
+  .setup-topbar__title {
+    display: none;
+  }
+
+  .setup-topbar {
+    padding-top: env(safe-area-inset-top, var(--space-0));
+  }
+
+  .setup-content {
+    padding: var(--space-7) var(--gutter-touch) var(--space-9);
+  }
+
+  .wizard-foot {
+    flex-wrap: wrap;
+    padding: var(--space-4) var(--gutter-touch);
+    padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, var(--space-0)));
+  }
+
+  .wizard-foot__meta {
+    display: none;
+  }
+
+  .signin-page {
+    min-height: var(--app-h, 100dvh);
+    padding: var(--space-7) var(--gutter-touch);
+    padding-top: calc(var(--space-7) + env(safe-area-inset-top, var(--space-0)));
+    padding-bottom: calc(var(--space-7) + env(safe-area-inset-bottom, var(--space-0)));
+  }
+
+  .signin {
+    padding: var(--space-8) var(--gutter-touch);
+  }
+}
+
+.setup-stepline {
+  grid-area: stepline;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--gutter-touch);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.setup-stepline__text {
+  flex: 1;
+  min-width: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.setup-stepline__bar {
+  flex-basis: 100%;
+  height: var(--sheet-handle-h);
+  accent-color: var(--color-accent);
+}
+
+/* ---------- Touch, at any width ---------- */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea,
+  .editor {
+    font-size: var(--font-size-touch-input);
+  }
+
+  .chip-filter {
+    height: var(--chip-touch-h);
+  }
+
+  /* The drawer's Theme and Density, setup's Steps: 44px for a finger. */
+  .segmented button,
+  .btn-sm {
+    min-height: var(--touch-min);
+  }
+
+  /* The avatar (the choose target) is drawn at --avatar-touch; its target is 44px. */
+  .msg.touchable .avatar {
+    position: relative;
+  }
+
+  .msg.touchable .avatar::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--avatar-touch) - var(--touch-min)) / 2);
+  }
+
+  /* The formatted mail box's drag corner needs a mouse. */
+  .mail-frame {
+    resize: none;
+  }
+}
+
+/* A turning icon (Sync, Syncing…). */
+.icon.spin {
+  animation: cmp-spin var(--spin);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon.spin {
+    animation: none;
+  }
+
+  .sheet,
+  .pull > .msg-scroll {
+    transition: none;
+  }
+}

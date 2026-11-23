@@ -14,6 +14,7 @@ import { useMailSource } from "../mail/mailSourceContext.ts";
 import { safeFileName } from "../mail/saveFile.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
+import { Sheet, SheetItem } from "../ui/Sheet.tsx";
 import type { Recipient } from "./addresses.ts";
 import { useCompose } from "./composeApi.ts";
 import {
@@ -52,9 +53,13 @@ import {
 } from "./replyDefaults.ts";
 import { mayHaveBeenSent, newIdempotencyKey, sendWithRetries } from "./sendFlow.ts";
 
-export type ComposerLayout = "docked" | "inline" | "popout";
+/**
+ * Where the composer is: docked in the reading pane, inline under a conversation, in the
+ * pop-out window, or full screen on a phone (design/mockups/phone-layout.html, view 6).
+ */
+export type ComposerLayout = "docked" | "inline" | "popout" | "phone";
 
-type Dialog = "subject" | "attach" | "discard" | "link" | null;
+type Dialog = NonNullable<Draft["question"]> | null;
 
 const MENTION = /\b(attached|attaching|attachments?|enclosed)\b/i;
 
@@ -87,10 +92,13 @@ export function Composer({
   draftKey,
   layout,
   autoFocus = true,
+  onBack,
 }: {
   draftKey: string;
   layout: ComposerLayout;
   autoFocus?: boolean;
+  /** The phone's Back: leaves the composer and keeps the draft in this tab. */
+  onBack?: () => void;
 }) {
   const compose = useCompose();
   const source = useMailSource();
@@ -105,7 +113,15 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const attachError = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLElement>(null);
-  const [dialog, setDialog] = useState<Dialog>(null);
+  // The question being asked lives in the draft, so it survives the composer being
+  // shown in another layout (a phone turned on its side).
+  const dialog: Dialog = draft?.question ?? null;
+  const setDialog = useCallback(
+    (question: Dialog) => {
+      update(draftKey, (d) => ({ ...d, question }));
+    },
+    [update, draftKey],
+  );
   const [mention, setMention] = useState("attached");
   const [required, setRequired] = useState(false);
   const [tooMany, setTooMany] = useState<Field | null>(null);
@@ -113,6 +129,12 @@ export function Composer({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [dragging, setDragging] = useState(0);
   const [linkText, setLinkText] = useState("");
+  const phone = layout === "phone";
+  /** The phone's sheets: the reply mode (from the title) and More. */
+  const [sheet, setSheet] = useState<"mode" | "more" | null>(null);
+  /** The phone shows the formatting row only while the message text has the focus. */
+  const [writing, setWriting] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
 
   const change = useCallback(
     (fn: (d: Draft) => Draft) => {
@@ -137,7 +159,10 @@ export function Composer({
   // Send is never held for good. Settling twice is harmless (`withConversation` keeps
   // the first).
   const unsettledConversation =
-    layout === "popout" && draft?.kind === "reply" && !draft.context && draft.contextError === null
+    (layout === "popout" || layout === "phone") &&
+    draft?.kind === "reply" &&
+    !draft.context &&
+    draft.contextError === null
       ? (draft.conversation?.id ?? null)
       : null;
   useEffect(() => {
@@ -498,8 +523,10 @@ export function Composer({
     } else if (e.key === "Escape" && !e.defaultPrevented) {
       e.preventDefault();
       if (fromOpen) setFromOpen(false);
+      // On a phone Escape (a hardware keyboard) is Back: the draft stays.
+      else if (phone) onBack?.();
       else requestClose();
-    } else if (mod && e.shiftKey && e.key.toLowerCase() === "o") {
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "o" && !phone) {
       e.preventDefault();
       togglePop();
     }
@@ -507,7 +534,12 @@ export function Composer({
 
   const recipientsText = `${String(total)} ${total === 1 ? "Recipient" : "Recipients"}`;
   const inline = layout === "inline";
-  const classes = ["composer", inline ? "inline" : "", layout === "popout" ? "popped" : ""]
+  const classes = [
+    "composer",
+    inline ? "inline" : "",
+    layout === "popout" ? "popped" : "",
+    phone ? "composer--phone" : "",
+  ]
     .filter(Boolean)
     .join(" ");
   const ctx = draft.context;
@@ -515,6 +547,40 @@ export function Composer({
   const origAttachments = ctx?.body?.attachments ?? [];
   /** Why the original is not quoted, when it could not be loaded. */
   const quoteFailed = draft.kind === "reply" ? (ctx ? ctx.bodyError : draft.contextError) : null;
+
+  const sendButton = (
+    <button
+      type="button"
+      className="btn btn-primary send"
+      title={
+        // On a phone a tap on a greyed Send shows why it waits (the title is the reason).
+        phone
+          ? quotePending
+            ? "Send is available once the original message has loaded for the quote."
+            : check && check.problems.length > 0
+              ? "Remove the attachments over the limit first."
+              : "Send"
+          : "Send (Ctrl+Enter)"
+      }
+      aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
+      {...(quotePending
+        ? { "aria-describedby": `${id}-quotewait` }
+        : check && check.problems.length > 0
+          ? { "aria-describedby": `${id}-atterr` }
+          : {})}
+      onClick={() => {
+        void trySend();
+      }}
+    >
+      <Icon name={busy ? "loader" : "send"} size="sm" className={busy ? "spin" : ""} />
+      <span>{busy ? "Sending…" : "Send"}</span>
+    </button>
+  );
+  const quoteWait = quotePending && (
+    <span className="visually-hidden" id={`${id}-quotewait`}>
+      Send is available once the original message has loaded for the quote.
+    </span>
+  );
 
   return (
     <section
@@ -526,6 +592,12 @@ export function Composer({
       data-status={draft.status}
       data-drag={dragging > 0 ? "true" : "false"}
       onKeyDown={onKeyDown}
+      onFocus={(e) => {
+        if (!phone) return;
+        const t = e.target;
+        if (t.closest(".editor")) setWriting(true);
+        else if (!t.closest(".fmt")) setWriting(false);
+      }}
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes("Files") || busy) return;
         e.preventDefault();
@@ -544,53 +616,112 @@ export function Composer({
         addFiles(Array.from(e.dataTransfer.files));
       }}
     >
-      <header className="cmp-head">
-        <h2 className={inline ? "cmp-title visually-hidden" : "cmp-title"} id={`${id}-title`}>
-          {composerTitle(draft)}
-        </h2>
-        {draft.kind === "reply" && (
-          <>
-            <div className="segmented" role="group" aria-label="Reply Mode">
-              {MODES.map((m) => (
-                <button
-                  key={m.mode}
-                  type="button"
-                  aria-pressed={draft.mode === m.mode}
-                  disabled={busy}
-                  onClick={() => {
-                    setMode(m.mode);
-                  }}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-            <span className="ctx-note">In This Conversation</span>
-          </>
-        )}
-        <span className="spacer" />
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={layout === "popout" ? "Dock In Main Window" : "Open In Separate Window"}
-          title={
-            layout === "popout" ? "Dock In Main Window" : "Open In Separate Window (Shift+Ctrl+O)"
-          }
-          onClick={togglePop}
-        >
-          <Icon name={layout === "popout" ? "dock" : "popout"} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Close"
-          title="Close (Escape)"
-          disabled={draft.status === "sending"}
-          onClick={requestClose}
-        >
-          <Icon name="x" />
-        </button>
-      </header>
+      {phone ? (
+        <header className="appbar cmp-appbar">
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Back"
+            title="Back (Keeps The Draft)"
+            onClick={onBack}
+          >
+            <Icon name="arrowLeft" size="lg" />
+          </button>
+          <h2 className="appbar-title cmp-title" id={`${id}-title`}>
+            {draft.kind === "reply" ? (
+              <button
+                type="button"
+                className="cmp-mode-btn"
+                aria-haspopup="dialog"
+                aria-expanded={sheet === "mode"}
+                aria-label={`${composerTitle(draft)}, Change Reply Mode`}
+                disabled={busy}
+                onClick={() => {
+                  setSheet("mode");
+                }}
+              >
+                <span className="appbar-name">{composerTitle(draft)}</span>
+                <Icon name="chevronDown" size="sm" />
+              </button>
+            ) : (
+              <span className="appbar-name">{composerTitle(draft)}</span>
+            )}
+          </h2>
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Attach Files"
+            title="Attach Files"
+            disabled={busy}
+            onClick={() => fileInput.current?.click()}
+          >
+            <Icon name="clip" size="lg" />
+          </button>
+          <button
+            ref={moreRef}
+            type="button"
+            className="icon-btn tap"
+            aria-label="More"
+            title="More"
+            aria-haspopup="dialog"
+            aria-expanded={sheet === "more"}
+            onClick={() => {
+              setSheet("more");
+            }}
+          >
+            <Icon name="moreV" size="lg" />
+          </button>
+          {draft.status !== "maybe" && sendButton}
+        </header>
+      ) : (
+        <header className="cmp-head">
+          <h2 className={inline ? "cmp-title visually-hidden" : "cmp-title"} id={`${id}-title`}>
+            {composerTitle(draft)}
+          </h2>
+          {draft.kind === "reply" && (
+            <>
+              <div className="segmented" role="group" aria-label="Reply Mode">
+                {MODES.map((m) => (
+                  <button
+                    key={m.mode}
+                    type="button"
+                    aria-pressed={draft.mode === m.mode}
+                    disabled={busy}
+                    onClick={() => {
+                      setMode(m.mode);
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <span className="ctx-note">In This Conversation</span>
+            </>
+          )}
+          <span className="spacer" />
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={layout === "popout" ? "Dock In Main Window" : "Open In Separate Window"}
+            title={
+              layout === "popout" ? "Dock In Main Window" : "Open In Separate Window (Shift+Ctrl+O)"
+            }
+            onClick={togglePop}
+          >
+            <Icon name={layout === "popout" ? "dock" : "popout"} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close"
+            title="Close (Escape)"
+            disabled={draft.status === "sending"}
+            onClick={requestClose}
+          >
+            <Icon name="x" />
+          </button>
+        </header>
+      )}
 
       {draft.status === "sending" ? (
         <div className="cmp-banners">
@@ -650,7 +781,28 @@ export function Composer({
               <span className="server-badge">IMAP</span>
               <Icon name="chevronDown" size="sm" />
             </button>
-            {fromOpen && (
+            {fromOpen && phone && (
+              <Sheet
+                title="Send From"
+                onClose={() => {
+                  setFromOpen(false);
+                }}
+              >
+                {compose.accounts.map((a) => (
+                  <SheetItem
+                    key={a.id}
+                    icon={a.id === draft.accountId ? "check" : "mail"}
+                    label={`${a.name} · ${a.address}`}
+                    hint={a.id === draft.accountId ? "Current" : undefined}
+                    onClick={() => {
+                      change((d) => ({ ...d, accountId: a.id }));
+                      setFromOpen(false);
+                    }}
+                  />
+                ))}
+              </Sheet>
+            )}
+            {fromOpen && !phone && (
               <div className="menu cmp-menu">
                 <div className="menu-cap" aria-hidden="true">
                   Send From
@@ -811,7 +963,7 @@ export function Composer({
         </div>
       </fieldset>
 
-      {!busy && (
+      {!busy && !phone && (
         <FormatToolbar
           format={draft.format}
           disabled={busy}
@@ -1013,6 +1165,39 @@ export function Composer({
         )}
       </div>
 
+      {!busy && phone && writing && (
+        <FormatToolbar
+          phone
+          format={draft.format}
+          disabled={busy}
+          onFormat={setFormat}
+          onCommand={(command) => {
+            editor.current?.focus();
+            if (command === "link") {
+              setLinkText(editor.current?.selectedText() ?? "");
+              setDialog("link");
+              return;
+            }
+            runCommand(command);
+            change((d) => d);
+          }}
+        />
+      )}
+
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          addFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }}
+      />
+      {phone && quoteWait}
+
       <footer className="cmp-actions">
         {draft.status === "maybe" ? (
           <>
@@ -1031,30 +1216,10 @@ export function Composer({
               Close
             </button>
           </>
-        ) : (
+        ) : phone ? null : (
           <>
-            <button
-              type="button"
-              className="btn btn-primary send"
-              title="Send (Ctrl+Enter)"
-              aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
-              {...(quotePending
-                ? { "aria-describedby": `${id}-quotewait` }
-                : check && check.problems.length > 0
-                  ? { "aria-describedby": `${id}-atterr` }
-                  : {})}
-              onClick={() => {
-                void trySend();
-              }}
-            >
-              <Icon name={busy ? "loader" : "send"} size="sm" className={busy ? "spin" : ""} />
-              <span>{busy ? "Sending…" : "Send"}</span>
-            </button>
-            {quotePending && (
-              <span className="visually-hidden" id={`${id}-quotewait`}>
-                Send is available once the original message has loaded for the quote.
-              </span>
-            )}
+            {sendButton}
+            {quoteWait}
             <button
               type="button"
               className="btn btn-secondary"
@@ -1069,22 +1234,10 @@ export function Composer({
               <Icon name="clip" size="sm" />
               Attach
             </button>
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              hidden
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={(e) => {
-                addFiles(Array.from(e.target.files ?? []));
-                e.target.value = "";
-              }}
-            />
           </>
         )}
         <span className="spacer" />
-        {draft.status === "editing" && (
+        {draft.status === "editing" && !phone && (
           <span className="hint" aria-hidden="true">
             <span className="kbd">Ctrl+Enter</span>Send <span className="kbd">Esc</span>Close
           </span>
@@ -1098,7 +1251,7 @@ export function Composer({
           Kept In This Tab
           {draft.editedAt && <span className="time">&nbsp;· {clock(draft.editedAt)}</span>}
         </span>
-        {draft.status !== "maybe" && (
+        {draft.status !== "maybe" && !phone && (
           <button
             type="button"
             className="btn btn-ghost btn-danger"
@@ -1115,20 +1268,87 @@ export function Composer({
         )}
       </footer>
 
-      <div className="dropzone" aria-hidden="true">
-        <div>
-          <Icon name="upload" />
-          <strong>Drop Files To Attach</strong>
-          <span>
-            {limits
-              ? `Up to ${sizeLabel(limits.maxAttachmentBytes)} per file and ${sizeLabel(limits.maxMessageBytes)} per message.`
-              : "Drop the files anywhere in the message."}
-          </span>
+      {phone && sheet === "mode" && draft.kind === "reply" && (
+        <Sheet
+          title="Reply Mode"
+          onClose={() => {
+            setSheet(null);
+          }}
+        >
+          {MODES.map((m) => (
+            <SheetItem
+              key={m.mode}
+              icon={m.mode}
+              label={m.label}
+              hint={draft.mode === m.mode ? "Current" : undefined}
+              onClick={() => {
+                setMode(m.mode);
+                setSheet(null);
+              }}
+            />
+          ))}
+        </Sheet>
+      )}
+      {phone && sheet === "more" && (
+        <Sheet
+          title="Message Options"
+          subtitle={`Kept In This Tab${draft.editedAt ? ` · ${clock(draft.editedAt)}` : ""}`}
+          returnFocusTo={moreRef}
+          onClose={() => {
+            setSheet(null);
+          }}
+        >
+          <SheetItem
+            icon="bold"
+            label="Formatted"
+            hint={draft.format === "rich" ? "Current" : undefined}
+            disabled={busy}
+            onClick={() => {
+              setFormat("rich");
+              setSheet(null);
+            }}
+          />
+          <SheetItem
+            icon="notes"
+            label="Plain Text"
+            hint={draft.format === "plain" ? "Current" : undefined}
+            disabled={busy}
+            onClick={() => {
+              setFormat("plain");
+              setSheet(null);
+            }}
+          />
+          <div className="sheet-sep" role="separator" />
+          <SheetItem
+            icon="trash"
+            label="Discard"
+            danger
+            disabled={busy || draft.status === "maybe"}
+            onClick={() => {
+              setSheet(null);
+              setDialog("discard");
+            }}
+          />
+        </Sheet>
+      )}
+
+      {!phone && (
+        <div className="dropzone" aria-hidden="true">
+          <div>
+            <Icon name="upload" />
+            <strong>Drop Files To Attach</strong>
+            <span>
+              {limits
+                ? `Up to ${sizeLabel(limits.maxAttachmentBytes)} per file and ${sizeLabel(limits.maxMessageBytes)} per message.`
+                : "Drop the files anywhere in the message."}
+            </span>
+          </div>
         </div>
-      </div>
+      )}
 
       {dialog === "subject" && (
         <ConfirmDialog
+          sheet={phone}
           title="Send Without A Subject?"
           text="Recipients will see “(No Subject)”. Messages without a subject are easy to miss."
           onCancel={() => {
@@ -1160,6 +1380,7 @@ export function Composer({
       )}
       {dialog === "attach" && (
         <ConfirmDialog
+          sheet={phone}
           title="Send Without An Attachment?"
           text={`Your message says “${mention}”, but no files are attached.`}
           onCancel={() => {
@@ -1192,6 +1413,7 @@ export function Composer({
       )}
       {dialog === "discard" && (
         <ConfirmDialog
+          sheet={phone}
           title="Discard This Message?"
           text="It is removed from this tab. This cannot be undone."
           onCancel={() => {
@@ -1216,6 +1438,7 @@ export function Composer({
       )}
       {dialog === "link" && (
         <LinkDialog
+          sheet={phone}
           initialText={linkText}
           onCancel={() => {
             setDialog(null);

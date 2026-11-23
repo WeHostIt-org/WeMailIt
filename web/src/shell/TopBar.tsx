@@ -25,6 +25,16 @@ interface TopBarProps {
   sync?: SyncControl | undefined;
   /** Desktop: an account needs its password; the chip says so. */
   password?: PasswordNeeded | undefined;
+  /**
+   * The two-pane layout (720 to 1099 px): a Folders button opens the drawer, which holds
+   * Density, Theme and the account instead of the top bar.
+   */
+  drawer?: DrawerButton | undefined;
+}
+
+export interface DrawerButton {
+  open: boolean;
+  onOpen: () => void;
 }
 
 export interface SearchBox {
@@ -51,6 +61,7 @@ export function TopBar({
   account,
   sync,
   password,
+  drawer,
 }: TopBarProps) {
   const compose = useCompose();
   const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -66,6 +77,19 @@ export function TopBar({
   };
   return (
     <header className="topbar">
+      {drawer && (
+        <button
+          type="button"
+          className="icon-btn drawer-btn"
+          aria-label="Folders"
+          title="Folders"
+          aria-haspopup="dialog"
+          aria-expanded={drawer.open}
+          onClick={drawer.onOpen}
+        >
+          <Icon name="menu" size="lg" />
+        </button>
+      )}
       {compose.available ? (
         <button type="button" className="btn btn-primary new-msg" onClick={compose.openNew}>
           <Icon name="pen" />
@@ -119,6 +143,19 @@ export function TopBar({
         <SyncChip status={overview.status} {...(sync ? { sync } : {})} password={password} />
       )}
 
+      {!drawer && <TopBarSettings prefs={prefs} account={account} overview={overview} />}
+    </header>
+  );
+}
+
+/** Density, Theme and the account button: in the drawer in the two-pane layout. */
+function TopBarSettings({
+  prefs,
+  account,
+  overview,
+}: Pick<TopBarProps, "prefs" | "account" | "overview">) {
+  return (
+    <>
       <div className="segmented" role="group" aria-label="Density">
         {(["comfortable", "compact"] as const).map((d) => (
           <button
@@ -149,6 +186,6 @@ export function TopBar({
           </InertButton>
         )
       )}
-    </header>
+    </>
   );
 }

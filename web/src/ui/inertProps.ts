@@ -13,3 +13,6 @@ export function inertProps(label: string) {
     "data-inert": label,
   } as const;
 }
+
+/** On a touch screen a tap shows a greyed control's explanation this long (no hover). */
+export const TOUCH_TIP_MS = 4000;

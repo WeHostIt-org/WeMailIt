@@ -55,7 +55,7 @@ export function ContactSidebar({ conversation, accounts, open, onToggle }: Conta
   );
 }
 
-function ContactDetails({
+export function ContactDetails({
   person,
   conversationId,
   accounts,

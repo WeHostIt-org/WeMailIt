@@ -162,6 +162,7 @@ start with a message naming the variable.
 | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, whole server (1–64) |
 | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates automatically (1–1000000). When reached, a Mailbox Login for a new address gets the usual `401` and an `auth.mailbox_people_limit` audit entry; people already created keep signing in. |
 | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people Single Sign-On creates (1–1000000). When reached, a sign-in with a new identity is refused (`auth.sso_refused`, reason `people_limit`); people already linked keep signing in. See [Sign-In](sign-in.md#single-sign-on). |
+| `WEMAILIT_BACKGROUND_SYNC_MINUTES` | `5` | How often, in minutes, the server syncs each account by itself (0–1440; `0` turns background sync off). Only the accounts of people seen in the last 30 minutes are synced, and background syncs use at most a quarter of `WEMAILIT_MAIL_MAX_CONNECTIONS`. See [Mail sync: Background Sync](mail-sync.md#background-sync). |
 
 **HTML mail.** Each time a formatted (HTML) message is prepared for display, the server
 cleans it in a short-lived helper process: the same `wemailit-server` executable,
@@ -257,6 +258,23 @@ docker compose exec wemailit wemailit-server reset-two-step dana@example.com --r
 
 Then sign in with the password and set it up again. See
 [Two-Step Verification](sign-in.md#two-step-verification).
+
+### Install WeMailIt On Your Phone Or Computer
+
+The web client can be installed as an app, so it opens in its own window with its own
+icon. It only works when the server is reached over HTTPS (behind your reverse proxy).
+Open WeMailIt in the browser, then:
+
+- **Android (Chrome):** open the browser menu and choose **Install App** (or **Add To
+  Home Screen**).
+- **iPhone and iPad (Safari):** tap **Share**, then **Add To Home Screen**.
+- **Windows, macOS and Linux (Chrome or Edge):** click the install icon at the right of
+  the address bar, or choose **Install WeMailIt** in the browser menu.
+
+The installed app is the same web client and needs the server: it does not keep mail for
+reading offline (without a connection it shows **WeMailIt Cannot Reach The Server**),
+it does not show new-mail notifications yet, and the layout is not yet made for phone
+screens.
 
 ## Desktop App
 

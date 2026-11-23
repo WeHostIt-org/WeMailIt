@@ -10,7 +10,8 @@
 > **Desktop app: your own mail once you add an account.** Add your mail account in
 > First Time Setup or in **Settings → Accounts** (see
 > [First Time Setup](first-time-setup.md#desktop-app-accounts)); the mail window then
-> shows its mail after you press **Sync**, formatted messages included, and saves
+> shows its mail after you press **Sync** (or after its first sync in the background,
+> which follows within a minute (10 to 55 seconds after you add it) and then every few minutes), formatted messages included, and saves
 > attachments where you choose (see
 > [Your Mail in the Desktop App](#your-mail-in-the-desktop-app)). Until the app has an account it shows a
 > built-in, fictional sample mailbox so you can see how the window works. Nothing in it
@@ -40,8 +41,11 @@ You only ever see your own mailboxes; administrators too see only their own.
 
 **Sync.** The sync chip in the top bar says when your mail was last synced ("Synced ·
 10:32", or "Not Synced Yet"). Press it to sync every mailbox now; it says "Syncing…"
-meanwhile, and the folders and lists reload afterwards. Nothing is synced in the
-background yet, so press Sync to see new mail. The chip says so when:
+meanwhile, and the folders and lists reload afterwards. While you use WeMailIt your
+mailboxes are also synced in the background every few minutes (see
+[Background Sync](mail-sync.md#background-sync)); the window does not reload by itself
+yet, so mail synced that way appears when the list is next loaded, for example when you
+open a folder, and Sync still shows new mail at once. The chip says so when:
 
 | Chip | Meaning |
 |---|---|
@@ -445,6 +449,51 @@ box are not available yet, and neither is the account button; in the web client 
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
 as unavailable for assistive technology and show "Not Available Yet" when you point at
 them or move the keyboard focus to them. Pressing them does nothing.
+
+## On A Phone Or In A Narrow Window
+
+The web client fits the window it is in, and changes as you resize it or turn a phone:
+
+| Window width | Layout |
+|---|---|
+| 1100 pixels and wider | Everything above: module rail, folder pane, list, reading pane, contact sidebar and status bar. |
+| 720 to 1099 pixels | The list and the reading pane. **Folders** (the three lines at the top left) opens a drawer with the modules, your folders, Theme, Density, your account and the status bar's details. In the reading pane, **More** holds Contact Details, Tag and Open In New Window, and Junk and Flag when they do not fit. |
+| Narrower than 720 pixels (a phone) | One screen at a time. |
+
+On a phone:
+
+- **The list** has its own bar: Folders, the folder and account, **Search** and **Sync**.
+  The line under it shows the counts and the sync status; tap it when it reports a
+  problem. Pull the list down to sync. The round **New Message** button is at the bottom
+  right. Nothing opens by itself: tap a conversation to read it.
+- **Reading**: the conversation fills the screen, the newest message open. The top bar
+  has Back, Archive, Delete, Mark Read or Unread and **More** (Flag, Move To, Junk,
+  Contact Details, Tag). Reply, Reply All and Forward are at the bottom. Formatted mail
+  uses the full width and is never taller than the screen; wide mail scrolls sideways.
+  After Archive, Delete, Junk or Move To you are back in the list.
+- **Choosing several conversations**: press and hold a conversation, or tap its avatar.
+  Tap more conversations to add or remove them. The bar at the top then shows how many
+  are chosen, with Archive, Delete, Mark Read or Unread and More; X ends choosing.
+- **Writing**: New Message and Reply open full screen. **Back** leaves the message and
+  keeps it in this tab, as on the desktop; open New Message (or the same Reply) again to
+  carry on. Attach, More (Formatted or Plain Text, Discard) and Send are in the top bar.
+  The formatting buttons show above the keyboard while you write the message text.
+- **Search** opens its own screen with the keyboard. The keyboard's Search key searches
+  at once; Back ends the search.
+- Menus and questions (Move To, More, Discard This Message?) come up from the bottom of
+  the screen. Close them with Back, Escape, a tap above them or a swipe down on the
+  handle. They stay open when the keyboard opens. Turning the phone on its side (most
+  phones are wider than 720 pixels then) closes menus and More; a question about the
+  message you are writing is asked again in the new layout.
+- The phone's **Back** goes back one step: it closes a menu, a question, the drawer or
+  First Time Setup's list of steps, leaves the conversation, ends choosing or search, or
+  leaves the message you are writing. Reloading the page always shows the list.
+- A greyed control explains itself when you tap it (for example "Not Available Yet"),
+  for a few seconds, and a screen reader reads the explanation out.
+
+With a touch screen every button is at least 44 pixels, whatever the window's width;
+with a mouse a narrow window keeps the desktop sizes. First Time Setup on a phone shows
+one line ("Step 2 Of 5 · …") with a **Steps** button for the list of steps.
 
 ## Theme and Density
 
