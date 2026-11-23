@@ -28,6 +28,7 @@
 //! | `WEMAILIT_HTML_WORKER` | `process` | `process`: HTML mail is sanitised in a helper process with a memory limit and a kill; `in-process`: inside the server (development only; refused by a release build unless `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` is `1`) |
 //! | `WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS` | `false` | Lets a release build start with `WEMAILIT_HTML_WORKER=in-process` |
 //! | `WEMAILIT_HTML_WORKER_MEMORY_MB` | `256` | Memory limit of one HTML mail helper process, in MiB (250–65536) |
+//! | `WEMAILIT_BACKGROUND_SYNC_MINUTES` | `5` | How often the mail accounts of people who used WeMailIt in the last 30 minutes sync by themselves, in minutes (1–1440); `0` turns background sync off |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`].
@@ -88,6 +89,9 @@ pub struct Config {
     /// `true` only when `WEMAILIT_HTML_WORKER` is `in-process` (development):
     /// HTML mail is then sanitised inside the server process.
     pub html_in_process: bool,
+    /// `WEMAILIT_BACKGROUND_SYNC_MINUTES`: minutes between background syncs of
+    /// an account (0: off). See [`crate::background`].
+    pub background_sync_minutes: u32,
 }
 
 /// The mail engine limits an operator can change (`WEMAILIT_MAIL_*`).
@@ -393,6 +397,17 @@ impl Config {
             lookup(ALLOW_IN_PROCESS).as_deref(),
             !cfg!(debug_assertions),
         )?;
+        let background_sync_minutes = parse_number(
+            "WEMAILIT_BACKGROUND_SYNC_MINUTES",
+            lookup("WEMAILIT_BACKGROUND_SYNC_MINUTES").as_deref(),
+            crate::background::DEFAULT_MINUTES,
+        )?;
+        if background_sync_minutes > crate::background::MAX_MINUTES {
+            bail!(
+                "WEMAILIT_BACKGROUND_SYNC_MINUTES must be 0 (off) to {}",
+                crate::background::MAX_MINUTES
+            );
+        }
         Ok(Self {
             bind,
             web_dir,
@@ -406,6 +421,7 @@ impl Config {
             mail,
             sso_max_people,
             html_in_process,
+            background_sync_minutes,
         })
     }
 }
@@ -549,6 +565,30 @@ mod tests {
                 .html_worker_memory,
             512 * 1024 * 1024
         );
+    }
+
+    #[test]
+    fn background_sync_minutes_default_to_five_and_zero_turns_it_off() {
+        let with = |v: &'static str| {
+            Config::from_lookup(move |k| {
+                (k == "WEMAILIT_BACKGROUND_SYNC_MINUTES").then(|| v.into())
+            })
+        };
+        assert_eq!(
+            Config::from_lookup(|_| None)
+                .unwrap()
+                .background_sync_minutes,
+            5
+        );
+        assert_eq!(with("").unwrap().background_sync_minutes, 5);
+        assert_eq!(with("0").unwrap().background_sync_minutes, 0);
+        assert_eq!(with(" 15 ").unwrap().background_sync_minutes, 15);
+        assert_eq!(with("1440").unwrap().background_sync_minutes, 1440);
+        let err = with("1441").unwrap_err().to_string();
+        assert!(err.contains("0 (off) to 1440"), "{err}");
+        assert!(with("-1").is_err());
+        assert!(with("often").is_err());
+        assert!(with("2.5").is_err());
     }
 
     #[test]

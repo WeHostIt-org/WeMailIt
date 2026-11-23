@@ -5,7 +5,8 @@ web server runs the engine: people who sign in to the web client see their own m
 sync it with the **Sync** button and send from it (see
 [The Mail Window](mail-window.md#your-mail-in-the-web-client) and
 [Sending Mail](sending.md)), and archive, delete (move to Trash), junk, move, mark read
-or unread and flag it (see [Changing Mail](#changing-mail)). The desktop app runs the same engine on your computer: add an account in First Time Setup or Settings → Accounts, then press Sync.
+or unread and flag it (see [Changing Mail](#changing-mail)). The desktop app runs the same engine on your computer: add an account in First Time Setup or Settings → Accounts, then press Sync. On both, accounts also sync by themselves every few minutes (see
+[Background Sync](#background-sync)).
 
 ## What It Does
 
@@ -56,6 +57,97 @@ or unread and flag it (see [Changing Mail](#changing-mail)). The desktop app run
   up to date with every sync, deletion and removal of a full message, and is built for
   existing mail when the server is upgraded. Searching never contacts the mail server:
   IMAP SEARCH is not used yet.
+
+## Background Sync
+
+New mail arrives without pressing **Sync**: each account syncs by itself, the same
+way Sync does, and the mail window shows the result the next time it reads the
+mail (the sync chip's "last synced" time moves on).
+
+- **How often.** Every 5 minutes per account, give or take 10% so that accounts do not
+  all sync at the same moment. On the web server the administrator can change the
+  interval or turn it off with `WEMAILIT_BACKGROUND_SYNC_MINUTES` (see
+  [Install](install.md#mail-limits)); the first syncs after the server starts are
+  spread over the first interval. The desktop app always syncs in the background, the
+  first time 10 to 40 seconds after it starts, and 10 to 55 seconds after an account is
+  added. A Sync you press that works counts as the account's sync: the next background
+  sync comes one interval after it.
+- **Whose accounts, on the web server.** Only the accounts of people who used WeMailIt
+  in the last 30 minutes: a signed-in session (with a WeMailIt password or a Mail
+  Account) that made a request in that time. A Mail Account session takes part only
+  for the mailboxes it can open (see [Whose Mail a Session Opens](sign-in.md#whose-mail-a-session-opens)),
+  and only accounts with a stored mailbox password are synced. Signing out, or 30
+  minutes without using WeMailIt, stops it; the next request starts it again. Signing
+  out also ends a background sync of yours that is running at that moment; if your
+  sessions end another way (an administrator ends them, or your account is disabled),
+  a running background sync notices within 15 seconds and stops.
+- **It never gets in your way.** Pressing Sync while a background sync of the same
+  account runs joins it: Sync waits for that sync to finish and shows its result, as if
+  you had started it. Pressing Sync for another account, or for one folder, makes the
+  background sync stop (what it synced is kept) and runs your Sync at once. In the web
+  client, whose Sync goes through all your accounts one after the other, no account is
+  skipped because of background sync. A background sync also gives way to
+  archiving, deleting, moving, marking and to saving a sent message's copy: it stops
+  (what it synced is kept) and is tried again a minute later. If a background sync
+  that your Sync joined stops that way, your Sync runs by itself instead. Syncs you
+  press take turns: one pressed while a Sync of another account (or of a folder) you
+  pressed earlier still runs waits for it and then runs, and no background sync starts
+  while a Sync of yours waits. At most three Syncs wait at a time, and one gives up
+  after waiting 25 minutes; on the web server a Sync that waited is checked again before
+  it runs, so after you signed out (or your account was disabled, or the Mail Server is
+  no longer trusted) it does not run and asks you to sign in. A press says a sync is
+  already running when a Sync of the same account you pressed earlier is still running,
+  when three Syncs already wait, or, very unlikely, when a
+  background sync did not stop within 10 seconds of being asked or three background
+  syncs of the account it joined in a row stopped without a result. On the web server
+  each person has one sync at a time, background syncs use at most a quarter of the
+  server's mail connections in all, and they do not count against the Sync limit of 20
+  in 5 minutes.
+- **When it fails.** A failed background sync is tried again after 5 minutes, then 10,
+  20, 40, and then once an hour, until one works (or a Sync you press works); the next
+  one then comes after the usual interval. When an account that had been failing syncs
+  again (for example the connection is back after a long time offline), your other
+  accounts that were waiting after failures are tried about a minute later instead of
+  waiting out their hour (on the web server: your own accounts; in the desktop app: all
+  of them). The desktop app has no "back online" or "woke up" signal yet, so after a
+  long time offline the first account to sync again is the one whose wait ends first.
+  These waits are measured with the system's monotonic clock: on Linux it does not run
+  while the computer sleeps, so a wait that started before the computer went to sleep
+  ends that much later. In the desktop app a background sync that
+  cannot connect does not change what the account shows: after the computer wakes up
+  or while you are offline, accounts keep their last state (for example Connected)
+  until a sync works or a Sync you press fails. A refused password in the background
+  is never handled unattended: nothing is removed while nobody is there (a mail server
+  that refuses every login for a while must not wipe everyone's passwords). On the web
+  server the stored password is kept and no session ends, the audit log records
+  `mail.background_password_refused` (one entry per account, repeats within a while
+  counted in it), and the account is not synced in the background again until a new
+  password is stored or a Sync you press works; a Sync you press then handles the
+  refusal as always (see [Your Password](#your-password)). A Sync you pressed that
+  joined the background sync handles its refusal too, for the password that
+  background sync used: if you signed in with a new password meanwhile, the new one is
+  kept (and your Sync runs by itself with it), and the audit entry
+  (`mail.password_rejected`) notes that a background sync met the refusal. Whenever a
+  refusal turns out to be about a password older than the one stored by then (a Sync
+  you pressed, or joined, still used the old one), nothing is removed and no session
+  ends: the Sync says to try again, and the audit log records
+  `mail.password_refusal_stale`. Signing in
+  with your Mail Account and a new password ends a background sync of yours that is
+  still running with the old one. In the desktop app the account shows Password Needed
+  and keeps its saved password; it is not synced in the background again until a new
+  password is entered or a Sync you press works, and a Sync you press (or one that
+  joined the background sync) handles the refusal as always (the password removed only
+  for a clear "wrong password" answer). Either way the mailbox is not locked by
+  repeated wrong passwords.
+- **What is remembered.** The waits, failures and parked accounts are kept in memory
+  only. They start afresh after a restart of the web server or the desktop app, and on
+  the web server for a person whose accounts have been out of background sync for an
+  hour (they leave it 30 minutes after their last request). An account parked after a
+  refused password is then tried once more by itself (on the web server while its
+  password is still stored; in the desktop app unless it shows Password Needed), and
+  parked again if it is refused.
+- **When it stops.** It stops with the web server, and when the desktop app exits (a
+  running background sync is ended; what it synced is kept).
 
 ## Changing Mail
 
@@ -178,8 +270,10 @@ When several people use one WeMailIt server:
   owner signs in with their Mail Account (if the administrator allows it). There is no
   other way to add, change or remove one yet.
 - **Fair use.** By default each person can have up to 20 accounts. Sync is one at a
-  time per person (pressing Sync while one runs says it is busy) and at most 20 times
-  in 5 minutes. Each person has up to 4 connections to mail servers at once, and the
+  time per person (a Sync of another account or folder pressed while another Sync of
+  yours runs waits its turn; pressing Sync again for an account whose Sync you pressed
+  is still running says it is busy; a background sync never does: Sync joins it or it
+  gives way) and at most 20 times in 5 minutes. Each person has up to 4 connections to mail servers at once, and the
   whole server up to 64. Mailbox Login password checks have their own 8 connections,
   so sign-in keeps working while syncs are busy. The administrator can change these
   limits (see [Install](install.md#mail-limits)).
@@ -193,22 +287,29 @@ Passwords are never written to the local mail store (`mail.db`), to logs or to e
 messages. On the web server the mailbox password from your Mail Account sign-in is
 stored encrypted with the server's master key, bound to you and that mailbox (see
 [Stored Mailbox Passwords](sign-in.md#stored-mailbox-passwords)). If the mail server
-stops accepting it (only a clear "wrong password" answer counts; a temporary failure
-does not), it is deleted and you are asked to sign in again. The desktop app saves
+refuses it on something you do (a Sync, opening a message, a download, a change to your
+mail; any refused sign-in counts, a temporary failure such as "try later" does not), it
+is deleted and you are asked to sign in again. A refusal met by background sync deletes
+nothing unless a Sync you pressed joined it (see [Background Sync](#background-sync)). The desktop app saves
 each account's password in Windows Credential Manager. If the mail server refuses it
 on a sync, the account shows **Password Needed**, in Settings → Accounts and on the
 sync chip in the mail window, also after a restart. The saved password is removed only
+by a Sync you press (never by a background sync alone), and only
 when the server answers with the standard "wrong user name or password" code (IMAP
 `NO [AUTHENTICATIONFAILED]`); sync then skips the account, so the mailbox is not locked
 by repeated wrong passwords. A plain `NO`, a notice such as `NO [ALERT]`, no saved
 password, a timeout, a network error or a "try later" answer never removes it. The
-other accounts keep syncing. Enter the new one with **Change Password**.
+other accounts keep syncing. Enter the new one with **Change Password**. An account
+showing Password Needed is not synced in the background, even when its password was
+kept, until a new password is entered or a Sync you press works.
 
 ## Not Supported Yet
 
-- Syncing automatically in the background; press Sync in the web client.
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
-- Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs.
+- Push notifications for new mail (IMAP IDLE), and telling an open browser tab that
+  new mail arrived. Mail arrives when a sync runs (in the background every few
+  minutes, or when you press Sync), and the mail window shows it when it next reads
+  the mail.
 - Searching on the mail server (IMAP SEARCH), for mail that is not synced yet. Only the
   local copy is searched.
 - Deleting mail permanently, or emptying Trash: WeMailIt never does either (see

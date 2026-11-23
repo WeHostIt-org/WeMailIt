@@ -50,6 +50,10 @@ use crate::links::LinkDecision;
 /// that are still running before it exits anyway.
 pub const EXIT_GRACE: Duration = Duration::from_secs(120);
 
+/// How long the exit waits for background sync to stop (it only has to drop
+/// the sync it runs, so this is never reached in practice).
+pub const BACKGROUND_STOP_WAIT: Duration = Duration::from_secs(10);
+
 /// The label of the app's only window (Tauri's default for a configured one).
 pub const MAIN_WINDOW: &str = "main";
 
@@ -183,6 +187,11 @@ pub fn run() -> ExitCode {
             let mail = MailHost::new(state.engine().cloned());
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
+            // Stopped before the app exits (see the exit hold below).
+            mail.start_background_sync(
+                commands::mail::background_sync_config(),
+                tauri::async_runtime::handle().inner(),
+            );
             app.manage(mail);
             app.manage(state);
             open_main_window(app.handle())?;
@@ -222,41 +231,56 @@ pub fn run() -> ExitCode {
         .expect("error while building the WeMailIt desktop app");
     let waiting = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
-        // Closing the last window asks to exit (`code` is `None`); `app.exit`
-        // below asks with a code and is let through. While a send or a mail
-        // change runs, the exit waits for it, at most `EXIT_GRACE`.
         if let RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
         {
-            let Some(host) = app.try_state::<MailHost>() else {
-                return;
-            };
-            let work = host.in_flight().clone();
-            if work.count() == 0 {
-                return;
+            if hold_exit(app, &waiting) {
+                api.prevent_exit();
             }
-            api.prevent_exit();
-            if waiting.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            tracing::info!(running = work.count(), "waiting for mail work before exit");
-            let app = app.clone();
-            let waiting = waiting.clone();
-            tauri::async_runtime::spawn(async move {
-                let idle = work.wait_idle(EXIT_GRACE).await;
-                // A second launch meanwhile opened the window again: the app
-                // goes on, and closing that window asks to exit once more.
-                if app.get_webview_window(MAIN_WINDOW).is_some() {
-                    waiting.store(false, Ordering::Release);
-                    return;
-                }
-                if !idle {
-                    tracing::warn!(running = work.count(), "exiting with mail work running");
-                }
-                app.exit(0);
-            });
         }
     });
     ExitCode::SUCCESS
+}
+
+/// Closing the last window asks to exit (`code` is `None`); `app.exit` below
+/// asks with a code and is let through. Background sync is stopped first (its
+/// running sync ends; what it synced is kept), so no sync outlives the engine.
+/// While a send or a mail change runs, the exit waits for it, at most
+/// `EXIT_GRACE`. Returns whether the exit is held for that.
+fn hold_exit(app: &tauri::AppHandle, waiting: &Arc<AtomicBool>) -> bool {
+    let Some(host) = app.try_state::<MailHost>() else {
+        return false;
+    };
+    let host = host.inner().clone();
+    if !host.needs_wind_down() {
+        return false;
+    }
+    if waiting.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    let app = app.clone();
+    let waiting = waiting.clone();
+    tauri::async_runtime::spawn(async move {
+        let idle = host.wind_down(BACKGROUND_STOP_WAIT, EXIT_GRACE).await;
+        // A second launch meanwhile opened the window again: the app goes on
+        // (with background sync again), and closing that window asks to exit
+        // once more.
+        if app.get_webview_window(MAIN_WINDOW).is_some() {
+            host.start_background_sync(
+                commands::mail::background_sync_config(),
+                tauri::async_runtime::handle().inner(),
+            );
+            waiting.store(false, Ordering::Release);
+            return;
+        }
+        if !idle {
+            tracing::warn!(
+                running = host.in_flight().count(),
+                "exiting with mail work running"
+            );
+        }
+        app.exit(0);
+    });
+    true
 }

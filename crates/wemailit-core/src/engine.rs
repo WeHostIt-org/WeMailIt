@@ -1202,6 +1202,11 @@ struct Gate {
     bodies: Arc<Semaphore>,
     /// Set when the account is being removed.
     removing: watch::Sender<bool>,
+    /// How many mail actions and Sent-folder saves wait for the sync lock now:
+    /// a background sync holding it gives way while any does
+    /// ([`OwnerHandle::sync_account_in_background`]). A count, not a bump, so a
+    /// wait that ended before a background sync took the lock never ends it.
+    lock_waiters: watch::Sender<usize>,
 }
 
 /// Longest wait for an engine-wide display slot ([`EngineLimits::max_html_renders`]).
@@ -1432,6 +1437,25 @@ struct GateRef {
     gate: Arc<Gate>,
 }
 
+/// Counts one waiter for an account's sync lock ([`Gate::lock_waiters`]) while
+/// it lives.
+struct LockWaiter(Arc<Gate>);
+
+impl LockWaiter {
+    fn new(gate: Arc<Gate>) -> Self {
+        gate.lock_waiters.send_modify(|n| *n += 1);
+        Self(gate)
+    }
+}
+
+impl Drop for LockWaiter {
+    fn drop(&mut self) {
+        self.0
+            .lock_waiters
+            .send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
 impl Drop for GateRef {
     fn drop(&mut self) {
         if let Ok(mut gates) = self.inner.gates.lock() {
@@ -1454,6 +1478,9 @@ enum Access {
     /// Like `Shared`, and exclusive among syncs and Sent-folder saves; refused as
     /// busy if one is running.
     Sync,
+    /// Like `Sync`, and gives way: it ends as busy as soon as work that waits
+    /// for the sync lock (`SyncWait`, `SyncWaitFor`) arrives (background sync).
+    Background,
     /// Like `Sync`, but waits for the running one (the Sent-folder save).
     SyncWait,
     /// Like `SyncWait`, but waits at most this long, then fails as busy (mail
@@ -1469,6 +1496,8 @@ enum Access {
 struct AccountAccess {
     account: Account,
     removing: watch::Receiver<bool>,
+    /// For `Access::Background`: the number of waiters for the sync lock.
+    yielding: Option<watch::Receiver<usize>>,
     _sync: Option<OwnedMutexGuard<()>>,
     _life: OwnedRwLockReadGuard<()>,
     gate: GateRef,
@@ -2086,6 +2115,7 @@ impl Engine {
                     sync: Arc::new(tokio::sync::Mutex::new(())),
                     bodies: Arc::new(Semaphore::new(per_account)),
                     removing: watch::Sender::new(false),
+                    lock_waiters: watch::Sender::new(0),
                 })
             })
             .clone();
@@ -2278,12 +2308,17 @@ impl Scope {
         self.account(id).await?;
         let gate = self.engine.gate(id)?;
         let removing = gate.gate.removing.subscribe();
+        let yielding = (kind == Access::Background).then(|| gate.gate.lock_waiters.subscribe());
+        // Counted while it waits for the lock (also when the wait is cancelled):
+        // a background sync holding the lock gives way meanwhile.
+        let _waiting = matches!(kind, Access::SyncWait | Access::SyncWaitFor(_))
+            .then(|| LockWaiter::new(gate.gate.clone()));
         let life = gate.gate.life.clone();
         let sync = gate.gate.sync.clone();
         let acquire = async move {
             let life = life.read_owned().await;
             let sync = match kind {
-                Access::Sync => Some(sync.try_lock_owned().map_err(|_| {
+                Access::Sync | Access::Background => Some(sync.try_lock_owned().map_err(|_| {
                     Error::Busy("a sync of this account is already running".into())
                 })?),
                 Access::SyncWait => Some(sync.lock_owned().await),
@@ -2302,15 +2337,18 @@ impl Scope {
         };
         let (life, sync) = match kind {
             Access::Uninterruptible => acquire.await?,
-            Access::Shared | Access::Sync | Access::SyncWait | Access::SyncWaitFor(_) => {
-                cancel_on_removal(removing.clone(), id, acquire).await?
-            }
+            Access::Shared
+            | Access::Sync
+            | Access::Background
+            | Access::SyncWait
+            | Access::SyncWaitFor(_) => cancel_on_removal(removing.clone(), id, acquire).await?,
         };
         // Under the lock: the account may have been removed while this waited.
         let account = self.account(id).await?;
         Ok(AccountAccess {
             account,
             removing,
+            yielding,
             _sync: sync,
             _life: life,
             gate,
@@ -2796,7 +2834,51 @@ impl Scope {
                     .time_limited(Box::pin(self.sync_account_locked(&access.account))),
             )
             .await;
-        // Messages may have gone: drop the remembered display outcomes.
+        self.after_account_sync(&result);
+        result
+    }
+
+    /// [`Self::sync_account`] for a background sync: the same work under the
+    /// same locks and limits, ended as busy as soon as a mail action or a
+    /// Sent-folder save of the account waits for it. What was synced until
+    /// then is kept, as when a sync reaches its time limit.
+    pub(crate) async fn sync_account_in_background(
+        &self,
+        account_id: AccountId,
+    ) -> Result<AccountSyncReport> {
+        let access = self.access(account_id, Access::Background).await?;
+        let mut yielding = access
+            .yielding
+            .clone()
+            .ok_or_else(|| Error::Internal("a background sync without its signal".into()))?;
+        let work = access.interruptible(
+            self.engine
+                .time_limited(Box::pin(self.sync_account_locked(&access.account))),
+        );
+        // Read with the lock held: work already waiting for it ends this at
+        // once; work that came and went before does not.
+        tokio::select! {
+            result = work => {
+                self.after_account_sync(&result);
+                result
+            }
+            // The gate (and so the sender) lives as long as `access`. Giving way
+            // is not a failure of the sync: the display outcomes are kept.
+            _ = yielding.wait_for(|waiting| *waiting > 0) => Err(Error::Busy(
+                "the background sync gave way to other work on the account".into(),
+            )),
+        }
+    }
+
+    /// How often the remembered display outcomes were dropped (tests).
+    #[cfg(test)]
+    pub(crate) fn html_flushes(&self) -> u64 {
+        self.inner().html_cache.epoch()
+    }
+
+    /// After an account sync: messages may have gone, so the remembered display
+    /// outcomes are dropped.
+    fn after_account_sync(&self, result: &Result<AccountSyncReport>) {
         if result.as_ref().map_or(true, |r| {
             r.removed_folders > 0
                 || !r.failed.is_empty()
@@ -2806,7 +2888,6 @@ impl Scope {
         }) {
             self.inner().html_cache.forget_owner(&self.owner);
         }
-        result
     }
 
     async fn folder_path(&self, folder: FolderId) -> Result<String> {
@@ -4005,6 +4086,20 @@ owner_operations! {
     /// [`EngineLimits::sync_timeout`], [`ErrorCode::NotFound`] for an unknown
     /// account or one removed meanwhile.
     SyncAccount => fn sync_account(account: AccountId) -> AccountSyncReport;
+
+    /// [`OwnerHandle::sync_account`] for background sync ([`crate::background`]):
+    /// the same work under the same locks and limits (one sync per account, the
+    /// connection limits, [`EngineLimits::sync_timeout`]), except that it gives
+    /// way: as soon as a mail action or a Sent-folder save of the account waits
+    /// for the sync lock, this sync stops (what it synced is kept, as at a time
+    /// limit) and fails as [`ErrorCode::Busy`], so background work never holds
+    /// up a person's own changes.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::sync_account`]; [`ErrorCode::Busy`] also when it gave
+    /// way.
+    SyncAccountInBackground => fn sync_account_in_background(account: AccountId) -> AccountSyncReport;
 
     /// Synchronises one folder.
     ///

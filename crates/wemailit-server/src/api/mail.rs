@@ -40,9 +40,20 @@
 //! log records them (WeMailIt never logs or audits them).
 //! Attachments are listed with the text and downloaded one at a time as inert
 //! files (see [`super::download`]).
-//! Sync is rate limited per person, one at a time per person (`409
-//! sync_in_progress` while one runs). Sending, the draft limits and Sent-copy
-//! outcomes are in [`super::send`], under the same access class. Accounts are
+//! Sync is rate limited per person and runs one at a time per person: a Sync
+//! of another account or of a folder waits for the person's running Sync
+//! (`202` if that takes longer than [`SYNC_WAIT`]; at most
+//! [`MAX_WAITING_PRESSES`](wemailit_core::background::MAX_WAITING_PRESSES)
+//! wait, each up to [`QUEUE_WAIT`](wemailit_core::background::QUEUE_WAIT), and
+//! one that waited is checked again before it runs: `401` if its session no
+//! longer opens the mail); `409 sync_in_progress` while a Sync of the same
+//! account they pressed runs or too many wait (or, not in
+//! practice, when a background sync did not give way in time or joined
+//! background syncs kept ending without a result). Background sync never
+//! refuses a Sync: a Sync of an account that is syncing in the background
+//! joins that sync and answers with its result; one of another account or a
+//! folder makes the background sync give way first. Sending, the draft limits
+//! and Sent-copy outcomes are in [`super::send`], under the same access class. Accounts are
 //! only added by Mailbox Login; there is no route to add, change or remove one.
 //! Changing mail (flags, moves to Archive, Trash or Junk) is in
 //! [`super::mail_actions`], under the same access class; nothing deletes mail
@@ -75,7 +86,47 @@ use wemailit_core::{
     SearchQuery,
 };
 
-pub use self::access::{ActionSlot, DownloadSlot, MailAccess, SearchSlot, SendSlot};
+pub use self::access::{ActionSlot, DownloadSlot, MailAccess, SearchSlot, SendSlot, SyncSlot};
+use wemailit_core::background::PressedSync;
+
+/// What a background sync of an account shares with a Sync of it pressed
+/// meanwhile: the engine's result and the version of the stored password it
+/// started with, so a refusal it met deletes exactly that password (never a
+/// newer one stored meanwhile; see [`MailAccess::joined_password_rejected`]).
+#[derive(Debug, Clone)]
+pub struct SharedSyncResult {
+    /// The stored password's version the background sync started with.
+    pub version: i64,
+    /// The engine's result.
+    pub result: wemailit_core::background::SyncResult,
+}
+
+impl wemailit_core::background::SharedResult for SharedSyncResult {
+    fn sync_result(&self) -> &wemailit_core::background::SyncResult {
+        &self.result
+    }
+}
+
+/// What a Sync that joined a background sync does with the refusal it met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinedRefusal {
+    /// A newer password was stored since the background sync started: the
+    /// refusal is about an old one. Nothing is deleted; the Sync runs itself.
+    Stale,
+    /// Handle it as any refusal, for the password of this version.
+    Handle(i64),
+}
+
+impl JoinedRefusal {
+    /// `refused`: the version the background sync started with; `stored`:
+    /// the version stored now, if any.
+    fn of(refused: i64, stored: Option<i64>) -> Self {
+        match stored {
+            Some(now) if now != refused => Self::Stale,
+            _ => Self::Handle(refused),
+        }
+    }
+}
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use crate::store::{self, SessionKind};
 use crate::AppState;
@@ -159,6 +210,7 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
         &scope,
         versions,
         state.clock().now(),
+        Some(hash),
     )
     .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     req.extensions_mut().insert(access);
@@ -203,9 +255,11 @@ mod access {
 
     use anyhow::Result;
     use axum::http::StatusCode;
-    use wemailit_core::{AccountId, OwnerHandle};
+    use wemailit_core::background::{BackgroundSlot, PressedSync, SyncRunning};
+    use wemailit_core::{AccountId, AuthDetail, MailError, OwnerHandle};
 
     use super::super::error::{AppError, ErrorCode};
+    use super::SharedSyncResult;
     use crate::store::{self, NewAudit, User};
     use crate::throttle::Scope;
     use crate::AppState;
@@ -227,6 +281,11 @@ mod access {
         versions: Vec<(i64, i64)>,
         /// When the request started.
         started: i64,
+        /// The request's session (`None` for background sync), checked again
+        /// when a Sync that waited for the person's sync slot gets it.
+        session: Option<[u8; 32]>,
+        /// The IMAP server that checked a Mailbox Login session's password.
+        checked_by: Option<String>,
     }
 
     impl std::fmt::Debug for MailAccess {
@@ -321,37 +380,67 @@ mod access {
         }
     }
 
-    /// One running sync of an owner; ends the "in progress" mark when dropped.
-    pub struct SyncSlot {
-        state: AppState,
-        owner: String,
+    /// Records `mail.password_refusal_stale`: a refusal of a stored password
+    /// older than the one stored now (nothing deleted, no session ended).
+    fn audit_stale(
+        conn: &rusqlite::Connection,
+        ctx: &Ctx,
+        account: AccountId,
+        joined: bool,
+        now: i64,
+    ) -> Result<()> {
+        store::audit(
+            conn,
+            &NewAudit {
+                actor_user_id: Some(ctx.user_id),
+                actor: &ctx.user_email,
+                action: "mail.password_refusal_stale",
+                client_ip: None,
+                details: serde_json::json!({
+                    "account": account.0,
+                    "background": joined,
+                }),
+            },
+            now,
+        )
     }
 
-    impl Drop for SyncSlot {
-        fn drop(&mut self) {
-            let mut set = self
-                .state
-                .syncing()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            set.remove(&self.owner);
-        }
+    /// The answer to a refusal of an older stored password: try again (the
+    /// newer password is used then).
+    fn stale_answer() -> AppError {
+        AppError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::MailServerUnavailable,
+            "Your mailbox password was changed while this ran. Try again.",
+        )
     }
+
+    /// The audit log actor of what background sync records.
+    pub(crate) const BACKGROUND_ACTOR: &str = "background-sync";
+
+    /// The person's sync slot, held by a sync they pressed while it runs.
+    pub type SyncSlot = wemailit_core::background::SyncSlot<String, SharedSyncResult>;
 
     impl MailAccess {
-        /// Built only by the guard, from the authenticated session's user.
-        pub(super) fn new(
+        /// Built only by the guard, from the authenticated session's user, and
+        /// by background sync (`crate::background`), from a person with a live,
+        /// recently active session. `session`: the request's session token
+        /// hash (`None` for background sync).
+        pub(crate) fn new(
             state: &AppState,
             user: &User,
             scope: &super::MailScope,
             versions: Vec<(i64, i64)>,
             started: i64,
+            session: Option<[u8; 32]>,
         ) -> Result<Self> {
             let owner = crate::mail::owner_of(&user.public_id)?;
             let handle = state.engine().for_owner(owner);
-            let (handle, mailbox_session) = match scope {
-                super::MailScope::Everything => (handle, false),
-                super::MailScope::CheckedBy(imap) => (handle.restricted_to_imap(imap), true),
+            let (handle, checked_by) = match scope {
+                super::MailScope::Everything => (handle, None),
+                super::MailScope::CheckedBy(imap) => {
+                    (handle.restricted_to_imap(imap), Some(imap.clone()))
+                }
             };
             Ok(Self {
                 handle,
@@ -359,11 +448,31 @@ mod access {
                     state: state.clone(),
                     user_id: user.id,
                     user_email: user.email.clone(),
-                    mailbox_session,
+                    mailbox_session: checked_by.is_some(),
                     versions,
                     started,
+                    session,
+                    checked_by,
                 }),
             })
+        }
+
+        /// Whether the request's session still opens this mail: live, its
+        /// person enabled, and still the same kind of sign-in (a Mailbox Login
+        /// session still checked by the same IMAP server). Always true for
+        /// background sync, which checks its own authorization.
+        async fn still_authorized(&self) -> Result<bool, AppError> {
+            let Some(hash) = self.ctx.session else {
+                return Ok(true);
+            };
+            let checked_by = self.ctx.checked_by.clone();
+            let now = self.ctx.state.clock().now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| store::session_opens_mail(c, &hash, checked_by.as_deref(), now))
+                .await
+                .map_err(AppError::from)
         }
 
         /// The engine, restricted to the signed-in person.
@@ -371,13 +480,36 @@ mod access {
             &self.handle
         }
 
-        /// Takes a sync request from the person's rate limit and marks a sync as
-        /// running for them.
+        /// A Sync of `account` the person pressed worked: its next background
+        /// sync comes one interval later, with its failures forgotten.
+        pub(crate) fn report_manual_sync(&self, account: AccountId) {
+            self.ctx.state.report_manual_sync(self.ctx.user_id, account);
+        }
+
+        /// The person's group in [`AppState::sync_slots`]: the owner.
+        fn sync_group(&self) -> String {
+            self.handle.owner().as_str().to_owned()
+        }
+
+        /// A Sync the person pressed, of `account` (`None`: of a folder):
+        /// taken from their rate limit, then run by `run` in their sync slot
+        /// ([`wemailit_core::background::SyncSlots::sync_pressed`]: a
+        /// background sync of the same account is joined, one of anything else
+        /// gives way first).
         ///
         /// # Errors
         ///
-        /// `429 rate_limited`, or `409 sync_in_progress` while another one runs.
-        pub fn begin_sync(&self) -> Result<SyncSlot, AppError> {
+        /// `429 rate_limited`, or `409 sync_in_progress` as
+        /// [`Self::sync_in_slot`].
+        pub async fn sync_pressed<T, F, Fut>(
+            &self,
+            account: Option<AccountId>,
+            run: F,
+        ) -> Result<PressedSync<T, SharedSyncResult>, AppError>
+        where
+            F: FnOnce(SyncSlot) -> Fut,
+            Fut: std::future::Future<Output = T>,
+        {
             let state = &self.ctx.state;
             let now = state.clock().now();
             let limit = state.throttle().policies.mail_sync;
@@ -385,22 +517,76 @@ mod access {
                 .throttle()
                 .hit(Scope::MailSync, &self.ctx.user_id.to_string(), limit, now)
                 .map_err(|r| AppError::rate_limited(r.0))?;
-            let owner = self.handle.owner().as_str().to_owned();
-            let mut set = state
-                .syncing()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !set.insert(owner.clone()) {
-                return Err(AppError::new(
-                    StatusCode::CONFLICT,
-                    ErrorCode::SyncInProgress,
-                    "A sync is already running. Wait for it to finish.",
-                ));
+            self.sync_in_slot(account, run).await
+        }
+
+        /// [`Self::sync_pressed`] without taking from the rate limit: for a
+        /// Sync that runs again after it joined a background sync whose
+        /// refusal was about an older password.
+        ///
+        /// # Errors
+        ///
+        /// `409 sync_in_progress` while a Sync of the same account the person
+        /// pressed earlier runs, when a background sync did not give way in
+        /// time, or after joining too many background syncs that ended
+        /// without a result, or while too many Syncs of the person wait
+        /// ([`wemailit_core::background::SyncRunning`]); `401 unauthenticated`
+        /// when the session no longer opens this mail once the slot (or the
+        /// joined result) is there: a Sync that waited never runs, or answers,
+        /// after a sign-out, a disabled person or a withdrawn Mail Server.
+        pub async fn sync_in_slot<T, F, Fut>(
+            &self,
+            account: Option<AccountId>,
+            run: F,
+        ) -> Result<PressedSync<T, SharedSyncResult>, AppError>
+        where
+            F: FnOnce(SyncSlot) -> Fut,
+            Fut: std::future::Future<Output = T>,
+        {
+            let pressed = self
+                .ctx
+                .state
+                .sync_slots()
+                .sync_pressed(&self.sync_group(), account, |slot| async move {
+                    // Checked again in the slot: the press may have waited.
+                    match self.still_authorized().await {
+                        Ok(true) => Ok(run(slot).await),
+                        Ok(false) => Err(AppError::unauthenticated()),
+                        Err(e) => Err(e),
+                    }
+                })
+                .await
+                .map_err(|_: SyncRunning| {
+                    AppError::new(
+                        StatusCode::CONFLICT,
+                        ErrorCode::SyncInProgress,
+                        "A sync is already running. Wait for it to finish.",
+                    )
+                })?;
+            match pressed {
+                PressedSync::Ran(out) => out.map(PressedSync::Ran),
+                PressedSync::Joined(shared) => {
+                    if self.still_authorized().await? {
+                        Ok(PressedSync::Joined(shared))
+                    } else {
+                        Err(AppError::unauthenticated())
+                    }
+                }
             }
-            Ok(SyncSlot {
-                state: state.clone(),
-                owner,
-            })
+        }
+
+        /// The person's sync slot for a background sync of `account`, if free:
+        /// without taking from their rate limit, so background sync never uses
+        /// up the person's own Sync requests. A Sync of the account pressed
+        /// meanwhile joins it; one of anything else makes it give way.
+        pub(crate) fn begin_background_sync(
+            &self,
+            account: AccountId,
+        ) -> Option<BackgroundSlot<String, SharedSyncResult>> {
+            self.ctx
+                .state
+                .sync_slots()
+                .begin_background(&self.sync_group(), account)
         }
 
         /// Whether a mailbox password was stored for `account` when the request
@@ -717,20 +903,77 @@ mod access {
         }
 
         /// The mail server rejected the stored password of `account`: delete
-        /// that stored password — compared by version, so a newer one stored
-        /// meanwhile (a sign-in with the new password) is kept — and end the
-        /// person's Mailbox Login sessions that are older than the password still
-        /// stored (all those from before this request if it was deleted). Returns
-        /// the error to answer with.
-        pub async fn password_rejected(&self, account: AccountId) -> AppError {
-            let ctx = self.ctx.clone();
-            let owner = self.handle.owner().as_str().to_owned();
-            let now = ctx.state.clock().now();
-            let used = ctx
+        /// that stored password — compared by version — and end the person's
+        /// Mailbox Login sessions created before this request. If another
+        /// password is stored by then (a sign-in with a new password meanwhile),
+        /// the refusal is about an old one: nothing is deleted, no session ends,
+        /// `mail.password_refusal_stale` is recorded and the answer is a
+        /// retryable `502 mail_server_unavailable`. Returns the error to answer
+        /// with. `err` is the engine's refusal: when no
+        /// password was stored ([`AuthDetail::NoSavedPassword`]: no mail server
+        /// was asked) nothing is deleted or ended, and only the answer is given.
+        /// Only for a request the person made: background sync never calls
+        /// this ([`Self::background_password_refused`]).
+        pub async fn password_rejected(&self, account: AccountId, err: &MailError) -> AppError {
+            let used = self
+                .ctx
                 .versions
                 .iter()
                 .find(|(a, _)| *a == account.0)
                 .map(|(_, v)| *v);
+            self.handle_refusal(account, err, used, false).await
+        }
+
+        /// A Sync the person pressed joined a background sync of `account`
+        /// that met a refused sign-in with the stored password of `version`
+        /// (the one it started with, not the one this request read): as
+        /// [`Self::password_rejected`] for that version, so a newer password
+        /// stored meanwhile is kept; the audit entry says the login was a
+        /// background one (`"background": true`).
+        pub(crate) async fn joined_password_rejected(
+            &self,
+            account: AccountId,
+            err: &MailError,
+            version: i64,
+        ) -> AppError {
+            self.handle_refusal(account, err, Some(version), true).await
+        }
+
+        /// The version of the password stored for `account` now, if any.
+        pub(crate) async fn stored_password_version(
+            &self,
+            account: AccountId,
+        ) -> Result<Option<i64>, AppError> {
+            let owner = self.handle.owner().as_str().to_owned();
+            let versions = self
+                .ctx
+                .state
+                .db()
+                .call(move |c| store::mail_secret_versions(c, &owner))
+                .await
+                .map_err(AppError::from)?;
+            Ok(versions
+                .into_iter()
+                .find(|(a, _)| *a == account.0)
+                .map(|(_, v)| v))
+        }
+
+        /// [`Self::password_rejected`] for the stored password of version
+        /// `used` (`None`: none was stored, nothing is deleted); `joined`
+        /// marks a refusal met by a background sync a Sync joined.
+        async fn handle_refusal(
+            &self,
+            account: AccountId,
+            err: &MailError,
+            used: Option<i64>,
+            joined: bool,
+        ) -> AppError {
+            if err.auth == Some(AuthDetail::NoSavedPassword) {
+                return self.password_rejected_answer();
+            }
+            let ctx = self.ctx.clone();
+            let owner = self.handle.owner().as_str().to_owned();
+            let now = ctx.state.clock().now();
             let done = ctx
                 .state
                 .db()
@@ -744,19 +987,36 @@ mod access {
                             )?,
                             None => 0,
                         };
-                        // Sessions from after the password still stored (if any)
-                        // signed in with it: keep them.
-                        let created_before =
-                            match store::mail_secret_updated_at(&tx, &owner, account.0)? {
-                                Some(stored_at) => stored_at,
-                                None => ctx.started + 1,
-                            };
+                        if secrets == 0
+                            && store::mail_secret_updated_at(&tx, &owner, account.0)?.is_some()
+                        {
+                            // Another password is stored than the one refused
+                            // (stored since): the refusal is about an old one.
+                            // Nothing is deleted and no session ends (a new
+                            // Mailbox Login session is older than the password
+                            // it stored, so a cut-off by time would end it).
+                            audit_stale(&tx, &ctx, account, joined, now)?;
+                            tx.commit()?;
+                            return Ok(None);
+                        }
+                        // The refused password is gone now: the Mailbox Login
+                        // sessions from before this request (to the second, as
+                        // `created_at` is stored) signed in with it or an older
+                        // one. A session that signed in since with a newer
+                        // password stored one, so it never gets here (above).
                         let sessions = store::delete_user_method_sessions_before(
                             &tx,
                             ctx.user_id,
                             store::SESSION_METHOD_MAILBOX,
-                            created_before,
+                            ctx.started.saturating_add(1),
                         )?;
+                        let mut details = serde_json::json!({
+                            "passwordsDeleted": secrets,
+                            "sessionsEnded": sessions,
+                        });
+                        if joined {
+                            details["background"] = true.into();
+                        }
                         store::audit(
                             &tx,
                             &NewAudit {
@@ -764,27 +1024,113 @@ mod access {
                                 actor: &ctx.user_email,
                                 action: "mail.password_rejected",
                                 client_ip: None,
-                                details: serde_json::json!({
-                                    "passwordsDeleted": secrets,
-                                    "sessionsEnded": sessions,
-                                }),
+                                details,
                             },
                             now,
                         )?;
                         tx.commit()?;
-                        Ok(())
+                        Ok(Some((secrets, sessions)))
                     }
+                })
+                .await;
+            match done {
+                Err(err) => AppError::from(err),
+                Ok(None) => {
+                    tracing::info!(
+                        account = account.0,
+                        "the mail server refused an older stored mailbox password; a newer one \
+                         is stored, so nothing was deleted and no session ended"
+                    );
+                    stale_answer()
+                }
+                Ok(Some((secrets, sessions))) => {
+                    tracing::info!(
+                        account = account.0,
+                        passwords_deleted = secrets,
+                        sessions_ended = sessions,
+                        "the mail server rejected a stored mailbox password"
+                    );
+                    self.password_rejected_answer()
+                }
+            }
+        }
+
+        /// A Sync that joined a background sync met a refusal of a password
+        /// older than the one stored now, ran again, and joined another such
+        /// refusal: nothing is deleted and no session ends; recorded as
+        /// `mail.password_refusal_stale` and answered with a retryable error.
+        pub(crate) async fn stale_refusal(&self, account: AccountId) -> AppError {
+            let ctx = self.ctx.clone();
+            let now = ctx.state.clock().now();
+            let done = ctx
+                .state
+                .db()
+                .call({
+                    let ctx = ctx.clone();
+                    move |c| audit_stale(c, &ctx, account, true, now)
                 })
                 .await;
             if let Err(err) = done {
                 return AppError::from(err);
             }
-            tracing::info!(
-                account = account.0,
-                "the mail server rejected a stored mailbox password; it was deleted and \
-                 Mailbox Login sessions were ended"
-            );
-            if ctx.mailbox_session {
+            stale_answer()
+        }
+
+        /// A background sync of `account` met a refused sign-in: nothing is
+        /// deleted and no session ends (a mail server that refuses every login
+        /// for a while must not wipe everyone's stored passwords unattended);
+        /// the account is parked by the scheduler, and a Sync the person
+        /// presses handles the refusal ([`Self::password_rejected`]). Recorded
+        /// in the audit log as `mail.background_password_refused`, with the
+        /// actor `background-sync` and the person as target, repeats of the
+        /// same account merged.
+        /// A failure to record it is logged by its kind only.
+        pub(crate) async fn background_password_refused(
+            &self,
+            account: AccountId,
+            err: &MailError,
+        ) {
+            let target = self.ctx.user_email.clone();
+            let reason = match err.auth {
+                Some(AuthDetail::CredentialsRefused) => "credentials_refused",
+                _ => "refused",
+            };
+            let now = self.ctx.state.clock().now();
+            let done = self
+                .ctx
+                .state
+                .db()
+                .call(move |c| {
+                    store::audit_coalesced_for_account(
+                        c,
+                        &NewAudit {
+                            actor_user_id: None,
+                            actor: BACKGROUND_ACTOR,
+                            action: "mail.background_password_refused",
+                            client_ip: None,
+                            details: serde_json::json!({
+                                "target": target,
+                                "account": account.0,
+                                "reason": reason,
+                            }),
+                        },
+                        &target,
+                        account.0,
+                        now,
+                    )
+                })
+                .await;
+            if let Err(err) = done {
+                tracing::warn!(
+                    error = %err,
+                    "background sync: recording a refused password failed"
+                );
+            }
+        }
+
+        /// The answer to a request whose sync met a refused stored password.
+        fn password_rejected_answer(&self) -> AppError {
+            if self.ctx.mailbox_session {
                 AppError::new(
                     StatusCode::UNAUTHORIZED,
                     ErrorCode::Unauthenticated,
@@ -1446,7 +1792,7 @@ pub async fn body(
     let body = match mail.mail().fetch_body(id).await {
         Ok(b) => b,
         Err(e) if e.code == MailCode::AuthenticationFailed => {
-            return Err(mail.password_rejected(summary.account_id).await);
+            return Err(mail.password_rejected(summary.account_id, &e).await);
         }
         Err(e) => return Err(mail_error(&e)),
     };
@@ -1460,7 +1806,7 @@ pub async fn body(
                 Some(MessageHtmlView::not_shown(MessageHtmlStatus::Busy))
             }
             Err(e) if e.code == MailCode::AuthenticationFailed => {
-                return Err(mail.password_rejected(summary.account_id).await);
+                return Err(mail.password_rejected(summary.account_id, &e).await);
             }
             Err(e) => return Err(mail_error(&e)),
         }
@@ -1494,44 +1840,25 @@ enum SyncTarget {
 }
 
 /// Starts a sync in the background and waits for it up to [`SYNC_WAIT`].
+///
+/// It runs in the person's sync slot ([`MailAccess::sync_pressed`]): a Sync of
+/// an account that is syncing in the background joins that sync; a background
+/// sync of another account makes way for it (as for a Sync of a folder).
 async fn run_sync(mail: MailAccess, target: SyncTarget) -> ApiResult<Response> {
-    let slot = mail.begin_sync()?;
+    if let SyncTarget::Account(id) = target {
+        // Only for an account this session sees, before it waits for or joins
+        // anything: a background sync may cover accounts that another session
+        // of the person reaches.
+        mail.mail()
+            .list_folders(id)
+            .await
+            .map_err(|e| mail_error(&e))?;
+    }
     let task_mail = mail.clone();
     let task = tokio::spawn(async move {
-        let _slot = slot;
-        let handle = task_mail.mail();
-        let (result, account) = match target {
-            SyncTarget::Account(id) => (
-                handle.sync_account(id).await.map(|r| SyncResultView {
-                    status: SyncStatus::Completed,
-                    new_messages: r.folders.iter().map(|f| f.new_messages).sum(),
-                    failed_folders: u32::try_from(r.failed.len()).unwrap_or(u32::MAX),
-                    partial: !r.deferred.is_empty() || r.folders.iter().any(|f| f.partial),
-                }),
-                Some(id),
-            ),
-            SyncTarget::Folder(id) => {
-                let r = handle.sync_folder(id).await.map(|r| SyncResultView {
-                    status: SyncStatus::Completed,
-                    new_messages: r.new_messages,
-                    failed_folders: 0,
-                    partial: r.partial,
-                });
-                let account = if matches!(&r, Err(e) if e.code == MailCode::AuthenticationFailed) {
-                    folder_account(handle, id).await
-                } else {
-                    None
-                };
-                (r, account)
-            }
-        };
-        match result {
-            Ok(view) => Ok(view),
-            Err(e) if e.code == MailCode::AuthenticationFailed => Err(match account {
-                Some(a) => task_mail.password_rejected(a).await,
-                None => mail_error(&e),
-            }),
-            Err(e) => Err(mail_error(&e)),
+        match target {
+            SyncTarget::Account(id) => account_sync(&task_mail, id).await,
+            SyncTarget::Folder(id) => folder_sync(&task_mail, id).await,
         }
     });
     match tokio::time::timeout(SYNC_WAIT, task).await {
@@ -1550,6 +1877,104 @@ async fn run_sync(mail: MailAccess, target: SyncTarget) -> ApiResult<Response> {
             }),
         )
             .into_response()),
+    }
+}
+
+/// The view of a finished account sync.
+fn account_sync_view(r: &wemailit_core::AccountSyncReport) -> SyncResultView {
+    SyncResultView {
+        status: SyncStatus::Completed,
+        new_messages: r.folders.iter().map(|f| f.new_messages).sum(),
+        failed_folders: u32::try_from(r.failed.len()).unwrap_or(u32::MAX),
+        partial: !r.deferred.is_empty() || r.folders.iter().any(|f| f.partial),
+    }
+}
+
+/// A Sync of account `id` pressed by the person. It runs in their sync slot,
+/// or, while a background sync of the account runs, waits for that sync and
+/// answers with its result as if it had run it. Either way the result is
+/// handled the same: a refused stored password as on any request
+/// ([`MailAccess::password_rejected`], which the background sync never does
+/// itself; for a joined one, the password the background sync started with,
+/// [`MailAccess::joined_password_rejected`]), and a success pushes the
+/// account's next background sync on. A joined refusal of a password older
+/// than the one stored now deletes nothing: the Sync runs itself (once, not
+/// taken from the rate limit again).
+async fn account_sync(mail: &MailAccess, id: AccountId) -> Result<SyncResultView, AppError> {
+    let handle = mail.mail();
+    let run = |slot: SyncSlot| async move {
+        let _slot = slot;
+        handle.sync_account(id).await
+    };
+    let mut pressed = mail.sync_pressed(Some(id), run).await?;
+    let mut again = true;
+    loop {
+        let (result, joined) = match pressed {
+            PressedSync::Ran(result) => (result, None),
+            PressedSync::Joined(shared) => (shared.result, Some(shared.version)),
+        };
+        return match result {
+            Ok(report) => {
+                mail.report_manual_sync(id);
+                Ok(account_sync_view(&report))
+            }
+            Err(e) if e.code == MailCode::AuthenticationFailed => match joined {
+                None => Err(mail.password_rejected(id, &e).await),
+                Some(refused) => {
+                    let stored = mail.stored_password_version(id).await?;
+                    match JoinedRefusal::of(refused, stored) {
+                        JoinedRefusal::Stale if again => {
+                            again = false;
+                            pressed = mail.sync_in_slot(Some(id), run).await?;
+                            continue;
+                        }
+                        // Again stale (a third password): nothing is deleted
+                        // and no session ends.
+                        JoinedRefusal::Stale => Err(mail.stale_refusal(id).await),
+                        JoinedRefusal::Handle(version) => {
+                            Err(mail.joined_password_rejected(id, &e, version).await)
+                        }
+                    }
+                }
+            },
+            Err(e) => Err(mail_error(&e)),
+        };
+    }
+}
+
+/// A Sync of folder `id` pressed by the person, in their sync slot (a
+/// background sync gives way first).
+async fn folder_sync(mail: &MailAccess, id: FolderId) -> Result<SyncResultView, AppError> {
+    let handle = mail.mail();
+    let result = match mail
+        .sync_pressed(None, |slot| async move {
+            let _slot = slot;
+            handle.sync_folder(id).await
+        })
+        .await?
+    {
+        PressedSync::Ran(result) => result,
+        // A folder Sync never joins.
+        PressedSync::Joined(_) => {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "a folder sync joined a background sync"
+            )))
+        }
+    };
+    match result {
+        Ok(r) => Ok(SyncResultView {
+            status: SyncStatus::Completed,
+            new_messages: r.new_messages,
+            failed_folders: 0,
+            partial: r.partial,
+        }),
+        Err(e) if e.code == MailCode::AuthenticationFailed => {
+            Err(match folder_account(handle, id).await {
+                Some(account) => mail.password_rejected(account, &e).await,
+                None => mail_error(&e),
+            })
+        }
+        Err(e) => Err(mail_error(&e)),
     }
 }
 
@@ -1580,13 +2005,13 @@ async fn folder_account(
     responses(
         (status = 200, description = "Finished", body = SyncResultView),
         (status = 202, description = "Still running in the background", body = SyncResultView),
-        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended), or when your session ended while this Sync waited for another (it did not run)", body = ApiError),
         (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
-        (status = 409, description = "`sync_in_progress`", body = ApiError),
+        (status = 409, description = "`sync_in_progress`: a Sync of this account that you pressed earlier is still running or three Syncs of yours already wait (or, very unlikely, a background sync did not give way within 10 seconds, or three background syncs of the account that this Sync joined in a row ended without a result). A Sync of another account or folder that you pressed is waited for (at most three wait); a Sync of an account that is syncing in the background joins that sync and answers with its result; a background sync of another account gives way", body = ApiError),
         (status = 422, description = "`mail_authentication_failed`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
-        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`, also when the mail server refused a password older than the one stored by then (nothing was deleted; try again)", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
 )]
@@ -1607,13 +2032,13 @@ pub async fn sync_account(mail: MailAccess, Path(account): Path<String>) -> ApiR
     responses(
         (status = 200, description = "Finished", body = SyncResultView),
         (status = 202, description = "Still running in the background", body = SyncResultView),
-        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended), or when your session ended while this Sync waited for another (it did not run)", body = ApiError),
         (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such folder of yours", body = ApiError),
-        (status = 409, description = "`sync_in_progress`", body = ApiError),
+        (status = 409, description = "`sync_in_progress`: three Syncs of yours already wait, or, very unlikely, a background sync did not give way within 10 seconds. A Sync you pressed earlier is waited for (at most three wait); a background sync gives way", body = ApiError),
         (status = 422, description = "`mail_authentication_failed`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
-        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`, also when the mail server refused a password older than the one stored by then (nothing was deleted; try again)", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
 )]
@@ -1888,6 +2313,16 @@ pub async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A joined refusal is about the password the background sync started
+    /// with: handled for that version while it is the one stored (or none
+    /// is), stale (nothing deleted, the Sync runs itself) once a newer one is.
+    #[test]
+    fn a_joined_refusal_of_an_older_password_is_stale() {
+        assert_eq!(JoinedRefusal::of(5, Some(5)), JoinedRefusal::Handle(5));
+        assert_eq!(JoinedRefusal::of(5, None), JoinedRefusal::Handle(5));
+        assert_eq!(JoinedRefusal::of(5, Some(9)), JoinedRefusal::Stale);
+    }
 
     #[test]
     fn running_searches_are_counted_per_person() {

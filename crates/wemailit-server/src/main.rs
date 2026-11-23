@@ -63,6 +63,7 @@ Configuration is read from environment variables:
   WEMAILIT_HTML_WORKER_MEMORY_MB          memory per HTML mail display  (default 256, at least 250)
   WEMAILIT_HTML_WORKER                    process | in-process (development only)
   WEMAILIT_HTML_WORKER_ALLOW_IN_PROCESS   1 to let a release build use in-process
+  WEMAILIT_BACKGROUND_SYNC_MINUTES        background mail sync interval (default 5; 0: off)
 ";
 
 /// The HTML mail worker's memory limit where the operating system gives none
@@ -299,8 +300,14 @@ async fn serve(config: Config) -> Result<()> {
     options.mail.html_worker = html_worker_setting(&config)?;
     check_html_worker(&options.mail.html_worker, &options.mail.limits).await;
     options.sso.max_people = config.sso_max_people;
+    let engine_limits = options.mail.limits.clone();
     let state = AppState::open(options, keys)?;
     let _housekeeping = state.spawn_housekeeping();
+    let background =
+        state.start_configured_background_sync(config.background_sync_minutes, &engine_limits)?;
+    if background.is_none() {
+        tracing::info!("background mail sync is off (WEMAILIT_BACKGROUND_SYNC_MINUTES=0)");
+    }
 
     let app = wemailit_server::app(&state, &config.web_dir);
     let listener = tokio::net::TcpListener::bind(config.bind)
@@ -316,9 +323,12 @@ async fn serve(config: Config) -> Result<()> {
         write_timeout_seconds = limits.write_timeout.as_secs(),
         "wemailit-server listening"
     );
-    wemailit_server::serve::serve(listener, app, limits, shutdown_signal())
-        .await
-        .context("server error")?;
+    let served = wemailit_server::serve::serve(listener, app, limits, shutdown_signal()).await;
+    // Before the engine goes: background syncs end with the server.
+    if let Some(background) = background {
+        background.stop().await;
+    }
+    served.context("server error")?;
     tracing::info!("shut down cleanly");
     Ok(())
 }

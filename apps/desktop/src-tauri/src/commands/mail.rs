@@ -16,14 +16,30 @@
 //! the app does not exit while any runs (`RunEvent::ExitRequested` in
 //! `lib.rs`, see [`MailHost::in_flight`]). The engine itself already runs a
 //! send in its own task and records its outcome under the idempotency key.
+//!
+//! **Background sync.** [`MailHost::start_background_sync`] runs the engine's
+//! shared scheduler ([`wemailit_core::background`]) over the local owner's
+//! accounts, every [`BACKGROUND_SYNC_INTERVAL`] each, in the same sync slot as
+//! `mail_sync_account` ([`wemailit_core::background::SyncSlots`]: a Sync of the
+//! same account pressed meanwhile joins it, a Sync of another account makes it
+//! give way) and with [`MailHost::after_sync`] for the recorded status and a
+//! refused password (except that a background sync never records Cannot
+//! Connect). An account showing "Password Needed" is not synced by itself
+//! until its password changes or a Sync you press works. The app starts it in
+//! `setup` and stops it before it exits ([`MailHost::wind_down`]); it holds no
+//! [`InFlightGuard`]: a sync cut off at exit keeps what it synced.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
+use wemailit_core::background::{
+    gave_way_error, Attempt, BackgroundHost, BackgroundSync, BackgroundSyncConfig, Candidate,
+    CandidatesUnavailable, ManualSyncs, PressedSync, SharedResult, SyncResult, SyncSlots,
+};
 use wemailit_core::{
     AccountId, ActionSelection, AuthDetail, ConversationId, DraftLink, Engine,
     ErrorCode as MailCode, FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId,
@@ -91,6 +107,10 @@ struct Inner {
     /// The confirmation of a new mail server in Server Settings
     /// ([`MailHost::set_server_confirm`]).
     server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
+    /// Background sync while it runs ([`MailHost::start_background_sync`]).
+    background: Mutex<Option<BackgroundSync<AccountId>>>,
+    /// The one sync slot, for `mail_sync_account` and background syncs.
+    sync_slots: SyncSlots<(), Shared>,
 }
 
 #[derive(Debug, Default)]
@@ -102,7 +122,6 @@ struct State {
     actions: Window,
     checks: Window,
     downloads: Window,
-    syncing: bool,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -117,10 +136,25 @@ struct State {
     password_epochs: HashMap<i64, u64>,
 }
 
+/// What a background sync shares with a Sync of the same account pressed
+/// meanwhile: the engine's result and the password epoch it started at, so
+/// the Sync records it as its own ([`MailHost::after_sync`], which counts
+/// for nothing if the password changed since).
+#[derive(Debug, Clone)]
+struct Shared {
+    epoch: u64,
+    result: SyncResult,
+}
+
+impl SharedResult for Shared {
+    fn sync_result(&self) -> &SyncResult {
+        &self.result
+    }
+}
+
 /// Which counter a [`Slot`] releases.
 #[derive(Debug, Clone, Copy)]
 enum SlotKind {
-    Sync,
     Send,
     Search,
     Action,
@@ -139,7 +173,6 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let mut state = self.inner.lock_state();
         match self.kind {
-            SlotKind::Sync => state.syncing = false,
             SlotKind::Send => state.sending = false,
             SlotKind::Search => state.searching = state.searching.saturating_sub(1),
             SlotKind::Action => state.acting = state.acting.saturating_sub(1),
@@ -191,6 +224,8 @@ impl MailHost {
                 in_flight: InFlight::default(),
                 save_dialog: OnceLock::new(),
                 server_confirm: OnceLock::new(),
+                background: Mutex::new(None),
+                sync_slots: SyncSlots::new(),
             }),
         }
     }
@@ -229,12 +264,6 @@ impl MailHost {
         let mut state = self.inner.lock_state();
         let policy = &self.inner.policy;
         match kind {
-            SlotKind::Sync => {
-                if state.syncing {
-                    return Err(CommandError::sync_in_progress());
-                }
-                state.syncing = true;
-            }
             SlotKind::Send => {
                 if state.sending {
                     return Err(CommandError::mail_busy(
@@ -426,24 +455,25 @@ impl MailHost {
     /// removal (Credential Manager has answered "not found" for an entry that
     /// exists). A timeout, a network error or "try later" removes nothing.
     /// Nothing at all when the account's passwords or servers changed since
-    /// the sync started.
+    /// the sync started. A background sync ([`SyncMode::Background`]) never
+    /// records Cannot Connect: a laptop that wakes up offline, or a network
+    /// that comes and goes, would otherwise show every account as Cannot
+    /// Connect until the next sync; the account keeps the state it showed until
+    /// a sync works or one you press fails (it is tried again with the
+    /// scheduler's backoff meanwhile). Nor does it ever remove a password:
+    /// with nobody there it records Password Needed and the account is parked
+    /// with its password kept; a Sync you press (or one that joined the
+    /// background sync, with the epoch it started at) removes it.
     pub(super) async fn after_sync(
         &self,
         mail: &OwnerHandle,
         account: AccountId,
         epoch: u64,
         result: Result<(), &wemailit_core::MailError>,
+        mode: SyncMode,
     ) {
-        let (status, remove) = match result {
-            Ok(()) => (AccountStatus::Connected, false),
-            Err(e) => match AccountStatus::after_failure(e) {
-                Some(status) => (
-                    status,
-                    status == AccountStatus::PasswordNeeded
-                        && e.auth == Some(AuthDetail::CredentialsRefused),
-                ),
-                None => return,
-            },
+        let Some((status, remove)) = to_record(result, mode) else {
+            return;
         };
         let _passwords = self.lock_passwords().await;
         if self.password_epoch(account) != epoch {
@@ -460,6 +490,28 @@ impl MailHost {
             }
         }
         self.record_status(account, status).await;
+    }
+}
+
+/// What a finished sync records ([`MailHost::after_sync`]): the status, and
+/// whether the saved password is removed; `None` for nothing.
+fn to_record(
+    result: Result<(), &wemailit_core::MailError>,
+    mode: SyncMode,
+) -> Option<(AccountStatus, bool)> {
+    match result {
+        Ok(()) => Some((AccountStatus::Connected, false)),
+        Err(e) => match AccountStatus::after_failure(e)? {
+            AccountStatus::CannotConnect if mode == SyncMode::Background => None,
+            // Nobody is there: the refused password is kept (parked); only a
+            // Sync the person presses (or one that joined) removes it.
+            status => Some((
+                status,
+                mode == SyncMode::Manual
+                    && status == AccountStatus::PasswordNeeded
+                    && e.auth == Some(AuthDetail::CredentialsRefused),
+            )),
+        },
     }
 }
 
@@ -742,34 +794,321 @@ fn limits(host: &MailHost, _: NoArgs) -> Result<MailLimitsView, CommandError> {
 
 /// Starts a sync in a task of its own and waits for it up to the policy's
 /// `sync_wait`; a longer sync goes on ("running").
+///
+/// It runs in the one sync slot ([`SyncSlots::sync_pressed`]): while a
+/// background sync of the same account runs, this joins it (waits for it and
+/// answers with its result, recorded as this Sync's own); a background sync
+/// of another account gives way first. If a joined background sync gave way
+/// or was stopped, this one takes the slot and runs itself. A Sync of another
+/// account pressed earlier and still running is waited for (presses take
+/// turns); only one of the same account answers `sync_in_progress`. A Sync
+/// that worked pushes the account's next background sync one interval on.
 async fn sync_account(host: &MailHost, args: AccountArgs) -> Result<SyncResultView, CommandError> {
     let account = AccountId(id(args.account_id)?);
     host.hit(|s| &mut s.syncs, |p| p.syncs)?;
     let mail = host.mail()?;
-    let slot = host.slot(SlotKind::Sync)?;
     let task_host = host.clone();
     let task = tokio::spawn(async move {
-        let _slot = slot;
-        // Read before the sync starts, under the password lock: a password
-        // change or a Server Settings check holds it while it runs and bumps
-        // the epoch, so this sync either waits for it and reads the new epoch,
-        // or started before it and its outcome counts for nothing.
-        let epoch = {
-            let _passwords = task_host.lock_passwords().await;
-            task_host.password_epoch(account)
+        let run_host = task_host.clone();
+        let run_mail = mail.clone();
+        let pressed = task_host
+            .inner
+            .sync_slots
+            .sync_pressed(&(), Some(account), |slot| async move {
+                let _slot = slot;
+                run_account_sync(&run_host, &run_mail, account).await
+            })
+            .await
+            .map_err(|_| CommandError::sync_in_progress())?;
+        let result = match pressed {
+            PressedSync::Ran(result) => result,
+            PressedSync::Joined(shared) => {
+                task_host
+                    .after_sync(
+                        &mail,
+                        account,
+                        shared.epoch,
+                        shared.result.as_ref().map(|_| ()),
+                        SyncMode::Manual,
+                    )
+                    .await;
+                shared.result
+            }
         };
-        let result = mail.sync_account(account).await;
-        // Kept for the Accounts page and the main window (also when the
-        // command stopped waiting).
-        task_host
-            .after_sync(&mail, account, epoch, result.as_ref().map(|_| ()))
-            .await;
+        if result.is_ok() {
+            task_host.report_manual_sync(account);
+        }
         result.map(SyncResultView::from).map_err(|e| mail_error(&e))
     });
     match tokio::time::timeout(host.inner.policy.sync_wait, task).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err(CommandError::internal()),
         Err(_) => Ok(SyncResultView::running()),
+    }
+}
+
+/// Whether a sync was asked for or runs by itself ([`MailHost::after_sync`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SyncMode {
+    /// `mail_sync_account` (also one that joined a background sync), and
+    /// account checks.
+    Manual,
+    /// Background sync: records no Cannot Connect.
+    Background,
+}
+
+/// The password epoch of `account` now, read under the password lock: a
+/// password change or a Server Settings check holds it while it runs and bumps
+/// the epoch, so a sync that reads it first either waits for that and reads
+/// the new epoch, or started before it and its outcome counts for nothing.
+async fn current_epoch(host: &MailHost, account: AccountId) -> u64 {
+    let _passwords = host.lock_passwords().await;
+    host.password_epoch(account)
+}
+
+/// Syncs `account` for `mail_sync_account`, in the sync slot the caller holds,
+/// and records what it found ([`MailHost::after_sync`]).
+async fn run_account_sync(host: &MailHost, mail: &OwnerHandle, account: AccountId) -> SyncResult {
+    let epoch = current_epoch(host, account).await;
+    let result = mail.sync_account(account).await;
+    // Kept for the Accounts page and the main window (also when the command
+    // stopped waiting).
+    host.after_sync(
+        mail,
+        account,
+        epoch,
+        result.as_ref().map(|_| ()),
+        SyncMode::Manual,
+    )
+    .await;
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Background sync
+// ---------------------------------------------------------------------------
+
+/// How often each account syncs by itself on the desktop. A constant for now:
+/// a setting needs its place in Settings first.
+pub const BACKGROUND_SYNC_INTERVAL: Duration = wemailit_core::background::DEFAULT_INTERVAL;
+
+/// How often the desktop reads its accounts again for background sync.
+pub const BACKGROUND_REFRESH: Duration = Duration::from_secs(15);
+
+/// The desktop's background sync numbers: every [`BACKGROUND_SYNC_INTERVAL`]
+/// per account with the shared jitter and backoff, one sync at a time (the
+/// desktop's one sync slot), its accounts read again every
+/// [`BACKGROUND_REFRESH`], and an account's first sync 10 to 40 seconds after
+/// it is first seen: after the app starts, or within 15 seconds of being
+/// added (so 10 to 55 seconds after that).
+pub fn background_sync_config() -> BackgroundSyncConfig {
+    let mut config = BackgroundSyncConfig::every(BACKGROUND_SYNC_INTERVAL);
+    config.first_delay = Duration::from_secs(10);
+    config.first_spread = Duration::from_secs(30);
+    config.refresh = BACKGROUND_REFRESH;
+    config
+}
+
+/// The desktop as a [`BackgroundHost`]: every account of the local owner, in
+/// one group. An account whose last sync or check found "Password Needed" is
+/// not ready (the saved password was refused, or is missing) until a password
+/// change, a check or a Sync that works records something else; its password
+/// epoch is the credential token. A sync takes the one sync slot (see
+/// [`SyncSlots`]: a Sync of the same account pressed meanwhile joins it, one
+/// of another account makes it give way) and records what it found with
+/// [`MailHost::after_sync`] in [`SyncMode::Background`].
+///
+/// Holds the host weakly: the loop it drives is owned by the host.
+#[derive(Debug)]
+struct DesktopSync {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl DesktopSync {
+    fn host(&self) -> Option<MailHost> {
+        self.inner.upgrade().map(|inner| MailHost { inner })
+    }
+}
+
+impl BackgroundHost for DesktopSync {
+    type Key = AccountId;
+
+    async fn candidates(&self) -> Result<Vec<Candidate<AccountId>>, CandidatesUnavailable> {
+        let Some(host) = self.host() else {
+            return Ok(Vec::new());
+        };
+        let Ok(mail) = host.mail() else {
+            return Ok(Vec::new());
+        };
+        let accounts = mail.accounts().await.map_err(|_| CandidatesUnavailable)?;
+        let mut out = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            let recorded = mail
+                .sync_outcome(account.id)
+                .await
+                .map_err(|_| CandidatesUnavailable)?;
+            let refused =
+                recorded.is_some_and(|r| r.outcome == wemailit_core::SyncOutcome::PasswordNeeded);
+            out.push(Candidate {
+                key: account.id,
+                group: String::new(),
+                ready: !refused,
+                credential: host.password_epoch(account.id),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn sync(&self, account: AccountId) -> Attempt {
+        let Some(host) = self.host() else {
+            return Attempt::Skipped;
+        };
+        let Ok(mail) = host.mail() else {
+            return Attempt::Skipped;
+        };
+        // Read before the slot is taken: waiting for the password lock (a
+        // password change or a Server Settings check holds it) never holds
+        // the slot, so a Sync pressed meanwhile is not kept waiting.
+        let epoch = current_epoch(&host, account).await;
+        let Some(slot) = host.inner.sync_slots.begin_background(&(), account) else {
+            return Attempt::Busy;
+        };
+        let result = slot
+            .until_give_way(mail.sync_account_in_background(account))
+            .await
+            .unwrap_or_else(|| Err(gave_way_error()));
+        // Recorded in a task of its own: it waits for the password lock, and
+        // a Sync of another account pressed meanwhile is not kept waiting for
+        // that (the slot gives way; the task goes on and records it once the
+        // lock is free, a Sync that joined recording the same result). It
+        // counts as mail work (`in_flight`, waited for before the app exits)
+        // and holds the host only weakly until it runs.
+        let recording = tokio::spawn({
+            let work = host.inner.in_flight.start();
+            let weak = Arc::downgrade(&host.inner);
+            let outcome = result.as_ref().map(|_| ()).map_err(Clone::clone);
+            async move {
+                let _work = work;
+                let Some(host) = weak.upgrade().map(|inner| MailHost { inner }) else {
+                    return;
+                };
+                let Ok(mail) = host.mail() else { return };
+                host.after_sync(
+                    &mail,
+                    account,
+                    epoch,
+                    outcome.as_ref().copied(),
+                    SyncMode::Background,
+                )
+                .await;
+            }
+        });
+        let _ = slot.until_give_way(recording).await;
+        // The slot is let go before a Sync that joined answers with this.
+        slot.finish(Shared { epoch, result })
+    }
+}
+
+impl MailHost {
+    /// Starts background sync with `config` on `runtime`, unless it runs
+    /// already or the engine did not start.
+    pub fn start_background_sync(
+        &self,
+        config: BackgroundSyncConfig,
+        runtime: &tokio::runtime::Handle,
+    ) {
+        if self.inner.engine.is_none() {
+            return;
+        }
+        let mut running = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if running.as_ref().is_some_and(|b| !b.is_finished()) {
+            return;
+        }
+        let host = Arc::new(DesktopSync {
+            inner: Arc::downgrade(&self.inner),
+        });
+        *running = Some(BackgroundSync::spawn(host, config, runtime));
+        tracing::info!("background mail sync is on");
+    }
+
+    /// Whether background sync runs.
+    pub fn background_sync_running(&self) -> bool {
+        self.inner
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|b| !b.is_finished())
+    }
+
+    /// How many Syncs wait for the running background sync now (tests).
+    #[doc(hidden)]
+    pub fn joined_background_syncs(&self) -> usize {
+        self.inner.sync_slots.joined(&())
+    }
+
+    /// Whether a sync (pressed or in the background) runs now (tests).
+    #[doc(hidden)]
+    pub fn sync_running(&self) -> bool {
+        self.inner.sync_slots.is_running(&())
+    }
+
+    /// A Sync of `account` the person pressed worked: told to background sync.
+    fn report_manual_sync(&self, account: AccountId) {
+        let manual: Option<ManualSyncs<AccountId>> = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(BackgroundSync::manual_syncs);
+        if let Some(manual) = manual {
+            manual.synced(account);
+        }
+    }
+
+    /// Stops background sync and waits until it and the sync it runs have
+    /// ended (a sync stopped half-way keeps what it synced). Does nothing when
+    /// it does not run.
+    pub async fn stop_background_sync(&self) {
+        let running = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(background) = running {
+            background.stop().await;
+            tracing::info!("background mail sync stopped");
+        }
+    }
+
+    /// Whether exiting must wait: background sync runs, or sends, Sent copies
+    /// or mail changes do ([`Self::wind_down`]).
+    pub fn needs_wind_down(&self) -> bool {
+        self.in_flight().count() > 0 || self.background_sync_running()
+    }
+
+    /// Before the app exits: stops background sync (at most `stop_wait`; its
+    /// running sync ends, keeping what it synced, so no sync outlives the
+    /// engine), then waits for sends, Sent copies and mail changes, at most
+    /// `grace`. Returns whether that work finished in time.
+    pub async fn wind_down(&self, stop_wait: Duration, grace: Duration) -> bool {
+        if tokio::time::timeout(stop_wait, self.stop_background_sync())
+            .await
+            .is_err()
+        {
+            tracing::warn!("background mail sync did not stop in time");
+        }
+        let work = self.in_flight().clone();
+        if work.count() > 0 {
+            tracing::info!(running = work.count(), "waiting for mail work before exit");
+        }
+        work.wait_idle(grace).await
     }
 }
 
@@ -1119,6 +1458,49 @@ async fn sent_copy(host: &MailHost, args: SentCopyArgs) -> Result<SentCopyView, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_sync_never_records_cannot_connect_nor_removes_a_password() {
+        use wemailit_core::{AuthDetail, ErrorCode, MailError};
+        let error = |code: ErrorCode, auth: Option<AuthDetail>| MailError {
+            code,
+            message: "x".to_owned(),
+            field: None,
+            rejected: Vec::new(),
+            auth,
+        };
+        let offline = error(ErrorCode::ConnectionFailed, None);
+        let slow = error(ErrorCode::Timeout, None);
+        for e in [&offline, &slow] {
+            assert_eq!(
+                to_record(Err(e), SyncMode::Manual),
+                Some((AccountStatus::CannotConnect, false))
+            );
+            assert_eq!(to_record(Err(e), SyncMode::Background), None);
+        }
+        for mode in [SyncMode::Manual, SyncMode::Background] {
+            assert_eq!(
+                to_record(Ok(()), mode),
+                Some((AccountStatus::Connected, false))
+            );
+            let refused = error(
+                ErrorCode::AuthenticationFailed,
+                Some(AuthDetail::CredentialsRefused),
+            );
+            // Removed only by a Sync the person pressed (or joined).
+            assert_eq!(
+                to_record(Err(&refused), mode),
+                Some((AccountStatus::PasswordNeeded, mode == SyncMode::Manual))
+            );
+            let plain_no = error(ErrorCode::AuthenticationFailed, None);
+            assert_eq!(
+                to_record(Err(&plain_no), mode),
+                Some((AccountStatus::PasswordNeeded, false))
+            );
+            let busy = error(ErrorCode::Busy, None);
+            assert_eq!(to_record(Err(&busy), mode), None);
+        }
+    }
 
     #[test]
     fn json_size_counts_strings_and_stops_early() {

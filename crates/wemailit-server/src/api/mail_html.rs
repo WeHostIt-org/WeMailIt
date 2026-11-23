@@ -204,12 +204,12 @@ async fn build(mail: &MailAccess, message: &str) -> Result<String, AppError> {
         },
         // All display slots are taken: the text needs no sanitising.
         Err(e) if e.code == MailCode::Busy => Some(BUSY_NOTICE),
-        Err(e) if rejected(&e) => return Err(mail.password_rejected(summary.account_id).await),
+        Err(e) if rejected(&e) => return Err(mail.password_rejected(summary.account_id, &e).await),
         Err(e) => return Err(mail_error(&e)),
     };
     let body = match mail.mail().fetch_body(id).await {
         Ok(b) => b,
-        Err(e) if rejected(&e) => return Err(mail.password_rejected(summary.account_id).await),
+        Err(e) if rejected(&e) => return Err(mail.password_rejected(summary.account_id, &e).await),
         Err(e) => return Err(mail_error(&e)),
     };
     Ok(text_document(notice, body.text.as_deref()))

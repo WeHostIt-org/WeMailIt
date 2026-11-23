@@ -714,8 +714,8 @@ async fn the_private_network_statement_is_stored_and_off_by_default() {
 }
 
 /// Finding 10: a password rejected late (by a sync that started before a newer
-/// password was stored) deletes only the password it used; the newer password and
-/// the session that stored it stay.
+/// password was stored) deletes nothing: the newer password and every session
+/// stay, and the Sync answers `502` to be tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_rejection_keeps_a_newer_password_and_its_session() {
     let (fake, s) = mailfake::start().await;
@@ -756,10 +756,14 @@ async fn a_late_rejection_keeps_a_newer_password_and_its_session() {
         StatusCode::OK,
         "the session that stored it stays"
     );
+    // The refusal was about a password no longer stored: no session ends
+    // (a stale refusal ends nothing; a later refusal of the stored password
+    // is handled as always), and the Sync is answered with a retryable error.
+    assert_eq!(stalled.status, StatusCode::BAD_GATEWAY, "{}", stalled.body);
     assert_eq!(
         old.get("/api/v1/auth/session").await.status,
-        StatusCode::UNAUTHORIZED,
-        "the older session ends"
+        StatusCode::OK,
+        "a stale refusal ends no session"
     );
     let r = new.send(Method::POST, &sync, None, &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);

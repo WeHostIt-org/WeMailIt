@@ -165,6 +165,10 @@ async fn attempt(
         Operation::SyncOutcomeOf => vec![handle.sync_outcome(ids.account).await.map(drop)],
         Operation::ListFolders => vec![handle.list_folders(ids.account).await.map(drop)],
         Operation::SyncAccount => vec![handle.sync_account(ids.account).await.map(drop)],
+        Operation::SyncAccountInBackground => vec![handle
+            .sync_account_in_background(ids.account)
+            .await
+            .map(drop)],
         Operation::SyncFolder => vec![handle.sync_folder(ids.folder).await.map(drop)],
         Operation::ListConversations => vec![handle
             .list_conversations(ids.folder, Paging::first(10))

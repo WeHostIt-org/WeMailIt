@@ -3622,7 +3622,7 @@
             }
           },
           "401": {
-            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended), or when your session ended while this Sync waited for another (it did not run)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3652,7 +3652,7 @@
             }
           },
           "409": {
-            "description": "`sync_in_progress`",
+            "description": "`sync_in_progress`: a Sync of this account that you pressed earlier is still running or three Syncs of yours already wait (or, very unlikely, a background sync did not give way within 10 seconds, or three background syncs of the account that this Sync joined in a row ended without a result). A Sync of another account or folder that you pressed is waited for (at most three wait); a Sync of an account that is syncing in the background joins that sync and answers with its result; a background sync of another account gives way",
             "content": {
               "application/json": {
                 "schema": {
@@ -3682,7 +3682,7 @@
             }
           },
           "502": {
-            "description": "`mail_server_unavailable`",
+            "description": "`mail_server_unavailable`, also when the mail server refused a password older than the one stored by then (nothing was deleted; try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4194,7 +4194,7 @@
             }
           },
           "401": {
-            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended), or when your session ended while this Sync waited for another (it did not run)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4224,7 +4224,7 @@
             }
           },
           "409": {
-            "description": "`sync_in_progress`",
+            "description": "`sync_in_progress`: three Syncs of yours already wait, or, very unlikely, a background sync did not give way within 10 seconds. A Sync you pressed earlier is waited for (at most three wait); a background sync gives way",
             "content": {
               "application/json": {
                 "schema": {
@@ -4254,7 +4254,7 @@
             }
           },
           "502": {
-            "description": "`mail_server_unavailable`",
+            "description": "`mail_server_unavailable`, also when the mail server refused a password older than the one stored by then (nothing was deleted; try again)",
             "content": {
               "application/json": {
                 "schema": {

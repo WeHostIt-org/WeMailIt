@@ -525,12 +525,14 @@ pub(super) async fn add_mailbox(
         .for_owner(owner)
         .restricted_to_imap(&config.imap.fingerprint());
     let secret = Secret::new(password.expose().to_owned());
+    let task_state = state.clone();
+    let public_id = user.public_id.clone();
     let task = tokio::spawn(async move {
         let accounts = handle.accounts().await?;
         let existing = accounts
             .into_iter()
             .find(|a| a.config.email.eq_ignore_ascii_case(&config.email));
-        match existing {
+        let stored = match existing {
             Some(a) if a.config.imap == config.imap && a.config.smtp == config.smtp => {
                 handle.set_password(a.id, secret).await
             }
@@ -541,7 +543,13 @@ pub(super) async fn add_mailbox(
                 handle.add_account(config, secret).await.map(drop)
             }
             None => handle.add_account(config, secret).await.map(drop),
+        };
+        if stored.is_ok() {
+            // A background sync running now started with the old password:
+            // ended (a Sync that joined it runs itself, with the new one).
+            task_state.stop_background_sync_of(&public_id);
         }
+        stored
     });
     let wait = state.mail_options().auto_add_wait;
     match tokio::time::timeout(wait, task).await {

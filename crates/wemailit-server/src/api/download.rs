@@ -322,7 +322,7 @@ pub async fn attachment(
     let content = match mail.mail().fetch_attachment(id, index).await {
         Ok(c) => c,
         Err(e) if e.code == MailCode::AuthenticationFailed => {
-            return Err(mail.password_rejected(summary.account_id).await);
+            return Err(mail.password_rejected(summary.account_id, &e).await);
         }
         Err(e) if e.code == MailCode::TooLarge => {
             return Err(AppError::new(

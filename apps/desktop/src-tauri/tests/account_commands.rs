@@ -1191,3 +1191,357 @@ async fn removing_leaves_nothing_in_credential_manager() {
     let smtp_key = SecretKey::new(OwnerId::local(), AccountId(id), SecretKind::SmtpPassword);
     assert!(f.secrets.get(&smtp_key).unwrap().is_none());
 }
+
+// ---------------------------------------------------------------------------
+// Background sync
+// ---------------------------------------------------------------------------
+
+/// How long a background sync test waits for something to happen by itself.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// Background sync every second, an account's first sync at once.
+fn fast_background() -> wemailit_core::background::BackgroundSyncConfig {
+    let mut config = wemailit_core::background::BackgroundSyncConfig::every(Duration::from_secs(1));
+    config.first_delay = Duration::ZERO;
+    config.first_spread = Duration::ZERO;
+    config.busy_retry = Duration::from_secs(1);
+    config.refresh = Duration::from_secs(1);
+    config
+}
+
+/// One background sync of each account at once, then none for an hour (also
+/// after a busy or failed one): for looking at one background sync.
+fn one_background() -> wemailit_core::background::BackgroundSyncConfig {
+    let hour = Duration::from_hours(1);
+    let mut config = wemailit_core::background::BackgroundSyncConfig::every(hour);
+    config.first_delay = Duration::ZERO;
+    config.first_spread = Duration::ZERO;
+    config.busy_retry = hour;
+    config
+}
+
+/// Polls `done` until it holds, failing after [`DEADLINE`].
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed() < DEADLINE, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+impl Fixture {
+    /// The subjects in the INBOX of account `id`, read without syncing.
+    async fn inbox_subjects(&self, id: i64) -> Vec<String> {
+        let folders = self.call("mail_folders", json!({ "accountId": id })).await;
+        let Some(inbox) = folders
+            .as_array()
+            .and_then(|f| f.iter().find(|f| f["role"] == "inbox"))
+            .map(|f| num(&f["id"]))
+        else {
+            return Vec::new();
+        };
+        let page = self
+            .call("mail_conversations", json!({ "folderId": inbox }))
+            .await;
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["subject"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Waits (polling, up to [`DEADLINE`]) until `subject` is in the INBOX.
+    async fn wait_for_subject(&self, id: i64, subject: &str) {
+        let started = std::time::Instant::now();
+        while !self.inbox_subjects(id).await.iter().any(|s| s == subject) {
+            assert!(
+                started.elapsed() < DEADLINE,
+                "{subject:?} did not arrive by itself"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Waits until the account's recorded status is `status`.
+    async fn wait_for_status(&self, status: &str) {
+        let started = std::time::Instant::now();
+        while self.list().await[0]["state"]["status"] != status {
+            assert!(started.elapsed() < DEADLINE, "never {status}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+/// New mail arrives without pressing Sync; Sync pressed while a background
+/// sync of the account runs joins it, and works once it is done; a refused
+/// password records Password Needed and is not tried again until it is
+/// changed, but only a Sync pressed removes it; stopping ends it all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_sync_brings_new_mail_and_waits_for_a_new_password() {
+    let f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.mail
+        .start_background_sync(fast_background(), &tokio::runtime::Handle::current());
+    assert!(f.mail.background_sync_running());
+
+    // The first sync and a new message come by themselves.
+    f.wait_for_subject(id, "Welcome").await;
+    f.imap
+        .add_message("INBOX", "m2@example.net", "Fresh News", "Just in.");
+    f.wait_for_subject(id, "Fresh News").await;
+    assert_eq!(f.list().await[0]["state"]["status"], "connected");
+    f.mail.stop_background_sync().await;
+
+    // Sync pressed while a background sync of the account runs: it joins it,
+    // waits for it and answers with its result, without a sync of its own.
+    let (reached, release) = f.imap.hold("LIST");
+    f.mail
+        .start_background_sync(one_background(), &tokio::runtime::Handle::current());
+    tokio::time::timeout(DEADLINE, reached.notified())
+        .await
+        .expect("a background sync started");
+    f.imap
+        .add_message("INBOX", "joined@example.net", "Joined News", "Held.");
+    let logins = f.imap.logins();
+    let (sync, ()) = tokio::join!(
+        f.call("mail_sync_account", json!({ "accountId": id })),
+        async {
+            wait_until("the Sync joined", || f.mail.joined_background_syncs() == 1).await;
+            release.notify_one();
+        }
+    );
+    assert_eq!(sync["status"], "completed");
+    assert_eq!(f.imap.logins(), logins, "the Sync ran no sync of its own");
+    assert!(f
+        .inbox_subjects(id)
+        .await
+        .contains(&"Joined News".to_owned()));
+    // Once it is done, Sync runs by itself.
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+    f.mail.stop_background_sync().await;
+    f.mail
+        .start_background_sync(fast_background(), &tokio::runtime::Handle::current());
+
+    // The password changes on the mail server: the background sync's refusal
+    // records Password Needed but, with nobody there, keeps the saved
+    // password (only a Sync the person presses removes it).
+    f.imap.add_user(ADA, NEW_PASSWORD);
+    f.wait_for_status("password_needed").await;
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(ADA_PASSWORD)
+    );
+    // Not tried again.
+    let connections = f.imap.connections();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(f.imap.connections(), connections, "tried again");
+    // A Sync pressed now handles the refusal: the password is removed.
+    let e = f
+        .fail("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(code(&e), "mail_authentication_failed");
+    assert_eq!(f.saved(id, SecretKind::ImapPassword), None);
+
+    // Changing the password: background sync resumes.
+    f.call(
+        "account_change_password",
+        json!({ "accountId": id, "password": NEW_PASSWORD }),
+    )
+    .await;
+    f.imap
+        .add_message("INBOX", "m3@example.net", "Back Again", "Hello.");
+    f.wait_for_subject(id, "Back Again").await;
+
+    // Stopped (as at exit): nothing syncs afterwards.
+    tokio::time::timeout(DEADLINE, f.mail.stop_background_sync())
+        .await
+        .expect("background sync stops");
+    assert!(!f.mail.background_sync_running());
+    let logins = f.imap.logins();
+    f.imap
+        .add_message("INBOX", "m4@example.net", "Too Late", "After stop.");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(f.imap.logins(), logins, "no sync after stop");
+    assert!(!f.inbox_subjects(id).await.contains(&"Too Late".to_owned()));
+    // Stopping again does nothing; without an engine nothing starts.
+    f.mail.stop_background_sync().await;
+    let none = MailHost::new(None);
+    none.start_background_sync(fast_background(), &tokio::runtime::Handle::current());
+    assert!(!none.background_sync_running());
+}
+
+/// An account showing Password Needed after a restart is not synced by itself
+/// (the saved password is kept after a plain `NO`, and is not tried again and
+/// again); a Sync that works makes it take part again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_sync_skips_an_account_showing_password_needed() {
+    let mut f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.imap.set_login_reply(Some("NO Login failed."));
+    let e = f
+        .fail("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(code(&e), "mail_authentication_failed");
+    f.reopen();
+    assert_eq!(f.list().await[0]["state"]["status"], "password_needed");
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(ADA_PASSWORD),
+        "a plain NO keeps the password"
+    );
+    f.mail
+        .start_background_sync(fast_background(), &tokio::runtime::Handle::current());
+    let connections = f.imap.connections();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(f.imap.connections(), connections, "tried by itself");
+    // The mailbox works again and Sync is pressed: it takes part again.
+    f.imap.set_login_reply(None);
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+    f.imap
+        .add_message("INBOX", "m2@example.net", "Fresh News", "Just in.");
+    f.wait_for_subject(id, "Fresh News").await;
+    f.mail.stop_background_sync().await;
+}
+
+/// A plain `NO` met by a background sync records Password Needed and parks
+/// the account (its saved password kept, not tried again); a Sync pressed
+/// once the mailbox works again brings it back into background sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_that_works_brings_back_an_account_parked_in_the_background() {
+    let f = fixture().await;
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.mail
+        .start_background_sync(fast_background(), &tokio::runtime::Handle::current());
+    f.wait_for_subject(id, "Welcome").await;
+    f.imap.set_login_reply(Some("NO Login failed."));
+    f.wait_for_status("password_needed").await;
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(ADA_PASSWORD),
+        "a plain NO keeps the password"
+    );
+    let offered = f.imap.passwords_offered().len();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(f.imap.passwords_offered().len(), offered, "tried again");
+    f.imap.set_login_reply(None);
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": id }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+    f.imap
+        .add_message("INBOX", "m2@example.net", "Fresh News", "Just in.");
+    f.wait_for_subject(id, "Fresh News").await;
+    f.mail.stop_background_sync().await;
+}
+
+/// Sync of another account pressed while a background sync runs is never
+/// told a sync is running: the background sync gives way and the Sync runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_of_another_account_makes_the_background_sync_give_way() {
+    let f = fixture().await;
+    let ada = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    let (reached, release) = f.imap.hold("LIST");
+    f.mail
+        .start_background_sync(one_background(), &tokio::runtime::Handle::current());
+    tokio::time::timeout(DEADLINE, reached.notified())
+        .await
+        .expect("a background sync of Ada's account started");
+    assert!(f.mail.sync_running());
+    // Bob's account, added while it runs (not yet seen by background sync).
+    f.imap.add_user(BOB, BOB_PASSWORD);
+    let mut bob_args = f.add_args(BOB_PASSWORD);
+    bob_args["email"] = json!(BOB);
+    bob_args["displayName"] = json!("Bob");
+    let bob = num(&f.call("account_add", bob_args).await["id"]);
+    let sync = f
+        .call("mail_sync_account", json!({ "accountId": bob }))
+        .await;
+    assert_eq!(sync["status"], "completed");
+    assert!(!f.mail.sync_running());
+    // Ada's account kept the state it had: giving way records nothing.
+    let list = f.list().await;
+    let ada_state = list
+        .iter()
+        .find(|a| num(&a["id"]) == ada)
+        .map(|a| a["state"]["status"].clone());
+    assert_eq!(ada_state, Some(json!("connected")));
+    release.notify_one();
+    f.mail.stop_background_sync().await;
+}
+
+/// A background sync waiting for the password lock (here a Server Settings
+/// check of Ada's account holds it) does not hold the sync slot, so a Sync
+/// of Bob's account pressed meanwhile is never told a sync is running: it
+/// waits for the check like any Sync, then runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_sync_waiting_for_the_password_lock_does_not_hold_the_slot() {
+    let f = fixture().await;
+    let ada = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    f.imap.add_user(BOB, BOB_PASSWORD);
+    let mut bob_args = f.add_args(BOB_PASSWORD);
+    bob_args["email"] = json!(BOB);
+    bob_args["displayName"] = json!("Bob");
+    let bob = num(&f.call("account_add", bob_args).await["id"]);
+    // The check reaches the new server and is held there, under the lock.
+    let (reached, release) = f.imap2.hold("LIST");
+    let mail = f.mail.clone();
+    let args = servers(ada, "127.0.0.1", f.imap2.port(), "127.0.0.1", f.smtp.port());
+    let updating =
+        tokio::spawn(
+            async move { accounts::dispatch(&mail, "account_update_servers", args).await },
+        );
+    tokio::time::timeout(DEADLINE, reached.notified())
+        .await
+        .expect("the check reached the new server");
+    f.mail
+        .start_background_sync(one_background(), &tokio::runtime::Handle::current());
+    // Time for the background sync to start and wait for the lock.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!f.mail.sync_running(), "waiting for the lock holds no slot");
+    let mail = f.mail.clone();
+    let syncing = tokio::spawn(async move {
+        mail::dispatch(&mail, "mail_sync_account", json!({ "accountId": bob })).await
+    });
+    // Longer than a press waits for a background sync to give way.
+    tokio::time::sleep(wemailit_core::background::GIVE_WAY_WAIT + Duration::from_secs(1)).await;
+    release.notify_one();
+    updating.await.unwrap().unwrap();
+    let sync = syncing.await.unwrap().expect("not told a sync is running");
+    assert_eq!(sync["status"], "completed");
+    f.mail.stop_background_sync().await;
+}
+
+/// Before the app exits, background sync is stopped: its running sync ends
+/// (keeping what it synced) and the exit then waits only for mail work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn winding_down_for_exit_stops_background_sync() {
+    let f = fixture().await;
+    num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    assert!(!f.mail.needs_wind_down());
+    let (reached, release) = f.imap.hold("LIST");
+    f.mail
+        .start_background_sync(one_background(), &tokio::runtime::Handle::current());
+    tokio::time::timeout(DEADLINE, reached.notified())
+        .await
+        .expect("a background sync started");
+    assert!(f.mail.needs_wind_down());
+    let idle = tokio::time::timeout(
+        DEADLINE,
+        f.mail
+            .wind_down(Duration::from_secs(10), Duration::from_secs(1)),
+    )
+    .await
+    .expect("winding down ends");
+    assert!(idle, "no mail work was running");
+    assert!(!f.mail.background_sync_running());
+    assert!(!f.mail.sync_running(), "the running sync ended");
+    assert!(!f.mail.needs_wind_down());
+    release.notify_one();
+}

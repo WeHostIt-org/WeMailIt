@@ -11,6 +11,7 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own SQLite database (users, sessions, settings, audit log).
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
@@ -25,6 +26,7 @@
 //! - [`serve`]: the connection loop (header timeout, connection cap).
 
 pub mod api;
+pub mod background;
 pub mod clock;
 pub mod config;
 pub mod crypto;
@@ -136,8 +138,10 @@ struct Inner {
     /// Mailbox Login checks running or waiting, per client address throttle key.
     mailbox_clients: Mutex<std::collections::HashMap<String, usize>>,
     mail_options: MailOptions,
-    /// Owners with a sync started from the API that has not finished.
-    syncing: Mutex<HashSet<String>>,
+    /// One sync at a time per owner, pressed or in the background.
+    sync_slots: wemailit_core::background::SyncSlots<String, api::mail::SharedSyncResult>,
+    /// Where Syncs that worked are reported while background sync runs.
+    manual_syncs: Mutex<Option<wemailit_core::background::ManualSyncs<background::Key>>>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
@@ -238,7 +242,8 @@ impl AppState {
                 search_permits: Arc::new(tokio::sync::Semaphore::new(mail::SEARCHES_SERVER_WIDE)),
                 mailbox_clients: Mutex::new(std::collections::HashMap::new()),
                 mail_options: options.mail,
-                syncing: Mutex::new(HashSet::new()),
+                sync_slots: wemailit_core::background::SyncSlots::new(),
+                manual_syncs: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
                 searching: Mutex::new(std::collections::HashMap::new()),
@@ -307,9 +312,66 @@ impl AppState {
         &self.inner.mail_options
     }
 
-    /// Owners with an API sync in progress.
-    pub(crate) fn syncing(&self) -> &Mutex<HashSet<String>> {
-        &self.inner.syncing
+    /// The owners' sync slots (pressed and background syncs).
+    pub(crate) fn sync_slots(
+        &self,
+    ) -> &wemailit_core::background::SyncSlots<String, api::mail::SharedSyncResult> {
+        &self.inner.sync_slots
+    }
+
+    /// A Sync of `account` that person `user` pressed worked (for the
+    /// background sync schedule, if it runs).
+    pub(crate) fn report_manual_sync(&self, user: i64, account: wemailit_core::AccountId) {
+        if let Some(manual) = self
+            .inner
+            .manual_syncs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            manual.synced(background::Key { user, account });
+        }
+    }
+
+    /// Ends the running background sync of the person with public id
+    /// `public_id`, if any (it is tried again later, when it is checked from
+    /// the start): when they sign out, and when Mailbox Login stores a new
+    /// mailbox password for them (the running sync started with the old one;
+    /// a Sync that joined it then runs itself).
+    pub(crate) fn stop_background_sync_of(&self, public_id: &str) {
+        if let Ok(owner) = mail::owner_of(public_id) {
+            self.inner
+                .sync_slots
+                .stop_background(&owner.as_str().to_owned());
+        }
+    }
+
+    /// Whether a sync (pressed or in the background) of the person with public
+    /// id `public_id` runs now (tests).
+    #[doc(hidden)]
+    pub fn sync_running_for(&self, public_id: &str) -> bool {
+        mail::owner_of(public_id)
+            .is_ok_and(|owner| self.inner.sync_slots.is_running(&owner.as_str().to_owned()))
+    }
+
+    /// How many Syncs of the person with public id `public_id` wait for their
+    /// running background sync now (tests).
+    #[doc(hidden)]
+    pub fn joined_background_syncs(&self, public_id: &str) -> usize {
+        mail::owner_of(public_id).map_or(0, |owner| {
+            self.inner.sync_slots.joined(&owner.as_str().to_owned())
+        })
+    }
+
+    /// How many Syncs the person with public id `public_id` pressed wait for
+    /// their sync slot now (tests).
+    #[doc(hidden)]
+    pub fn waiting_syncs(&self, public_id: &str) -> usize {
+        mail::owner_of(public_id).map_or(0, |owner| {
+            self.inner
+                .sync_slots
+                .waiting_presses(&owner.as_str().to_owned())
+        })
     }
 
     /// Users with a send request in progress.
@@ -412,6 +474,60 @@ impl AppState {
                 }
             }
         })
+    }
+
+    /// Starts background mail sync ([`background`]) with `options`, inside the
+    /// Tokio runtime. The caller keeps the handle and stops it
+    /// ([`wemailit_core::background::BackgroundSync::stop`]) before the server
+    /// ends, so no sync outlives the engine; dropping it aborts the syncs.
+    ///
+    /// # Errors
+    ///
+    /// When background sync already runs for this state (it can be started
+    /// again once that one has stopped).
+    pub fn start_background_sync(
+        &self,
+        options: &background::BackgroundOptions,
+    ) -> anyhow::Result<wemailit_core::background::BackgroundSync<background::Key>> {
+        let mut manual = self
+            .inner
+            .manual_syncs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if manual.as_ref().is_some_and(|m| !m.is_closed()) {
+            anyhow::bail!("background mail sync already runs");
+        }
+        let running = background::spawn(self, options);
+        *manual = Some(running.manual_syncs());
+        Ok(running)
+    }
+
+    /// Starts background mail sync every `minutes`
+    /// (`WEMAILIT_BACKGROUND_SYNC_MINUTES`) with the engine's `limits`, as
+    /// the server binary does: `0` starts nothing (`None`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start_background_sync`].
+    pub fn start_configured_background_sync(
+        &self,
+        minutes: u32,
+        limits: &wemailit_core::EngineLimits,
+    ) -> anyhow::Result<Option<wemailit_core::background::BackgroundSync<background::Key>>> {
+        background::BackgroundOptions::every_minutes(minutes, limits)
+            .map(|o| self.start_background_sync(&o))
+            .transpose()
+    }
+
+    /// Whether background mail sync runs for this state (tests).
+    #[doc(hidden)]
+    pub fn background_sync_running(&self) -> bool {
+        self.inner
+            .manual_syncs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|m| !m.is_closed())
     }
 
     /// Rebuilds the mail engine's connect policy from the stored settings. Called

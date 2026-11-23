@@ -1567,6 +1567,89 @@ pub fn session_origin(conn: &Connection, hash: &[u8]) -> Result<Option<SessionOr
         .optional()?)
 }
 
+/// Whether the session `hash` still opens mail as it did: live (not expired,
+/// idle or absolute), standard, its user enabled, and a WeMailIt password
+/// session (`checked_by` `None`) or a Mailbox Login session checked by the IMAP
+/// server `checked_by`. Does not refresh `last_seen_at`.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn session_opens_mail(
+    conn: &Connection,
+    hash: &[u8],
+    checked_by: Option<&str>,
+    now: i64,
+) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+              WHERE s.token_hash = ?1 AND s.kind = 'standard' AND s.expires_at > ?2
+                AND s.last_seen_at + s.idle_timeout > ?2 AND u.disabled = 0
+                AND ((?3 IS NULL AND s.method = ?4)
+                     OR (s.method = ?5 AND s.verified_endpoint = ?3))",
+            params![
+                hash,
+                now,
+                checked_by,
+                SESSION_METHOD_LOCAL,
+                SESSION_METHOD_MAILBOX
+            ],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The live, non-recovery sessions that can open mail (a WeMailIt password or
+/// a Mailbox Login sign-in) of enabled people, seen at or after `since`, with
+/// their user and origin: who background sync works for. Only `user`'s when
+/// given.
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn recent_mail_sessions(
+    conn: &Connection,
+    since: i64,
+    now: i64,
+    user: Option<i64>,
+) -> Result<Vec<(User, SessionOrigin)>> {
+    let n = USER_COL_COUNT;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {USER_COLS}, s.method, s.verified_endpoint
+           FROM sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.kind = 'standard' AND s.expires_at > ?1
+            AND s.last_seen_at + s.idle_timeout > ?1 AND s.last_seen_at >= ?2
+            AND u.disabled = 0 AND s.method IN (?3, ?4)
+            AND (?5 IS NULL OR u.id = ?5)
+          ORDER BY u.id"
+    ))?;
+    let rows = stmt
+        .query_map(
+            params![
+                now,
+                since,
+                SESSION_METHOD_LOCAL,
+                SESSION_METHOD_MAILBOX,
+                user
+            ],
+            |r| {
+                Ok((
+                    user_from_row(r)?,
+                    SessionOrigin {
+                        method: r.get(n)?,
+                        verified_endpoint: r.get(n + 1)?,
+                    },
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(u, origin)| Ok((build_user(u)?, origin)))
+        .collect()
+}
+
 /// Records which IMAP server checked the password of a (Mailbox Login) session.
 ///
 /// # Errors
@@ -4677,13 +4760,47 @@ pub fn audit(conn: &Connection, e: &NewAudit<'_>, now: i64) -> Result<()> {
 ///
 /// SQLite or JSON errors.
 pub fn audit_coalesced(conn: &Connection, e: &NewAudit<'_>, target: &str, now: i64) -> Result<()> {
+    coalesce_audit(conn, e, target, None, now)
+}
+
+/// [`audit_coalesced`] for an event about one mail `account` of `target`: it is
+/// merged only into a recent entry of the same action, target and account
+/// (`details.account`), so two accounts of one person get an entry each.
+///
+/// # Errors
+///
+/// SQLite or JSON errors.
+pub fn audit_coalesced_for_account(
+    conn: &Connection,
+    e: &NewAudit<'_>,
+    target: &str,
+    account: i64,
+    now: i64,
+) -> Result<()> {
+    coalesce_audit(conn, e, target, Some(account), now)
+}
+
+fn coalesce_audit(
+    conn: &Connection,
+    e: &NewAudit<'_>,
+    target: &str,
+    account: Option<i64>,
+    now: i64,
+) -> Result<()> {
     let found: Option<(i64, String)> = conn
         .query_row(
             "SELECT id, details FROM audit_log
              WHERE at >= ?1 AND action = ?2 AND actor = ?3
                AND json_extract(details, '$.target') = ?4
+               AND (?5 IS NULL OR json_extract(details, '$.account') = ?5)
              ORDER BY id DESC LIMIT 1",
-            params![now - AUDIT_COALESCE_SECONDS, e.action, e.actor, target],
+            params![
+                now - AUDIT_COALESCE_SECONDS,
+                e.action,
+                e.actor,
+                target,
+                account
+            ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;

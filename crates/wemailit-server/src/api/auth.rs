@@ -1183,6 +1183,9 @@ pub async fn logout(State(state): State<AppState>, current: CurrentSession) -> A
         .db()
         .call(move |c| store::delete_session(c, &hash))
         .await?;
+    // A background sync of theirs ends now (it is tried again later, and only
+    // while another session of theirs is still active).
+    state.stop_background_sync_of(&current.session.user.public_id);
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, clear_cookie(session_cookie(&state)))],

@@ -30,6 +30,8 @@
 //! - [`secret`]: [`Secret`] and the [`SecretStore`] trait for passwords.
 //! - [`thread`]: threading rules.
 //! - [`file_name`]: safe names for attachments that are saved.
+//! - [`background`]: when accounts sync by themselves (background sync),
+//!   shared by the server and the desktop app.
 //! - [`frame_document`]: the document and headers of the reading pane's mail
 //!   frame, shared by the server and the desktop app.
 //! - `store` (private): the SQLite store. All SQL lives there.
@@ -41,6 +43,7 @@
 //! - `html` (private): the allow-list HTML sanitiser for displaying mail
 //!   ([`OwnerHandle::render_html`]).
 
+pub mod background;
 pub mod compose;
 pub mod config;
 pub mod engine;
