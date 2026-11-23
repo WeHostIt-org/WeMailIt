@@ -1,0 +1,2299 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Filters Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as mail-actions.html and desktop-accounts.html
+   (web/src/styles/tokens.css, WeManageIt "Graphite"). Tokens added for
+   these screens are grouped under "Filters" at the end; "mockup-only"
+   ones belong to the review strip and notes, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 360px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --z-sticky: 1;
+  --z-menu: 10;
+  --z-dialog: 30;
+
+  /* Desktop accounts (as desktop-accounts.html) */
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --settings-nav-w: 184px;
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --spin-duration: 900ms;
+
+  /* Mail actions (as mail-actions.html) */
+  --ctx-menu-w: 248px;
+  --picker-w: 304px;
+  --picker-list-h: 232px;
+
+  /* Filters (new) */
+  --editor-max: 860px;                   /* rule editor page width */
+  --switch-w: 32px;                      /* on/off switch */
+  --switch-h: 18px;
+  --switch-knob: 12px;
+  --handle-w: 24px;                      /* drag handle column */
+  --join-w: 44px;                        /* "If", "And", "Or", "Then" column in the editor */
+  --cond-field-w: 156px;                 /* condition: field */
+  --cond-header-w: 132px;                /* condition: header name */
+  --cond-match-w: 150px;                 /* condition: matcher */
+  --cond-value-min: 160px;               /* condition: value, grows beyond */
+  --size-num-w: 88px;
+  --unit-w: 72px;
+  --act-w: 196px;                        /* action select */
+  --pick-btn-w: 240px;                   /* folder button in an action row */
+  --code-max-h: 300px;                   /* generated Sieve code, scrolls beyond */
+  --script-max-h: 260px;                 /* read-only script text */
+  --server-msg-max-h: 140px;             /* server's own error text, scrolls beyond */
+  --row-menu-w: 232px;
+  --skel-h: 10px;                        /* loading placeholder bars */
+  --skel-w-name: 28%;
+  --skel-w-sum: 62%;
+  --drag-opacity: 0.45;
+  --later-opacity: 0.72;                 /* the "later" vacation sketch */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-list-w: 330px;                  /* message list in view 3 */
+  --mock-shell-min-w: 980px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, pre { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+
+/* Mockup marker on controls this mockup adds (switch off in the strip) */
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, div[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost.danger { color: var(--color-danger); }
+.btn-ghost.danger:hover { background: var(--color-danger-soft); color: var(--color-danger); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); background: var(--color-surface-raised); color: var(--color-danger); }
+.btn-danger:hover { background: var(--color-danger-soft); }
+.btn-warn { border: var(--border-width) solid var(--color-warning-text); background: var(--color-surface-raised); color: var(--color-warning-text); font-weight: var(--font-weight-semibold); }
+.btn-warn:hover { background: var(--color-warning-soft); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"], .segmented button[aria-checked="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); border: var(--border-width) solid var(--color-border); color: var(--color-text-faint); white-space: nowrap; }
+
+.tag {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+/* ---------- Form fields (as desktop-accounts.html) ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field.narrow { max-width: var(--field-max); }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input, .select {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.select { padding-right: var(--space-2); }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input:disabled, .select:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input.mono { font-family: var(--font-mono); font-size: var(--font-size-sm); }
+.input[aria-invalid="true"], .select[aria-invalid="true"], .pick-btn[aria-invalid="true"] { border-color: var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.check .help, .check .error { grid-column: 2; margin-top: var(--space-1); }
+.check input:disabled + label { color: var(--color-text-faint); }
+.check > .input { grid-column: 2; }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts (as desktop-accounts.html) */
+.callout {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p, .callout p + ul, .callout ul + p { margin-top: var(--space-3); }
+.callout ul { list-style: disc; padding-left: var(--space-8); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as mail-actions.html)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes .btn-secondary { margin-top: var(--space-5); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   SETTINGS SHELL (as desktop-accounts.html)
+   ===================================================================== */
+.shell {
+  position: relative;
+  display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+  grid-template-areas: "rail top" "rail page";
+}
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+  min-width: var(--space-0);
+}
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; container: page / inline-size; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.page-inner.wide { max-width: var(--editor-max); }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.crumbs .link-btn { font-weight: var(--font-weight-regular); }
+.page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-6); }
+.page-head > div { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+.settings-layout { display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.settings-nav { position: sticky; top: var(--space-0); }
+.settings-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.settings-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.nav-item .nav-l { flex: 1; }
+.nav-item.later { color: var(--color-text-muted); }
+
+@container page (max-width: 720px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .settings-nav { position: static; }
+  .settings-nav .sub-head { display: none; }
+  .settings-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .settings-nav .nav-item { width: auto; border: var(--border-width) solid var(--color-border); }
+  .settings-nav .nav-item[aria-current="page"] { box-shadow: none; border-color: var(--color-accent); }
+}
+
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.set-card-head h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.set-card-head .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.set-card-head .spacer { flex: 1; }
+.set-card-body { padding: var(--space-7); display: grid; gap: var(--space-6); }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.empty .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); margin-top: var(--space-4); }
+
+/* Filters page head: account and save status */
+.acct-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-7); margin-top: var(--space-7); }
+.acct-row .field { flex-direction: row; align-items: center; gap: var(--space-4); }
+.acct-row .select { width: auto; min-width: var(--field-max); max-width: 100%; }
+.save-state { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.save-state .icon { color: var(--color-success); }
+.save-state.busy .icon { color: var(--color-text-muted); }
+.save-state.bad, .save-state.bad .icon { color: var(--color-danger); }
+
+/* =====================================================================
+   RULE LIST (new)
+   ===================================================================== */
+.rules { display: grid; }
+.rule {
+  position: relative;
+  display: grid; grid-template-columns: var(--handle-w) auto minmax(0, 1fr) auto;
+  column-gap: var(--space-6); align-items: start;
+  padding: var(--space-6) var(--space-7) var(--space-6) var(--space-5);
+  border-top: var(--border-width) solid var(--color-divider);
+  background: var(--color-surface);
+}
+.rule:first-child { border-top: var(--space-0); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.rule:last-child { border-radius: var(--space-0) var(--space-0) var(--radius-lg) var(--radius-lg); }
+.rule:only-child { border-radius: var(--radius-lg); }
+.rule.forward { box-shadow: inset var(--stripe-width) 0 0 var(--color-warning-text); }
+.rule.dragging { opacity: var(--drag-opacity); }
+.rule.drop-before { box-shadow: inset 0 var(--border-width-strong) 0 var(--color-accent); }
+.rule.drop-after { box-shadow: inset 0 calc(-1 * var(--border-width-strong)) 0 var(--color-accent); }
+.rule.flash { background: var(--color-accent-soft); }
+.handle {
+  width: var(--handle-w); height: var(--control-h);
+  display: grid; place-items: center;
+  border-radius: var(--radius-xs);
+  color: var(--color-text-faint); cursor: grab;
+}
+.handle:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.rule .switch { margin-top: var(--space-3); }
+.rule-main { min-width: 0; padding-top: var(--space-2); }
+.rule-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.rule-pos { font-size: var(--font-size-xs); color: var(--color-text-faint); font-variant-numeric: tabular-nums; }
+.rule-name { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.rule-sum { margin-top: var(--space-2); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.rule-sum .arrow { color: var(--color-text-faint); padding: var(--space-0) var(--space-1); }
+.rule-sum b { font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.rule.off .rule-name, .rule.off .rule-sum b { color: var(--color-text-muted); }
+.rule-warn { margin-top: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); display: flex; gap: var(--space-3); align-items: flex-start; }
+.rule-warn .icon { margin-top: var(--space-1); }
+.rule-warn.bad { color: var(--color-danger); }
+.rule-warn.warn { color: var(--color-warning-text); }
+.rule-acts { display: flex; align-items: center; gap: var(--space-2); }
+.list-foot { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); display: flex; gap: var(--space-3); align-items: flex-start; }
+.list-foot .icon { margin-top: var(--space-1); }
+
+/* On/off switch */
+.switch {
+  position: relative; flex: none;
+  width: var(--switch-w); height: var(--switch-h);
+  border-radius: var(--radius-pill);
+  background: var(--color-border-strong);
+  transition: background var(--transition-fast);
+}
+.switch::after {
+  content: ""; position: absolute;
+  top: calc((var(--switch-h) - var(--switch-knob)) / 2); left: calc((var(--switch-h) - var(--switch-knob)) / 2);
+  width: var(--switch-knob); height: var(--switch-knob);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  transition: transform var(--transition-fast);
+}
+.switch[aria-checked="true"] { background: var(--color-accent); }
+.switch[aria-checked="true"]::after { transform: translateX(calc(var(--switch-w) - var(--switch-h))); }
+.switch:focus-visible { border-radius: var(--radius-pill); }
+
+/* Menus (as mail-actions.html) */
+.menu {
+  position: absolute; z-index: var(--z-menu);
+  min-width: var(--menu-min-w);
+  display: flex; flex-direction: column; gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.row-menu { width: var(--row-menu-w); right: var(--space-7); top: calc(var(--control-h) + var(--space-6)); }
+.ctx-menu { width: var(--ctx-menu-w); }
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-4);
+  min-height: var(--control-h); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--color-surface-hover); }
+.menu-item:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item.danger:hover:not(:disabled) { color: var(--color-danger); }
+.menu-item__label { flex: 1; }
+.menu-kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+
+/* Forwarding panel at the top of the list */
+.callout .fwd-list { list-style: none; padding-left: var(--space-0); margin-top: var(--space-3); display: grid; gap: var(--space-2); }
+.fwd-list li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); color: var(--color-text); }
+.fwd-list .mono { overflow-wrap: anywhere; }
+
+/* Loading placeholders */
+.skel { display: grid; gap: var(--space-3); }
+.skel span { display: block; height: var(--skel-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); }
+.skel .a { width: var(--skel-w-name); }
+.skel .b { width: var(--skel-w-sum); }
+
+/* =====================================================================
+   RULE EDITOR (new)
+   ===================================================================== */
+.ed-sec { display: grid; gap: var(--space-5); }
+.ed-sec + .ed-sec { margin-top: var(--space-8); padding-top: var(--space-8); border-top: var(--border-width) solid var(--color-divider); }
+.ed-sec-h { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-6); }
+.ed-sec-h h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.ed-sec-h .spacer { flex: 1; }
+.ed-sec-h .help { flex-basis: 100%; }
+.rows { display: grid; gap: var(--space-4); }
+.erow { position: relative; display: grid; grid-template-columns: var(--join-w) minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.join { padding-top: var(--space-3); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text-muted); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); }
+.erow-body { min-width: 0; display: grid; gap: var(--space-2); }
+.erow-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
+.erow-ctl .f { width: var(--cond-field-w); }
+.erow-ctl .h { width: var(--cond-header-w); }
+.erow-ctl .m { width: var(--cond-match-w); }
+.erow-ctl .v { flex: 1; min-width: var(--cond-value-min); width: auto; }
+.erow-ctl .num { width: var(--size-num-w); }
+.erow-ctl .unit { width: var(--unit-w); }
+.erow-ctl .a { width: var(--act-w); }
+.erow-ctl .fixed { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.erow-ctl .rm { margin-left: auto; }
+.erow .help { font-size: var(--font-size-xs); }
+.erow .error { font-size: var(--font-size-xs); }
+.erow.fwd .erow-body { padding: var(--space-4) var(--space-5); background: var(--color-warning-soft); border-radius: var(--radius-md); }
+.erow.fwd .help { color: var(--color-warning-text); }
+.pick-btn {
+  display: inline-flex; align-items: center; gap: var(--space-3);
+  width: var(--pick-btn-w); max-width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-4);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); text-align: left;
+}
+.pick-btn .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-btn .nm.ph { color: var(--color-text-faint); }
+.pick-btn > .icon { color: var(--color-text-muted); }
+.pick-btn[aria-expanded="true"] { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.add-row { justify-self: start; margin-left: calc(var(--join-w) + var(--space-4)); }
+.plain-words { padding: var(--space-6) var(--space-7); background: var(--color-surface-sunken); border-radius: var(--radius-md); font-size: var(--font-size-md); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.plain-words .arrow { color: var(--color-text-faint); }
+pre.code, pre.script {
+  font-family: var(--font-mono); font-size: var(--font-size-xs); line-height: var(--line-height-body);
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  overflow: auto; white-space: pre; tab-size: 2;
+}
+pre.code { max-height: var(--code-max-h); }
+pre.script { max-height: var(--script-max-h); }
+pre.server-msg {
+  font-family: var(--font-mono); font-size: var(--font-size-xs); line-height: var(--line-height-body);
+  padding: var(--space-4) var(--space-5); margin-top: var(--space-3);
+  background: var(--color-surface-raised); color: var(--color-text);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  max-height: var(--server-msg-max-h); overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.form-foot .spacer { flex: 1; }
+.err-sum { margin-bottom: var(--space-7); }
+.err-sum ul { list-style: none; padding-left: var(--space-0); display: grid; gap: var(--space-1); }
+.err-sum .link-btn { color: var(--color-danger); text-decoration: underline; }
+
+/* Folder picker (as mail-actions.html "Move To") */
+.picker {
+  position: absolute; z-index: var(--z-menu);
+  width: var(--picker-w);
+  display: flex; flex-direction: column; gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.erow .picker { left: calc(var(--join-w) + var(--space-4) + var(--act-w) + var(--space-4)); top: calc(var(--control-h) + var(--space-2)); }
+.dialog .picker { left: var(--space-0); top: calc(var(--control-h) + var(--space-2)); }
+.picker-h { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-1); }
+.picker-h span { display: block; font-weight: var(--font-weight-regular); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.search {
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.picker-list { max-height: var(--picker-list-h); overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-1); }
+.picker-opt {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%;
+  min-height: var(--control-h); padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left;
+}
+.picker-opt .icon { color: var(--color-text-muted); }
+.picker-opt .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-opt .hint { font-size: var(--font-size-2xs); color: var(--color-text-faint); white-space: nowrap; }
+.picker-opt:hover { background: var(--color-surface-hover); }
+.picker-opt[aria-selected="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.picker-opt[aria-selected="true"] .icon { color: var(--color-accent-text); }
+.picker-opt.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.picker-empty { padding: var(--space-7) var(--space-4); text-align: center; font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.picker-foot { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+
+/* Read-only "made elsewhere" blocks and the script list */
+.elsewhere { display: grid; gap: var(--space-5); }
+.ext-rule { border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.ext-rule.forward { box-shadow: inset var(--stripe-width) 0 0 var(--color-warning-text); }
+.ext-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-5) var(--space-6); }
+.ext-head .nm { font-weight: var(--font-weight-semibold); font-size: var(--font-size-sm); }
+.ext-head .why { flex-basis: 100%; font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ext-head .spacer { flex: 1; }
+.ext-rule pre.script { margin: var(--space-0) var(--space-6) var(--space-6); }
+table.scripts { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.scripts th, .scripts td { text-align: left; vertical-align: top; padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.scripts th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.scripts td.nm { font-family: var(--font-mono); font-size: var(--font-size-sm); white-space: nowrap; }
+.scripts .what { color: var(--color-text-muted); }
+.scripts td.act { text-align: right; white-space: nowrap; }
+.scripts tr.code-row td { border-top: var(--space-0); padding-top: var(--space-0); }
+
+/* Dialogs (as desktop-accounts.html) */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); overflow-wrap: anywhere; }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-list .keep .icon { color: var(--color-success); }
+.dlg-list .risk .icon { color: var(--color-warning-text); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.dlg-body .erow-ctl .v { min-width: var(--space-0); }
+.dlg-cond { display: grid; gap: var(--space-4); }
+.dlg-cond .check { align-items: center; }
+.dlg-cond .check input { margin-top: var(--space-0); }
+.dlg-cond .input { margin-top: var(--space-2); }
+.dlg-pick { position: relative; }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.dialog .mock-note { margin-top: var(--space-5); }
+
+/* =====================================================================
+   MAIL WINDOW (view 3; trimmed from mail-actions.html)
+   ===================================================================== */
+.mshell {
+  position: relative;
+  display: grid; height: 100%;
+  min-width: var(--mock-shell-min-w); min-height: var(--app-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-areas: "rail top" "rail main" "status status";
+  overflow: hidden;
+}
+.mshell .topbar .search { flex: 0 1 var(--search-w); min-width: 0; }
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed); }
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-4); display: flex; align-items: baseline; gap: var(--space-4); border-bottom: var(--border-width) solid var(--color-border); }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg {
+  position: relative; display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5);
+  width: 100%;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
+  text-align: left; cursor: default;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+.msg:hover { background: var(--color-surface-hover); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.msg.menu-target { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); }
+.msg .avatar { grid-row: 1 / span 3; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.msg .subject, .msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { color: var(--color-text-muted); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.reader { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); overflow: hidden; }
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-toolbar .btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.more-menu { right: var(--space-6); top: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); width: var(--ctx-menu-w); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.conv-head { margin-bottom: var(--space-7); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.mail { padding: var(--msg-card-pad); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; }
+.mail-head .name { font-weight: var(--font-weight-semibold); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.mail-head .to { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+
+/* =====================================================================
+   REFERENCE PAGES (vacation sketch, build notes)
+   ===================================================================== */
+.later-banner { margin-bottom: var(--space-7); }
+.later-sketch { opacity: var(--later-opacity); pointer-events: none; }
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.ref-t td.sz { white-space: nowrap; }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/><circle cx="7.8" cy="11.5" r=".9"/><circle cx="10.5" cy="7.6" r=".9"/><circle cx="15" cy="8" r=".9"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+    <symbol id="i-away" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-folder-move" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/><path d="M8.5 13h7M13 10.5l2.5 2.5-2.5 2.5"/></symbol>
+    <symbol id="i-folder-x" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/><path d="m10 11 4 4M14 11l-4 4"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V5.5a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></symbol>
+    <symbol id="i-mail-open" viewBox="0 0 24 24"><path d="M3.5 10 12 4.5l8.5 5.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="m3.5 10 8.5 5.5 8.5-5.5"/></symbol>
+    <symbol id="i-mail-dot" viewBox="0 0 24 24"><path d="M14 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m3.5 8 7 5 4-2.8"/><circle cx="18.5" cy="6.5" r="2.5"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 24 24"><circle cx="9" cy="6.5" r=".9"/><circle cx="15" cy="6.5" r=".9"/><circle cx="9" cy="12" r=".9"/><circle cx="15" cy="12" r=".9"/><circle cx="9" cy="17.5" r=".9"/><circle cx="15" cy="17.5" r=".9"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M9 12h6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7.5-5 4.5 5 4.5M15.5 7.5l5 4.5-5 4.5M13.5 5l-3 14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M9 10l2 2-2 2"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="list" aria-pressed="true">1 Rules</button>
+    <button type="button" data-view="editor" aria-pressed="false">2 Rule Editor</button>
+    <button type="button" data-view="message" aria-pressed="false">3 From A Message</button>
+    <button type="button" data-view="elsewhere" aria-pressed="false">4 Made Elsewhere</button>
+    <button type="button" data-view="confirm" aria-pressed="false">5 Confirmations</button>
+    <button type="button" data-view="problems" aria-pressed="false">6 Problems</button>
+    <button type="button" data-view="vacation" aria-pressed="false">7 Vacation (Later)</button>
+    <button type="button" data-view="build" aria-pressed="false">8 What It Takes</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a mail server; all names are fictional.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Rules ===================== -->
+  <section class="view fill" data-view="list" aria-label="Filters, Rule List" >
+    <div class="view-main" data-host="list"></div>
+    <aside class="notes" aria-labelledby="n-ls-h">
+      <h2 class="notes-h" id="n-ls-h">About This View</h2>
+      <p class="notes-p">Settings → Filters in the desktop app, for the work account. Everything on this page is new (WeMailIt has no filters today), so only the page's own controls carry the dashed outline. The web client gets the same page in its Settings, beside Account Security, for the mailbox you signed in with.</p>
+      <p class="notes-p">The controls work: switches, Edit, the row menu (…), drag by the handle, Alt+Up / Alt+Down on a handle, Add Rule, Delete. Turning the forwarding rule back on asks first. Choose the second account to see the empty page.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Where the rules live.</b> On the mail server, as one Sieve script, read and written over ManageSieve (port 4190). They run when mail is delivered, so they work while WeMailIt is closed and for mail read on a phone.</li>
+          <li><b>Each row:</b> position, on/off switch, name, a one-line summary in plain words, and tags for anything to watch: Forwards Mail, Folder Missing, Stops Other Rules, Off.</li>
+          <li><b>Order:</b> rules run from the top. Drag a row by its handle, or use Move Up / Move Down in the row menu, or focus the handle and press Alt+Up / Alt+Down. Each move is announced ("Invoices moved to position 2 of 6").</li>
+          <li><b>Saving:</b> every change on this page is written to the server at once; the line under the title says "Saving…", then "Saved On mail.example.com". If the server refuses, the change is taken back and the reason shown (view 6).</li>
+          <li><b>Forwarding:</b> any rule that sends mail to another address, made here or elsewhere, is listed in the amber panel at the top and marked with an amber edge in the list.</li>
+          <li><b>Duplicate</b> adds a copy below, named "… (Copy)", switched off, so two identical rules never run by surprise.</li>
+          <li><b>Rules Made Elsewhere</b> (SOGo, a script editor) are shown read-only below WeMailIt's own (view 4).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Where Filters lives.</b><span class="rec">A Settings page with the account chooser. One place to look, it scales to several accounts, and the web client's Settings can hold the same page.</span><span class="opts">Options: a Settings page with an account chooser at the top; or a Filters button on each account card in Settings → Accounts; or a Filters item in the mail window's folder pane.</span></li>
+          <li><b>When list changes are saved.</b><span class="rec">At once. The list then always shows what the server runs. The rule editor (view 2) keeps an explicit Save Rule.</span><span class="opts">Options: save each change at once; or collect changes behind a Save Changes button.</span></li>
+          <li><b>How to reorder.</b><span class="rec">Drag plus the menu items plus Alt+arrows. Arrow buttons on every row add a lot of clutter for a rare task.</span><span class="opts">Options: drag only; drag plus Move Up / Move Down in the row menu plus Alt+Up / Alt+Down; or up and down arrow buttons on every row.</span></li>
+          <li><b>How forwarding rules are shown.</b><span class="rec">The panel, the edge and the tag. A forward someone else slipped in is the main harm a filter can do, so it must be seen without scrolling. The panel also covers forwards in rules made elsewhere.</span><span class="opts">Options: a tag in the row only; or a panel at the top listing every forward, plus the amber edge and tag.</span></li>
+          <li><b>A rule whose folder no longer exists.</b><span class="rec">Leave it on and warn ("Folder Missing"). Dovecot then puts the message in Inbox instead, which loses nothing; recreating folders someone deleted on purpose would surprise people.</span><span class="opts">Options: leave it on and warn; switch it off on its own; or have Sieve recreate the folder (<code>fileinto :create</code>).</span><span class="unsure">Unsure: that Dovecot falls back to Inbox when <code>fileinto</code> names a missing folder is what I expect from Pigeonhole's documented behaviour; it needs a test on a Mailcow server.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="list">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Rule editor ===================== -->
+  <section class="view fill" data-view="editor" aria-label="Rule Editor" hidden>
+    <div class="view-main" data-host="editor"></div>
+    <aside class="notes" aria-labelledby="n-ed-h">
+      <h2 class="notes-h" id="n-ed-h">About This View</h2>
+      <p class="notes-p">The rule editor, a page inside Settings → Filters. Change any field: the plain-words line and the Sieve code follow. Save Rule checks the form; in the mockup it then only says what would happen.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ed">Rule</span>
+          <div class="segmented" role="group" aria-labelledby="c-ed" data-ctl="editor">
+            <button type="button" data-v="edit" aria-pressed="true">Editing Invoices</button>
+            <button type="button" data-v="new" aria-pressed="false">New Rule</button>
+            <button type="button" data-v="problems" aria-pressed="false">With Problems</button>
+            <button type="button" data-v="missing" aria-pressed="false">Folder Missing</button>
+            <button type="button" data-v="forward" aria-pressed="false">Forwarding</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Conditions:</b> From, To Or Cc, Subject, A Header (named), Size, Has An Attachment. Matchers: Contains, Is, Begins With, Ends With, Matches Pattern (<code>*</code> any text, <code>?</code> one character). Size offers Is Larger Than / Is Smaller Than, in KB or MB. Upper and lower case count as the same.</li>
+          <li><b>All / Any</b> decides whether every condition or at least one must match. The join words in the left column ("And", "Or") change with it.</li>
+          <li><b>Actions:</b> Move To Folder and Copy To Folder (the Move To picker, same look and keys), Mark Read, Flag, Delete (Move To Trash), Forward To. <b>Stop Processing More Rules</b> is a checkbox below them.</li>
+          <li><b>Delete never discards.</b> It is "move to Trash" on the server too (<code>fileinto "Trash"</code>), never Sieve's <code>discard</code>.</li>
+          <li><b>Forward To</b> always keeps a copy here (<code>redirect :copy</code>), takes one address, and sits on an amber background with a line on the risk. Saving a new or changed forward asks first (view 5).</li>
+          <li><b>Validation</b> runs on Save Rule: a summary at the top links to each problem, the fields are marked, and the focus moves to the summary. Errors clear as you fix them.</li>
+          <li><b>Has An Attachment</b> is only offered when the server lists the Sieve "mime" extension; otherwise the choice is shown disabled with "This mail server cannot check for attachments."</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>A page, not a dialog.</b><span class="rec">A page. Rules can have several rows of conditions and actions plus the code; a dialog would scroll inside itself.</span><span class="opts">Options: a page in Settings; or a large dialog over the list.</span></li>
+          <li><b>Has An Attachment.</b><span class="rec">Only with "mime". Plain Sieve (RFC 5228) cannot see attachments at all. Pigeonhole (Dovecot's Sieve) has offered "mime" (RFC 5703) for some years, so Mailcow most likely has it; WeMailIt reads the server's list on each visit.</span><span class="opts">Options: offer it only when the server has the "mime" extension (exact); approximate it with a Content-Type header test (catches multipart mail without files, misses some with); or leave it out.</span><span class="unsure">Unsure: the exact test (<code>header :mime :anychild :param "filename" …</code>) is written from the RFC, not tried on a server.</span></li>
+          <li><b>Begins With, Ends With and patterns.</b><span class="rec"><code>:matches</code> only. It is standard everywhere; regular expressions are hard to explain and not on every server.</span><span class="opts">Options: build them from Sieve's <code>:matches</code> (escaping <code>*</code> and <code>?</code> in what you type); or add regular expressions (the non-standard "regex" extension).</span></li>
+          <li><b>Forward To.</b><span class="rec">One address, always a copy, confirm each time. Asking for the password too is stronger against a stolen session (web client); worth adding there if the confirmation alone feels thin.</span><span class="opts">Options: one address, always keep a copy, confirm each new or changed forward; additionally ask for the mail password before saving a forward; or allow several addresses and forwarding without a copy.</span></li>
+          <li><b>Show Sieve Code.</b><span class="rec">Collapsed, read-only. It helps people who also use SOGo or a script editor see exactly what is stored, and costs nothing.</span><span class="opts">Options: a collapsed read-only code block; or no code at all.</span></li>
+          <li><b>Apply To Mail Already In This Folder.</b><span class="rec">Both entry points, one behaviour: WeMailIt searches the chosen folder, shows the count, asks (view 5) and then uses the same move and flag code as the mail window. Forward is never applied to old mail. Sieve itself only sees new mail.</span><span class="opts">Options: a checkbox in the editor (off by default) that WeMailIt carries out once after saving; a separate "Apply To Mail Already Here…" item in the row menu; or leave it out for now.</span></li>
+          <li><b>Matching every message.</b><span class="rec">Add Every Message later if asked for; not in the first round.</span><span class="opts">Options: only All / Any; or a third choice "Every Message" (no conditions, for example "Mark everything read").</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="editor">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. From a message ===================== -->
+  <section class="view fill" data-view="message" aria-label="Create Rule From This Message" hidden>
+    <div class="view-main" data-host="message"></div>
+    <aside class="notes" aria-labelledby="n-ms-h">
+      <h2 class="notes-h" id="n-ms-h">About This View</h2>
+      <p class="notes-p">The mail window with an invoice open. "Create Rule From This Message…" is in the reading pane's More menu and at the end of the right-click menu. It opens a short dialog filled in from the message. The folder pane is left out of this drawing.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ms">Opened From</span>
+          <div class="segmented" role="group" aria-labelledby="c-ms" data-ctl="message">
+            <button type="button" data-v="more" aria-pressed="true">More Menu</button>
+            <button type="button" data-v="ctx" aria-pressed="false">Right-Click Menu</button>
+            <button type="button" data-v="dialog" aria-pressed="false">The Dialog</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Filled in:</b> the name ("From Okafor Hosting"), From Is the sender's address (ticked), Subject Contains the subject (not ticked, editable), and for mailing lists the List-Id header (ticked instead of From). The folder is left empty: it must be chosen.</li>
+          <li><b>Create Rule</b> saves it as the last rule, switched on. A short note under the dialog's title says it only acts on new mail, unless the box for mail already in Inbox is ticked.</li>
+          <li><b>Open Full Editor</b> carries everything to view 2 for more conditions or actions.</li>
+          <li>With several conversations chosen the item is greyed: "Works On One Message". In a thread, it uses the newest message shown.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Where it is offered.</b><span class="rec">Both. It makes More useful for the first time (it says "Not Available Yet" today); later items such as Show Original can join it there.</span><span class="opts">Options: More menu and right-click menu; or right-click only.</span></li>
+          <li><b>Short dialog or straight to the editor.</b><span class="rec">The short dialog. "Put mail from this sender in that folder" is the common case and should not leave the mail window.</span><span class="opts">Options: a short prefilled dialog with Open Full Editor; or open the full editor in Settings at once.</span></li>
+          <li><b>What is prefilled and ticked.</b><span class="rec">List-Id for list mail, otherwise the sender's address with Is. The subject is offered unticked, since subjects change every time.</span><span class="opts">Options: sender address only; sender and subject; or List-Id for list mail, otherwise sender.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="message">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Made elsewhere ===================== -->
+  <section class="view fill" data-view="elsewhere" aria-label="Rules Made Elsewhere" hidden>
+    <div class="view-main" data-host="elsewhere"></div>
+    <aside class="notes" aria-labelledby="n-ew-h">
+      <h2 class="notes-h" id="n-ew-h">About This View</h2>
+      <p class="notes-p">What WeMailIt shows when the server's script holds more than WeMailIt's own rules, or when there are several scripts. The script texts are fictional examples.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ew">Server Has</span>
+          <div class="segmented" role="group" aria-labelledby="c-ew" data-ctl="elsewhere">
+            <button type="button" data-v="mixed" aria-pressed="true">Rules Made Elsewhere</button>
+            <button type="button" data-v="scripts" aria-pressed="false">Several Scripts</button>
+            <button type="button" data-v="sogo" aria-pressed="false">SOGo's Script Is Active</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>WeMailIt's section.</b> WeMailIt writes its rules between two marker comments in the active script and adds one marked <code>require</code> line near the top (Sieve wants those first). It never changes a byte outside them.</li>
+          <li><b>Rules Made Elsewhere</b> are the parts outside that section, shown as script text, read-only, with a name when the text carries one (Roundcube-style <code>#&nbsp;rule:[…]</code> comments). A block that forwards mail gets the amber edge and joins the panel in view 1.</li>
+          <li><b>Order</b> on the server matches the page: WeMailIt's rules first, then the rest. A WeMailIt rule with Stop Processing also stops the rules made elsewhere; the page says so under the list.</li>
+          <li><b>Several scripts:</b> ManageSieve allows only one active script. WeMailIt works in the active one, lists the others as Not Active with View Script, and never deletes or activates one.</li>
+          <li><b>No script at all:</b> WeMailIt creates one called "wemailit" and makes it active with the first rule saved.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>How WeMailIt shares a script.</b><span class="rec">The marked section, with everything else kept byte for byte. Rewriting would silently drop SOGo's or a hand-written vacation rule.</span><span class="opts">Options: a marked section inside the active script; rewrite the whole script from WeMailIt's form (drops what it cannot show); or WeMailIt's own script that runs the old one with Sieve's <code>include</code>.</span></li>
+          <li><b>Rules made elsewhere.</b><span class="rec">Read-only text for now, never rewritten or dropped. Taking over Roundcube-style rules into the form can come later.</span><span class="opts">Options: read-only script text; try to turn the ones WeMailIt understands into editable rules; or hide them.</span></li>
+          <li><b>Where WeMailIt's section goes.</b><span class="rec">First, so the page reads top to bottom in the order the server runs it.</span><span class="opts">Options: right after the <code>require</code> lines (WeMailIt's rules run first); or at the end (existing rules keep running first).</span><span class="opts">The cost: a WeMailIt rule that stops or moves mail can keep a vacation reply written elsewhere in the same script from running. If that is a worry, choose the end instead.</span></li>
+          <li><b>Several scripts.</b><span class="rec">Active only, no switching in this round. Switching scripts turns other people's tools' rules off.</span><span class="opts">Options: work only in the active script and show the others; or offer "Use This Script Instead".</span></li>
+          <li><b>SOGo's script is active.</b><span class="rec">The second, after a confirmation, with WeMailIt noticing on its next visit if its script was switched off and offering to turn it on again.</span><span class="opts">Options: add WeMailIt's section into SOGo's script (SOGo may write over it the next time someone saves filters there); or make WeMailIt's own script that first runs SOGo's with <code>include</code>, and make that one active (SOGo's script stays untouched; saving in SOGo may switch SOGo's back on, which turns WeMailIt's rules off but loses nothing); or only show SOGo's rules and add nothing.</span><span class="unsure">Unsure: whether SOGo rewrites its whole script on each save and reactivates it is my understanding, not tested. If SOGo turns out to keep foreign text, the marked section works there too and this case disappears.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="elsewhere">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Confirmations ===================== -->
+  <section class="view fill" data-view="confirm" aria-label="Confirmations" hidden>
+    <div class="view-main" data-host="confirm"></div>
+    <aside class="notes" aria-labelledby="n-cf-h">
+      <h2 class="notes-h" id="n-cf-h">About This View</h2>
+      <p class="notes-p">The three questions the Filters page asks. Each opens over the page, with Cancel focused; Escape and Cancel change nothing.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-cf">Question</span>
+          <div class="segmented" role="group" aria-labelledby="c-cf" data-ctl="confirm">
+            <button type="button" data-v="delete" aria-pressed="true">Delete Rule</button>
+            <button type="button" data-v="forward" aria-pressed="false">Turn On Forwarding</button>
+            <button type="button" data-v="existing" aria-pressed="false">Apply To Mail Already Here</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Delete Rule</b> names the rule and says mail it already moved stays where it is. There is no undo, so it always asks, like Remove Account.</li>
+          <li><b>Forwarding</b> is asked when a forward is created, its address changes, or it is switched on again. It names the address in full and says how to react if you did not set it up.</li>
+          <li><b>Apply To Mail Already Here</b> counts the matching messages first and lists what will happen. It uses the mail window's move and flag code, with its limit of 1,000 messages per change and the same result messages.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Turning a rule off needs no question; deleting one does.</b><span class="rec">Delete only. Off can be switched back on.</span><span class="opts">Options: ask for delete only; or ask for both.</span></li>
+          <li><b>The forwarding question.</b><span class="rec">A plain confirmation naming the address, with the destructive-style amber button. See decision 4 of view 2 for the password.</span><span class="opts">Options: a plain confirmation; a confirmation that asks you to type or tick the address; or the mail password.</span></li>
+          <li><b>Counting before applying to existing mail.</b><span class="rec">Count first. "38 of 1,240 messages" is what lets people catch a rule that is too broad.</span><span class="opts">Options: count first, then ask; or apply at once and report.</span><span class="unsure">Counting uses IMAP SEARCH, which only knows "contains" and ignores case its own way; Is, Begins With, Ends With and patterns are then checked by WeMailIt on the messages found, so the count can take a moment on big folders.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="confirm">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Problems ===================== -->
+  <section class="view fill" data-view="problems" aria-label="Problems" hidden>
+    <div class="view-main" data-host="problems"></div>
+    <aside class="notes" aria-labelledby="n-pb-h">
+      <h2 class="notes-h" id="n-pb-h">About This View</h2>
+      <p class="notes-p">Every state where the rules cannot be shown or saved. Choose one in the list below.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-pb">State</span>
+          <div class="segmented" role="group" aria-labelledby="c-pb" data-ctl="problems">
+            <button type="button" data-v="loading" aria-pressed="true">Loading</button>
+            <button type="button" data-v="nosieve" aria-pressed="false">No ManageSieve</button>
+            <button type="button" data-v="refused" aria-pressed="false">Sign-In Refused</button>
+            <button type="button" data-v="saveerr" aria-pressed="false">Save Refused</button>
+            <button type="button" data-v="changed" aria-pressed="false">Changed Elsewhere</button>
+            <button type="button" data-v="sso" aria-pressed="false">Single Sign-On</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Loading</b> shows placeholder rows and which server is asked. After 20 seconds it becomes "Could not reach…" with Try Again.</li>
+          <li><b>No ManageSieve:</b> nothing answers on port 4190, or it answers without encryption (STARTTLS). WeMailIt never sends the password unencrypted, as for IMAP.</li>
+          <li><b>Sign-in refused:</b> mail itself works, so the account is not marked Password Needed. On Mailcow the usual causes are Sieve access switched off for the mailbox, or an app password without Sieve.</li>
+          <li><b>Save refused:</b> the server checks every script before storing it. Its reply is shown as plain text in a box (never as formatting or a link), cut after 600 characters, with Copy Message. Nothing changed on the server.</li>
+          <li><b>Changed elsewhere:</b> before saving, WeMailIt reads the script again; if it is not the version the page was opened with (changed in SOGo, Mailcow or another WeMailIt), nothing is saved and the page offers to load the new version. Your unsaved rule stays in the editor.</li>
+          <li><b>Single sign-on</b> (web client): those sessions cannot open mail yet, so the page explains that and offers nothing else.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Which server and port.</b><span class="rec">IMAP host and 4190 by default, with a "Filters (ManageSieve)" line added to Server Settings for the rare server that differs. Add Account does not ask.</span><span class="opts">Options: the IMAP host on port 4190, with STARTTLS required, changeable in Server Settings; or ask for it when adding an account.</span></li>
+          <li><b>Showing the server's message.</b><span class="rec">Both: a friendly line first, then the server's own words as plain text. Its line numbers are what an administrator needs, and plain text cannot carry anything harmful into the page.</span><span class="opts">Options: plain text in a box, cut at 600 characters; or a friendly sentence only.</span></li>
+          <li><b>Never overwrite a newer script.</b><span class="rec">Read-compare-write. ManageSieve has no locking, so this check is the only protection for rules edited in SOGo at the same time.</span><span class="opts">Options: read-compare-write before every save; or save over whatever is there.</span></li>
+          <li><b>Keeping the previous version.</b><span class="rec">Keep one previous version on the server. It costs one small script and lets an administrator undo a bad save.</span><span class="opts">Options: before each save, store the old script as "wemailit-previous" (not active); or keep nothing.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="problems">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Vacation (later) ===================== -->
+  <section class="view fill" data-view="vacation" aria-label="Vacation Reply, Later" hidden>
+    <div class="view-main" data-host="vacation"></div>
+    <aside class="notes" aria-labelledby="n-vc-h">
+      <h2 class="notes-h" id="n-vc-h">About This View</h2>
+      <p class="notes-p"><b>Not part of this round.</b> A rough sketch to show where a vacation (out-of-office) reply would go once filters exist: its own page in Settings, beside Filters, stored in the same script.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Why Later</h3>
+        <ul class="notes-list">
+          <li>It needs the same ManageSieve client and marked section, so it is cheap only after filters are built.</li>
+          <li>SOGo and Mailcow have their own vacation settings that write into scripts too; two places setting a vacation reply at once is a real risk and needs its own design.</li>
+          <li>Sieve's "vacation" extension (RFC 5230) has start and end dates only with the "date" extension, and limits replies to one per sender every few days.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Vacation reply.</b><span class="rec">A separate page right after filters, designed in its own mockup. The Settings menu shows it as "Later" until then (see the menu on any Filters view).</span><span class="opts">Options: build it with filters; a separate page right after; or leave it to SOGo.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. What it takes ===================== -->
+  <section class="view" data-view="build" aria-label="What It Takes To Build" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>What It Takes To Build</h1>
+        <p class="lede">The work behind these screens, for judging the size before approving. Rough sizes: S is a few days, M about a week or two, L more. Nothing like this exists in WeMailIt today.</p>
+
+        <div class="ref-block">
+          <h2>Engine (Rust, shared by the desktop app and the web server)</h2>
+          <table class="ref-t">
+            <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+            <tbody>
+              <tr><td>ManageSieve Client</td><td>RFC 5804 over TLS (STARTTLS on 4190): read capabilities and Sieve extensions, sign in (SASL PLAIN), list scripts, get, check, put, set active. Quoted strings and literals, response codes, timeouts, the same certificate rules as IMAP.<span class="why">No mature Rust crate I could vouch for; it is a small line-based protocol.</span></td><td class="sz">M</td></tr>
+              <tr><td>Rule Model And Sieve Writer</td><td>The form's rules as data; turn them into Sieve for the subset shown (address, header, size, mime; fileinto, copy, imap4flags, redirect, stop), with correct quoting and <code>:matches</code> escaping, and the extension list in <code>require</code>.</td><td class="sz">S</td></tr>
+              <tr><td>Reading The Script Back</td><td>Find WeMailIt's marked section and its one-line-per-rule metadata (name, on or off, id) and keep everything else byte for byte. Only WeMailIt's own output is parsed into the form.<span class="why">A full Sieve parser (to make rules made elsewhere editable) is L and not needed now.</span></td><td class="sz">S–M</td></tr>
+              <tr><td>Safe Save</td><td>Read again and compare before writing, check the script on the server, keep "wemailit-previous", put, activate the first time.</td><td class="sz">S</td></tr>
+              <tr><td>Folder Check</td><td>Compare folders named in rules with the account's IMAP folder list to mark Folder Missing; folder names in Sieve are UTF-8, not IMAP's modified UTF-7.</td><td class="sz">S</td></tr>
+              <tr><td>Apply To Existing Mail</td><td>Turn conditions into IMAP SEARCH, check the stricter matchers on the results, then reuse the existing move and flag paths and their result reporting.</td><td class="sz">M</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="ref-block">
+          <h2>Server, App And Client</h2>
+          <table class="ref-t">
+            <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+            <tbody>
+              <tr><td>Web Server API</td><td>Read and save rules per mailbox using the stored mail password; OpenAPI contract; audit log entries for forwards created or switched on.</td><td class="sz">M</td></tr>
+              <tr><td>Desktop Commands</td><td>The same calls through the embedded engine, password from Windows Credential Manager.</td><td class="sz">S</td></tr>
+              <tr><td>Filters Page And Editor</td><td>Views 1, 2, 4, 5 and 6 in <code>web/</code>, shared by both, with drag and keyboard reordering.</td><td class="sz">L</td></tr>
+              <tr><td>From A Message</td><td>More menu (first real item), right-click item, the short dialog.</td><td class="sz">S</td></tr>
+              <tr><td>Server Settings</td><td>The "Filters (ManageSieve)" host and port line.</td><td class="sz">S</td></tr>
+              <tr><td>Tests</td><td>Unit tests for writing and reading scripts; an integration test against Dovecot with Pigeonhole in Docker (the same software Mailcow runs).</td><td class="sz">M</td></tr>
+              <tr><td>Docs</td><td>A Filters page in <code>docs/</code>, rows in "What Works Today".</td><td class="sz">S</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-bd-h">
+      <h2 class="notes-h" id="n-bd-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What I Could Not Check</h3>
+        <ul class="notes-list">
+          <li>No Mailcow server was available, so nothing here was tried against Dovecot, Pigeonhole, SOGo or Mailcow's own filter pages.</li>
+          <li>Mailcow's own mailbox filters (made in the Mailcow interface) are, as far as I know, kept in Mailcow's database and run before and after the personal script; they would not be visible over ManageSieve, so WeMailIt could not show them. The page would need a line saying so if that holds.</li>
+          <li>Mailcow sorts spam into Junk with its own server-wide Sieve rule, which I expect runs before personal rules: mail already sent to Junk may not reach these rules.</li>
+          <li>Dovecot's limits (script size, number of actions, at most a few redirects per message) are configurable; the defaults I know are 1 MB, 32 actions and 4 redirects.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Own ManageSieve client and a small Sieve writer, not a full parser.</b><span class="rec">Own client and writer. The one Rust Sieve library I know of is built for a mail server and its licence would need checking; a full parser is only needed to edit rules made elsewhere.</span><span class="opts">Options: own client plus writer plus section reader (this list); a third-party Sieve library; or a full parser now.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  var NA = ' aria-disabled="true" title="Not Available Yet"';
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (fictional)
+     ===================================================================== */
+  var ACCTS = [
+    { id: 'work', email: 'dana.reyes@example.com', label: 'Work', host: 'mail.example.com' },
+    { id: 'home', email: 'dana@example.org', label: 'Home', host: 'mx.example.org' }
+  ];
+  function acct(id) { return ACCTS.filter(function (a) { return a.id === id; })[0]; }
+  var FOLDERS = [
+    { n: 'Inbox', i: 'i-inbox' }, { n: 'Archive', i: 'i-archive' }, { n: 'Junk', i: 'i-spam' }, { n: 'Trash', i: 'i-trash', hint: 'Use Delete' },
+    { n: 'Invoices', i: 'i-folder' }, { n: 'Newsletters', i: 'i-folder' }, { n: 'Projects', i: 'i-folder' },
+    { n: 'Projects/Harbor Migration', i: 'i-folder', sub: true }, { n: 'Projects/Vendor Contracts', i: 'i-folder', sub: true },
+    { n: 'Receipts', i: 'i-folder' }
+  ];
+  function folderExists(n) { return FOLDERS.some(function (f) { return f.n === n; }); }
+
+  function R(id, name, on, match, conds, acts, stop) { return { id: id, name: name, on: on, match: match, conds: conds, acts: acts, stop: !!stop }; }
+  var RULES = [
+    R('r1', 'Invoices', true, 'all', [{ f: 'from', m: 'contains', v: 'billing@example.com' }], [{ a: 'move', t: 'Invoices' }, { a: 'read' }]),
+    R('r2', 'Newsletters', true, 'any', [{ f: 'header', h: 'List-Id', m: 'contains', v: 'news.example.net' }, { f: 'from', m: 'ends', v: '@news.example.net' }], [{ a: 'move', t: 'Newsletters' }], true),
+    R('r3', 'Nightly Builds', true, 'all', [{ f: 'from', m: 'is', v: 'ci@example.com' }, { f: 'subject', m: 'begins', v: 'Nightly Build Passed' }], [{ a: 'read' }, { a: 'move', t: 'Archive' }]),
+    R('r4', 'Copy To Home Account', true, 'all', [{ f: 'tocc', m: 'contains', v: 'family@example.com' }], [{ a: 'forward', t: 'dana.family@example.net' }]),
+    R('r5', 'Old Vendor', true, 'all', [{ f: 'from', m: 'ends', v: '@oldvendor.example' }], [{ a: 'move', t: 'Projects/Old Vendor' }]),
+    R('r6', 'Large Files', false, 'all', [{ f: 'size', m: 'over', v: '10', unit: 'MB' }], [{ a: 'flag' }])
+  ];
+  var HAS_MIME = true; /* the server lists the "mime" extension */
+
+  var FIELDS = [['from', 'From'], ['tocc', 'To Or Cc'], ['subject', 'Subject'], ['header', 'A Header'], ['size', 'Size'], ['attach', 'Has An Attachment']];
+  var MATCHERS = [['contains', 'Contains'], ['is', 'Is'], ['begins', 'Begins With'], ['ends', 'Ends With'], ['matches', 'Matches Pattern']];
+  var SIZE_M = [['over', 'Is Larger Than'], ['under', 'Is Smaller Than']];
+  var ACTIONS = [['move', 'Move To Folder'], ['copy', 'Copy To Folder'], ['read', 'Mark Read'], ['flag', 'Flag'], ['trash', 'Delete (Move To Trash)'], ['forward', 'Forward To']];
+  var M_WORD = { contains: 'contains', is: 'is', begins: 'begins with', ends: 'ends with', matches: 'matches', over: 'over', under: 'under' };
+
+  /* ---------- Plain words ---------- */
+  function condWords(c) {
+    if (c.f === 'attach') return 'Has an attachment';
+    if (c.f === 'size') return 'Size ' + M_WORD[c.m] + ' <b>' + esc(c.v || '…') + ' ' + esc(c.unit || 'MB') + '</b>';
+    var fld = c.f === 'from' ? 'From' : c.f === 'tocc' ? 'To or Cc' : c.f === 'subject' ? 'Subject' : esc(c.h || 'Header') + ' header';
+    return fld + ' ' + M_WORD[c.m] + ' <b>' + esc(c.v || '…') + '</b>';
+  }
+  function actWords(a) {
+    if (a.a === 'move') return 'Move To <b>' + esc(a.t || '…') + '</b>';
+    if (a.a === 'copy') return 'Copy To <b>' + esc(a.t || '…') + '</b>';
+    if (a.a === 'read') return 'Mark Read';
+    if (a.a === 'flag') return 'Flag';
+    if (a.a === 'trash') return 'Move To Trash';
+    return 'Forward To <b>' + esc(a.t || '…') + '</b> (keeps a copy here)';
+  }
+  function summary(r) {
+    var c = r.conds.length ? r.conds.map(condWords).join(r.match === 'all' ? ' and ' : ' or ') : 'No conditions yet';
+    var a = r.acts.length ? r.acts.map(actWords).join(', ') : 'no actions yet';
+    return c + ' <span class="arrow" aria-label="then">→</span> ' + a + (r.stop ? ', then stop' : '');
+  }
+  function hasForward(r) { return r.acts.some(function (a) { return a.a === 'forward'; }); }
+  function missingFolder(r) { var m = null; r.acts.forEach(function (a) { if ((a.a === 'move' || a.a === 'copy') && a.t && !folderExists(a.t)) m = a.t; }); return m; }
+
+  /* ---------- Sieve writer (what the engine would produce) ---------- */
+  function q(s) { return '"' + String(s).replace(/[\\"]/g, '\\$&') + '"'; }
+  function pat(s) { return String(s).replace(/[\\*?]/g, '\\$&'); }
+  function matchArgs(c) {
+    if (c.m === 'begins') return ':matches ' + q(pat(c.v) + '*');
+    if (c.m === 'ends') return ':matches ' + q('*' + pat(c.v));
+    return ':' + c.m + ' ' + q(c.v);
+  }
+  function test(c) {
+    if (c.f === 'attach') return 'header :mime :anychild :param "filename" :matches "Content-Disposition" "*"';
+    if (c.f === 'size') return 'size :' + c.m + ' ' + (parseInt(c.v, 10) || 0) + (c.unit === 'KB' ? 'K' : 'M');
+    var m = matchArgs(c), sp = m.indexOf(' ');
+    var tag = m.slice(0, sp), key = m.slice(sp + 1);
+    if (c.f === 'from') return 'address :all ' + tag + ' "from" ' + key;
+    if (c.f === 'tocc') return 'address :all ' + tag + ' ["to", "cc"] ' + key;
+    if (c.f === 'subject') return 'header ' + tag + ' "subject" ' + key;
+    return 'header ' + tag + ' ' + q(c.h || '') + ' ' + key;
+  }
+  function needs(rules) {
+    var n = {};
+    rules.forEach(function (r) {
+      r.acts.forEach(function (a) {
+        if (a.a === 'move' || a.a === 'copy' || a.a === 'trash') n.fileinto = 1;
+        if (a.a === 'copy' || a.a === 'forward') n.copy = 1;
+        if (a.a === 'read' || a.a === 'flag') n.imap4flags = 1;
+      });
+      r.conds.forEach(function (c) { if (c.f === 'attach') n.mime = 1; });
+    });
+    return ['fileinto', 'copy', 'imap4flags', 'mime'].filter(function (k) { return n[k]; });
+  }
+  function ruleSieve(r) {
+    var t = r.conds.map(test);
+    var cond = t.length === 0 ? 'true' : t.length === 1 ? t[0] : (r.match === 'all' ? 'allof' : 'anyof') + ' (' + t.join(',\n    ') + ')';
+    if (!r.on) cond = 'allof (false, ' + cond + ')';
+    var body = [], flags = [];
+    r.acts.forEach(function (a) { if (a.a === 'read') flags.push('"\\\\Seen"'); if (a.a === 'flag') flags.push('"\\\\Flagged"'); });
+    if (flags.length) body.push('addflag ' + (flags.length > 1 ? '[' + flags.join(', ') + ']' : flags[0]) + ';');
+    r.acts.forEach(function (a) { if (a.a === 'copy') body.push('fileinto :copy ' + q(a.t || '') + ';'); });
+    r.acts.forEach(function (a) { if (a.a === 'forward') body.push('redirect :copy ' + q(a.t || '') + ';'); });
+    r.acts.forEach(function (a) { if (a.a === 'move') body.push('fileinto ' + q(a.t || '') + ';'); if (a.a === 'trash') body.push('fileinto "Trash";'); });
+    if (r.stop) body.push('stop;');
+    var meta = '# wemailit:rule ' + JSON.stringify({ id: r.id, name: r.name, on: r.on });
+    return meta + '\nif ' + cond + ' {\n  ' + (body.length ? body.join('\n  ') : '# no actions') + '\n}';
+  }
+  function scriptFor(rules) {
+    var req = needs(rules);
+    return 'require [' + req.map(q).join(', ') + ']; # wemailit:require\n\n' +
+      '# --- BEGIN WeMailIt rules: edit these in WeMailIt ---\n' +
+      rules.map(ruleSieve).join('\n\n') +
+      '\n# --- END WeMailIt rules ---';
+  }
+
+  /* ---------- Validation ---------- */
+  var EMAIL = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/;
+  function validate(r) {
+    var e = {};
+    if (!r.name.trim()) e.name = 'Give the rule a name.';
+    if (!r.conds.length) e.conds = 'Add at least one condition.';
+    r.conds.forEach(function (c, i) {
+      if (c.f === 'attach') { if (!HAS_MIME) e['c' + i] = 'This mail server cannot check for attachments. Choose another condition.'; return; }
+      if (c.f === 'header' && !/^[!-9;-~]+$/.test(c.h || '')) { e['c' + i] = 'Enter a header name without spaces, such as List-Id.'; return; }
+      if (c.f === 'size') { if (!/^[1-9][0-9]{0,5}$/.test(c.v || '')) e['c' + i] = 'Enter a whole number, such as 10.'; return; }
+      if (!String(c.v || '').trim()) e['c' + i] = 'Enter what to look for.';
+    });
+    if (!r.acts.length) e.acts = 'Add at least one action.';
+    var moves = 0, trash = false;
+    r.acts.forEach(function (a) { if (a.a === 'move') moves++; if (a.a === 'trash') trash = true; });
+    r.acts.forEach(function (a, i) {
+      var k = 'a' + i;
+      if (a.a === 'move' || a.a === 'copy') {
+        if (!a.t) e[k] = 'Choose a folder.';
+        else if (!folderExists(a.t)) e[k] = '“' + a.t + '” no longer exists on the mail server. Choose another folder.';
+        else if (a.a === 'move' && moves > 1) e[k] = 'A message can only be moved to one folder. Use Copy To Folder for the others.';
+        else if (a.a === 'move' && trash) e[k] = 'Choose either Move To Folder or Delete, not both.';
+      }
+      if (a.a === 'forward') {
+        if (!EMAIL.test(a.t || '')) e[k] = 'Enter one full email address, such as name@example.net.';
+        else if (ACCTS.some(function (x) { return x.email === a.t; })) e[k] = 'This is one of your own accounts here. Use Copy To Folder instead.';
+      }
+    });
+    return e;
+  }
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  function railHtml(settings) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules">' +
+      '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m, i) { return '<li><button type="button" class="rail-btn"' + (!settings && i === 0 ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '">' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div>' +
+      '<button type="button" class="rail-btn"' + (settings ? ' aria-current="page"' : '') + ' aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  function navHtml(cur) {
+    function item(k, ic, label, extra, cls) {
+      return '<li><button type="button" class="nav-item' + (cls || '') + '" data-nav="' + k + '"' + (cur === k ? ' aria-current="page"' : '') + '>' + icon(ic, 'sm') + '<span class="nav-l">' + label + '</span>' + (extra || '') + '</button></li>';
+    }
+    return '<nav class="settings-nav" aria-label="Settings"><p class="sub-head">Settings</p><ul>' +
+      item('accounts', 'i-mail', 'Accounts') +
+      item('filters', 'i-filter', 'Filters', '', ' is-new') +
+      item('vacation', 'i-away', 'Vacation Reply', '<span class="tag">Later</span>', ' later') +
+      item('appearance', 'i-palette', 'Appearance') +
+      '</ul></nav>';
+  }
+  function settingsShell(content, overlay, opts) {
+    opts = opts || {};
+    return '<div class="shell">' + railHtml(true) +
+      '<header class="topbar"><button type="button" class="btn btn-ghost" data-act="noop">' + icon('i-chevron-left', 'sm') + 'Back To Mail</button>' +
+        '<span class="sep" aria-hidden="true"></span><span class="title">Settings</span><span class="spacer"></span>' +
+        '<button type="button" class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes"><span class="avatar av-1">DR</span></button></header>' +
+      '<div class="page"><div class="settings-layout">' + navHtml(opts.nav || 'filters') +
+        '<div class="page-inner' + (opts.wide ? ' wide' : '') + '">' + content + '</div></div>' +
+        '<div class="visually-hidden" role="status" aria-live="polite" data-live></div></div>' +
+      (overlay || '') + '</div>';
+  }
+  function acctRow(st, state) {
+    var a = acct(st.acct);
+    var s = state || st.save || 'saved';
+    var line = s === 'saving' ? '<span class="save-state busy" role="status">' + icon('i-loader', 'sm spin') + 'Saving To ' + a.host + '…</span>'
+      : s === 'none' ? ''
+      : s === 'bad' ? '<span class="save-state bad" role="status">' + icon('i-alert', 'sm') + 'Not Saved</span>'
+      : '<span class="save-state" role="status">' + icon('i-check-circle', 'sm') + 'Saved On ' + a.host + '</span>';
+    return '<div class="acct-row"><div class="field"><label for="acct-' + st.key + '">Account</label>' +
+      '<select class="select is-new" id="acct-' + st.key + '" data-acct>' +
+      ACCTS.map(function (x) { return '<option value="' + x.id + '"' + (x.id === st.acct ? ' selected' : '') + '>' + x.email + ' (' + x.label + ')</option>'; }).join('') +
+      '</select></div>' + line + '</div>';
+  }
+  function pageHead(st, addBtn, state) {
+    return '<p class="crumbs">Settings</p>' +
+      '<div class="page-head"><div><h1 class="page-title" tabindex="-1">Filters</h1>' +
+      '<p class="lede">Rules that sort new mail as it arrives. They are kept on your mail server, so they keep working when WeMailIt is closed.</p></div>' +
+      (addBtn ? '<button type="button" class="btn btn-primary is-new" data-act="add">' + icon('i-plus', 'sm') + 'Add Rule</button>' : '') +
+      '</div>' + acctRow(st, state);
+  }
+  function dialogHtml(id, title, body, acts, wide) {
+    return '<div class="scrim" data-scrim><div class="dialog is-new' + (wide ? ' wide' : '') + '" role="dialog" aria-modal="true" aria-labelledby="' + id + '-t" data-dialog>' +
+      '<h2 class="dlg-title" id="' + id + '-t">' + title + '</h2>' + body + '<div class="acts">' + acts + '</div>' +
+      '<p class="mock-note" data-note></p></div></div>';
+  }
+
+  /* ---------- Folder picker (as the Move To picker) ---------- */
+  function pickerHtml(p, title) {
+    var qy = (p.filter || '').trim().toLowerCase();
+    var opts = FOLDERS.filter(function (f) { return !qy || f.n.toLowerCase().indexOf(qy) >= 0; });
+    if (p.active >= opts.length) p.active = Math.max(0, opts.length - 1);
+    var list = opts.length ? opts.map(function (f, i) {
+      var nm = f.sub && !qy ? f.n.split('/').pop() : f.n;
+      return '<button type="button" role="option" class="picker-opt' + (f.sub && !qy ? ' indent' : '') + '" id="pk-' + p.ctx + '-' + i + '" data-folder="' + esc(f.n) + '" aria-selected="' + (i === p.active) + '" tabindex="-1">' +
+        icon(f.i) + '<span class="nm">' + esc(nm) + '</span>' + (f.hint ? '<span class="hint">' + f.hint + '</span>' : '') + '</button>';
+    }).join('') : '<div class="picker-empty" role="status">No folder matches “' + esc(p.filter) + '”.<br>Check the spelling, or clear the filter.</div>';
+    return '<div class="picker" role="dialog" aria-label="' + title + '" data-picker>' +
+      '<div class="picker-h">' + title + '<span>' + acct('work').email + '</span></div>' +
+      '<div class="search">' + icon('i-search', 'sm') + '<input type="text" class="pk-filter" role="combobox" aria-label="Filter Folders" placeholder="Filter Folders" aria-expanded="true" aria-controls="pkl-' + p.ctx + '"' +
+        (opts.length ? ' aria-activedescendant="pk-' + p.ctx + '-' + p.active + '"' : '') + ' value="' + esc(p.filter || '') + '" autocomplete="off" spellcheck="false"></div>' +
+      '<div class="picker-list" id="pkl-' + p.ctx + '" role="listbox" aria-label="Folders">' + list + '</div>' +
+      '<div class="picker-foot" aria-hidden="true"><span>↑↓ Choose</span><span>Enter Pick</span><span>Esc Close</span></div></div>';
+  }
+  function pickerFolders(p) { var qy = (p.filter || '').trim().toLowerCase(); return FOLDERS.filter(function (f) { return !qy || f.n.toLowerCase().indexOf(qy) >= 0; }); }
+
+  /* =====================================================================
+     VIEW 1: RULE LIST (also used by views 4, 5 and 6)
+     ===================================================================== */
+  var EXT_BLOCKS = [
+    { name: 'Team Lists', why: 'Uses “envelope”, which the WeMailIt form does not offer.', fwd: false,
+      text: '# rule:[Team Lists]\nif envelope :domain :is "from" "lists.example.com" {\n  fileinto "Lists";\n}' },
+    { name: null, why: 'Uses a regular expression (the “regex” extension).', fwd: false,
+      text: 'if header :regex "subject" "^\\\\[(TICKET|CI)-[0-9]+\\\\]" {\n  fileinto "Tickets";\n  stop;\n}' },
+    { name: null, why: 'Forwards mail. Made outside WeMailIt.', fwd: true, addr: 'archive@mailvault.example',
+      text: 'if address :is "to" "dana.reyes@example.com" {\n  redirect "archive@mailvault.example";\n}' }
+  ];
+
+  function fwdPanel(st) {
+    var mine = st.rules.filter(function (r) { return hasForward(r); });
+    var ext = st.ext ? EXT_BLOCKS.filter(function (b) { return b.fwd; }) : [];
+    var n = mine.length + ext.length;
+    if (!n) return '';
+    var items = mine.map(function (r) {
+      var to = r.acts.filter(function (a) { return a.a === 'forward'; })[0].t;
+      return '<li><b>' + esc(r.name) + '</b><span>sends to</span><span class="mono">' + esc(to) + '</span>' + (r.on ? '<span class="tag tag-warn">On</span>' : '<span class="tag">Off</span>') +
+        '<button type="button" class="link-btn" data-act="show-rule" data-id="' + r.id + '">Show Rule</button></li>';
+    }).concat(ext.map(function (b) {
+      return '<li><b>A Rule Made Elsewhere</b><span>sends to</span><span class="mono">' + esc(b.addr) + '</span><span class="tag tag-warn">On</span></li>';
+    })).join('');
+    return '<div class="callout warn is-new" role="region" aria-label="Forwarding Rules">' + icon('i-forward') + '<div>' +
+      '<p><strong>' + (n === 1 ? '1 Rule Forwards Mail To Another Address' : n + ' Rules Forward Mail To Other Addresses') + '</strong></p>' +
+      '<ul class="fwd-list">' + items + '</ul>' +
+      '<p>Forwarded mail leaves this server. If you did not set one of these up, turn it off and change your mail password.</p></div></div>';
+  }
+
+  function ruleRow(st, r, i, n) {
+    var miss = missingFolder(r), fwd = hasForward(r);
+    var tags = '';
+    if (!r.on) tags += '<span class="tag">Off</span>';
+    if (fwd) tags += '<span class="tag tag-warn">' + icon('i-forward', 'sm') + 'Forwards Mail</span>';
+    if (miss) tags += '<span class="tag tag-bad">' + icon('i-folder-x', 'sm') + 'Folder Missing</span>';
+    if (r.stop) tags += '<span class="tag">' + icon('i-stop', 'sm') + 'Stops Other Rules</span>';
+    var warn = miss ? '<p class="rule-warn bad">' + icon('i-alert', 'sm') + '<span>“' + esc(miss) + '” no longer exists. Until you choose another folder, the mail server puts these messages in Inbox.</span></p>' : '';
+    var menu = st.menu === r.id ? rowMenuHtml(st, r, i, n) : '';
+    return '<li class="rule' + (r.on ? '' : ' off') + (fwd ? ' forward' : '') + (st.flash === r.id ? ' flash' : '') + '" data-rule="' + r.id + '" draggable="true">' +
+      '<button type="button" class="handle is-new" data-handle="' + r.id + '" aria-label="Reorder ' + esc(r.name) + ', position ' + (i + 1) + ' of ' + n + '" title="Drag, or press Alt+Up or Alt+Down" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">' + icon('i-grip') + '</button>' +
+      '<button type="button" class="switch is-new" role="switch" aria-checked="' + r.on + '" data-act="toggle" data-id="' + r.id + '" aria-label="' + esc(r.name) + '" title="' + (r.on ? 'On: Turn Off' : 'Off: Turn On') + '"></button>' +
+      '<div class="rule-main"><div class="rule-line"><span class="rule-pos" aria-hidden="true">' + (i + 1) + '</span><h3 class="rule-name">' + esc(r.name) + '</h3>' + tags + '</div>' +
+        '<p class="rule-sum">' + summary(r) + '</p>' + warn + '</div>' +
+      '<div class="rule-acts"><button type="button" class="btn btn-ghost is-new" data-act="edit" data-id="' + r.id + '" aria-label="Edit ' + esc(r.name) + '">' + icon('i-pen', 'sm') + 'Edit</button>' +
+        '<button type="button" class="icon-btn is-new" data-act="menu" data-id="' + r.id + '" aria-label="More For ' + esc(r.name) + '" title="More" aria-haspopup="menu" aria-expanded="' + (st.menu === r.id) + '">' + icon('i-more') + '</button></div>' +
+      menu + '</li>';
+  }
+  function rowMenuHtml(st, r, i, n) {
+    function it(act, ic, label, opts) {
+      opts = opts || {};
+      return '<button type="button" role="menuitem" class="menu-item' + (opts.danger ? ' danger' : '') + '" data-act="' + act + '" data-id="' + r.id + '"' + (opts.disabled ? ' disabled' : '') + '>' + icon(ic) + '<span class="menu-item__label">' + label + '</span>' + (opts.key ? '<span class="menu-kbd">' + opts.key + '</span>' : '') + '</button>';
+    }
+    return '<div class="menu row-menu is-new" role="menu" aria-label="Actions For ' + esc(r.name) + '" data-menu>' +
+      it('edit', 'i-pen', 'Edit') + it('dup', 'i-copy', 'Duplicate') +
+      '<div class="menu-sep" role="separator"></div>' +
+      it('up', 'i-arrow-up', 'Move Up', { disabled: i === 0, key: 'Alt+↑' }) + it('down', 'i-arrow-down', 'Move Down', { disabled: i === n - 1, key: 'Alt+↓' }) +
+      '<div class="menu-sep" role="separator"></div>' +
+      it('existing', 'i-folder-move', 'Apply To Mail Already Here…', { disabled: hasForward(r) && r.acts.length === 1 }) +
+      '<div class="menu-sep" role="separator"></div>' +
+      it('delete', 'i-trash', 'Delete…', { danger: true }) + '</div>';
+  }
+  function extSection(open) {
+    var h = '<section class="set-card is-new" aria-labelledby="ext-h"><div class="set-card-head"><h2 id="ext-h">Rules Made Elsewhere</h2><span class="tag">' + icon('i-lock', 'sm') + 'Read Only</span>' +
+      '<span class="meta">' + EXT_BLOCKS.length + ' blocks in the script “wemailit”, run after your rules</span><span class="spacer"></span>' +
+      '<button type="button" class="btn btn-secondary" data-act="ext-toggle" aria-expanded="' + !!open + '" aria-controls="ext-body">' + icon(open ? 'i-chevron-down' : 'i-code', 'sm') + (open ? 'Hide Script Text' : 'Show Script Text') + '</button></div>';
+    h += '<div class="set-card-body" id="ext-body"' + (open ? '' : ' hidden') + '><p class="help">WeMailIt shows these exactly as they are on the server and never changes or removes them. Change them where they were made, for example in SOGo or a Sieve script editor.</p><div class="elsewhere">';
+    EXT_BLOCKS.forEach(function (b, i) {
+      h += '<div class="ext-rule' + (b.fwd ? ' forward' : '') + '"><div class="ext-head"><span class="nm">' + (b.name ? esc(b.name) : 'Unnamed Block ' + (i + 1)) + '</span>' +
+        (b.fwd ? '<span class="tag tag-warn">' + icon('i-forward', 'sm') + 'Forwards Mail</span>' : '') + '<span class="why">' + esc(b.why) + '</span></div>' +
+        '<pre class="script" tabindex="0" aria-label="Script Text">' + esc(b.text) + '</pre></div>';
+    });
+    return h + '</div></div></section>';
+  }
+  function listContent(st) {
+    if (st.acct === 'home') {
+      return pageHead(st, false, 'none') + '<div class="page-sections"><section class="set-card"><div class="empty">' +
+        '<span class="empty-icon">' + icon('i-filter', 'lg') + '</span><h2>No Rules Yet</h2>' +
+        '<p>Rules can move, copy, flag, mark read, delete or forward new mail for ' + acct('home').email + '. They are kept on ' + acct('home').host + ' and run even when WeMailIt is closed.</p>' +
+        '<div class="acts-row"><button type="button" class="btn btn-primary is-new" data-act="add">' + icon('i-plus', 'sm') + 'Add Rule</button></div>' +
+        '<p>You can also right-click a message and choose Create Rule From This Message.</p></div></section></div>';
+    }
+    var n = st.rules.length;
+    var h = pageHead(st, true) + '<div class="page-sections">' + fwdPanel(st) +
+      '<section aria-label="Your Rules"><ol class="rules set-card" data-rules>' + st.rules.map(function (r, i) { return ruleRow(st, r, i, n); }).join('') + '</ol>' +
+      '<p class="list-foot">' + icon('i-info', 'sm') + '<span>Rules run from top to bottom on each new message. A rule that stops other rules also stops the rules made elsewhere below. Mail already in a folder is not changed unless you choose Apply To Mail Already Here.</span></p></section>';
+    if (st.ext) h += extSection(st.extOpen);
+    return h + '</div>';
+  }
+  function listState(key, o) {
+    o = o || {};
+    return { key: key, acct: 'work', rules: clone(RULES), ext: o.ext !== false, extOpen: !!o.extOpen, menu: null, dialog: null, save: 'saved', flash: null };
+  }
+
+  /* =====================================================================
+     DIALOGS (view 5, also opened from views 1 and 2)
+     ===================================================================== */
+  function deleteDlg(r) {
+    return dialogHtml('dd', 'Delete Rule “' + esc(r.name) + '”?',
+      '<p class="dlg-text">The rule is removed from the mail server and stops acting on new mail.</p>' +
+      '<ul class="dlg-list"><li class="keep">' + icon('i-check') + '<span>Mail it already moved, flagged or marked read stays as it is.</span></li>' +
+      '<li>' + icon('i-alert') + '<span>This cannot be undone in WeMailIt. To pause the rule instead, turn it off.</span></li></ul>',
+      '<button type="button" class="btn btn-secondary" data-dlg="cancel" data-autofocus>Cancel</button><button type="button" class="btn btn-danger" data-dlg="ok">' + icon('i-trash', 'sm') + 'Delete Rule</button>');
+  }
+  function forwardDlg(r) {
+    var to = (r.acts.filter(function (a) { return a.a === 'forward'; })[0] || {}).t || '';
+    return dialogHtml('fd', 'Forward Mail To ' + esc(to) + '?',
+      '<p class="dlg-text">The rule <b>' + esc(r.name) + '</b> will send a copy of every new message that matches to <b>' + esc(to) + '</b>.</p>' +
+      '<ul class="dlg-list"><li class="risk">' + icon('i-forward') + '<span>Forwarded mail leaves this server. Whoever reads that address can read these messages.</span></li>' +
+      '<li class="keep">' + icon('i-check') + '<span>A copy always stays in this account.</span></li>' +
+      '<li class="risk">' + icon('i-key') + '<span>Forwarding rules are a common trick after a password is stolen. If you did not ask for this, choose Keep It Off and change your mail password.</span></li></ul>',
+      '<button type="button" class="btn btn-secondary" data-dlg="cancel" data-autofocus>Keep It Off</button><button type="button" class="btn btn-warn" data-dlg="ok">' + icon('i-forward', 'sm') + 'Turn On Forwarding</button>', true);
+  }
+  function existingDlg(r) {
+    var acts = r.acts.filter(function (a) { return a.a !== 'forward'; }).map(actWords).join(', ');
+    var skip = hasForward(r);
+    return dialogHtml('xd', 'Apply “' + esc(r.name) + '” To Mail Already In Inbox?',
+      '<p class="dlg-text"><b>38 of 1,240 messages</b> in Inbox match this rule. WeMailIt will do this once, now: ' + acts + '.</p>' +
+      '<ul class="dlg-list"><li>' + icon('i-info') + '<span>New mail is handled by the mail server as usual; this only covers what is already here.</span></li>' +
+      (skip ? '<li class="risk">' + icon('i-forward') + '<span>Forward To is never applied to mail already here.</span></li>' : '') +
+      '<li>' + icon('i-folder') + '<span>Other folders are not changed. <button type="button" class="link-btn" data-act="noop">Choose Another Folder</button></span></li></ul>',
+      '<button type="button" class="btn btn-secondary" data-dlg="cancel" data-autofocus>Cancel</button><button type="button" class="btn btn-primary" data-dlg="ok">' + icon('i-folder-move', 'sm') + 'Apply To 38 Messages</button>', true);
+  }
+  function overlayFor(st) {
+    if (!st.dialog) return '';
+    var r = st.dialog.rule || st.rules.filter(function (x) { return x.id === st.dialog.id; })[0];
+    if (!r) return '';
+    if (st.dialog.kind === 'delete') return deleteDlg(r);
+    if (st.dialog.kind === 'forward') return forwardDlg(r);
+    return existingDlg(r);
+  }
+
+  /* =====================================================================
+     VIEW 2: RULE EDITOR
+     ===================================================================== */
+  function opts(list, sel, disabledKeys) {
+    return list.map(function (o) { return '<option value="' + o[0] + '"' + (o[0] === sel ? ' selected' : '') + ((disabledKeys || []).indexOf(o[0]) >= 0 ? ' disabled' : '') + '>' + o[1] + '</option>'; }).join('');
+  }
+  function errLine(id, msg) { return '<p class="error" id="' + id + '">' + icon('i-alert', 'sm') + '<span>' + esc(msg) + '</span></p>'; }
+  function condRow(st, c, i, errs) {
+    var id = 'c' + i, err = st.tried ? errs[id] : null, inv = err ? ' aria-invalid="true" aria-describedby="e-' + id + '"' : '';
+    var n = i + 1;
+    var h = '<div class="erow" data-row="' + id + '"><span class="join" aria-hidden="true">' + (i === 0 ? 'If' : st.rule.match === 'all' ? 'And' : 'Or') + '</span><div class="erow-body"><div class="erow-ctl">' +
+      '<select class="select f" data-k="c.' + i + '.f" aria-label="Condition ' + n + ': What To Check">' + opts(FIELDS, c.f, HAS_MIME ? [] : ['attach']) + '</select>';
+    if (c.f === 'header') h += '<input class="input mono h" data-k="c.' + i + '.h" aria-label="Condition ' + n + ': Header Name" placeholder="List-Id" value="' + esc(c.h || '') + '" spellcheck="false"' + (err && !/^[!-9;-~]+$/.test(c.h || '') ? inv : '') + '>';
+    if (c.f === 'size') {
+      h += '<select class="select m" data-k="c.' + i + '.m" aria-label="Condition ' + n + ': Larger Or Smaller">' + opts(SIZE_M, c.m) + '</select>' +
+        '<input class="input num" inputmode="numeric" data-k="c.' + i + '.v" aria-label="Condition ' + n + ': Size" value="' + esc(c.v || '') + '"' + inv + '>' +
+        '<select class="select unit" data-k="c.' + i + '.unit" aria-label="Condition ' + n + ': Unit">' + opts([['KB', 'KB'], ['MB', 'MB']], c.unit || 'MB') + '</select>';
+    } else if (c.f === 'attach') {
+      h += '<span class="fixed">Any file attached to the message</span>';
+    } else {
+      h += '<select class="select m" data-k="c.' + i + '.m" aria-label="Condition ' + n + ': How To Match">' + opts(MATCHERS, c.m) + '</select>' +
+        '<input class="input v' + (c.f === 'subject' ? '' : ' mono') + '" data-k="c.' + i + '.v" aria-label="Condition ' + n + ': Text" placeholder="' + (c.f === 'subject' ? 'Invoice' : c.f === 'header' ? 'news.example.net' : 'name@example.com') + '" value="' + esc(c.v || '') + '" spellcheck="false"' + (c.f === 'header' && err && !/^[!-9;-~]+$/.test(c.h || '') ? '' : inv) + '>';
+    }
+    h += '<button type="button" class="icon-btn rm" data-act="rm-cond" data-i="' + i + '" aria-label="Remove Condition ' + n + '" title="Remove Condition">' + icon('i-x', 'sm') + '</button></div>';
+    if (c.m === 'matches' && c.f !== 'size' && c.f !== 'attach') h += '<p class="help">* stands for any text, ? for one character. Example: *@*.example.com</p>';
+    if (c.f === 'attach') h += '<p class="help">This server can check for attachments (it offers the Sieve “mime” extension). Mail with only inline pictures may not count.</p>';
+    if (err) h += errLine('e-' + id, err);
+    return h + '</div></div>';
+  }
+  function actRow(st, a, i, errs) {
+    var id = 'a' + i, err = st.tried ? errs[id] : null, inv = err ? ' aria-invalid="true" aria-describedby="e-' + id + '"' : '';
+    var n = i + 1, fwd = a.a === 'forward';
+    var h = '<div class="erow' + (fwd ? ' fwd' : '') + '" data-row="' + id + '"><span class="join" aria-hidden="true">' + (i === 0 ? 'Then' : 'And') + '</span><div class="erow-body"><div class="erow-ctl">' +
+      '<select class="select a" data-k="a.' + i + '.a" aria-label="Action ' + n + '">' + opts(ACTIONS, a.a) + '</select>';
+    if (a.a === 'move' || a.a === 'copy') {
+      var open = st.picker && st.picker.i === i;
+      h += '<button type="button" class="pick-btn" data-act="pick" data-i="' + i + '" aria-haspopup="dialog" aria-expanded="' + !!open + '" aria-label="Action ' + n + ': Folder, ' + esc(a.t || 'None Chosen') + '"' + inv + '>' +
+        icon(a.t && !folderExists(a.t) ? 'i-folder-x' : 'i-folder') + '<span class="nm' + (a.t ? '' : ' ph') + '">' + esc(a.t || 'Choose A Folder') + '</span>' + icon('i-chevron-down', 'sm') + '</button>';
+    } else if (fwd) {
+      h += '<input class="input v mono" type="email" data-k="a.' + i + '.t" aria-label="Action ' + n + ': Forward To Address" placeholder="name@example.net" value="' + esc(a.t || '') + '" spellcheck="false"' + inv + '>';
+    } else if (a.a === 'trash') {
+      h += '<span class="fixed">Moves it to Trash. Nothing is deleted for good.</span>';
+    }
+    h += '<button type="button" class="icon-btn rm" data-act="rm-act" data-i="' + i + '" aria-label="Remove Action ' + n + '" title="Remove Action">' + icon('i-x', 'sm') + '</button></div>';
+    if (fwd) h += '<p class="help">' + icon('i-alert', 'sm') + ' Forwarded mail leaves this server, and a copy always stays here. Saving asks you to confirm the address. A forward you did not make is a sign someone else has your password.</p>';
+    if (err) h += errLine('e-' + id, err);
+    if (st.picker && st.picker.i === i) h += pickerHtml(st.picker, (a.a === 'copy' ? 'Copy To' : 'Move To') + ' Folder');
+    return h + '</div></div>';
+  }
+  function errSummary(st, errs) {
+    var keys = Object.keys(errs);
+    if (!st.tried || !keys.length) return '';
+    var label = function (k) { return k === 'name' ? 'Rule Name' : k === 'conds' ? 'Conditions' : k === 'acts' ? 'Actions' : (k[0] === 'c' ? 'Condition ' : 'Action ') + (parseInt(k.slice(1), 10) + 1); };
+    return '<div class="callout bad err-sum" role="alert" tabindex="-1" data-errsum>' + icon('i-alert') + '<div><p><strong>Fix ' + plural(keys.length, 'Thing', 'Things') + ' To Save This Rule</strong></p><ul>' +
+      keys.map(function (k) { return '<li><button type="button" class="link-btn" data-goto="' + k + '">' + label(k) + '</button>: ' + esc(errs[k]) + '</li>'; }).join('') + '</ul></div></div>';
+  }
+  function serverErrHtml(st) {
+    if (st.serverError === 'save') {
+      var raw = 'NO "line 9: error: fileinto action: specified mailbox name \'Projects/<Old Vendor>\' is not valid.\nline 9: error: validation failed.\nerror: validation failed."';
+      return '<div class="callout bad err-sum" role="alert" tabindex="-1" data-errsum>' + icon('i-alert') + '<div><p><strong>The Mail Server Did Not Accept This Rule</strong></p>' +
+        '<p>Nothing was changed on mail.example.com. Its reply is below; if it does not help, send it to your mail administrator.</p>' +
+        '<pre class="server-msg" aria-label="Mail Server Reply">' + esc(raw) + '</pre>' +
+        '<div class="acts-row"><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-copy', 'sm') + 'Copy Message</button></div></div></div>';
+    }
+    if (st.serverError === 'changed') {
+      return '<div class="callout warn err-sum" role="alert" tabindex="-1" data-errsum>' + icon('i-refresh') + '<div><p><strong>The Rules Changed On The Server While You Were Editing</strong></p>' +
+        '<p>Someone changed the filter script on mail.example.com since you opened this page, perhaps in SOGo, in Mailcow or in WeMailIt on another computer. Your rule was <b>not saved</b>, so nothing of theirs was overwritten.</p>' +
+        '<p>Load the new version: your rule stays here, and you can save it again on top of it.</p>' +
+        '<div class="acts-row"><button type="button" class="btn btn-primary" data-act="noop">' + icon('i-refresh', 'sm') + 'Load The New Version</button><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-code', 'sm') + 'Show What Changed</button></div></div></div>';
+    }
+    return '';
+  }
+  function editorContent(st) {
+    var r = st.rule, errs = validate(r);
+    var n = 0;
+    var h = '<p class="crumbs"><button type="button" class="link-btn" data-act="back">Settings · Filters</button><span aria-hidden="true">›</span><span>' + acct('work').email + '</span></p>' +
+      '<div class="page-head"><div><h1 class="page-title" tabindex="-1">' + (st.isNew ? 'New Rule' : 'Edit Rule') + '</h1>' +
+      '<p class="lede">Acts on new mail as the mail server delivers it to ' + acct('work').email + '.</p></div></div>' +
+      '<div class="page-sections"><section class="set-card is-new"><div class="set-card-body">' + serverErrHtml(st) + errSummary(st, errs);
+    var nameErr = st.tried ? errs.name : null;
+    h += '<div class="ed-sec"><div class="field narrow"><label for="ed-name">Rule Name</label>' +
+      '<input class="input" id="ed-name" data-k="name" value="' + esc(r.name) + '" placeholder="Invoices"' + (nameErr ? ' aria-invalid="true" aria-describedby="e-name"' : '') + '>' +
+      (nameErr ? errLine('e-name', nameErr) : '') + '</div></div>';
+    h += '<div class="ed-sec" role="group" aria-labelledby="ed-when"><div class="ed-sec-h"><h2 id="ed-when">When A New Message Matches</h2><span class="spacer"></span>' +
+      '<div class="segmented" role="radiogroup" aria-label="Which Conditions Must Match">' +
+        '<button type="button" role="radio" aria-checked="' + (r.match === 'all') + '" data-act="match" data-v="all">All Of These</button>' +
+        '<button type="button" role="radio" aria-checked="' + (r.match === 'any') + '" data-act="match" data-v="any">Any Of These</button></div></div>' +
+      '<div class="rows">' + r.conds.map(function (c, i) { return condRow(st, c, i, errs); }).join('') + '</div>' +
+      (st.tried && errs.conds ? errLine('e-conds', errs.conds) : '') +
+      '<button type="button" class="btn btn-ghost add-row" data-act="add-cond">' + icon('i-plus', 'sm') + 'Add Condition</button></div>';
+    h += '<div class="ed-sec" role="group" aria-labelledby="ed-do"><div class="ed-sec-h"><h2 id="ed-do">Do This</h2></div>' +
+      '<div class="rows">' + r.acts.map(function (a, i) { return actRow(st, a, i, errs); }).join('') + '</div>' +
+      (st.tried && errs.acts ? errLine('e-acts', errs.acts) : '') +
+      '<button type="button" class="btn btn-ghost add-row" data-act="add-act">' + icon('i-plus', 'sm') + 'Add Action</button>' +
+      '<div class="check"><input type="checkbox" id="ed-stop" data-k="stop"' + (r.stop ? ' checked' : '') + '><label for="ed-stop">Stop Processing More Rules</label>' +
+        '<p class="help">Rules below this one, and rules made elsewhere, are skipped for messages this rule matches.</p></div></div>';
+    var noExisting = r.acts.length && r.acts.every(function (a) { return a.a === 'forward'; });
+    h += '<div class="ed-sec"><div class="ed-sec-h"><h2>Mail Already Here</h2></div>' +
+      '<div class="check"><input type="checkbox" id="ed-exist" data-k="existing"' + (st.existing && !noExisting ? ' checked' : '') + (noExisting ? ' disabled' : '') + '><label for="ed-exist">Also Apply To Mail Already In Inbox</label>' +
+        '<p class="help">' + (noExisting ? 'Forward To is never applied to mail already here.' : 'The mail server only acts on new mail. With this ticked, WeMailIt also goes through Inbox once after saving and shows how many messages match before changing them. Forward To is never applied to old mail.') + '</p></div></div>';
+    h += '<div class="ed-sec"><div class="ed-sec-h"><h2>In Plain Words</h2><span class="spacer"></span>' +
+      '<button type="button" class="btn btn-ghost" data-act="code" aria-expanded="' + !!st.showCode + '" aria-controls="ed-code">' + icon('i-code', 'sm') + (st.showCode ? 'Hide Sieve Code' : 'Show Sieve Code') + '</button></div>' +
+      '<p class="plain-words" data-live-sum aria-live="polite">' + summary(r) + '</p>' +
+      '<div id="ed-code"' + (st.showCode ? '' : ' hidden') + '><p class="help">What WeMailIt stores on the server for this rule, inside its own section of the script. Read only.</p>' +
+        '<pre class="code" tabindex="0" aria-label="Sieve Code" data-live-code>' + esc(scriptFor([r])) + '</pre></div></div>';
+    h += '<div class="form-foot">' + (st.isNew ? '' : '<button type="button" class="btn btn-ghost danger" data-act="ed-delete">' + icon('i-trash', 'sm') + 'Delete Rule</button>') +
+      '<span class="spacer"></span><p class="mock-note" data-note></p><button type="button" class="btn btn-secondary" data-act="back">Cancel</button>' +
+      '<button type="button" class="btn btn-primary" data-act="save">' + icon('i-check', 'sm') + 'Save Rule</button></div>';
+    return h + '</div></section></div>';
+  }
+  function editorState(v) {
+    var byId = function (id) { return clone(RULES.filter(function (r) { return r.id === id; })[0]); };
+    var st = { key: 'ed', acct: 'work', isNew: false, tried: false, picker: null, showCode: false, existing: false, serverError: null, dialog: null, rules: clone(RULES) };
+    if (v === 'new') { st.isNew = true; st.rule = R('r7', '', true, 'all', [{ f: 'from', m: 'contains', v: '' }], [{ a: 'move', t: '' }]); }
+    else if (v === 'problems') {
+      st.isNew = true; st.tried = true;
+      st.rule = R('r7', '', true, 'all', [{ f: 'subject', m: 'contains', v: '' }, { f: 'header', h: 'List Id', m: 'is', v: 'team.example.com' }], [{ a: 'move', t: 'Archive' }, { a: 'trash' }, { a: 'forward', t: 'dana.family@' }]);
+    }
+    else if (v === 'missing') { st.rule = byId('r5'); st.tried = true; }
+    else if (v === 'forward') { st.rule = byId('r4'); st.forwardChanged = true; }
+    else { st.rule = byId('r1'); st.showCode = true; }
+    return st;
+  }
+
+  /* =====================================================================
+     VIEW 3: MAIL WINDOW, CREATE RULE FROM THIS MESSAGE
+     ===================================================================== */
+  var MSGS = [
+    { id: 'm1', av: 'OH', avc: 2, from: 'Okafor Hosting Billing', time: '9:15', subj: 'Invoice #4471 For October Hosting', snip: 'Hi Dana, please find the October invoice attached. Payment terms are net 30…', unread: false },
+    { id: 'm2', av: 'HT', avc: 3, from: 'Hiro Tanaka', time: '8:40', subj: 'Re: DKIM Key Rotation Schedule', snip: 'New 2048-bit selector is published. Old key stays live until the 30th.', unread: true },
+    { id: 'm3', av: 'CI', avc: 6, from: 'Build Bot', time: '8:03', subj: 'Nightly Build Passed: wemail-core #812', snip: 'All 1,284 tests passed in 6m 12s.', unread: false },
+    { id: 'm4', av: 'LB', avc: 4, from: 'Lena Brandt', time: 'Tue', subj: 'Design Review Notes: Composer Toolbar', snip: 'Summary from today: keep formatting collapsed by default…', unread: true }
+  ];
+  function msgState(v) {
+    return { key: 'ms', mode: v || 'more', name: 'From Okafor Hosting', useFrom: true, useSubj: false, subj: 'Invoice', folder: '', read: false, existing: false, picker: null, tried: false };
+  }
+  function quickDlg(st) {
+    var err = st.tried && !st.folder;
+    var body = '<p class="dlg-text">For new mail to ' + acct('work').email + '. It is saved on the mail server as your last rule, switched on.</p>' +
+      '<div class="dlg-body"><div class="field"><label for="qd-name">Rule Name</label><input class="input" id="qd-name" data-q="name" value="' + esc(st.name) + '"></div>' +
+      '<div class="dlg-cond" role="group" aria-labelledby="qd-when"><span class="field-l" id="qd-when">When A New Message</span>' +
+        '<div class="check"><input type="checkbox" id="qd-from" data-q="useFrom"' + (st.useFrom ? ' checked' : '') + '><label for="qd-from">Is From <span class="mono">billing@okafor-hosting.example</span></label></div>' +
+        '<div class="check"><input type="checkbox" id="qd-subj" data-q="useSubj"' + (st.useSubj ? ' checked' : '') + '><label for="qd-subj">Has A Subject Containing</label>' +
+          '<input class="input" data-q="subj" aria-label="Subject Text" value="' + esc(st.subj) + '"' + (st.useSubj ? '' : ' disabled') + '></div></div>' +
+      '<div class="field"><span class="field-l" id="qd-fl">Move It To</span><div class="dlg-pick">' +
+        '<button type="button" class="pick-btn" data-act="q-pick" aria-haspopup="dialog" aria-expanded="' + !!st.picker + '" aria-labelledby="qd-fl qd-fn"' + (err ? ' aria-invalid="true" aria-describedby="qd-err"' : '') + '>' + icon('i-folder') +
+          '<span class="nm' + (st.folder ? '' : ' ph') + '" id="qd-fn">' + esc(st.folder || 'Choose A Folder') + '</span>' + icon('i-chevron-down', 'sm') + '</button>' +
+        (st.picker ? pickerHtml(st.picker, 'Move To Folder') : '') + '</div>' + (err ? errLine('qd-err', 'Choose a folder.') : '') + '</div>' +
+      '<div class="check"><input type="checkbox" id="qd-read" data-q="read"' + (st.read ? ' checked' : '') + '><label for="qd-read">Also Mark It Read</label></div>' +
+      '<div class="check"><input type="checkbox" id="qd-ex" data-q="existing"' + (st.existing ? ' checked' : '') + '><label for="qd-ex">Also Move The 12 Messages From This Sender Already In Inbox</label></div></div>';
+    return dialogHtml('qd', 'Create Rule From This Message', body,
+      '<button type="button" class="link-btn" data-act="q-full">Open Full Editor</button><span class="spacer"></span>' +
+      '<button type="button" class="btn btn-secondary" data-dlg="cancel">Cancel</button><button type="button" class="btn btn-primary" data-act="q-create">' + icon('i-check', 'sm') + 'Create Rule</button>', true);
+  }
+  function messageView(st) {
+    var rows = MSGS.map(function (m) {
+      return '<div role="option" class="msg' + (m.unread ? ' unread' : '') + (st.mode === 'ctx' && m.id === 'm1' ? ' menu-target' : '') + '" data-msg="' + m.id + '" aria-selected="' + (m.id === 'm1') + '" tabindex="' + (m.id === 'm1' ? 0 : -1) + '">' +
+        '<span class="avatar av-' + m.avc + '" aria-hidden="true">' + m.av + '</span>' +
+        '<span class="msg-line"><span class="sender">' + esc(m.from) + '</span><span class="time">' + m.time + '</span></span>' +
+        '<span class="msg-line"><span class="subject">' + esc(m.subj) + '</span></span>' +
+        '<span class="msg-line"><span class="snippet">' + esc(m.snip) + '</span></span></div>';
+    }).join('');
+    var tb = '<div class="reader-toolbar" role="toolbar" aria-label="Message Actions">' +
+      '<button type="button" class="btn btn-ghost">' + icon('i-reply') + 'Reply</button><button type="button" class="btn btn-ghost">' + icon('i-reply-all') + 'Reply All</button><button type="button" class="btn btn-ghost">' + icon('i-forward') + 'Forward</button>' +
+      '<span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn-ghost" aria-label="Archive" title="Archive (E)">' + icon('i-archive') + '</button><button type="button" class="btn btn-ghost" aria-label="Delete" title="Delete (Del)">' + icon('i-trash') + '</button>' +
+      '<button type="button" class="btn btn-ghost" aria-label="Junk" title="Junk (Ctrl+Alt+J)">' + icon('i-spam') + '</button><button type="button" class="btn btn-ghost" aria-label="Move To" title="Move To (V)">' + icon('i-folder-move') + icon('i-chevron-down', 'sm') + '</button>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="icon-btn" aria-label="Mark Unread" title="Mark Unread (Shift+U)">' + icon('i-mail-dot') + '</button><button type="button" class="icon-btn" aria-label="Flag" title="Flag">' + icon('i-flag') + '</button>' +
+      '<button type="button" class="btn btn-ghost is-new" data-act="more" aria-haspopup="menu" aria-expanded="' + (st.mode === 'more') + '">' + icon('i-more') + 'More</button></div>';
+    var more = st.mode === 'more' ? '<div class="menu more-menu is-new" role="menu" aria-label="More Actions" data-menu>' +
+      '<button type="button" role="menuitem" class="menu-item" data-act="q-open">' + icon('i-filter') + '<span class="menu-item__label">Create Rule From This Message…</span></button></div>' : '';
+    var reader = '<article class="reader" aria-label="Reading Pane">' + tb + more +
+      '<div class="reader-scroll"><div class="reader-inner"><header class="conv-head"><h1>Invoice #4471 For October Hosting</h1></header>' +
+      '<section class="mail" aria-label="Message From Okafor Hosting Billing"><div class="mail-head"><span class="avatar av-2">OH</span><span class="who"><span class="name">Okafor Hosting Billing <span class="addr">&lt;billing@okafor-hosting.example&gt;</span></span>' +
+      '<span class="to">To Dana Reyes</span></span><span class="when">Today 9:15</span></div>' +
+      '<div class="mail-body"><p>Hi Dana,</p><p>Please find the October invoice attached. Payment terms are net 30. Thank you for your business.</p><p>Okafor Hosting Billing</p></div></section></div></div></article>';
+    var ctx = st.mode === 'ctx' ? '<div class="menu ctx-menu" role="menu" aria-label="Conversation Actions" data-menu data-ctx>' +
+      ['Reply:i-reply', 'Reply All:i-reply-all', 'Forward:i-forward', '-', 'Mark Unread:i-mail-dot', 'Flag:i-flag', '-', 'Archive:i-archive', 'Delete:i-trash', 'Junk:i-spam', 'Move To…:i-folder-move'].map(function (x) {
+        if (x === '-') return '<div class="menu-sep" role="separator"></div>';
+        x = x.split(':'); return '<button type="button" role="menuitem" class="menu-item">' + icon(x[1]) + '<span class="menu-item__label">' + x[0] + '</span></button>';
+      }).join('') + '<div class="menu-sep" role="separator"></div>' +
+      '<button type="button" role="menuitem" class="menu-item is-new" data-act="q-open">' + icon('i-filter') + '<span class="menu-item__label">Create Rule From This Message…</span></button></div>' : '';
+    return '<div class="mshell">' + railHtml(false) +
+      '<header class="topbar"><button type="button" class="btn btn-primary">' + icon('i-pen') + 'New Message</button>' +
+        '<div class="search" role="search">' + icon('i-search') + '<input type="search" aria-label="Search Mail" placeholder="Search Mail"></div><span class="spacer"></span>' +
+        '<button type="button" class="account-btn" aria-label="Account: Dana Reyes"><span class="avatar av-1">DR</span></button></header>' +
+      '<div class="workspace"><section class="list-pane" aria-label="Conversations List"><div class="list-header"><h2>Inbox</h2><span class="meta">' + acct('work').email + '</span></div>' +
+        '<div class="msg-scroll" role="listbox" aria-label="Conversations">' + rows + '</div></section>' + reader +
+        '<aside class="sidebar" aria-label="Contact"><button type="button" class="icon-btn" aria-label="Expand Sidebar">' + icon('i-panel-right') + '</button></aside></div>' +
+      '<footer class="statusbar"><span><span class="ok" aria-hidden="true"></span>' + acct('work').email + ' · Mailcow (IMAP)</span></footer>' +
+      ctx + (st.mode === 'dialog' ? quickDlg(st) : '') + '</div>';
+  }
+
+  /* =====================================================================
+     VIEW 4: MADE ELSEWHERE
+     ===================================================================== */
+  var SCRIPTS = [
+    { nm: 'wemailit', active: true, what: 'WeMailIt’s 6 rules, then 3 blocks made elsewhere.' },
+    { nm: 'sogo', active: false, what: '2 rules and a vacation reply, probably saved from SOGo.', text: 'require ["fileinto", "vacation"];\n\nif header :contains "subject" "[Harbor]" {\n  fileinto "Projects/Harbor Migration";\n}\n\nvacation :days 7 :subject "Away" "I am away until Monday.";' },
+    { nm: 'old-rules', active: false, what: 'Made before; not read by WeMailIt.', text: 'require "fileinto";\nif address :domain :is "from" "oldvendor.example" {\n  fileinto "Vendors";\n}' }
+  ];
+  var SOGO_TEXT = 'require ["fileinto", "vacation", "imap4flags"];\n\n# Example text; SOGo\'s real layout was not checked.\nif header :contains "subject" "[Harbor]" {\n  fileinto "Projects/Harbor Migration";\n}\n\nif address :is "from" "alerts@example.com" {\n  addflag "\\\\Flagged";\n}';
+  function elsewhereContent(st) {
+    if (st.variant === 'scripts') {
+      var rows = SCRIPTS.map(function (s, i) {
+        var open = st.openScript === i;
+        return '<tr><td class="nm">' + s.nm + '</td><td>' + (s.active ? '<span class="tag tag-on">' + icon('i-check', 'sm') + 'Active</span>' : '<span class="tag">Not Active</span>') + '</td><td class="what">' + esc(s.what) + '</td>' +
+          '<td class="act">' + (s.text ? '<button type="button" class="btn btn-secondary" data-act="script" data-i="' + i + '" aria-expanded="' + open + '">' + icon('i-code', 'sm') + (open ? 'Hide Script' : 'View Script') + '</button>' : '<span class="what">Shown on this page</span>') + '</td></tr>' +
+          (open ? '<tr class="code-row"><td colspan="4"><pre class="script" tabindex="0" aria-label="Script ' + s.nm + '">' + esc(s.text) + '</pre></td></tr>' : '');
+      }).join('');
+      return pageHead(st, true) + '<div class="page-sections">' +
+        '<section class="set-card is-new" aria-labelledby="sc-h"><div class="set-card-head"><h2 id="sc-h">Scripts On ' + acct('work').host + '</h2><span class="meta">Only the active script runs</span></div>' +
+        '<table class="scripts"><thead><tr><th scope="col">Name</th><th scope="col">State</th><th scope="col">What Is In It</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        '<div class="set-card-body"><p class="help">WeMailIt keeps its rules in the active script and never deletes a script or switches which one is active. The rules in scripts that are not active do nothing until another program makes them active.</p></div></section>' +
+        '<p class="mock-note">The rule list (view 1) would follow below.</p></div>';
+    }
+    if (st.variant === 'sogo') {
+      return pageHead(st, false, 'none') + '<div class="page-sections">' +
+        '<div class="callout warn is-new" role="region" aria-label="Filters Managed In SOGo">' + icon('i-info') + '<div><p><strong>This Account’s Filters Are In SOGo’s Script</strong></p>' +
+        '<p>The active script on ' + acct('work').host + ' is called <b>sogo</b>. SOGo writes it again each time someone saves filters or a vacation reply in SOGo, so WeMailIt does not add its rules to it.</p>' +
+        '<p>To use WeMailIt’s filters, WeMailIt can make its own script that first runs SOGo’s rules unchanged, then yours, and make that one active. If you later save filters in SOGo, SOGo may switch its own script back on; WeMailIt then tells you here and offers to switch yours on again. Nothing is lost either way.</p>' +
+        '<div class="acts-row"><button type="button" class="btn btn-primary" data-act="noop">' + icon('i-filter', 'sm') + 'Set Up WeMailIt Rules</button><button type="button" class="btn btn-secondary" data-act="noop">Keep Using SOGo</button></div></div></div>' +
+        '<section class="set-card" aria-labelledby="sg-h"><div class="set-card-head"><h2 id="sg-h">Rules Made Elsewhere</h2><span class="tag">' + icon('i-lock', 'sm') + 'Read Only</span><span class="meta">Script “sogo”, active</span></div>' +
+        '<div class="set-card-body"><pre class="script" tabindex="0" aria-label="Script sogo">' + esc(SOGO_TEXT) + '</pre></div></section></div>';
+    }
+    return listContent(st);
+  }
+
+  /* =====================================================================
+     VIEW 6: PROBLEMS
+     ===================================================================== */
+  function problemContent(st) {
+    var host = acct('work').host;
+    function box(cls, ic, title, text, acts) {
+      return '<section class="set-card is-new"><div class="empty"><span class="empty-icon ' + cls + '">' + icon(ic, 'lg') + '</span><h2>' + title + '</h2>' + text +
+        (acts ? '<div class="acts-row">' + acts + '</div>' : '') + '</div></section>';
+    }
+    if (st.variant === 'loading') {
+      var sk = '';
+      for (var i = 0; i < 4; i++) sk += '<li class="rule"><span></span><span class="switch" aria-hidden="true"></span><div class="skel"><span class="a"></span><span class="b"></span></div><span></span></li>';
+      return pageHead(st, false, 'none') + '<div class="page-sections"><p class="save-state busy" role="status">' + icon('i-loader', 'sm spin') + 'Reading the filter script from ' + host + '…</p>' +
+        '<ol class="rules set-card is-new" aria-hidden="true">' + sk + '</ol></div>';
+    }
+    if (st.variant === 'nosieve') {
+      return pageHead(st, false, 'none') + '<div class="page-sections">' + box('warn', 'i-server', 'Filters Are Not Available On This Server',
+        '<p>WeMailIt could not reach the filter service (ManageSieve) on <span class="mono">' + host + '</span> port 4190: nothing answered within 20 seconds. Your mail is not affected.</p>' +
+        '<p>On a Mailcow server the service is normally on. Ask your mail administrator whether port 4190 is open, or set another host or port in Server Settings.</p>',
+        '<button type="button" class="btn btn-primary" data-act="noop">' + icon('i-refresh', 'sm') + 'Try Again</button><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-server', 'sm') + 'Server Settings</button>') + '</div>';
+    }
+    if (st.variant === 'refused') {
+      return pageHead(st, false, 'none') + '<div class="page-sections">' + box('bad', 'i-lock', 'The Mail Server Refused The Sign-In For Filters',
+        '<p><span class="mono">' + host + '</span> did not accept your password for its filter service, although mail works with it. Usually this means:</p>' +
+        '<p>Filter (Sieve) access is switched off for this mailbox in Mailcow, or you signed in with an app password that does not allow Sieve. Your mail administrator can change either.</p>',
+        '<button type="button" class="btn btn-primary" data-act="noop">' + icon('i-refresh', 'sm') + 'Try Again</button><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-key', 'sm') + 'Change Password</button>') + '</div>';
+    }
+    if (st.variant === 'sso') {
+      return pageHead(st, false, 'none') + '<div class="page-sections">' + box('', 'i-key', 'Filters Need Your Mail Account',
+        '<p>You signed in with single sign-on. These sessions cannot open mail yet, so WeMailIt cannot read or change your filters either.</p>' +
+        '<p>To manage filters now, sign out and sign in with your mail account (Mailbox Login), if your administrator allows it.</p>', '') + '</div>';
+    }
+    return '';
+  }
+
+  /* =====================================================================
+     VIEW 7: VACATION (LATER)
+     ===================================================================== */
+  function vacationContent() {
+    return '<p class="crumbs">Settings</p><div class="page-head"><div><h1 class="page-title" tabindex="-1">Vacation Reply</h1>' +
+      '<p class="lede">An automatic reply while you are away, sent by the mail server.</p></div></div>' +
+      '<div class="page-sections"><div class="callout warn later-banner">' + icon('i-info') + '<div><p><strong>Later: Not Part Of This Round</strong></p><p>A rough sketch only, to show where it would go. It gets its own mockup after filters are built.</p></div></div>' +
+      '<section class="set-card later-sketch" aria-hidden="true"><div class="set-card-body">' +
+        '<div class="rule-line"><span class="switch" aria-checked="false" role="presentation"></span><span class="field-l">Send A Vacation Reply</span></div>' +
+        '<div class="field narrow"><span class="field-l">From And Until</span><input class="input" value="Mon 22 Dec → Fri 2 Jan" tabindex="-1"></div>' +
+        '<div class="field narrow"><span class="field-l">Subject</span><input class="input" value="Away Until 2 January" tabindex="-1"></div>' +
+        '<div class="field"><span class="field-l">Message</span><input class="input" value="Thanks for your message. I am away and will reply when I am back." tabindex="-1"></div>' +
+        '<p class="help">Each sender gets the reply at most once every 7 days.</p></div></section></div>';
+  }
+
+  /* =====================================================================
+     STATE, RENDERING
+     ===================================================================== */
+  var CTL = { editor: 'edit', message: 'more', elsewhere: 'mixed', confirm: 'delete', problems: 'loading' };
+  var INIT = {
+    list: function () { return listState('ls'); },
+    editor: function (v) { return editorState(v); },
+    message: function (v) { return msgState(v); },
+    elsewhere: function (v) { var s = listState('ew', { extOpen: true }); s.variant = v; s.openScript = 1; return s; },
+    confirm: function (v) {
+      var s = listState('cf');
+      s.dialog = { kind: v, id: v === 'forward' ? 'r4' : 'r1' };
+      if (v === 'forward') s.rules.forEach(function (r) { if (r.id === 'r4') r.on = false; });
+      return s;
+    },
+    problems: function (v) {
+      if (v === 'saveerr' || v === 'changed') { var e = editorState('missing'); e.tried = false; e.rule.acts[0].t = 'Projects/<Old Vendor>'; e.serverError = v === 'saveerr' ? 'save' : 'changed'; e.key = 'pb'; if (v === 'changed') e.rule = clone(RULES[0]); return e; }
+      var s = listState('pb'); s.variant = v; return s;
+    },
+    vacation: function () { return { key: 'vc', acct: 'work' }; }
+  };
+  var V = {};
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function reset(v) { if (!INIT[v]) return; V[v] = INIT[v](CTL[v]); render(v); }
+
+  function render(v, focusSel) {
+    var st = V[v], host = hostOf(v); if (!host || !st) return;
+    var html;
+    if (v === 'list' || v === 'confirm') html = settingsShell(listContent(st), overlayFor(st));
+    else if (v === 'editor') html = settingsShell(editorContent(st), overlayFor(st), { wide: true });
+    else if (v === 'message') html = messageView(st);
+    else if (v === 'elsewhere') html = settingsShell(elsewhereContent(st), overlayFor(st));
+    else if (v === 'problems') html = st.rule ? settingsShell(editorContent(st), overlayFor(st), { wide: true }) : settingsShell(problemContent(st));
+    else if (v === 'vacation') html = settingsShell(vacationContent(), '', { nav: 'vacation' });
+    host.innerHTML = html;
+    if (v === 'message') placeCtx(st, host);
+    var dlg = $('[data-dialog]', host);
+    if (dlg && !focusSel) { var af = $('[data-autofocus]', dlg) || $('input, button', dlg); if (af) af.focus({ preventScroll: true }); }
+    if (focusSel) { var el = $(focusSel, host); if (el) el.focus({ preventScroll: true }); }
+    var pk = $('[data-picker] .pk-filter', host);
+    if (pk && st.picker && st.picker.focus) { pk.focus({ preventScroll: true }); pk.setSelectionRange(pk.value.length, pk.value.length); st.picker.focus = false; }
+  }
+  function placeCtx(st, host) {
+    var m = $('[data-ctx]', host); if (!m) return;
+    var shell = $('.mshell', host), row = $('.msg[data-msg="m1"]', host);
+    var sr = shell.getBoundingClientRect(), rr = row.getBoundingClientRect();
+    m.style.left = Math.round(rr.left - sr.left + rr.width * 0.5) + 'px';
+    m.style.top = Math.round(rr.top - sr.top + rr.height * 0.6) + 'px';
+  }
+  function announce(v, text) { var l = $('[data-live]', hostOf(v)); if (l) { l.textContent = ''; setTimeout(function () { l.textContent = text; }, 30); } }
+  function note(v, text) { var n = $('[data-dialog] [data-note]', hostOf(v)) || $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function fakeSave(v) {
+    var st = V[v]; st.save = 'saving';
+    setTimeout(function () { if (V[v] === st) { st.save = 'saved'; var s = $('.acct-row .save-state', hostOf(v)); if (s) s.outerHTML = '<span class="save-state" role="status">' + icon('i-check-circle', 'sm') + 'Saved On ' + acct(st.acct).host + '</span>'; } }, 700);
+  }
+
+  /* ---------- List actions ---------- */
+  function ruleIdx(st, id) { for (var i = 0; i < st.rules.length; i++) if (st.rules[i].id === id) return i; return -1; }
+  function moveRule(v, id, to) {
+    var st = V[v], i = ruleIdx(st, id);
+    if (i < 0 || to < 0 || to >= st.rules.length || to === i) return;
+    var r = st.rules.splice(i, 1)[0]; st.rules.splice(to, 0, r);
+    st.menu = null; st.flash = id;
+    fakeSave(v);
+    render(v, '[data-handle="' + id + '"]');
+    announce(v, r.name + ' moved to position ' + (to + 1) + ' of ' + st.rules.length + '.');
+    setTimeout(function () { if (V[v] === st && st.flash === id) { st.flash = null; var li = $('[data-rule="' + id + '"]', hostOf(v)); if (li) li.classList.remove('flash'); } }, 900);
+  }
+  function listAct(v, act, id, el) {
+    var st = V[v], i = ruleIdx(st, id), r = st.rules[i];
+    switch (act) {
+      case 'toggle':
+        if (!r.on && hasForward(r)) { st.dialog = { kind: 'forward', id: id, then: 'on' }; st.menu = null; render(v); return; }
+        r.on = !r.on; fakeSave(v); render(v, '[data-act="toggle"][data-id="' + id + '"]'); announce(v, r.name + (r.on ? ' turned on.' : ' turned off.')); return;
+      case 'menu': st.menu = st.menu === id ? null : id; render(v, st.menu ? '[data-menu] .menu-item:not(:disabled)' : '[data-act="menu"][data-id="' + id + '"]'); return;
+      case 'up': moveRule(v, id, i - 1); return;
+      case 'down': moveRule(v, id, i + 1); return;
+      case 'dup':
+        var c = clone(r); c.id = r.id + 'c' + Date.now(); c.name = r.name + ' (Copy)'; c.on = false;
+        st.rules.splice(i + 1, 0, c); st.menu = null; fakeSave(v); render(v, '[data-act="edit"][data-id="' + c.id + '"]'); announce(v, c.name + ' added below, turned off.'); return;
+      case 'delete': st.menu = null; st.dialog = { kind: 'delete', id: id }; render(v); return;
+      case 'existing': st.menu = null; st.dialog = { kind: 'existing', id: id }; render(v); return;
+      case 'edit': openEditor(id); return;
+      case 'show-rule':
+        var li = $('[data-rule="' + id + '"]', hostOf(v)); if (li) { li.scrollIntoView({ block: 'center' }); $('[data-act="toggle"]', li).focus(); } return;
+    }
+  }
+  function dlgAnswer(v, ok) {
+    var st = V[v], d = st.dialog; if (!d) return;
+    if (v === 'message') { st.mode = 'more'; render(v, '[data-act="more"]'); return; }
+    if (st.rule) {
+      st.dialog = null;
+      render(v, d.kind === 'delete' ? '[data-act="ed-delete"]' : '[data-act="save"]');
+      if (ok) note(v, d.kind === 'delete' ? 'In the product, the rule is deleted from ' + acct('work').host + ' and the rule list opens.' : 'In the product, the rule is saved to ' + acct('work').host + ' and the rule list opens with it highlighted.');
+      return;
+    }
+    if (v === 'confirm') { st.dialog = null; render(v); note(v, ''); var m = $('.page-head', hostOf(v)); if (m) m.insertAdjacentHTML('afterend', '<p class="mock-note">' + (ok ? 'In the product the change is now made. Choose a question in the notes to see it again.' : 'Nothing changed. Choose a question in the notes to see it again.') + '</p>'); return; }
+    var r = st.rules[ruleIdx(st, d.id)];
+    st.dialog = null;
+    if (ok && d.kind === 'delete') { st.rules.splice(ruleIdx(st, d.id), 1); fakeSave(v); render(v, '.page-title'); announce(v, r.name + ' deleted.'); return; }
+    if (ok && d.kind === 'forward') { r.on = true; fakeSave(v); render(v, '[data-act="toggle"][data-id="' + d.id + '"]'); announce(v, r.name + ' turned on.'); return; }
+    render(v, '[data-act="' + (d.kind === 'forward' ? 'toggle' : 'menu') + '"][data-id="' + d.id + '"]');
+  }
+
+  /* ---------- Editor actions ---------- */
+  function openEditor(id) {
+    CTL.editor = 'edit';
+    setView('editor');
+    var st = V.editor;
+    st.rule = clone(RULES.filter(function (r) { return r.id === id; })[0] || RULES[0]);
+    st.isNew = false; st.tried = false; st.showCode = false; st.forwardChanged = false;
+    if (missingFolder(st.rule)) st.tried = true;
+    render('editor', '.page-title');
+  }
+  function edAct(v, act, el) {
+    var st = V[v], r = st.rule, i = parseInt(el.getAttribute('data-i'), 10);
+    switch (act) {
+      case 'match': r.match = el.getAttribute('data-v'); render(v, '[data-act="match"][data-v="' + r.match + '"]'); return;
+      case 'add-cond': r.conds.push({ f: 'from', m: 'contains', v: '' }); render(v, '[data-k="c.' + (r.conds.length - 1) + '.v"]'); return;
+      case 'add-act': r.acts.push({ a: 'read' }); render(v, '[data-k="a.' + (r.acts.length - 1) + '.a"]'); return;
+      case 'rm-cond': r.conds.splice(i, 1); render(v, '[data-act="add-cond"]'); return;
+      case 'rm-act': r.acts.splice(i, 1); st.picker = null; render(v, '[data-act="add-act"]'); return;
+      case 'pick': st.picker = st.picker && st.picker.i === i ? null : { i: i, ctx: 'ed' + i, filter: '', active: 0, focus: true }; render(v, st.picker ? null : '[data-act="pick"][data-i="' + i + '"]'); return;
+      case 'code': st.showCode = !st.showCode; render(v, '[data-act="code"]'); return;
+      case 'ed-delete': st.dialog = { kind: 'delete', rule: r }; render(v); return;
+      case 'back': note(v, 'In the product, this goes back to the rule list without saving.'); if (v === 'editor') { setView('list'); } return;
+      case 'save':
+        st.tried = true;
+        var errs = validate(r);
+        if (Object.keys(errs).length) { render(v, '[data-errsum]'); return; }
+        if (hasForward(r) && (st.isNew || st.forwardChanged)) { st.dialog = { kind: 'forward', rule: r }; render(v); return; }
+        render(v, '[data-act="save"]');
+        note(v, 'In the product, the rule is saved to ' + acct('work').host + (st.existing ? ', then WeMailIt counts the matching mail in Inbox and asks before changing it (view 5)' : '') + ', and the rule list opens with it highlighted.');
+        return;
+    }
+  }
+  function edField(v, el, live) {
+    var st = V[v], r = st.rule, k = el.getAttribute('data-k'), val = el.type === 'checkbox' ? el.checked : el.value;
+    if (k === 'name') r.name = val;
+    else if (k === 'stop') r.stop = val;
+    else if (k === 'existing') st.existing = val;
+    else {
+      var p = k.split('.'), list = p[0] === 'c' ? r.conds : r.acts, item = list[+p[1]], f = p[2];
+      item[f] = val;
+      if (p[0] === 'c' && f === 'f') { if (val === 'size') { item.m = 'over'; item.v = '1'; item.unit = 'MB'; } else if (val === 'attach') { item.m = 'contains'; item.v = ''; } else if (item.m === 'over' || item.m === 'under') { item.m = 'contains'; item.v = ''; } if (val === 'header' && !item.h) item.h = 'List-Id'; }
+      if (p[0] === 'a' && f === 'a') { item.t = val === 'forward' ? '' : (val === 'move' || val === 'copy') ? (item.t && folderExists(item.t) ? item.t : '') : undefined; st.picker = null; }
+      if (p[0] === 'a' && f === 't' && item.a === 'forward') st.forwardChanged = true;
+    }
+    if (live) {
+      var host = hostOf(v);
+      var s = $('[data-live-sum]', host); if (s) s.innerHTML = summary(r);
+      var c = $('[data-live-code]', host); if (c) c.textContent = scriptFor([r]);
+      if (st.tried) {
+        var errs = validate(r), id = k === 'name' ? 'name' : k.charAt(0) + k.split('.')[1];
+        if (!errs[id]) { var e = $('#e-' + id, host); if (e) e.remove(); el.removeAttribute('aria-invalid'); }
+      }
+      return;
+    }
+    render(v, '[data-k="' + k + '"]');
+  }
+
+  /* ---------- Picker keys and choice (editor and quick dialog) ---------- */
+  function pickerChoose(v, name) {
+    var st = V[v];
+    if (v === 'message') { st.folder = name; st.picker = null; render(v, '[data-act="q-pick"]'); return; }
+    var i = st.picker.i; st.rule.acts[i].t = name; st.picker = null;
+    render(v, '[data-act="pick"][data-i="' + i + '"]');
+    var s = $('[data-live-sum]', hostOf(v)); if (s) s.innerHTML = summary(st.rule);
+  }
+  function pickerRefresh(v) {
+    var st = V[v], host = hostOf(v), pk = $('[data-picker]', host); if (!pk) return;
+    var title = $('.picker-h', pk).firstChild.textContent;
+    var input = $('.pk-filter', pk), pos = input.selectionStart;
+    pk.outerHTML = pickerHtml(st.picker, title);
+    var ni = $('[data-picker] .pk-filter', host); ni.focus(); ni.setSelectionRange(pos, pos);
+  }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  var stage = $('#stage');
+  stage.addEventListener('click', function (e) {
+    var rs = e.target.closest('[data-reset]'); if (rs) { reset(rs.getAttribute('data-reset')); return; }
+    var v = viewOf(e.target); if (!v) return;
+    var st = V[v];
+    var nav = e.target.closest('[data-nav]');
+    if (nav) { var k = nav.getAttribute('data-nav'); if (k === 'filters') { if (v !== 'list') setView('list'); } else if (k === 'vacation') setView('vacation'); else note(v, 'Not part of this mockup.'); return; }
+    var dl = e.target.closest('[data-dlg]'); if (dl) { dlgAnswer(v, dl.getAttribute('data-dlg') === 'ok'); return; }
+    var fo = e.target.closest('[data-folder]'); if (fo) { pickerChoose(v, fo.getAttribute('data-folder')); return; }
+    if (e.target.closest('[data-picker]')) return;
+    var go = e.target.closest('[data-goto]');
+    if (go) { var key = go.getAttribute('data-goto'), t = key === 'name' ? $('#ed-name', hostOf(v)) : $('[data-row="' + key + '"] input, [data-row="' + key + '"] .pick-btn, [data-row="' + key + '"] select', hostOf(v)) || $('[data-act="add-' + (key === 'conds' ? 'cond' : 'act') + '"]', hostOf(v)); if (t) t.focus(); return; }
+    var a = e.target.closest('[data-act]');
+    if (a && !a.disabled) {
+      var act = a.getAttribute('data-act'), id = a.getAttribute('data-id');
+      if (act === 'noop') { note(v, 'Not part of this mockup.'); return; }
+      if (act === 'add') { CTL.editor = 'new'; setView('editor'); return; }
+      if (act === 'ext-toggle') { st.extOpen = !st.extOpen; render(v, '[data-act="ext-toggle"]'); return; }
+      if (act === 'script') { var si = +a.getAttribute('data-i'); st.openScript = st.openScript === si ? null : si; render(v, '[data-act="script"][data-i="' + si + '"]'); return; }
+      if (v === 'message') {
+        if (act === 'more') { st.mode = st.mode === 'more' ? 'none' : 'more'; render(v, st.mode === 'more' ? '[data-menu] .menu-item' : '[data-act="more"]'); return; }
+        if (act === 'q-open') { st.mode = 'dialog'; render(v); return; }
+        if (act === 'q-pick') { st.picker = st.picker ? null : { ctx: 'qd', filter: '', active: 0, focus: true }; render(v, st.picker ? null : '[data-act="q-pick"]'); return; }
+        if (act === 'q-full') { CTL.editor = 'new'; setView('editor'); var es = V.editor; es.rule.name = st.name; es.rule.conds = [{ f: 'from', m: 'is', v: 'billing@okafor-hosting.example' }]; if (st.useSubj) es.rule.conds.push({ f: 'subject', m: 'contains', v: st.subj }); es.rule.acts = [{ a: 'move', t: st.folder }]; if (st.read) es.rule.acts.push({ a: 'read' }); es.existing = st.existing; render('editor', '.page-title'); return; }
+        if (act === 'q-create') { st.tried = true; if (!st.folder) { render(v, '[data-act="q-pick"]'); return; } render(v, '[data-act="q-create"]'); note(v, 'In the product, the rule is saved as the last rule on ' + acct('work').host + (st.existing ? ', the 12 messages already here are moved, ' : '') + ' and the dialog closes with a short "Rule Created" note.'); return; }
+        return;
+      }
+      if (st.rule && ['match', 'add-cond', 'add-act', 'rm-cond', 'rm-act', 'pick', 'code', 'ed-delete', 'back', 'save'].indexOf(act) >= 0) { edAct(v, act, a); return; }
+      if (st.rules && id) { listAct(v, act, id, a); return; }
+      return;
+    }
+    if (v === 'message' && st.mode === 'ctx' && !e.target.closest('[data-menu]')) { st.mode = 'none'; render(v); return; }
+    if (st && st.menu && !e.target.closest('[data-menu]')) { st.menu = null; render(v); return; }
+    if (st && st.picker && !e.target.closest('[data-picker]')) { st.picker = null; render(v); }
+  });
+  stage.addEventListener('contextmenu', function (e) {
+    var row = e.target.closest('.msg'); if (!row) return;
+    var v = viewOf(row); if (v !== 'message') return;
+    e.preventDefault(); V[v].mode = 'ctx'; render(v, '[data-ctx] .menu-item');
+  });
+  stage.addEventListener('change', function (e) {
+    var v = viewOf(e.target); if (!v) return; var st = V[v];
+    if (e.target.hasAttribute('data-acct')) { st.acct = e.target.value; st.menu = null; render(v, '[data-acct]'); return; }
+    if (e.target.hasAttribute('data-q')) { var q = e.target.getAttribute('data-q'); st[q] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; if (q === 'useSubj') render(v, '#qd-subj'); return; }
+    if (e.target.hasAttribute('data-k') && (e.target.tagName === 'SELECT' || e.target.type === 'checkbox')) edField(v, e.target, e.target.type === 'checkbox');
+  });
+  stage.addEventListener('input', function (e) {
+    var v = viewOf(e.target); if (!v) return; var st = V[v];
+    if (e.target.classList.contains('pk-filter')) { st.picker.filter = e.target.value; st.picker.active = 0; pickerRefresh(v); return; }
+    if (e.target.hasAttribute('data-q')) { st[e.target.getAttribute('data-q')] = e.target.value; return; }
+    if (e.target.hasAttribute('data-k') && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') edField(v, e.target, true);
+  });
+  stage.addEventListener('keydown', function (e) {
+    var v = viewOf(e.target); if (!v) return; var st = V[v];
+    if (e.target.classList.contains('pk-filter')) {
+      var list = pickerFolders(st.picker);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!list.length) return; st.picker.active = (st.picker.active + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length; pickerRefresh(v); var o = $('#pk-' + st.picker.ctx + '-' + st.picker.active, hostOf(v)); if (o) o.scrollIntoView({ block: 'nearest' }); }
+      else if (e.key === 'Enter') { e.preventDefault(); if (list[st.picker.active]) pickerChoose(v, list[st.picker.active].n); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var back = v === 'message' ? '[data-act="q-pick"]' : '[data-act="pick"][data-i="' + st.picker.i + '"]'; st.picker = null; render(v, back); }
+      return;
+    }
+    var h = e.target.closest('[data-handle]');
+    if (h && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); var id = h.getAttribute('data-handle'); moveRule(v, id, ruleIdx(st, id) + (e.key === 'ArrowUp' ? -1 : 1)); return; }
+    var menu = e.target.closest('[data-menu]');
+    if (menu) {
+      var items = $$('.menu-item:not(:disabled)', menu), ix = items.indexOf(e.target);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); items[(ix + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus(); }
+      return;
+    }
+    var dlg = e.target.closest('[data-dialog]');
+    if (dlg && e.key === 'Tab') {
+      var f = $$('button:not(:disabled), input:not(:disabled), select', dlg); if (!f.length) return;
+      if (e.shiftKey && e.target === f[0]) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && e.target === f[f.length - 1]) { e.preventDefault(); f[0].focus(); }
+    }
+    if (v === 'message' && e.target.closest('.msg') && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); st.mode = 'ctx'; render(v, '[data-ctx] .menu-item'); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var v = currentView, st = V[v]; if (!st) return;
+    if (st.dialog || (v === 'message' && st.mode === 'dialog')) { if (st.picker) { st.picker = null; render(v); return; } dlgAnswer(v, false); return; }
+    if (st.menu) { var id = st.menu; st.menu = null; render(v, '[data-act="menu"][data-id="' + id + '"]'); return; }
+    if (st.picker) { st.picker = null; render(v); return; }
+    if (v === 'message' && (st.mode === 'more' || st.mode === 'ctx')) { var wasMore = st.mode === 'more'; st.mode = 'none'; render(v, wasMore ? '[data-act="more"]' : '.msg[data-msg="m1"]'); }
+  });
+
+  /* ---------- Drag to reorder (by the handle) ---------- */
+  var drag = null;
+  stage.addEventListener('mousedown', function (e) { var h = e.target.closest('[data-handle]'); drag = h ? { id: h.getAttribute('data-handle'), ok: true } : null; });
+  stage.addEventListener('dragstart', function (e) {
+    var li = e.target.closest && e.target.closest('[data-rule]');
+    if (!li || !drag || !drag.ok || drag.id !== li.getAttribute('data-rule')) { e.preventDefault(); return; }
+    e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', drag.id);
+    li.classList.add('dragging');
+  });
+  stage.addEventListener('dragover', function (e) {
+    if (!drag) return; var li = e.target.closest('[data-rule]'); if (!li) return;
+    e.preventDefault();
+    $$('.drop-before, .drop-after', stage).forEach(function (x) { x.classList.remove('drop-before', 'drop-after'); });
+    var r = li.getBoundingClientRect(); li.classList.add(e.clientY < r.top + r.height / 2 ? 'drop-before' : 'drop-after');
+  });
+  stage.addEventListener('drop', function (e) {
+    if (!drag) return; var li = e.target.closest('[data-rule]'); if (!li) return;
+    e.preventDefault();
+    var v = viewOf(li), st = V[v], target = li.getAttribute('data-rule');
+    var before = li.classList.contains('drop-before'), from = ruleIdx(st, drag.id), to = ruleIdx(st, target) + (before ? 0 : 1);
+    if (from < to) to--;
+    var id = drag.id; drag = null;
+    moveRule(v, id, to);
+  });
+  stage.addEventListener('dragend', function () { drag = null; $$('.dragging, .drop-before, .drop-after', stage).forEach(function (x) { x.classList.remove('dragging', 'drop-before', 'drop-after'); }); });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-v]'); if (!b) return;
+      var name = g.getAttribute('data-ctl');
+      $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      CTL[name] = b.getAttribute('data-v');
+      reset(name);
+    });
+  });
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+
+  /* ---------- View switch ---------- */
+  var currentView = 'list';
+  function setView(v) {
+    currentView = v;
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v);
+    reset(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  window.addEventListener('resize', function () { if (currentView === 'message' && V.message) placeCtx(V.message, hostOf('message')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'list');
+})();
+</script>
+</body>
+</html>
