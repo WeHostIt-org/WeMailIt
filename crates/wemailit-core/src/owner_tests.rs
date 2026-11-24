@@ -244,6 +244,44 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        // Another owner's account: not found before any folder is looked at.
+        Operation::ApplyFilterRule => {
+            let rule = crate::sieve::Rule {
+                id: "r1".into(),
+                name: "Plan".into(),
+                enabled: true,
+                match_kind: crate::sieve::MatchKind::All,
+                conditions: vec![crate::sieve::Condition::Subject {
+                    op: crate::sieve::TextOp::Contains,
+                    value: "Plan".into(),
+                }],
+                actions: vec![crate::sieve::Action::MarkRead],
+                stop: false,
+            };
+            let mut out = Vec::new();
+            for mode in [
+                crate::filter_apply::ApplyMode::Count,
+                crate::filter_apply::ApplyMode::Apply,
+            ] {
+                out.push(
+                    handle
+                        .apply_filter_rule(ids.account, rule.clone(), mode)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
+        Operation::SetFilterServer => vec![
+            handle
+                .set_filter_server(
+                    ids.account,
+                    Some(crate::config::FilterServer::new("sieve.example.org", 4190)),
+                )
+                .await
+                .map(drop),
+            handle.set_filter_server(ids.account, None).await.map(drop),
+        ],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)

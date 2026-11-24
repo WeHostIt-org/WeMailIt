@@ -1,6 +1,8 @@
 //! Filters (Settings → Filters, `design/mockups/filters.html`):
 //! `GET` and `PUT /mail/accounts/{accountId}/filters`, an account's filter
-//! rules kept on its mail server ([`wemailit_core::filters`]).
+//! rules kept on its mail server ([`wemailit_core::filters`]), and
+//! `POST /mail/accounts/{accountId}/filters/apply`, Apply To Mail Already
+//! Here ([`wemailit_core::filter_apply`]).
 //!
 //! # Access
 //!
@@ -8,16 +10,30 @@
 //! accounts only (another person's account is `404 not_found`, exactly like
 //! one that does not exist), within the accounts the session may open (a
 //! Mailbox Login session: only its account), never for a recovery or single
-//! sign-on session (`403 forbidden`). The `PUT` is CSRF-protected. Every
-//! request counts towards the person's `mail_filters` limit (30 a minute)
-//! before the account is looked at.
+//! sign-on session (`403 forbidden`). The `PUT` and the `POST` are
+//! CSRF-protected. Every read or save counts towards the person's
+//! `mail_filters` limit (30 a minute), every apply request (counting or
+//! applying) towards `mail_filter_apply` (20 a minute), before the account
+//! is looked at. A request that applies (changes mail) also counts towards
+//! `mail_action` (120 a minute), like the mail window's actions, and takes
+//! an action slot. The engine runs one count or apply per person at a time
+//! and a few in the whole server, and stops checking the stored messages
+//! after a time limit; each of these answers `429 mail_busy` with nothing
+//! changed.
 //!
 //! # What reaches the mail server
 //!
 //! The server connects to the account's own mail host (its IMAP host) on port
 //! 4190 with STARTTLS, under the connect policy's ManageSieve rule (that port,
 //! that host only, addresses vetted as for the IMAP endpoint), and signs in
-//! with the account's saved user name and password.
+//! with the account's saved user name and password. When the administrator
+//! names a separate filter host for the mail server (Mail Server → Sieve
+//! Host), accounts use that host on 4190 instead, allowed by an endpoint entry
+//! for exactly that host and port (see `crate::mail::connect_policy`).
+//!
+//! Apply To Mail Already Here never connects to the filter service: the rule
+//! is checked on the stored Inbox messages and carried out with the mail
+//! actions (IMAP), as the mail window's Move and Mark Read are.
 //!
 //! # Validation
 //!
@@ -41,6 +57,12 @@
 //! and each one removed or switched off (`mail.filter_forward_removed`): the
 //! person, the account, how the session signed in (`method`), the client's
 //! address, the rule id and the forward address ([`forward_changes`]).
+//!
+//! An apply that changed mail (`outcome: applied`, not a count) records
+//! `mail.filter_applied`: the person, the account, `method`, the client's
+//! address, the kind of change (`target`: `trash`, `folder` or
+//! `flags_only`) and the counts (`matched`, `changed`, `failed`,
+//! `partlyChanged`, `remaining`). Never the rule's text or folder names.
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -53,6 +75,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_core::filter_apply::{self, ApplyMode, ApplyOutcome, NotApplied, RuleApplication};
 use wemailit_core::filters::{
     FilterContent, FilterSet, Filters, FiltersSave, FiltersState, SaveOutcome, MAX_VERSION_CHARS,
 };
@@ -69,6 +92,10 @@ pub const MAX_RULES: usize = sieve::MAX_RULES;
 
 /// Largest `PUT` body: the largest script WeMailIt writes, twice.
 pub const MAX_FILTERS_BODY_BYTES: usize = 2 * sieve::MAX_SCRIPT_BYTES;
+
+/// Largest apply body: one rule (256 KiB, far more than the largest valid
+/// rule).
+pub const MAX_APPLY_BODY_BYTES: usize = 256 * 1024;
 
 // ---------------------------------------------------------------------------
 // Rules on the wire (the engine's `sieve::Rule`, field for field)
@@ -479,8 +506,15 @@ impl FilterLimitsView {
 pub struct FiltersView {
     /// The account.
     pub account_id: String,
-    /// The mail host the filters are kept on (the account's IMAP host).
+    /// The host the filters are kept on: the account's IMAP host, or the
+    /// filter host the administrator set for the mail server.
     pub host: String,
+    /// The filter service's port (4190, or the account's own setting on the
+    /// desktop app).
+    pub port: u16,
+    /// Whether the filters are kept on another host or port than the IMAP
+    /// host on 4190.
+    pub custom_server: bool,
     /// Whether they could be read.
     pub status: FiltersStatus,
     /// `ready`: the version to send back when saving (opaque); `null`
@@ -491,6 +525,10 @@ pub struct FiltersView {
     pub editable: bool,
     /// The rules, in order (empty unless `editable`).
     pub rules: Vec<FilterRule>,
+    /// Show Sieve Code: for each rule (same order), its part of the script
+    /// stored on the mail server, as text (empty when it could not be
+    /// found). Shown as text, never as HTML.
+    pub code: Vec<String>,
     /// The active script when it was made elsewhere: read-only.
     pub made_elsewhere: Option<MadeElsewhereView>,
     /// The scripts on the mail server; only the active one runs.
@@ -518,14 +556,17 @@ fn elsewhere_reason(reason: Elsewhere) -> (ElsewhereReason, Option<u32>) {
 }
 
 impl FiltersView {
-    fn new(account: AccountId, host: String, status: FiltersStatus) -> Self {
+    fn new(account: AccountId, host: Where, status: FiltersStatus) -> Self {
         Self {
             account_id: account.0.to_string(),
-            host,
+            host: host.host,
+            port: host.port,
+            custom_server: host.custom,
             status,
             version: None,
             editable: false,
             rules: Vec::new(),
+            code: Vec::new(),
             made_elsewhere: None,
             scripts: Vec::new(),
             attachments: false,
@@ -535,7 +576,7 @@ impl FiltersView {
         }
     }
 
-    fn ready(account: AccountId, host: String, set: FilterSet) -> Self {
+    fn ready(account: AccountId, host: Where, set: FilterSet) -> Self {
         let mut view = Self::new(account, host, FiltersStatus::Ready);
         view.version = Some(set.version);
         view.scripts = set
@@ -556,6 +597,8 @@ impl FiltersView {
             FilterContent::Editable { rules } => {
                 view.editable = true;
                 view.rules = rules.into_iter().map(Into::into).collect();
+                view.code = set.code;
+                view.code.resize(view.rules.len(), String::new());
             }
             FilterContent::MadeElsewhere(made) => {
                 let (reason, format_version) = elsewhere_reason(made.reason);
@@ -574,13 +617,34 @@ impl FiltersView {
     }
 
     fn of(account: AccountId, filters: Filters) -> Self {
+        let host = Where {
+            host: filters.host,
+            port: filters.port,
+            custom: filters.custom_server,
+        };
         match filters.state {
-            FiltersState::Ready(set) => Self::ready(account, filters.host, set),
-            FiltersState::SignInRefused => {
-                Self::new(account, filters.host, FiltersStatus::SignInRefused)
-            }
+            FiltersState::Ready(set) => Self::ready(account, host, set),
+            FiltersState::SignInRefused => Self::new(account, host, FiltersStatus::SignInRefused),
             // `Unavailable`, and anything a newer engine adds.
-            _ => Self::new(account, filters.host, FiltersStatus::Unavailable),
+            _ => Self::new(account, host, FiltersStatus::Unavailable),
+        }
+    }
+}
+
+/// Where an account's filters are kept.
+struct Where {
+    host: String,
+    port: u16,
+    custom: bool,
+}
+
+impl Where {
+    fn of(config: &wemailit_core::AccountConfig) -> Self {
+        let (server, custom) = config.filter_server();
+        Self {
+            host: server.host,
+            port: server.port,
+            custom,
         }
     }
 }
@@ -930,7 +994,7 @@ pub async fn put_filters(
         .map_err(|e| mail_error(&e))?
         .into_iter()
         .find(|a| a.id == id)
-        .map(|a| a.config.imap.host.trim().to_owned())
+        .map(|a| Where::of(&a.config))
         .ok_or_else(not_found)?;
     let (parts, body) = req.into_parts();
     require_json(&parts.headers)?;
@@ -1019,6 +1083,323 @@ pub async fn put_filters(
     };
     Ok(Json(result).into_response())
 }
+
+// ---------------------------------------------------------------------------
+// Apply To Mail Already Here
+// ---------------------------------------------------------------------------
+
+/// Count only, or carry the rule out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterApplyMode {
+    /// Count the matching messages in Inbox; nothing changes.
+    Count,
+    /// Change them (at most `cap` in one go, newest first).
+    Apply,
+}
+
+/// The body of `POST /mail/accounts/{accountId}/filters/apply`.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterApplyRequest {
+    /// Count or apply.
+    pub mode: FilterApplyMode,
+    /// The rule, as in the filters (it need not be saved yet). Whether it is
+    /// switched on does not matter here.
+    pub rule: FilterRule,
+}
+
+/// What an apply request found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterApplyOutcome {
+    /// Counted (`matched`); nothing changed.
+    Counted,
+    /// Carried out: `changed` messages changed, `failed` not, `remaining`
+    /// matching messages over the cap left as they are.
+    Applied,
+    /// The rule checks a header WeMailIt does not keep (A Header, `header`):
+    /// it cannot be checked here. Nothing was looked at or changed.
+    CannotCheck,
+    /// The rule only forwards or copies: nothing applies to mail already
+    /// here (old mail is never forwarded).
+    NothingToApply,
+    /// The rule moves to a folder the account does not have
+    /// (`missingFolder`). Nothing changed.
+    FolderMissing,
+}
+
+/// An action of the rule never applied to mail already here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterNotApplied {
+    /// Forward To: old mail is never forwarded.
+    ForwardTo,
+    /// Copy To Folder.
+    CopyTo,
+}
+
+/// The answer to an apply request.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterApplyResult {
+    /// What happened.
+    pub outcome: FilterApplyOutcome,
+    /// The folder looked at: the account's Inbox.
+    pub folder_id: String,
+    /// Its name.
+    pub folder_name: String,
+    /// Messages WeMailIt keeps for that folder.
+    pub total: u32,
+    /// Messages looked at (the newest, at most 50 000).
+    pub scanned: u32,
+    /// Messages that match the rule.
+    pub matched: u32,
+    /// `applied`: messages changed.
+    pub changed: u32,
+    /// `applied`: messages the mail server did not change.
+    pub failed: u32,
+    /// `applied`: matching messages over `cap`, left as they are (apply
+    /// again for the next ones).
+    pub remaining: u32,
+    /// `applied`: messages the rule was carried out on only in part: moved,
+    /// but Mark Read or Flag could not be set (or is not known to be). Also
+    /// counted in `failed`.
+    pub partly_changed: u32,
+    /// The most messages changed in one go.
+    pub cap: u32,
+    /// Actions of the rule that are never applied to mail already here.
+    pub not_applied: Vec<FilterNotApplied>,
+    /// `cannot_check`: the header the rule checks.
+    pub header: Option<String>,
+    /// `folder_missing`: the folder the rule names.
+    pub missing_folder: Option<String>,
+}
+
+impl FilterApplyResult {
+    fn of(r: RuleApplication) -> Self {
+        let (outcome, header, missing_folder) = match r.outcome {
+            ApplyOutcome::Counted => (FilterApplyOutcome::Counted, None, None),
+            ApplyOutcome::Applied => (FilterApplyOutcome::Applied, None, None),
+            ApplyOutcome::CannotCheck { header } => {
+                (FilterApplyOutcome::CannotCheck, Some(header), None)
+            }
+            ApplyOutcome::FolderMissing { folder } => {
+                (FilterApplyOutcome::FolderMissing, None, Some(folder))
+            }
+            // `NothingToApply`, and anything a newer engine adds: nothing
+            // was changed.
+            _ => (FilterApplyOutcome::NothingToApply, None, None),
+        };
+        Self {
+            outcome,
+            folder_id: r.folder.0.to_string(),
+            folder_name: r.folder_name,
+            total: r.total,
+            scanned: r.scanned,
+            matched: r.matched,
+            changed: r.changed,
+            failed: r.failed,
+            remaining: r.remaining,
+            partly_changed: r.partly_changed,
+            cap: r.cap,
+            not_applied: r
+                .not_applied
+                .into_iter()
+                .map(|n| match n {
+                    NotApplied::CopyTo => FilterNotApplied::CopyTo,
+                    NotApplied::ForwardTo => FilterNotApplied::ForwardTo,
+                })
+                .collect(),
+            header,
+            missing_folder,
+        }
+    }
+}
+
+/// The `422` for problems of the one rule of an apply request (`rule.…`).
+fn invalid_rule(problems: &[sieve::RuleProblem]) -> AppError {
+    let mut e = crate::settings::Errors::default();
+    for p in problems.iter().take(200) {
+        let code = serde_json::to_value(p.problem)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "invalid".to_owned());
+        let field = problem_field(p);
+        let field = field
+            .strip_prefix("rules[0]")
+            .map_or_else(|| "rule".to_owned(), |rest| format!("rule{rest}"));
+        e.add(field, &code, p.problem.to_string());
+    }
+    AppError::validation(e.into_vec())
+}
+
+/// Maps an engine error of an apply request.
+async fn apply_error(mail: &MailAccess, account: AccountId, err: &MailError) -> AppError {
+    match err.code {
+        MailCode::AuthenticationFailed => mail.password_rejected(account, err).await,
+        MailCode::Busy => mail_busy(
+            "Other changes to your mail or another check of the mail already here are still \
+             running, too many are running on the server, or checking took too long. Nothing \
+             was changed. Wait a moment and try again.",
+        ),
+        MailCode::InvalidInput if err.field == Some("folder") => {
+            let mut e = crate::settings::Errors::default();
+            e.add(
+                "rule",
+                "no_inbox",
+                "This account has no Inbox WeMailIt knows of yet. Sync the account, then try again.",
+            );
+            AppError::validation(e.into_vec())
+        }
+        MailCode::InvalidInput => {
+            let mut e = crate::settings::Errors::default();
+            e.add("rule", "invalid", "This rule cannot be applied.");
+            AppError::validation(e.into_vec())
+        }
+        MailCode::Refused => AppError::Api {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            body: ApiError {
+                code: ErrorCode::MailActionRefused,
+                message: err.message.clone(),
+                fields: None,
+                retry_after_seconds: None,
+            },
+        },
+        _ => mail_error(err),
+    }
+}
+
+/// Apply To Mail Already Here: one filter rule, carried out once on the
+/// messages already in the account's Inbox (the mail server's filters only
+/// see new mail).
+///
+/// `count` counts the matching messages and changes nothing; `apply` changes
+/// them, at most `cap` (1000) in one go, the newest first, with the mail
+/// window's own actions: Mark Read and Flag set the flags, Move To Folder
+/// moves, and Delete moves to Trash (nothing is deleted permanently). Forward
+/// To is never applied to old mail and Copy To Folder is not either
+/// (`notApplied`). The rule is checked by WeMailIt on the messages it keeps
+/// (the newest 50 000): From, To Or Cc, Subject, Size and Has An Attachment;
+/// a rule with A Header cannot be checked here (`cannot_check`), and nothing
+/// changes. Each address or subject is compared by its first 1000
+/// characters. A move to a folder the account lacks, or Delete without a
+/// Trash folder, is `folder_missing` before anything changes. The move is
+/// made first, then the flags on the moved messages; messages moved whose
+/// flags could not be set are counted in `partlyChanged` (and `failed`). The
+/// rule need not be saved.
+#[utoipa::path(
+    post,
+    path = "/mail/accounts/{accountId}/filters/apply",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("accountId" = String, Path, description = "Mail account id")),
+    request_body = FilterApplyRequest,
+    responses(
+        (status = 200, description = "Counted, applied, or why not (see `outcome`)", body = FilterApplyResult),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such account of yours (or not one this sign-in opens)", body = ApiError),
+        (status = 413, description = "`payload_too_large`: a body over 256 KiB", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
+        (status = 422, description = "`validation_failed`: the rule is invalid (`rule.conditions[0]` …, codes as for saving), or the account has no Inbox yet (`rule`, `no_inbox`); nothing changed. Or `mail_action_refused` (the mail server cannot move safely, a read-only folder) or `mail_authentication_failed`", body = ApiError),
+        (status = 429, description = "`rate_limited` (20 apply requests a minute; an `apply` also counts as a mail action, 120 a minute), or `mail_busy`: other changes of yours or another count or apply of yours are still running, too many are running on the server, or checking the stored messages took longer than 10 seconds; nothing changed", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn apply_filter(
+    mail: MailAccess,
+    Path(account): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_filter_apply()?;
+    let id = AccountId(parse_id(&account)?);
+    // Another person's account (or one this sign-in does not open) is the
+    // same `404` as a missing one, before the body is looked at.
+    if !mail
+        .mail()
+        .accounts()
+        .await
+        .map_err(|e| mail_error(&e))?
+        .iter()
+        .any(|a| a.id == id)
+    {
+        return Err(not_found());
+    }
+    let (parts, body) = req.into_parts();
+    require_json(&parts.headers)?;
+    let declared = super::send::content_length(&parts.headers);
+    if declared.is_some_and(|n| n > u64::try_from(MAX_APPLY_BODY_BYTES).unwrap_or(u64::MAX)) {
+        return Err(payload_too_large());
+    }
+    let bytes = match super::send::read_body(body, MAX_APPLY_BODY_BYTES, declared).await {
+        Ok(b) => b,
+        Err(res) => return Ok(*res),
+    };
+    let _: serde_json::Map<String, serde_json::Value> = parse_json(&bytes)?;
+    let request: FilterApplyRequest = parse_json(&bytes)?;
+    drop(bytes);
+    let rule: sieve::Rule = request.rule.into();
+    if let Err(problems) = sieve::validate_rules(std::slice::from_ref(&rule)) {
+        return Err(invalid_rule(&problems));
+    }
+    let mode = match request.mode {
+        FilterApplyMode::Count => ApplyMode::Count,
+        FilterApplyMode::Apply => ApplyMode::Apply,
+    };
+    // Changing mail counts as a mail action too (`mail_action`) and takes an
+    // action slot, like the mail window's actions. The engine runs one count
+    // or apply per person at a time, and a few in all (`mail_busy`).
+    let _slot = match mode {
+        ApplyMode::Apply => {
+            mail.count_action()?;
+            Some(mail.begin_action()?)
+        }
+        ApplyMode::Count => None,
+    };
+    let target = apply_target(&rule);
+    let done = mail.mail().apply_filter_rule(id, rule, mode).await;
+    match done {
+        Ok(result) => {
+            if mode == ApplyMode::Apply && result.outcome == ApplyOutcome::Applied {
+                let counts = super::mail::FilterApplyCounts {
+                    matched: result.matched,
+                    changed: result.changed,
+                    failed: result.failed,
+                    partly_changed: result.partly_changed,
+                    remaining: result.remaining,
+                };
+                // The mail is changed already: a failed audit write is logged,
+                // and the answer still says what was done.
+                if let Err(e) = mail.audit_filter_apply(id, target, counts).await {
+                    tracing::error!(error = ?e, "recording a filter apply in the audit log failed");
+                }
+            }
+            Ok(Json(FilterApplyResult::of(result)).into_response())
+        }
+        Err(e) => Err(apply_error(&mail, id, &e).await),
+    }
+}
+
+/// What an applied rule does to the messages, for the audit log: `trash`
+/// (Delete), `folder` (Move To Folder) or `flags_only` (Mark Read, Flag). The
+/// last move of the rule counts, as in the engine's plan.
+fn apply_target(rule: &sieve::Rule) -> &'static str {
+    rule.actions
+        .iter()
+        .rev()
+        .find_map(|a| match a {
+            sieve::Action::MoveToTrash { .. } => Some("trash"),
+            sieve::Action::MoveTo { .. } => Some("folder"),
+            _ => None,
+        })
+        .unwrap_or("flags_only")
+}
+
+/// The scan limit, for the docs and tests.
+pub const APPLY_SCAN_LIMIT: u32 = filter_apply::SCAN_LIMIT;
 
 #[cfg(test)]
 mod tests {

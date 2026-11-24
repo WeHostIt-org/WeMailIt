@@ -36,7 +36,7 @@ import {
   FakeServer,
   type Exchange,
 } from "./fake.ts";
-import type { MailServerInput } from "./types.ts";
+import type { FilterRuleWire, MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -236,6 +236,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/sync-settings",
       "/mail/sync-status",
       "/mail/accounts/{accountId}/filters",
+      "/mail/accounts/{accountId}/filters/apply",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -281,6 +282,7 @@ describe("contract with api/openapi.json", () => {
     // sync choice changes only how often the person's own mail syncs by itself.
     // Load Images changes no mail: the server fetches one stored message's pictures.
     expect(mail.sort()).toEqual([
+      "POST /mail/accounts/{accountId}/filters/apply",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/folders/{folderId}/flags",
@@ -1328,6 +1330,98 @@ describe("contract with api/openapi.json", () => {
     // Only the version and the rules travel.
     for (const e of fake.exchanges.filter((x) => x.method === "PUT"))
       expect(Object.keys(e.request as object).sort()).toEqual(["rules", "version"]);
+  });
+
+  it("apply to mail already here: every request and answer matches, and nothing is deleted", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    const rule = (
+      actions: FilterRuleWire["actions"],
+      conditions?: FilterRuleWire["conditions"],
+    ) => ({
+      id: "rx",
+      name: "From The Sender",
+      enabled: true,
+      match: "all" as const,
+      conditions: conditions ?? [
+        { field: "from" as const, op: "is" as const, value: "sender@example.test" },
+      ],
+      actions,
+      stop: false,
+    });
+    const apply = mail.applyFilter?.bind(mail);
+    if (!apply) throw new Error("no applyFilter");
+    const counted = await apply("a1", {
+      mode: "count",
+      rule: rule([
+        { action: "move_to_trash", folder: "Trash" },
+        { action: "forward_to", address: "x@elsewhere.example" },
+      ]),
+    });
+    expect(counted).toMatchObject({ outcome: "counted", folderName: "INBOX", changed: 0 });
+    expect(counted.matched).toBeGreaterThan(0);
+    expect(counted.notApplied).toEqual(["forward_to"]);
+    const applied = await apply("a1", {
+      mode: "apply",
+      rule: rule([{ action: "move_to_trash", folder: "Trash" }]),
+    });
+    expect(applied).toMatchObject({ outcome: "applied", changed: counted.matched, failed: 0 });
+    // Delete is a move to Trash: they are no longer in Inbox, and the rules did not change.
+    expect(
+      await apply("a1", {
+        mode: "count",
+        rule: rule([{ action: "move_to_trash", folder: "Trash" }]),
+      }),
+    ).toMatchObject({ outcome: "counted", matched: 0 });
+    expect((await mail.filters?.("a1"))?.version).toBe("v1");
+    expect(
+      await apply("a1", {
+        mode: "count",
+        rule: rule(
+          [{ action: "flag" }],
+          [{ field: "header", header: "List-Id", op: "contains", value: "x" }],
+        ),
+      }),
+    ).toMatchObject({ outcome: "cannot_check", header: "List-Id", changed: 0 });
+    expect(
+      await apply("a1", {
+        mode: "count",
+        rule: rule([{ action: "forward_to", address: "x@elsewhere.example" }]),
+      }),
+    ).toMatchObject({ outcome: "nothing_to_apply" });
+    expect(
+      await apply("a1", { mode: "count", rule: rule([{ action: "move_to", folder: "Gone" }]) }),
+    ).toMatchObject({ outcome: "folder_missing", missingFolder: "Gone" });
+    await expect(
+      apply("a1", { mode: "count", rule: { ...rule([]), name: "" } }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "validation_failed",
+    });
+    fake.nextFilterApplies.push("throttled", "busy");
+    await expect(
+      apply("a1", { mode: "count", rule: rule([{ action: "flag" }]) }),
+    ).rejects.toMatchObject({
+      status: 429,
+      code: "rate_limited",
+    });
+    await expect(
+      apply("a1", { mode: "apply", rule: rule([{ action: "flag" }]) }),
+    ).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+    });
+    await expect(
+      apply("not-mine", { mode: "count", rule: rule([{ action: "flag" }]) }),
+    ).rejects.toMatchObject({
+      status: 404,
+    });
+    expectContract(fake);
+    // Only the mode and the rule travel.
+    for (const e of fake.exchanges.filter((x) => x.path.endsWith("/filters/apply")))
+      expect(Object.keys(e.request as object).sort()).toEqual(["mode", "rule"]);
   });
 
   it("mail actions: every request and answer matches, and nothing is deleted", async () => {

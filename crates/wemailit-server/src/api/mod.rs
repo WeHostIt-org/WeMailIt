@@ -646,6 +646,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/accounts/{accountId}/filters",
             filters::put_filters,
         )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/filters/apply",
+            filters::apply_filter,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
             Method::GET,
@@ -1029,6 +1034,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sync_settings::sync_status,
         filters::get_filters,
         filters::put_filters,
+        filters::apply_filter,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

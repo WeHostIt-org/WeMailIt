@@ -1089,6 +1089,56 @@ impl Store {
             .optional()?)
     }
 
+    /// How many messages `folder` of `owner` holds, and what Apply To Mail
+    /// Already Here checks of its newest `limit` (by date, then id): only the
+    /// columns a rule can test. Nothing for another owner's folder.
+    pub(crate) fn apply_candidates(
+        &self,
+        owner: &OwnerId,
+        folder: FolderId,
+        limit: u32,
+    ) -> Result<(u32, Vec<crate::filter_apply::Candidate>)> {
+        let total: i64 = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM messages m JOIN accounts a ON a.id = m.account_id \
+                 WHERE m.folder_id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![folder.0, owner.as_str()], |r| r.get(0))?;
+        let addresses = |json: String| -> rusqlite::Result<Vec<String>> {
+            Ok(from_json::<Vec<EmailAddress>>(&json)?
+                .into_iter()
+                .map(|a| a.address)
+                .collect())
+        };
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT m.id, m.seen, m.flagged, m.deleted, m.subject, m.from_json, \
+                 m.to_json, m.cc_json, m.size, m.has_attachments \
+                 FROM messages m JOIN accounts a ON a.id = m.account_id \
+                 WHERE m.folder_id = ?1 AND a.owner = ?2 \
+                 ORDER BY COALESCE(m.date, m.internal_date) DESC, m.id DESC LIMIT ?3",
+            )?
+            .query_map(params![folder.0, owner.as_str(), i64::from(limit)], |r| {
+                let mut to_cc = addresses(r.get(6)?)?;
+                to_cc.extend(addresses(r.get(7)?)?);
+                Ok(crate::filter_apply::Candidate {
+                    id: MessageId(r.get(0)?),
+                    seen: r.get(1)?,
+                    flagged: r.get(2)?,
+                    deleted: r.get(3)?,
+                    subject: r.get(4)?,
+                    from: addresses(r.get(5)?)?,
+                    to_cc,
+                    size: u32_col(r, 8)?,
+                    has_attachments: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((u32::try_from(total).unwrap_or(u32::MAX), rows))
+    }
+
     /// Where the message `id` of `owner` lives on the server.
     pub fn message_location(
         &self,

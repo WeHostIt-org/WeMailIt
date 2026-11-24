@@ -90,8 +90,13 @@ pub const MAX_SHOWN_SCRIPT_BYTES: usize = crate::sieve::MAX_SCRIPT_BYTES;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Filters {
-    /// The mail host the filters are kept on (the account's IMAP host).
+    /// The host the filters are kept on: the account's filter server
+    /// setting, else its IMAP host.
     pub host: String,
+    /// The filter service's port: the account's setting, else 4190.
+    pub port: u16,
+    /// Whether the account names its own filter server (Server Settings).
+    pub custom_server: bool,
     /// What was found there.
     pub state: FiltersState,
 }
@@ -132,6 +137,10 @@ pub struct FilterSet {
     /// More enabled forwarding rules than the server carries out for one
     /// message.
     pub forward_limit: Option<ForwardLimitWarning>,
+    /// For editable rules, the stored Sieve text of each rule, in the same
+    /// order ([`crate::sieve::rule_code`]; Show Sieve Code). Empty when the
+    /// script was made elsewhere or there is none.
+    pub code: Vec<String>,
 }
 
 /// What the active script holds.
@@ -327,6 +336,10 @@ fn view(
         FilterContent::Editable { rules } => forward_limit_warning(rules, caps.max_redirects),
         FilterContent::MadeElsewhere(_) => None,
     };
+    let code = match (&content, active) {
+        (FilterContent::Editable { .. }, Some((_, bytes))) => crate::sieve::rule_code(bytes),
+        _ => Vec::new(),
+    };
     FilterSet {
         version,
         scripts,
@@ -334,6 +347,7 @@ fn view(
         attachments: caps.has_extension("mime"),
         max_redirects: caps.max_redirects,
         forward_limit,
+        code,
     }
 }
 

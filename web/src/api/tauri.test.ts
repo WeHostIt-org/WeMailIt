@@ -259,10 +259,66 @@ describe("TauriMailClient", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("applies a rule to mail already here with an integer account id", async () => {
+    const answer = {
+      outcome: "applied",
+      folderId: "3",
+      folderName: "INBOX",
+      total: 10,
+      scanned: 10,
+      matched: 2,
+      changed: 2,
+      failed: 0,
+      remaining: 0,
+      partlyChanged: 0,
+      cap: 1000,
+      notApplied: ["forward_to"],
+      header: null,
+      missingFolder: null,
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_apply_filter: () =>
+        calls.length > 1
+          ? new Rejection({
+              status: 422,
+              code: "validation_failed",
+              message: "x",
+              fields: [{ field: "rule.name", code: "invalid", message: "Enter a name." }],
+            })
+          : answer,
+    });
+    const mail = new TauriMailClient(invoke);
+    const rule = {
+      id: "r1",
+      name: "R",
+      enabled: true,
+      match: "all" as const,
+      conditions: [{ field: "from" as const, op: "is" as const, value: "a@example.test" }],
+      actions: [{ action: "flag" as const }],
+      stop: false,
+    };
+    expect(await mail.applyFilter("1", { mode: "apply", rule })).toEqual(answer);
+    expect(calls[0]).toEqual({
+      command: "mail_apply_filter",
+      args: { accountId: 1, request: { mode: "apply", rule } },
+    });
+    await expect(mail.applyFilter("1", { mode: "count", rule })).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "rule.name" }],
+    });
+    await expect(mail.applyFilter("x", { mode: "count", rule })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(calls).toHaveLength(2);
+  });
+
   it("reads and saves filters with an integer account id, mapping errors like the server's", async () => {
     const view = {
       accountId: "1",
       host: "mail.example.com",
+      port: 4190,
+      customServer: false,
+      code: [],
       status: "ready",
       version: "abc",
       editable: true,

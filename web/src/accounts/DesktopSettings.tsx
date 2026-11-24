@@ -22,17 +22,22 @@ import type { SyncSettingsClient } from "../settings/syncSettings.ts";
 import { AccountsPage } from "./AccountsPage.tsx";
 import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { AddAccountPage } from "./AddAccountPage.tsx";
+import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
+import { VacationLaterPage } from "../settings/VacationLaterPage.tsx";
 
-type Page = "accounts" | "add" | "mail" | "filters" | "appearance";
+type Page = "accounts" | "add" | "mail" | "filters" | "vacation" | "appearance";
 
 const NAV: {
-  page: "accounts" | "mail" | "filters" | "appearance";
+  page: "accounts" | "mail" | "filters" | "vacation" | "appearance";
   icon: IconName;
   label: string;
+  /** Shown as "Later" (not part of this round). */
+  later?: boolean;
 }[] = [
   { page: "accounts", icon: "mail", label: "Accounts" },
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
+  { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
 
@@ -109,6 +114,15 @@ export function DesktopSettings({
     const account = accounts?.find((a) => a.email.toLowerCase() === email.toLowerCase());
     if (account) setPassword({ account, after });
   };
+  // Server Settings from Settings → Filters (its filter host and port).
+  const [servers, setServers] = useState<{
+    account: DesktopAccount;
+    after: () => void;
+  } | null>(null);
+  const serverSettings = (email: string, after: () => void) => {
+    const account = accounts?.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    if (account) setServers({ account, after });
+  };
 
   const refresh = useCallback(() => {
     changed.current = true;
@@ -139,8 +153,11 @@ export function DesktopSettings({
         client={filters}
         onDirtyChange={leave.onDirtyChange}
         onChangePassword={accounts ? changePassword : undefined}
+        onServerSettings={accounts && client.setFilterServer ? serverSettings : undefined}
       />
     );
+  } else if (page === "vacation") {
+    content = <VacationLaterPage />;
   } else if (page === "appearance") {
     content = (
       <>
@@ -221,6 +238,7 @@ export function DesktopSettings({
                   >
                     <Icon name={n.icon} size="sm" />
                     {n.label}
+                    {n.later && <span className="tag tag-neutral nav-later">Later</span>}
                   </button>
                 </li>
               ))}
@@ -232,6 +250,30 @@ export function DesktopSettings({
         </div>
       </main>
       {leave.dialog}
+      {servers && (
+        <ServerSettingsDialog
+          client={client}
+          account={servers.account}
+          onClose={() => {
+            setServers(null);
+          }}
+          onSaved={(saved, mailRemoved) => {
+            setServers(null);
+            toast(
+              mailRemoved
+                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Sync to download it again.`
+                : `Server settings saved for ${saved.email}. WeMailIt reads the filters again.`,
+            );
+            servers.after();
+            refresh();
+          }}
+          onChangePassword={(account) => {
+            const after = servers.after;
+            setServers(null);
+            setPassword({ account, after });
+          }}
+        />
+      )}
       {password && (
         <ChangePasswordDialog
           client={client}

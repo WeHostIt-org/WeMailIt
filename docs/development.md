@@ -1929,6 +1929,7 @@ for one route of the server and returns that route's result shape:
 | `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
 | `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
 | `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
+| `mail_apply_filter` | `{accountId, request: {mode, rule}}` | `FilterApplyResult` (Apply To Mail Already Here) | `POST /mail/accounts/{id}/filters/apply` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
@@ -1969,8 +1970,10 @@ pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
   `{accountId, request: {version, rules}}` and return the shapes of the `GET` and `PUT`
   routes (see **Routes** under [Mail Filters](#mail-filters-sieve-and-managesieve)).
   Both count towards one window of 30 a minute (`429 rate_limited`) before the account is
-  looked at, and use the same engine service as the server: the account's own mail host
-  on port 4190 only, no path, URL or host in any argument. A failure of the filter
+  looked at, and use the same engine service as the server: the account's filter server
+  (its mail host on port 4190, or the one set in Server Settings), no path, URL or host
+  in any argument. `mail_apply_filter` has its own window of 20 a minute and arguments
+  of at most 256 KiB; `apply` holds an action slot. A failure of the filter
   service is `502` or `504 filter_service_failed` with ManageSieve's own wording.
 - **Arguments.** Ids are JSON integers (in results they stay strings, as on the
   server). Every argument type refuses unknown fields; a wrong type, a missing field or
@@ -2052,7 +2055,8 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 | `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
 | `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
 | `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
-| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`). |
+| `account_set_filter_server` | `{accountId, server: {host, port} | null}` | `AccountView` (with `filterServer`) | Server Settings → Filters (ManageSieve): holds the check slot (`mail_busy` while another check or confirmation runs); a new host is first confirmed in a native dialog (declined: `409 conflict`); validated like a mail server endpoint (`server.host`, `server.port`); contacts nothing; keeps the saved password and the downloaded mail. `null`: the IMAP host on 4190. |
+| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`) and resets the account's filter server to the default. |
 
 `AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
 `kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
@@ -2966,9 +2970,11 @@ Notes:
 
 Mail filters (`design/mockups/filters.html`, user page [Filters](filters.md)): the
 engine's Sieve rules and ManageSieve client, the filters service built on them
-(`filters.rs`), the server routes (`api/filters.rs`), the desktop commands
-`mail_filters` and `mail_save_filters`, and Settings → Filters in the web client
-(`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx`,
+(`filters.rs`), Apply To Mail Already Here (`filter_apply.rs`), the server routes
+(`api/filters.rs`), the desktop commands `mail_filters`, `mail_save_filters`,
+`mail_apply_filter` and `account_set_filter_server`, and Settings → Filters in the web
+client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx`,
+`ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `VacationLaterPage.tsx`,
 `filtersModel.ts`).
 
 | File | What it does |
@@ -2981,7 +2987,9 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
 | `managesieve/mod.rs` | `ManageSieveConnector` and `ManageSieveSession`. |
 | `managesieve/fake.rs` | The in-process fake ManageSieve server for tests. |
 | `filter_tests.rs` | Tests of the filters service against the fake (see **Tests** below). |
-| `api/filters.rs` (server) | `GET` and `PUT /mail/accounts/{accountId}/filters`: wire types, limits, validation, outcomes (module docs). |
+| `filter_apply.rs` | Apply To Mail Already Here: `OwnerHandle::apply_filter_rule`, checking a rule on the stored Inbox messages and changing them with `set_flags` and `move_messages` (below). |
+| `filter_apply_tests.rs` | Its tests, against the fake IMAP server. |
+| `api/filters.rs` (server) | `GET` and `PUT /mail/accounts/{accountId}/filters` and `POST …/filters/apply`: wire types, limits, validation, outcomes (module docs). |
 
 - **Script format 1.** First line `# WeMailIt filters, format 1. …`, then the `require`
   line, then the rules between `# --- BEGIN WeMailIt rules ---` and
@@ -3055,8 +3063,9 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
   `ConnectPolicy::check_managesieve` (see **Filters service** below), so an
   administrator does not have to allow 4190.
 - **Filters service** (`filters.rs`, `OwnerHandle::filters` and `save_filters`).
-  - **Connection.** The account's saved IMAP user name and password, its IMAP host, port
-    4190, STARTTLS required, one of the owner's connection permits held for the whole
+  - **Connection.** The account's saved IMAP user name and password, its filter server
+    (`AccountConfig::filter_server`: the account's own `filters` setting, else its IMAP
+    host on 4190), STARTTLS required, one of the owner's connection permits held for the whole
     call, and a 120 second budget (`FILTERS_TIME`; tests shorten it with
     `Engine::with_sieve_time`). One save of an account runs at a time: a second save
     meanwhile is `ErrorCode::Busy` (`mail_busy`). Reads are not serialised; a read or a
@@ -3067,6 +3076,43 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
     the account's IMAP host, and that IMAP endpoint (host and port) to be allowed
     itself; the addresses are then vetted as for the IMAP endpoint. Nothing else may
     use the port and ManageSieve may go nowhere else.
+  - **A filter server of its own** (`AccountConfig::filters: Option<FilterServer>`,
+    `OwnerHandle::set_filter_server`; absent in older account files, and a setting equal
+    to the IMAP host on 4190 is stored as none). It is checked exactly as a mail server
+    endpoint the person entered (`check_managesieve` with `custom`:
+    `check_endpoint_port`, then every address with `check_endpoint_address` on that
+    port), so on the `server` preset only the standard mail ports and what the
+    administrator allowed pass, private and loopback addresses only where allowed, and
+    4190 or a custom port is never added to `STANDARD_MAIL_PORTS`. A port the policy
+    refuses is `InvalidInput` on `filters.port` when it is set. STARTTLS and the
+    certificate checks are unchanged. **Server:** people cannot set it. The admin's Mail
+    Server **Sieve Host** (`MailServer::Other.sieve_host`, `mail_filter_server`) gives
+    every Mailbox Login account that host on 4190, allowed in the connect policy as a
+    StartTls endpoint; `add_mailbox` sets it on the account at sign-in, from the Mail
+    Server read when the mailbox is stored (`current_account_config`; a sign-in whose
+    IMAP or SMTP server is no longer the Mail Server's stores nothing), storing the
+    password before the filter server so the account never points at a newly set host
+    while holding the previously stored password. Changing it is
+    handled like re-pointing the mail server (`put_mail_server`): Confirm It Is You while
+    Mailbox Login uses the Mail Server, the stored mail passwords verified at the old
+    servers are deleted (`withdraw_old_trust`, audited as `mail.trust_withdrawn` with
+    `filterServerChanged`), and the account follows at the next sign-in. **Desktop:**
+    `account_set_filter_server {accountId, server: {host, port} | null}` (Server Settings
+    → Filters (ManageSieve)) validates like an endpoint (`server.host`, `server.port`),
+    asks the native `ServerConfirm` first when the host changes (`HostChange.filters`;
+    declined: `409 conflict`), contacts nothing, and keeps the saved password and the
+    downloaded mail, as a new IMAP host in Server Settings does on the desktop. It holds
+    the one check slot (`check_slot`), so only one native confirmation is open at a time
+    (a second meanwhile is `mail_busy`). A new IMAP host (`update_servers`) resets the
+    account's filter server to none (the default), and the confirmation lists that move
+    (`HostChange::between`). `update_servers` and `set_filter_server` each read the
+    account and write it in the same store call (the writer), changing only their own
+    fields, so neither undoes the other; `set_filter_server` refuses (busy) if the IMAP
+    host changed after it checked.
+  - **Show Sieve Code.** `FiltersView.code[i]` is the stored text of rule `i`
+    (`sieve::rule_code`: its `# wemailit:rule` line and its Sieve, as written in the
+    script), empty for rules made elsewhere. The web client shows it in a `<pre>` as
+    text, never as HTML.
   - **No filter service is a state, not an error.** Nothing listening on 4190, an answer
     that is not ManageSieve, a timeout or no STARTTLS is `FiltersState::Unavailable`
     (`is_unavailable`); a name that does not resolve, a certificate that does not
@@ -3148,6 +3194,37 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
     filter service (ManageSieve)", never IMAP. Over the API: `filter_service_failed`
     (`502`, `504` for a timeout), `mail_busy`, and `mail_authentication_failed` when no
     password is saved.
+- **Apply To Mail Already Here** (`filter_apply.rs`, `OwnerHandle::apply_filter_rule(account,
+  rule, mode)`). The rule need not be saved. It is checked on the messages stored for
+  the account's Inbox (at most `SCAN_LIMIT`, 50 000, the newest), never with IMAP SEARCH:
+  From, To Or Cc, Subject, Size and Has An Attachment, compared as `i;ascii-casemap`
+  and Sieve's `:matches`. A Header is not stored, so a rule with one is
+  `ApplyOutcome::CannotCheck` before anything changes. `Count` only counts.
+  `Apply` changes at most `EngineLimits::max_action_messages` (1 000) messages, newest
+  matching first (the rest are `remaining`), with the mail window's own
+  `move_messages` (Move To Folder; Delete is a move to Trash, never `\Deleted` or
+  `EXPUNGE` of its own) and `set_flags` (Mark Read, Flag; without a move, messages
+  already so are skipped). Forward To and Copy To Folder are never applied
+  (`not_applied`), so nothing is sent. A rule with nothing left to do is
+  `NothingToApply`; a Move To folder that does not exist, or Delete when the account has
+  no Trash, is `FolderMissing` (`missingFolder`: the folder the rule names) before
+  anything is read or changed. **Order:** the move first (`move_messages` fails only
+  when nothing changed on the server, so an error then means nothing changed), then the
+  flags on the moved copies (`ActionResult::moved_to`), or in Inbox without a move. A
+  flag failure after the move is a result, not an error: those messages are counted in
+  `partly_changed` (and `failed`), as are moved messages whose copy the server did not
+  name (no `COPYUID`); a failure of a flags-only change counts what the store then
+  holds. The result counts `total`, `scanned`, `matched`, `changed`, `failed`,
+  `remaining` and `partly_changed`.
+  **Cost bounds:** only the columns a rule tests are read (`Store::apply_candidates`);
+  the rule is compiled once (`filter_apply::Matcher`); each text compared (an address,
+  a subject) is cut to `MAX_COMPARE_CHARS` (1 000) characters; Contains and each
+  `*`-free piece of a pattern use a bit-parallel (shift-and) search, linear in the
+  text, and a pattern is matched piece by piece, leftmost (no backtracking). The check
+  runs on the blocking pool and stops after `EngineLimits::apply_scan_time`
+  (`SCAN_TIME`, 10 s): `Error::Busy`, nothing changed. One count or apply per owner at
+  a time and `SCANS_ENGINE_WIDE` (4) in the engine (`FilterApplyClaim`), counting
+  included; both refusals are `Error::Busy`.
 - **Routes** (`api/filters.rs`, tag `mail`; mail access, so another person's account is
   `404`, and a recovery or single sign-on session is `403`):
 
@@ -3155,6 +3232,23 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
   |---|---|---|
   | `GET /mail/accounts/{accountId}/filters` | none | `FiltersView`: `status` (`ready`, `unavailable`, `sign_in_refused`, the last two with `200`), `host`, `version`, `editable`, `rules`, `madeElsewhere`, `scripts`, `attachments`, `maxRedirects`, `forwardLimit`, `limits` |
   | `PUT /mail/accounts/{accountId}/filters` | `{version, rules}` (CSRF; at most 1 MiB, `payload_too_large`) | `FiltersSaveResult`: `outcome` (`saved`, `changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`, `name_taken`, `unavailable`, `sign_in_refused`), `filters` (when saved), `warnings`, `missingExtensions`, `overQuota`, `scriptName` |
+  | `POST /mail/accounts/{accountId}/filters/apply` | `FilterApplyRequest` `{mode: count or apply, rule}` (CSRF; at most 256 KiB, `payload_too_large`; unknown fields `400`) | `FilterApplyResult`: `outcome` (`counted`, `applied`, `cannot_check`, `nothing_to_apply`, `folder_missing`), `folderId`, `folderName`, `total`, `scanned`, `matched`, `changed`, `failed`, `remaining`, `partlyChanged`, `cap`, `notApplied` (`forward_to`, `copy_to`), `header`, `missingFolder` |
+
+  `FiltersView` also has `port` (the filter server's port), `customServer` (the account
+  has a filter server of its own) and `code` (Show Sieve Code, one entry per rule).
+  Apply requests count towards `Policies::mail_filter_apply`, 20 a minute per person,
+  before the account is looked at; `apply` (not `count`) also counts towards
+  `Policies::mail_action` (120 a minute) and takes one of the person's mail action slots
+  (`mail_busy` while another change runs). The engine's busy refusals (another count or
+  apply of the person, too many in the engine, the 10 s check limit) are `429
+  mail_busy`, nothing changed. An `apply` with outcome `applied` is audited as
+  `mail.filter_applied` (`MailAccess::audit_filter_apply`): the person, the client's
+  address, `account`, `method`, `target` (`trash`, `folder` or `flags_only`) and
+  `matched`, `changed`, `failed`, `partlyChanged`, `remaining`; never the rule's text
+  or folder names. A failed audit write is logged; the answer still says what changed. A bad rule is `422
+  validation_failed` with fields under `rule` (`rule.conditions[0]`); no Inbox yet is
+  `422` on `rule` with code `no_inbox`; a refused sign-in is `mail_authentication_failed`
+  (`password_rejected`).
 
   Every request counts towards `Policies::mail_filters`, 30 a minute per person, before
   the account is looked at. A save sends the whole list, at most 500 rules. A bad rule is
@@ -3165,8 +3259,20 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
   `match` `all` or `any`, `conditions`, `actions`, `stop`), field for field the
   engine's `sieve::Rule`; unknown fields are `400`.
 - **Desktop commands** (`mail_filters {accountId}` and `mail_save_filters {accountId,
-  request: {version, rules}}`): the same shapes and the same 30 a minute window; see
-  [Desktop Mail Commands](#desktop-mail-commands).
+  request: {version, rules}}`): the same shapes and the same 30 a minute window;
+  `mail_apply_filter {accountId, request: {mode, rule}}`: the same shapes as the route,
+  its own window of 20 a minute (`Policy::filter_apply`), arguments at most 256 KiB, and
+  `apply` runs in a task of its own holding an action slot (as `mail_move`);
+  `account_set_filter_server` (above). See [Desktop Mail Commands](#desktop-mail-commands).
+- **Web client.** A rule is dragged by its handle with pointer events (mouse, pen,
+  touch; `touch-action: none` on the handle, a 4 px threshold, the drop line from the
+  rows' boxes); the drop calls the same `move()` as Alt+Up/Down, so it goes through the
+  one save queue. Create Rule From This Message (`CreateRuleDialog.tsx`) gets the
+  filters client from `FiltersClientContext` (`App.tsx`; none for sample data), reads
+  the filters and folders, and on Create reads them again and saves
+  `[...rules, newRule]` on top of that version. Apply To Mail Already Here
+  (`ApplyRuleDialog.tsx`) counts, then applies on confirmation. Vacation Reply is a
+  "Later" page only (`VacationLaterPage.tsx`).
 - **Tests.** `cargo test -p wemailit-core sieve` runs the writer and reader tests
   (golden output for the mockup's rules, validation, injection attempts, generated
   round trips checked with a small Sieve lexer) and the client tests (hostile servers
@@ -3176,7 +3282,12 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
   `DELETESCRIPT`, the port policy). `cargo test -p wemailit-server --test filters` runs
   `tests/filters.rs`: the routes over a real server, a fake mail server and a fake
   ManageSieve server (access, CSRF, validation, rate limit, outcomes, the forward
-  limit). Both reach the fake through the test-only `TestHooks::with_sieve_port(port)`
+  limit, Apply To Mail Already Here, and a new Sieve Host handled like a re-pointed
+  mail server). `cargo test -p wemailit-core filter_apply` runs the apply tests (each
+  condition kind, the cap, Forward To not applied, Delete as a move to Trash); the
+  custom filter server tests are in `filter_tests.rs` and `config.rs`. The desktop
+  `account_commands` test `a_new_filter_host_is_confirmed_first_and_nothing_is_contacted`
+  covers `account_set_filter_server`. Both reach the fake through the test-only `TestHooks::with_sieve_port(port)`
   (feature `test-support`; refused in release builds): the filter service is then asked
   on that port instead of 4190, and the host is still the account's own with every
   other check applying. The server's shared mail fake points it at a closed port, so
@@ -3197,10 +3308,11 @@ date, and `pnpm test` in `web/` fails while the web client does not match it (se
 [Trying Setup And Sign-In Without A Server](#trying-setup-and-sign-in-without-a-server)).
 The running server also serves it at `/api/v1/openapi.json`.
 
-The Filters routes, `GET` and `PUT /mail/accounts/{accountId}/filters`, are in the
-contract with their outcomes (`FiltersView`, `FiltersSaveResult`); the web client's
-`http.ts`, `fake.ts` and `tauri.ts` and the desktop commands `mail_filters` and
-`mail_save_filters` follow it (see **Routes** under
+The Filters routes, `GET` and `PUT /mail/accounts/{accountId}/filters` and `POST
+/mail/accounts/{accountId}/filters/apply`, are in the contract with their outcomes
+(`FiltersView`, `FiltersSaveResult`, `FilterApplyResult`); the web client's `http.ts`,
+`fake.ts` and `tauri.ts` and the desktop commands `mail_filters`, `mail_save_filters`
+and `mail_apply_filter` follow it (see **Routes** under
 [Mail Filters](#mail-filters-sieve-and-managesieve)).
 
 `GET /mail/messages/{messageId}/html` is in the contract but is not called by

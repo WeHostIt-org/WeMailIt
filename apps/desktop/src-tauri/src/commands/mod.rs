@@ -9,7 +9,8 @@
 //!   [`mail`]. Each takes one JSON object of arguments; wrong or unknown fields
 //!   are refused, and every error has the server's `{code, message, fields?}`
 //!   shape ([`error::CommandError`]). The Filters commands among them
-//!   (`mail_filters`, `mail_save_filters`) are in [`filters`].
+//!   (`mail_filters`, `mail_save_filters`, `mail_apply_filter`) are in
+//!   [`filters`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -62,6 +63,7 @@ pub const COMMANDS: &[&str] = &[
     "mail_sync_status",
     "mail_filters",
     "mail_save_filters",
+    "mail_apply_filter",
     "account_list",
     "account_detect",
     "account_add",
@@ -69,6 +71,7 @@ pub const COMMANDS: &[&str] = &[
     "account_change_password",
     "account_remove",
     "account_update_servers",
+    "account_set_filter_server",
     "mail_save_attachment",
 ];
 
@@ -154,6 +157,7 @@ mail_commands!(
     mail_sync_status,
     mail_filters,
     mail_save_filters,
+    mail_apply_filter,
 );
 
 /// One Tauri command per account command, each a thin wrapper over
@@ -187,6 +191,7 @@ account_commands!(
     account_change_password,
     account_remove,
     account_update_servers,
+    account_set_filter_server,
 );
 
 /// The `mail_save_attachment` command (see [`attachments`]).

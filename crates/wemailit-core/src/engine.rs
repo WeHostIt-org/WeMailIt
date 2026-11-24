@@ -365,6 +365,11 @@ pub struct EngineLimits {
     /// included; at most `action_timeout`. Flag changes are small, so a slow
     /// mail server holds an action slot for much less time. Default: 20 s.
     pub flag_action_timeout: Duration,
+    /// Time limit for checking a filter rule on the stored messages (Apply To
+    /// Mail Already Here, counting or applying); past it nothing is changed
+    /// and the call fails as busy. At most 1 hour. Default:
+    /// [`crate::filter_apply::SCAN_TIME`] (10 s).
+    pub apply_scan_time: Duration,
 }
 
 impl Default for EngineLimits {
@@ -415,6 +420,7 @@ impl Default for EngineLimits {
             action_lock_wait: Duration::from_secs(10),
             action_timeout: Duration::from_mins(2),
             flag_action_timeout: Duration::from_secs(20),
+            apply_scan_time: crate::filter_apply::SCAN_TIME,
         }
     }
 }
@@ -437,6 +443,7 @@ impl EngineLimits {
             ("limits.action_lock_wait", self.action_lock_wait),
             ("limits.action_timeout", self.action_timeout),
             ("limits.flag_action_timeout", self.flag_action_timeout),
+            ("limits.apply_scan_time", self.apply_scan_time),
         ] {
             if value.is_zero() || value > Duration::from_hours(1) {
                 return Err(Error::invalid_config(
@@ -1448,6 +1455,12 @@ struct Inner {
     sieve: crate::managesieve::ManageSieveConnector,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
+    /// Owners with an Apply To Mail Already Here (count or apply) running:
+    /// one each ([`FilterApplyClaim`]).
+    filter_applies: Mutex<HashSet<OwnerId>>,
+    /// Such runs of the whole engine
+    /// ([`crate::filter_apply::SCANS_ENGINE_WIDE`]).
+    apply_slots: Arc<Semaphore>,
     /// The longest a filters read or save may take ([`FILTERS_TIME`];
     /// shorter in tests).
     filters_time: Duration,
@@ -1540,6 +1553,47 @@ impl Drop for FilterSaveClaim {
     fn drop(&mut self) {
         if let Ok(mut saves) = self.inner.filter_saves.lock() {
             saves.remove(&self.id);
+        }
+    }
+}
+
+/// One Apply To Mail Already Here (count or apply) per owner at a time, and
+/// one of the engine's few slots for them; released when dropped.
+struct FilterApplyClaim {
+    inner: Arc<Inner>,
+    owner: OwnerId,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl FilterApplyClaim {
+    fn take(inner: &Arc<Inner>, owner: &OwnerId) -> Result<Self> {
+        let mut running = inner
+            .filter_applies
+            .lock()
+            .map_err(|_| Error::Internal("filter apply lock poisoned".into()))?;
+        if running.contains(owner) {
+            return Err(Error::Busy(
+                "Another check of the mail already here is running; try again in a moment".into(),
+            ));
+        }
+        let slot = inner.apply_slots.clone().try_acquire_owned().map_err(|_| {
+            Error::Busy(
+                "Many checks of mail already here are running; try again in a moment".into(),
+            )
+        })?;
+        running.insert(owner.clone());
+        Ok(Self {
+            inner: inner.clone(),
+            owner: owner.clone(),
+            _slot: slot,
+        })
+    }
+}
+
+impl Drop for FilterApplyClaim {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.inner.filter_applies.lock() {
+            running.remove(&self.owner);
         }
     }
 }
@@ -1929,6 +1983,8 @@ impl Engine {
                 smtp,
                 sieve,
                 filter_saves: Mutex::new(HashSet::new()),
+                filter_applies: Mutex::new(HashSet::new()),
+                apply_slots: Arc::new(Semaphore::new(crate::filter_apply::SCANS_ENGINE_WIDE)),
                 filters_time: FILTERS_TIME,
                 limits,
                 detailed_connect_errors,
@@ -2604,7 +2660,7 @@ impl Scope {
         let mut session = match self
             .inner()
             .sieve
-            .connect_to_mail_host(&account.config.imap)
+            .connect_for_account(&account.config)
             .await
         {
             Ok(session) => session,
@@ -2636,7 +2692,7 @@ impl Scope {
         use crate::filters::{Filters, FiltersState};
         let access = self.access(id, Access::Shared).await?;
         let account = &access.account;
-        let host = account.config.imap.host.trim().to_owned();
+        let (server, custom_server) = account.config.filter_server();
         let work = async {
             Ok::<_, Error>(match self.open_sieve(account).await? {
                 SieveOpen::Unavailable => FiltersState::Unavailable,
@@ -2653,7 +2709,12 @@ impl Scope {
         let state = tokio::time::timeout(self.inner().filters_time, work)
             .await
             .map_err(|_| Error::sieve(Error::Timeout("reading the filters")))??;
-        Ok(Filters { host, state })
+        Ok(Filters {
+            host: server.host,
+            port: server.port,
+            custom_server,
+            state,
+        })
     }
 
     /// [`OwnerHandle::save_filters`].
@@ -2699,6 +2760,331 @@ impl Scope {
         tokio::time::timeout(self.inner().filters_time, work)
             .await
             .map_err(|_| Error::sieve(Error::Timeout("saving the filters")))?
+    }
+
+    /// [`OwnerHandle::apply_filter_rule`].
+    #[allow(clippy::too_many_lines)] // the steps of one application, in order
+    pub(crate) async fn apply_filter_rule(
+        &self,
+        account: AccountId,
+        rule: crate::sieve::Rule,
+        mode: crate::filter_apply::ApplyMode,
+    ) -> Result<crate::filter_apply::RuleApplication> {
+        use crate::filter_apply::{
+            plan, scan, unchecked_header, ApplyMode, ApplyOutcome, Matcher, MoveWhere,
+            RuleApplication, Scan, SCAN_LIMIT,
+        };
+        use crate::model::ActionOutcome;
+        // Ownership first: another owner's account is not found.
+        let folders = self.list_folders(account).await?;
+        crate::sieve::validate_rules(std::slice::from_ref(&rule))
+            .map_err(|_| Error::invalid_config("filters.rule", "not a rule WeMailIt can save"))?;
+        let inbox = folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Inbox))
+            .ok_or_else(|| Error::invalid_config("folder", "the account has no Inbox yet"))?;
+        let max = self.inner().limits.max_action_messages;
+        let cap = u32::try_from(max).unwrap_or(u32::MAX);
+        let plan = plan(&rule);
+        let mut result = RuleApplication {
+            folder: inbox.id,
+            folder_name: inbox.name.clone(),
+            outcome: ApplyOutcome::Counted,
+            total: 0,
+            scanned: 0,
+            matched: 0,
+            changed: 0,
+            failed: 0,
+            remaining: 0,
+            partly_changed: 0,
+            cap,
+            not_applied: plan.not_applied.clone(),
+        };
+        if let Some(header) = unchecked_header(&rule) {
+            result.outcome = ApplyOutcome::CannotCheck {
+                header: header.to_owned(),
+            };
+            return Ok(result);
+        }
+        if plan.is_empty() {
+            result.outcome = ApplyOutcome::NothingToApply;
+            return Ok(result);
+        }
+        // The target is resolved before anything is looked at or changed: a
+        // folder the account lacks, Trash included, is Folder Missing.
+        // Folder names in rules are decoded names (`Folder::name`).
+        let found = match &plan.target {
+            None => Ok(None),
+            Some(MoveWhere::Trash) => folders
+                .iter()
+                .find(|f| f.role == Some(FolderRole::Trash) && f.selectable)
+                .map(Some)
+                .ok_or_else(|| {
+                    rule.actions
+                        .iter()
+                        .rev()
+                        .find_map(|a| match a {
+                            crate::sieve::Action::MoveToTrash { folder } => Some(folder.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "Trash".to_owned())
+                }),
+            Some(MoveWhere::Folder(name)) => folders
+                .iter()
+                .find(|f| f.name == *name && f.selectable)
+                .map(Some)
+                .ok_or_else(|| name.clone()),
+        };
+        let target = match found {
+            // Moving Inbox's mail to Inbox: nothing to move.
+            Ok(Some(f)) if f.id == inbox.id => None,
+            Ok(f) => f.map(|f| f.id),
+            Err(folder) => {
+                result.outcome = ApplyOutcome::FolderMissing { folder };
+                return Ok(result);
+            }
+        };
+        // One run per owner and a few in the engine, counting too.
+        let _claim = FilterApplyClaim::take(&self.engine.inner, &self.owner)?;
+        let deadline = std::time::Instant::now() + self.inner().limits.apply_scan_time;
+        let owner = self.owner.clone();
+        let folder = inbox.id;
+        let (total, candidates) = self
+            .db()
+            .read(move |s| s.apply_candidates(&owner, folder, SCAN_LIMIT))
+            .await?;
+        // The check itself is CPU work: off the async workers, under the
+        // deadline.
+        let matcher = Matcher::new(&rule);
+        let (candidates, found) = blocking(move || {
+            let found = scan(&matcher, &candidates, deadline);
+            Ok((candidates, found))
+        })
+        .await?;
+        let matching: Vec<&crate::filter_apply::Candidate> = match found {
+            Scan::Done(indexes) => indexes.into_iter().map(|i| &candidates[i]).collect(),
+            Scan::TimedOut(checked) => {
+                tracing::warn!(
+                    owner = %self.owner,
+                    account = %account,
+                    checked,
+                    "checking mail already here took too long; nothing changed"
+                );
+                return Err(Error::Busy(
+                    "Checking the mail already here took too long; nothing was changed".into(),
+                ));
+            }
+        };
+        result.total = total;
+        result.scanned = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        result.matched = u32::try_from(matching.len()).unwrap_or(u32::MAX);
+        if mode == ApplyMode::Count {
+            return Ok(result);
+        }
+        // Only messages the flags would change, when nothing is moved.
+        let mut chosen: Vec<MessageId> = matching
+            .iter()
+            .filter(|m| {
+                target.is_some()
+                    || (plan.flags.seen == Some(true) && !m.seen)
+                    || (plan.flags.flagged == Some(true) && !m.flagged)
+            })
+            .map(|m| m.id)
+            .collect();
+        drop(matching);
+        drop(candidates);
+        let over = chosen.len().saturating_sub(max);
+        chosen.truncate(max);
+        result.remaining = u32::try_from(over).unwrap_or(u32::MAX);
+        result.outcome = ApplyOutcome::Applied;
+        if chosen.is_empty() {
+            return Ok(result);
+        }
+        let flags_wanted = plan.flags.seen.is_some() || plan.flags.flagged.is_some();
+        // The move first: it fails only when nothing changed on the server, so
+        // an error here is a plain error with nothing changed. Then the flags,
+        // on the moved copies (or in Inbox when nothing moves); a failure there
+        // is reported in the counts (`partly_changed`), never as an error
+        // after something changed.
+        let mut moved: HashMap<MessageId, (ActionOutcome, Option<MessageId>)> = HashMap::new();
+        if let Some(to) = target {
+            let selection = ActionSelection {
+                folder,
+                messages: chosen.clone(),
+                conversations: Vec::new(),
+            };
+            let report = Box::pin(self.move_messages(selection, MoveTarget::Folder(to))).await?;
+            for r in report.results {
+                moved.insert(r.message, (r.outcome, r.moved_to));
+            }
+        }
+        // The messages the flags go on, as (the chosen message, where it is now).
+        let flag_on: Vec<(MessageId, MessageId)> = match target {
+            None => chosen.iter().map(|id| (*id, *id)).collect(),
+            Some(_) => chosen
+                .iter()
+                .filter_map(|id| match moved.get(id) {
+                    Some((ActionOutcome::Done, Some(copy))) => Some((*id, *copy)),
+                    _ => None,
+                })
+                .collect(),
+        };
+        let mut marked: HashSet<MessageId> = HashSet::new();
+        let mut gone: HashSet<MessageId> = HashSet::new();
+        if flags_wanted && !flag_on.is_empty() {
+            let selection = ActionSelection {
+                folder: target.unwrap_or(folder),
+                messages: flag_on.iter().map(|(_, now)| *now).collect(),
+                conversations: Vec::new(),
+            };
+            match Box::pin(self.set_flags(selection, plan.flags)).await {
+                Ok(report) => {
+                    for r in report.results {
+                        match r.outcome {
+                            ActionOutcome::Done => {
+                                marked.insert(r.message);
+                            }
+                            ActionOutcome::Gone => {
+                                gone.insert(r.message);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err) => {
+                    // Refused or cut off part-way: what the store now says
+                    // (the flags the server reported are kept there).
+                    tracing::warn!(
+                        owner = %self.owner,
+                        account = %account,
+                        code = self.client_error(&err).code.as_str(),
+                        "setting flags while applying a filter rule failed"
+                    );
+                    let owner = self.owner.clone();
+                    let ids: Vec<MessageId> = flag_on.iter().map(|(_, now)| *now).collect();
+                    let wanted = plan.flags;
+                    marked = self
+                        .db()
+                        .read(move |s| {
+                            let mut done = HashSet::new();
+                            for id in ids {
+                                if let Some(m) = s.message(&owner, id)? {
+                                    let seen = wanted.seen.is_none_or(|v| m.flags.seen == v);
+                                    let flagged =
+                                        wanted.flagged.is_none_or(|v| m.flags.flagged == v);
+                                    if seen && flagged {
+                                        done.insert(id);
+                                    }
+                                }
+                            }
+                            Ok(done)
+                        })
+                        .await?;
+                }
+            }
+        }
+        for id in &chosen {
+            let now = match target {
+                None => Some(*id),
+                Some(_) => match moved.get(id) {
+                    // Moved or deleted elsewhere meanwhile: nothing to do.
+                    Some((ActionOutcome::Gone, _)) => continue,
+                    Some((ActionOutcome::Done, copy)) => *copy,
+                    _ => {
+                        result.failed += 1;
+                        continue;
+                    }
+                },
+            };
+            if !flags_wanted {
+                result.changed += 1;
+                continue;
+            }
+            match now {
+                Some(now) if marked.contains(&now) => result.changed += 1,
+                Some(now) if gone.contains(&now) && target.is_none() => {}
+                _ if target.is_some() => {
+                    // Moved, but its flags are not (known to be) set.
+                    result.partly_changed += 1;
+                    result.failed += 1;
+                }
+                _ => result.failed += 1,
+            }
+        }
+        tracing::info!(
+            owner = %self.owner,
+            account = %account,
+            matched = result.matched,
+            changed = result.changed,
+            failed = result.failed,
+            partly = result.partly_changed,
+            "filter rule applied to mail already here"
+        );
+        Ok(result)
+    }
+
+    /// [`OwnerHandle::set_filter_server`].
+    pub(crate) async fn set_filter_server(
+        &self,
+        account: AccountId,
+        server: Option<crate::config::FilterServer>,
+    ) -> Result<Account> {
+        let access = self.access(account, Access::Shared).await?;
+        let mut config = access.account.config.clone();
+        config.filters = server
+            .map(|s| crate::config::FilterServer::new(s.host.trim(), s.port))
+            .filter(|s| !s.is_default_for(&config.imap.host));
+        config.validate()?;
+        // Checked now, before anything is stored: the port rule of the
+        // connect policy, as for a mail server the person enters. The
+        // addresses are vetted on every connection.
+        self.inner()
+            .sieve
+            .check_account(&config)
+            .map_err(|err| match err {
+                Error::PolicyDenied(_) => Error::invalid_config(
+                    "filters.port",
+                    "the connection rules here do not allow this mail server port",
+                ),
+                other => other,
+            })?;
+        let owner = self.owner.clone();
+        let checked_host = config.imap.host.clone();
+        let filters = config.filters.clone();
+        // Only the filter server changes, on the account as stored now (read
+        // under the store's writer in the same call): a server change saved
+        // meanwhile is not undone. If the IMAP host changed meanwhile, the
+        // setting was checked against the old one: refused, nothing stored.
+        let saved = access
+            .interruptible(self.db().call(move |s| {
+                let Some(current) = s.account(&owner, account)? else {
+                    return Ok(None);
+                };
+                if !same_host(&current.config.imap.host, &checked_host) {
+                    return Err(Error::Busy(
+                        "The account's mail server was changed meanwhile; try again".into(),
+                    ));
+                }
+                let mut stored = current.config;
+                stored.filters = filters;
+                Ok(s.update_account_servers(&owner, account, &stored, None)?
+                    .then_some(stored))
+            }))
+            .await?;
+        drop(access);
+        let Some(config) = saved else {
+            return Err(account_not_found(account));
+        };
+        tracing::info!(
+            owner = %self.owner,
+            account = %account,
+            custom = config.filters.is_some(),
+            "filter server setting changed"
+        );
+        Ok(Account {
+            id: account,
+            config,
+        })
     }
 
     /// Takes one credential check of this owner, or fails as busy.
@@ -3042,20 +3428,39 @@ impl Scope {
         // `limit` (the check's time limit, not the sync timeout): the host may
         // hold its own locks for this call, and a sync can run for minutes.
         let access = self.access(account, Access::SyncWaitFor(limit)).await?;
-        let before = &access.account.config;
-        let mail_removed = !same_host(&before.imap.host, &config.imap.host);
         let owner = self.owner.clone();
-        let stored = config.clone();
-        let fresh = mail_removed.then_some(folders);
+        let (imap, smtp) = (config.imap, config.smtp);
+        // Written from the account as stored now, read under the store's
+        // writer in the same call: a change made meanwhile (a filter server
+        // set while the servers were checked) is kept, never undone by this
+        // older copy. Only the IMAP and SMTP servers change, and with a new
+        // IMAP host the filter server goes back to the default (the new IMAP
+        // host): the saved password must not keep going to a custom filter
+        // host chosen for the old one.
         let saved = access
             .interruptible(self.db().call(move |s| {
-                s.update_account_servers(&owner, account, &stored, fresh.as_deref())
+                let Some(current) = s.account(&owner, account)? else {
+                    return Ok(None);
+                };
+                let mut stored = current.config;
+                let mail_removed = !same_host(&stored.imap.host, &imap.host);
+                stored.imap = imap;
+                stored.smtp = smtp;
+                if mail_removed {
+                    stored.filters = None;
+                }
+                stored.validate()?;
+                let fresh = mail_removed.then_some(folders);
+                Ok(
+                    s.update_account_servers(&owner, account, &stored, fresh.as_deref())?
+                        .then_some((stored, mail_removed)),
+                )
             }))
             .await?;
         drop(access);
-        if !saved {
+        let Some((config, mail_removed)) = saved else {
             return Err(account_not_found(account));
-        }
+        };
         if mail_removed {
             self.inner().html_cache.forget_owner(&self.owner);
             self.inner().kept_loads.forget_owner(&self.owner);
@@ -4874,6 +5279,43 @@ owner_operations! {
     /// half done: load the filters again.
     SaveFilters => fn save_filters(account: AccountId, request: crate::filters::FiltersSave) -> crate::filters::SaveOutcome;
 
+    /// Apply To Mail Already Here: checks `rule`'s conditions on the messages
+    /// stored for the account's Inbox (at most
+    /// [`crate::filter_apply::SCAN_LIMIT`], the newest) and, with
+    /// [`crate::filter_apply::ApplyMode::Apply`], carries out its Mark Read,
+    /// Flag, Move To Folder and Delete (Move To Trash) with
+    /// [`OwnerHandle::set_flags`] and [`OwnerHandle::move_messages`], on at most
+    /// [`EngineLimits::max_action_messages`] of them. Forward To and Copy To
+    /// Folder are never applied to mail already here, nothing is deleted
+    /// permanently, and nothing is asked of the filter service. A rule with A
+    /// Header, one that only forwards or copies, and one that moves to a folder
+    /// the account lacks are outcomes, with nothing changed
+    /// ([`crate::filter_apply`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::InvalidInput`] for a rule that is not valid
+    /// ([`crate::sieve::validate_rules`]) or an account without an Inbox; as
+    /// [`OwnerHandle::set_flags`] and [`OwnerHandle::move_messages`] once
+    /// applying.
+    ApplyFilterRule => fn apply_filter_rule(account: AccountId, rule: crate::sieve::Rule, mode: crate::filter_apply::ApplyMode) -> crate::filter_apply::RuleApplication;
+
+    /// Sets where the account's filter service is (Server Settings, "Filters
+    /// (ManageSieve)"): `None`, or the IMAP host on 4190, for the default.
+    /// The saved mail password is sent there when the filters are read or
+    /// saved, so a custom host or port is checked against the connect policy
+    /// like a mail server the person enters (on a server engine, only what
+    /// the administrator allows; the port before anything is stored, every
+    /// address on each connection). Contacts no server and changes no mail.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account; [`ErrorCode::InvalidInput`]
+    /// for an invalid host or port (fields `filters.host`, `filters.port`);
+    /// a policy refusal; [`ErrorCode::Internal`] if the store fails.
+    SetFilterServer => fn set_filter_server(account: AccountId, server: Option<crate::config::FilterServer>) -> Account;
+
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
     /// Returns as soon as the SMTP server has accepted the message: the
@@ -4999,6 +5441,32 @@ owner_operations! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Apply To Mail Already Here: one run per owner, and at most
+    /// `SCANS_ENGINE_WIDE` in the engine; each refusal is busy, and a claim
+    /// dropped frees its place.
+    #[test]
+    fn filter_apply_claims_are_one_per_owner_and_few_in_all() {
+        let engine = Engine::new();
+        let owner = |n: usize| OwnerId::new(format!("owner-{n}")).unwrap();
+        let first = FilterApplyClaim::take(&engine.inner, &owner(0)).unwrap();
+        assert!(matches!(
+            FilterApplyClaim::take(&engine.inner, &owner(0)),
+            Err(Error::Busy(_))
+        ));
+        let mut held = vec![first];
+        for n in 1..crate::filter_apply::SCANS_ENGINE_WIDE {
+            held.push(FilterApplyClaim::take(&engine.inner, &owner(n)).unwrap());
+        }
+        let n = crate::filter_apply::SCANS_ENGINE_WIDE;
+        assert!(matches!(
+            FilterApplyClaim::take(&engine.inner, &owner(n)),
+            Err(Error::Busy(_))
+        ));
+        held.remove(0);
+        FilterApplyClaim::take(&engine.inner, &owner(n)).unwrap();
+        FilterApplyClaim::take(&engine.inner, &owner(0)).unwrap();
+    }
 
     #[test]
     fn version_matches_crate_version() {
@@ -5215,7 +5683,9 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 49] = [
+        let bad: [fn(&mut EngineLimits); 51] = [
+            |l| l.apply_scan_time = Duration::ZERO,
+            |l| l.apply_scan_time = Duration::from_hours(2),
             |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
             |l| l.html_worker_memory = 64 * 1024 * 1024,
             |l| l.html_worker_memory = EngineLimits::MAX_HTML_WORKER_MEMORY + 1,

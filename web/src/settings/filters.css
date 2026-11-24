@@ -225,6 +225,28 @@
   color: var(--color-text);
 }
 
+/* Dragging by the handle (mouse, pen or finger): the page does not scroll from the handle. */
+.flt-handle {
+  touch-action: none;
+  cursor: grab;
+}
+
+.flt-rule.dragging {
+  opacity: var(--drag-opacity);
+}
+
+.flt-rule.dragging .flt-handle {
+  cursor: grabbing;
+}
+
+.flt-rule.drop-before {
+  box-shadow: inset 0 var(--border-width-strong) 0 var(--color-accent);
+}
+
+.flt-rule.drop-after {
+  box-shadow: inset 0 calc(-1 * var(--border-width-strong)) 0 var(--color-accent);
+}
+
 .flt-rule .switch {
   margin-top: var(--space-3);
 }
@@ -392,6 +414,35 @@
   overflow: auto;
   white-space: pre;
   tab-size: 2;
+}
+
+/* Show Sieve Code in the editor */
+.flt-code {
+  margin-top: var(--space-3);
+}
+
+/* Create Rule From This Message */
+.flt-quick {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.flt-quick-cond {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.flt-quick-subj {
+  align-items: center;
+}
+
+.flt-quick-subj .input {
+  grid-column: 2;
+}
+
+/* "Later" in the Settings navigation (Vacation Reply) */
+.nav-later {
+  margin-left: auto;
 }
 
 table.flt-scripts {
@@ -818,6 +869,14 @@ table.flt-scripts {
   }
 
   /* Text buttons: Show Rule, the links of the error summary, the way back from the editor. */
+  /* Tick boxes: the label (which ticks it too) is finger-sized. */
+  .flt-quick .check label,
+  .flt-editor .check label {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+
   .flt-fwd-list .link-btn,
   .flt-err-sum .link-btn,
   .flt-crumbs .link-btn {

@@ -77,6 +77,10 @@ pub struct Policy {
     /// anything is looked at; each connects to the account's filter service.
     /// Server: 30 per minute (`mail_filters`).
     pub filters: WindowLimit,
+    /// Apply To Mail Already Here requests (`mail_apply_filter`, counting and
+    /// applying), counted before anything is looked at. Server: 20 per minute
+    /// (`mail_filter_apply`).
+    pub filter_apply: WindowLimit,
 }
 
 impl Policy {
@@ -127,6 +131,10 @@ impl Policy {
             },
             filters: WindowLimit {
                 max: 30,
+                window: Duration::from_secs(60),
+            },
+            filter_apply: WindowLimit {
+                max: 20,
                 window: Duration::from_secs(60),
             },
         }

@@ -122,6 +122,7 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/sync-status"),
     ("GET", "/mail/accounts/{accountId}/filters"),
     ("PUT", "/mail/accounts/{accountId}/filters"),
+    ("POST", "/mail/accounts/{accountId}/filters/apply"),
     ("GET", "/mail/sync-settings"),
     ("PUT", "/mail/sync-settings"),
 ];

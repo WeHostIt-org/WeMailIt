@@ -21,7 +21,8 @@ import type {
 /** What Settings → Filters needs of the mail client. */
 export type FiltersClient = Required<
   Pick<MailClient, "accounts" | "folders" | "filters" | "saveFilters">
->;
+> &
+  Pick<MailClient, "applyFilter">;
 
 /** A mail client that can read and save filters, or null (no Settings → Filters page). */
 export function filtersClient(client: MailClient | null | undefined): FiltersClient | null {
@@ -31,6 +32,7 @@ export function filtersClient(client: MailClient | null | undefined): FiltersCli
     folders: client.folders.bind(client),
     filters: client.filters.bind(client),
     saveFilters: client.saveFilters.bind(client),
+    ...(client.applyFilter ? { applyFilter: client.applyFilter.bind(client) } : {}),
   };
 }
 
@@ -505,4 +507,21 @@ export function outcomeProblem(result: FiltersSaveResultWire, host: string): Sav
  */
 export function sameRule(a: RuleDraft, b: RuleDraft): boolean {
   return JSON.stringify(wireOf(a, "")) === JSON.stringify(wireOf(b, ""));
+}
+
+/** Whether anything of the rule can be done to mail already here (not only forwards or copies). */
+export function appliesHere(rule: FilterRuleWire): boolean {
+  return rule.actions.some((a) => a.action !== "forward_to" && a.action !== "copy_to");
+}
+
+/** What applying the rule does, in words ("mark them read, move them to “Invoices”"). */
+export function applyWords(rule: FilterRuleWire): string {
+  const words: string[] = [];
+  for (const a of rule.actions) {
+    if (a.action === "mark_read") words.push("mark them read");
+    else if (a.action === "flag") words.push("flag them");
+    else if (a.action === "move_to") words.push(`move them to “${a.folder}”`);
+    else if (a.action === "move_to_trash") words.push("move them to Trash");
+  }
+  return [...new Set(words)].join(", ");
 }

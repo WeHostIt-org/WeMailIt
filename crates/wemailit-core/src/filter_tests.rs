@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
+use crate::config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecurity};
 use crate::engine::{Engine, OwnerHandle, Scope};
 use crate::error::ErrorCode;
 use crate::filters::{FilterContent, FilterSet, FiltersSave, FiltersState, SaveOutcome};
@@ -39,11 +39,12 @@ fn closed_port() -> u16 {
 }
 
 /// An account on fake IMAP and ManageSieve servers. `policy`: the dialer of
-/// the filter service (default: desktop). `sieve_port`: where it is asked
+/// the filter service from the IMAP and ManageSieve fakes' ports (default:
+/// desktop). `sieve_port`: where it is asked
 /// (default: the fake's).
 async fn setup_with(
     config: FakeSieveConfig,
-    policy: Option<&dyn Fn(u16) -> ConnectPolicy>,
+    policy: Option<&dyn Fn(u16, u16) -> ConnectPolicy>,
     sieve_port: Option<u16>,
 ) -> Setup {
     setup_timed(config, policy, sieve_port, Duration::from_secs(120)).await
@@ -52,7 +53,7 @@ async fn setup_with(
 /// [`setup_with`] with another time limit for a filters read or save.
 async fn setup_timed(
     config: FakeSieveConfig,
-    policy: Option<&dyn Fn(u16) -> ConnectPolicy>,
+    policy: Option<&dyn Fn(u16, u16) -> ConnectPolicy>,
     sieve_port: Option<u16>,
     filters_time: Duration,
 ) -> Setup {
@@ -72,7 +73,7 @@ async fn setup_timed(
     let mut connector = ManageSieveConnector::for_tests(tls, Duration::from_secs(5))
         .with_sieve_port(sieve_port.unwrap_or(sieve.port));
     if let Some(policy) = policy {
-        connector = connector.with_test_dialer(Dialer::new(policy(imap.port)));
+        connector = connector.with_test_dialer(Dialer::new(policy(imap.port, sieve.port)));
     }
     let scope = Engine::with_sieve_time(
         Connector::for_tests(TlsSource::Platform, true),
@@ -597,7 +598,7 @@ async fn the_server_policy_allows_the_filter_service_of_the_mail_host_only() {
     // No entry for 127.0.0.1 at all: refused as an error, not "unavailable".
     let s = setup_with(
         FakeSieveConfig::default(),
-        Some(&|_| ConnectPolicy::server()),
+        Some(&|_, _| ConnectPolicy::server()),
         None,
     )
     .await;
@@ -607,7 +608,7 @@ async fn the_server_policy_allows_the_filter_service_of_the_mail_host_only() {
     assert!(s.sieve.with(|f| f.commands.is_empty()));
 
     // An entry for another port of the host: refused too.
-    let other_port = |imap: u16| {
+    let other_port = |imap: u16, _: u16| {
         ConnectPolicy::server()
             .allow_endpoint("127.0.0.1", imap.wrapping_add(1), true)
             .unwrap()
@@ -618,7 +619,7 @@ async fn the_server_policy_allows_the_filter_service_of_the_mail_host_only() {
 
     // The administrator's entry for the IMAP endpoint covers its filter
     // service (on the ManageSieve port, here the fake's).
-    let imap_entry = |imap: u16| {
+    let imap_entry = |imap: u16, _: u16| {
         ConnectPolicy::server()
             .allow_endpoint("127.0.0.1", imap, true)
             .unwrap()
@@ -635,18 +636,46 @@ fn the_managesieve_rule_names_one_host_and_one_port() {
         .unwrap();
     // The account's host on the ManageSieve port.
     assert!(policy
-        .check_managesieve("mail.example.org", 4190, "Mail.Example.org.", 993, 4190)
+        .check_managesieve(
+            "mail.example.org",
+            4190,
+            "Mail.Example.org.",
+            993,
+            4190,
+            false
+        )
         .is_ok());
     // Another host, or another port, is refused.
     assert!(policy
-        .check_managesieve("other.example.org", 4190, "mail.example.org", 993, 4190)
+        .check_managesieve(
+            "other.example.org",
+            4190,
+            "mail.example.org",
+            993,
+            4190,
+            false
+        )
         .is_err());
     assert!(policy
-        .check_managesieve("mail.example.org", 4191, "mail.example.org", 993, 4190)
+        .check_managesieve(
+            "mail.example.org",
+            4191,
+            "mail.example.org",
+            993,
+            4190,
+            false
+        )
         .is_err());
     // Only while the IMAP endpoint itself is allowed.
     assert!(policy
-        .check_managesieve("mail.example.org", 4190, "mail.example.org", 1143, 4190)
+        .check_managesieve(
+            "mail.example.org",
+            4190,
+            "mail.example.org",
+            1143,
+            4190,
+            false
+        )
         .is_err());
     // 4190 is no mail port: IMAP or SMTP to it stays refused.
     assert!(!crate::net::STANDARD_MAIL_PORTS.contains(&4190));
@@ -666,7 +695,14 @@ fn the_managesieve_rule_names_one_host_and_one_port() {
         .is_err());
     let plain = ConnectPolicy::server();
     assert!(plain
-        .check_managesieve("mail.example.org", 4190, "mail.example.org", 993, 4190)
+        .check_managesieve(
+            "mail.example.org",
+            4190,
+            "mail.example.org",
+            993,
+            4190,
+            false
+        )
         .is_ok());
     assert!(plain
         .check_endpoint_address("mail.example.org", 993, private)
@@ -1003,4 +1039,222 @@ async fn what_the_client_cannot_fix_is_never_load_again() {
     assert_eq!(filters.state, FiltersState::SignInRefused);
     assert_eq!(s.save("none", Vec::new()).await, SaveOutcome::SignInRefused);
     assert_eq!(s.count("AUTHENTICATE"), signed_in, "nothing was sent");
+}
+
+// ------------------------------------------------------- filter server setting
+
+/// The account's own filter server (Server Settings): used when set, the
+/// IMAP host on 4190 again when cleared.
+#[tokio::test]
+async fn a_custom_filter_server_is_used_until_it_is_cleared() {
+    // Nothing answers where the default would be asked.
+    let s = setup_with(FakeSieveConfig::default(), None, Some(closed_port())).await;
+    let filters = s.handle.filters(s.account).await.unwrap();
+    assert_eq!(filters.state, FiltersState::Unavailable);
+    assert!(!filters.custom_server);
+    assert_eq!(filters.port, 4190);
+
+    let custom = FilterServer::new("127.0.0.1", s.sieve.port);
+    let saved = s
+        .handle
+        .set_filter_server(s.account, Some(custom.clone()))
+        .await
+        .unwrap();
+    assert_eq!(saved.config.filters, Some(custom));
+    let filters = s.handle.filters(s.account).await.unwrap();
+    assert!(filters.custom_server);
+    assert_eq!(
+        (filters.host.as_str(), filters.port),
+        ("127.0.0.1", s.sieve.port)
+    );
+    let set = match filters.state {
+        FiltersState::Ready(set) => set,
+        other => panic!("not ready: {other:?}"),
+    };
+    // Saving goes there too.
+    let rules = vec![rule("r1", "billing@", move_to("Archive"))];
+    assert!(matches!(
+        s.save(&set.version, rules).await,
+        SaveOutcome::Saved { .. }
+    ));
+    assert!(s.writes() > 0);
+
+    // The IMAP host on 4190 is the default: stored as no setting at all.
+    let saved = s
+        .handle
+        .set_filter_server(s.account, Some(FilterServer::new("127.0.0.1.", 4190)))
+        .await
+        .unwrap();
+    assert_eq!(saved.config.filters, None);
+    let saved = s.handle.set_filter_server(s.account, None).await.unwrap();
+    assert_eq!(saved.config.filters, None);
+    let filters = s.handle.filters(s.account).await.unwrap();
+    assert_eq!(filters.state, FiltersState::Unavailable);
+    assert!(!filters.custom_server);
+
+    // Invalid settings are refused and nothing changes.
+    for (host, port) in [("", 4190), ("bad host", 4190), ("127.0.0.1", 0)] {
+        let err = s
+            .handle
+            .set_filter_server(s.account, Some(FilterServer::new(host, port)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput, "{host}:{port}");
+    }
+    let filters = s.handle.filters(s.account).await.unwrap();
+    assert!(!filters.custom_server);
+    // Only for the owner's own accounts.
+    let other = s
+        .handle
+        .set_filter_server(AccountId(s.account.0 + 1000), None)
+        .await;
+    assert_eq!(other.unwrap_err().code, ErrorCode::NotFound);
+}
+
+/// On the server preset a custom filter server must pass the same rules as a
+/// mail server endpoint a person enters: 4190 and other ports only when the
+/// administrator allowed them, loopback and private addresses only with the
+/// administrator's entry for that host.
+#[tokio::test]
+async fn a_custom_filter_server_passes_the_mail_server_policy() {
+    // The IMAP endpoint is allowed; the filter server's port is not.
+    let imap_only = |imap: u16, _: u16| {
+        ConnectPolicy::server()
+            .allow_endpoint("127.0.0.1", imap, true)
+            .unwrap()
+    };
+    let s = setup_with(FakeSieveConfig::default(), Some(&imap_only), None).await;
+    let custom = FilterServer::new("127.0.0.1", s.sieve.port);
+    let err = s
+        .handle
+        .set_filter_server(s.account, Some(custom.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput, "{err:?}");
+    assert_eq!(err.field, Some("filters.port"), "{err:?}");
+    // 4190 itself is no mail port either.
+    let err = s
+        .handle
+        .set_filter_server(
+            s.account,
+            Some(FilterServer::new("sieve.example.org", 4190)),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput, "{err:?}");
+    // Not stored, and nothing contacted the custom host.
+    let filters = s.handle.filters(s.account).await.unwrap();
+    assert!(!filters.custom_server);
+
+    // The port allowed in general, but not the address: loopback is refused
+    // when connecting, before anything is sent.
+    let port_only = |imap: u16, sieve: u16| {
+        ConnectPolicy::server()
+            .allow_endpoint("127.0.0.1", imap, true)
+            .unwrap()
+            .allow_port(sieve)
+            .unwrap()
+    };
+    let s = setup_with(
+        FakeSieveConfig::default(),
+        Some(&port_only),
+        Some(closed_port()),
+    )
+    .await;
+    let custom = FilterServer::new("127.0.0.1", s.sieve.port);
+    s.handle
+        .set_filter_server(s.account, Some(custom))
+        .await
+        .unwrap();
+    let err = s.handle.filters(s.account).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ConnectionFailed, "{err:?}");
+    assert!(err.message.contains("ManageSieve"), "{err:?}");
+    assert!(s.sieve.with(|f| f.commands.is_empty()));
+
+    // The administrator's entry for exactly this host and port allows it.
+    let entry = |imap: u16, sieve: u16| {
+        ConnectPolicy::server()
+            .allow_endpoint("127.0.0.1", imap, true)
+            .unwrap()
+            .allow_endpoint("127.0.0.1", sieve, true)
+            .unwrap()
+    };
+    let s = setup_with(
+        FakeSieveConfig::default(),
+        Some(&entry),
+        Some(closed_port()),
+    )
+    .await;
+    let custom = FilterServer::new("127.0.0.1", s.sieve.port);
+    s.handle
+        .set_filter_server(s.account, Some(custom))
+        .await
+        .unwrap();
+    let filters = s.handle.filters(s.account).await.unwrap();
+    assert!(filters.custom_server);
+    assert!(matches!(filters.state, FiltersState::Ready(_)));
+}
+
+#[test]
+fn a_custom_filter_server_is_checked_as_an_endpoint_the_person_entered() {
+    let server = ConnectPolicy::server()
+        .allow_endpoint("mail.example.org", 993, true)
+        .unwrap();
+    // Any host on a standard mail port passes the port rule; addresses are
+    // vetted on connecting.
+    assert!(server
+        .check_managesieve(
+            "sieve.example.org",
+            993,
+            "mail.example.org",
+            993,
+            4190,
+            true
+        )
+        .is_ok());
+    // 4190 and other ports only when allowed.
+    assert!(server
+        .check_managesieve(
+            "sieve.example.org",
+            4190,
+            "mail.example.org",
+            993,
+            4190,
+            true
+        )
+        .is_err());
+    assert!(server
+        .check_managesieve("", 993, "mail.example.org", 993, 4190, true)
+        .is_err());
+    let allowed = ConnectPolicy::server()
+        .allow_endpoint("sieve.example.org", 4190, false)
+        .unwrap();
+    assert!(allowed
+        .check_managesieve(
+            "sieve.example.org",
+            4190,
+            "mail.example.org",
+            993,
+            4190,
+            true
+        )
+        .is_ok());
+    // A private address of a host without a private-network entry is refused.
+    let private: std::net::IpAddr = "10.0.0.5".parse().unwrap();
+    assert!(allowed
+        .check_endpoint_address("sieve.example.org", 4190, private)
+        .is_err());
+    // The desktop allows any port, as for IMAP.
+    assert!(ConnectPolicy::desktop()
+        .check_managesieve(
+            "sieve.example.org",
+            2000,
+            "mail.example.org",
+            993,
+            4190,
+            true
+        )
+        .is_ok());
+    // 4190 stays out of the general mail ports.
+    assert!(!crate::net::STANDARD_MAIL_PORTS.contains(&4190));
 }

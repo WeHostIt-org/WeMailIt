@@ -102,6 +102,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/accounts/{accountId}/filters",
         200,
     ),
+    (
+        "mail_apply_filter",
+        "post",
+        "/mail/accounts/{accountId}/filters/apply",
+        200,
+    ),
 ];
 
 struct Checker {
@@ -577,6 +583,9 @@ fn filters_view(full: bool) -> flt::FiltersView {
         version: Some("none".into()),
         editable: true,
         rules: vec![filter_rule()],
+        code: vec!["# wemailit:rule {}\nif true {\n  keep;\n}".into()],
+        port: 4190,
+        custom_server: true,
         made_elsewhere: Some(flt::MadeElsewhereView {
             script_name: "roundcube".into(),
             reason: flt::ElsewhereReason::NewerFormat,
@@ -595,6 +604,32 @@ fn filters_view(full: bool) -> flt::FiltersView {
             max_redirects: 1,
         }),
         ..flt::FiltersView::new(account, host, flt::FiltersStatus::Ready)
+    }
+}
+
+fn filter_apply_result(full: bool, outcome: flt::FilterApplyOutcome) -> flt::FilterApplyResult {
+    flt::FilterApplyResult {
+        outcome,
+        folder_id: "3".into(),
+        folder_name: "INBOX".into(),
+        total: 40,
+        scanned: 40,
+        matched: 12,
+        changed: if full { 12 } else { 0 },
+        failed: u32::from(full),
+        remaining: 0,
+        partly_changed: u32::from(full),
+        cap: 1000,
+        not_applied: if full {
+            vec![
+                flt::FilterNotApplied::ForwardTo,
+                flt::FilterNotApplied::CopyTo,
+            ]
+        } else {
+            Vec::new()
+        },
+        header: full.then(|| "List-Id".into()),
+        missing_folder: full.then(|| "Receipts".into()),
     }
 }
 
@@ -741,6 +776,12 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
                 to_value(filters_save_result(full)),
                 full,
             ),
+            (
+                "mail_apply_filter",
+                200,
+                to_value(filter_apply_result(full, flt::FilterApplyOutcome::Applied)),
+                full,
+            ),
         ]);
     }
     // Every status, reason and outcome is one the contract knows.
@@ -779,6 +820,16 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     ] {
         let result = flt::FiltersSaveResult::outcome(outcome);
         all.push(("mail_save_filters", 200, to_value(result), false));
+    }
+    for outcome in [
+        flt::FilterApplyOutcome::Counted,
+        flt::FilterApplyOutcome::Applied,
+        flt::FilterApplyOutcome::CannotCheck,
+        flt::FilterApplyOutcome::NothingToApply,
+        flt::FilterApplyOutcome::FolderMissing,
+    ] {
+        let result = filter_apply_result(false, outcome);
+        all.push(("mail_apply_filter", 200, to_value(result), false));
     }
     all.push((
         "mail_sync_account",
@@ -918,6 +969,16 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                 },
             }),
         ),
+        (
+            "mail_apply_filter",
+            to_value(flt::ApplyFilterArgs {
+                account_id: 1,
+                request: flt::FilterApplyRequest {
+                    mode: flt::FilterApplyMode::Apply,
+                    rule: filter_rule(),
+                },
+            }),
+        ),
     ]
 }
 
@@ -968,12 +1029,23 @@ fn errors() -> Vec<CommandError> {
         all.push(super::send::send_error(&err, &[], false));
         all.push(flt::filters_error(&err, false));
         all.push(flt::filters_error(&err, true));
+        all.push(flt::apply_error(&err));
+    }
+    for field in ["folder", "filters.rule"] {
+        all.push(flt::apply_error(&MailError {
+            code: C::InvalidInput,
+            message: "x".into(),
+            field: Some(field),
+            rejected: Vec::new(),
+            auth: None,
+        }));
     }
     // Rule problems, as `mail_save_filters` reports them.
     let mut bad: wemailit_core::sieve::Rule = filter_rule().into();
     bad.name = String::new();
     let problems = wemailit_core::sieve::validate_rules(&[bad]).unwrap_err();
     all.push(flt::invalid_rules(&problems));
+    all.push(flt::invalid_rule(&problems));
     all
 }
 
@@ -1074,6 +1146,10 @@ fn the_smallest_arguments_match_too() {
             "mail_save_filters",
             json!({ "accountId": 1, "request": { "version": "none", "rules": [] } }),
         ),
+        (
+            "mail_apply_filter",
+            json!({ "accountId": 1, "request": { "mode": "count", "rule": to_value(filter_rule()) } }),
+        ),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...
@@ -1087,6 +1163,9 @@ fn the_smallest_arguments_match_too() {
             "mail_filters" => serde_json::from_value::<AccountArgs>(args.clone()).map(drop),
             "mail_save_filters" => {
                 serde_json::from_value::<flt::SaveFiltersArgs>(args.clone()).map(drop)
+            }
+            "mail_apply_filter" => {
+                serde_json::from_value::<flt::ApplyFilterArgs>(args.clone()).map(drop)
             }
             _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
         };
@@ -1174,6 +1253,10 @@ fn the_account_commands_share_the_server_shapes() {
         state: Some(AccountStateView {
             status: AccountStatus::Connected,
             at: 1_700_000_000,
+        }),
+        filter_server: Some(super::accounts::FilterServerView {
+            host: "sieve.example.com".into(),
+            port: 4190,
         }),
     });
     // The server's account fields, exactly.

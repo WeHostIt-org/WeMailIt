@@ -10,7 +10,8 @@ The rules are **kept on your mail server**, not in WeMailIt. The server carries 
 out when a message arrives, so they keep working when WeMailIt is closed. WeMailIt
 only shows and edits the list.
 
-- A rule does nothing to mail that is already in a folder. It acts on new messages.
+- A rule acts on new messages. Mail already in a folder is not changed, unless you
+  choose [Apply To Mail Already Here](#apply-to-mail-already-here).
 - Rules run from top to bottom, on each new message.
 - Each account has its own rules. Choose the account at the top of the page.
 
@@ -24,16 +25,19 @@ then shows them as a list. With no rules yet, it says so and offers **Add Rule**
 
 Each rule in the list shows an on/off switch, its name, a short summary in plain
 words (for example "From contains billing@ → Move To Invoices") and **Edit**. The "…"
-button opens Duplicate, Move Up, Move Down and Delete. To reorder with the keyboard,
-focus the handle at the left of the rule and press Alt+Up or Alt+Down.
+button opens Duplicate, Apply To Mail Already Here, Move Up, Move Down and Delete.
+
+To reorder a rule, drag it by the handle at its left (with a mouse, a pen or a finger):
+a line shows where it will go, and letting go saves the new order. To reorder with the
+keyboard, focus the handle and press Alt+Up or Alt+Down. Both save the same way.
 
 Every change to the list (turning a rule on or off, moving, duplicating, deleting) is
 saved to the mail server at once. The line under the title says **Saving To** and then
 **Saved On** your mail host. If a change cannot be saved, the list shows the rules as
 they were and says why.
 
-One save runs at a time. While it runs, Move Up and Move Down (and Alt+Up, Alt+Down)
-still work: the new order shows at once and is saved together, in one more save, right
+One save runs at a time. While it runs, Move Up and Move Down (and Alt+Up, Alt+Down,
+and dragging) still work: the new order shows at once and is saved together, in one more save, right
 after the one under way. If that save fails, those moves are taken back too. The other
 list actions (the switches, Edit, Duplicate, Delete, Add Rule) are unavailable until the
 save is done.
@@ -47,8 +51,12 @@ Press **Add Rule**, or **Edit** on an existing rule.
   conditions.
 - **Do This.** Add one or more actions.
 - **Stop Processing More Rules.** See [Stop](#stop).
+- **Mail Already Here.** Tick **Also Apply To Mail Already In Inbox** to go through
+  Inbox once after saving. See [Apply To Mail Already Here](#apply-to-mail-already-here).
 - **In Plain Words.** A sentence that says what the rule does, so you can check it
-  before you save.
+  before you save. **Show Sieve Code** shows, read-only and as plain text, what WeMailIt
+  stores on the server for this rule (its own section of the script), as last saved. A
+  new rule has none until it is saved.
 
 Press **Save Rule** to save. Leaving the editor with unsaved changes asks whether to
 discard them, whichever way you leave: **Cancel**, the **Settings · Filters** link, another
@@ -103,6 +111,69 @@ You can have up to 500 rules, each with up to 50 conditions and 50 actions, and 
 forwards for one message). A rule name, the text to look for, a header name, a folder
 name and an address each have a length limit; the editor shows an error under the field
 that is too long or not valid.
+
+## Apply To Mail Already Here
+
+The mail server's rules only see new mail. **Apply To Mail Already Here** (in a rule's
+"…" menu, or the editor's **Also Apply To Mail Already In Inbox** after **Save Rule**)
+carries one rule out once, now, on the mail already in the account's **Inbox**:
+
+1. WeMailIt first counts the messages in Inbox that match and says what it will do
+   ("38 of 1,240 messages in Inbox match this rule…"). Nothing changes yet; **Cancel**
+   is the default.
+2. **Apply To N Messages** then moves them, marks them read or flags them, with the mail
+   window's own actions, and says how many messages were changed. A rule that moves and
+   marks read moves first, then marks the moved messages. If marking fails after the move,
+   the dialog says how many were moved but not marked (nothing is reported as an error
+   after mail was changed).
+
+What to know:
+
+- **Inbox only.** Other folders are not changed.
+- **At most 1,000 messages at a time** (the mail window's limit for one change), the
+  newest first. If more match, the dialog says so; apply again for the rest. Only the
+  newest 50,000 messages WeMailIt has stored for Inbox are looked at.
+- **Nothing is deleted for good.** Delete moves the messages to Trash.
+- **Forward To is never applied to mail already here**, so old mail is never sent
+  anywhere. Copy To Folder is not applied either. A rule that only forwards or copies
+  cannot be applied (the menu item is greyed).
+- WeMailIt checks the rule itself, on the messages it has downloaded and stored for
+  Inbox (sync first for the newest). **A Header** conditions (such as `List-Id`) cannot be
+  checked that way: such a rule is refused with **This Rule Cannot Be Checked On Mail
+  Already Here**, and nothing changes. Has An Attachment uses what the mail list shows
+  (the paper clip), which can differ a little from the mail server's own check.
+- A rule whose folder no longer exists, or a Delete rule when the account has no Trash
+  folder, is refused before anything changes (the dialog names the folder).
+- **Long text and slow checks.** Each address or subject is compared by its first 1,000
+  characters. Checking stops after 10 seconds; then nothing is changed and WeMailIt says
+  it is busy (try again, or use a simpler rule). One count or apply runs per person at a
+  time (a second one meanwhile is told to wait), and only a few at once on the whole
+  server.
+- **Web client.** Each apply that changes mail is written to the WeMailIt server's audit
+  log (`mail.filter_applied`: the account, the kind of change and the counts; not the
+  rule or folder names), and counts towards the same per-minute limit as the mail
+  window's actions.
+
+## Create Rule From This Message
+
+In the mail window, open a message and choose **Create Rule From This Message…** in the
+reading pane's **More** menu (on a phone, the reading screen's **More** sheet), or at the
+end of a conversation's right-click menu. A short dialog is filled in from the newest
+message from someone else in the conversation:
+
+- **Rule Name** ("From …"), **Is From** the sender's address (ticked), **Has A Subject
+  Containing** the subject (not ticked);
+- **Move It To** a folder (you must choose one), and **Also Mark It Read**;
+- **Also Move Such Messages Already In Inbox**: after saving, Apply To Mail Already Here
+  counts them and asks before moving any.
+
+**Create Rule** reads the account's rules again and saves the new rule **as the last
+rule, switched on**, on top of exactly that version, so a change made meanwhile
+elsewhere is never overwritten (the dialog says so, and you can try again). If the
+account's filters are made elsewhere (read-only), the filter service cannot be reached,
+or it refused the sign-in, the dialog says so and saves nothing. With several
+conversations chosen, the menu item is greyed (**Works On One Message**). To write a
+more detailed rule, use **Settings → Filters**.
 
 ## Forwarding
 
@@ -194,8 +265,25 @@ happens when:
 - the WeMailIt server (web) or your computer (desktop) cannot reach port 4190 on your
   mail host. See [Install](install.md#filters-and-port-4190).
 
-WeMailIt connects only to the mail host of the account itself, on port 4190. Press
-**Try Again** after the service is switched on.
+WeMailIt connects only to the account's filter server: by default the mail host of the
+account itself (its IMAP host), on port 4190. Press **Try Again** after the service is
+switched on.
+
+**Another filter host or port.** Some servers run the filter service on another host or
+port.
+
+- **Desktop app.** Set it per account in **Settings → Accounts → Server Settings**, under
+  **Filters (ManageSieve)** (the **Server Settings** button on this page opens it). Leave
+  the host empty for the IMAP host on 4190. The same rules apply as for a mail server
+  you enter (the connection rules here, STARTTLS and the certificate check). A new host
+  asks you to confirm it first, in the app's own dialog, because your saved mail
+  password will be sent there. Saving it contacts nothing; the downloaded mail and the
+  saved password are kept (as for a new IMAP host in Server Settings). Changing the
+  account's **IMAP host** in Server Settings sets the filter server back to the default
+  (the new IMAP host on 4190); the confirmation for the new host says so.
+- **Web client.** People cannot set it; the administrator sets **Sieve Host** for the
+  Mail Server (Admin → Mail Server). See
+  [Install](install.md#filters-and-port-4190).
 
 If the mail server does not answer within 20 seconds while the page reads the rules, the
 page says **Could Not Reach** your mail host and offers **Try Again**. An answer that
@@ -226,15 +314,19 @@ error text.
 - A WeMailIt section inside another program's script is shown read-only, like the rest
   of that script.
 - **View Script** for each script in the scripts table (only the active script's text
-  can be shown), **Show What Changed**, and **Show Sieve Code** for WeMailIt's own rules.
-- **Create Rule From This Message**.
-- **Apply To Mail Already Here** (filtering mail that is already in a folder).
-- Vacation (out-of-office) replies.
-- Dragging rules to reorder them (use the menu or Alt+Up and Alt+Down).
+  can be shown), and **Show What Changed**.
+- Show Sieve Code shows the code as last saved, not a live preview while you edit.
+- Apply To Mail Already Here for folders other than Inbox (**Choose Another Folder**),
+  for A Header conditions, and for Copy To Folder. Forward To is never applied to old
+  mail, by design.
+- Create Rule From This Message: a List-Id condition, the number of matching messages
+  in its tick box, and **Open Full Editor** with the rule filled in.
+- Vacation (out-of-office) replies. Settings shows **Vacation Reply** marked **Later**,
+  with a page that says it is not part of this version.
 - The mail server's own reply text when it refuses a save, and **Copy Message** for it;
   WeMailIt shows its own explanation instead.
-- A setting for the filter service's host and port: WeMailIt always uses the account's
-  incoming mail host on port 4190. There is no filter line in Server Settings.
+- A filter host and port each person sets in the web client (the administrator's Sieve
+  Host is used).
 - Asking for the mail password again before saving a rule that forwards.
 - **Change Password** for the filter service in the web client (the web client signs in
   with the mail password; sign out and in again to use another one).

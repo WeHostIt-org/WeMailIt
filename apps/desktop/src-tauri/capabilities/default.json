@@ -24,6 +24,7 @@
     "allow-mail-sync-status",
     "allow-mail-filters",
     "allow-mail-save-filters",
+    "allow-mail-apply-filter",
     "allow-account-list",
     "allow-account-detect",
     "allow-account-add",
@@ -31,6 +32,7 @@
     "allow-account-change-password",
     "allow-account-remove",
     "allow-account-update-servers",
+    "allow-account-set-filter-server",
     "allow-mail-save-attachment"
   ]
 }

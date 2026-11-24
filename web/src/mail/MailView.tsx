@@ -40,6 +40,8 @@ import { below, type Point } from "./floating.ts";
 import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
+import { CreateRuleDialog, type RuleSource } from "../settings/CreateRuleDialog.tsx";
+import { useFiltersClient } from "../settings/filtersClientContext.ts";
 import { MessageList, type ListChoice, type TouchChoice } from "./MessageList.tsx";
 import {
   NO_OUTCOME,
@@ -346,6 +348,11 @@ export function MailView({
   const [actionSheet, setActionSheet] = useState<ActionSheet>(null);
   // Two panes: the reading pane's More menu.
   const [readerMenu, setReaderMenu] = useState<Point | null>(null);
+  // Create Rule From This Message: the mail's filters (none for sample data), and the
+  // message the open dialog was filled in from.
+  const filtersOfMail = useFiltersClient();
+  const ruleFilters = source.kind === "engine" ? filtersOfMail : null;
+  const [ruleFrom, setRuleFrom] = useState<RuleSource | null>(null);
   const readerMoreRef = useRef<HTMLButtonElement>(null);
   const choiceMoreRef = useRef<HTMLButtonElement>(null);
   const junkInMore = useMediaQuery(JUNK_IN_MORE_QUERY) && twoPane;
@@ -1089,6 +1096,47 @@ export function MailView({
   // would stay blocked and Move To would still say it is open.
   if (menu && menuList.length === 0) setMenu(null);
   if (picker && pickerList.length === 0) setPicker(null);
+  /** Create Rule From This Message…: one conversation only (its newest message). */
+  const createRuleItem = (count: number): MenuAction => ({
+    key: "createRule",
+    label: "Create Rule From This Message…",
+    icon: "filter",
+    enabled: count === 1,
+    ...(count > 1 ? { hint: "Works On One Message" } : {}),
+  });
+  /**
+   * Opens Create Rule From This Message for one conversation: filled in from its newest
+   * message from someone else (else its newest message).
+   */
+  const openCreateRule = (list: Conversation[]) => {
+    const one = list.length === 1 ? list[0] : undefined;
+    if (!one || !ruleFilters) return;
+    const account = overview.accounts.find((a) => a.id === one.accountId);
+    const own = account?.address.toLowerCase() ?? "";
+    source.getMessages(one.id).then(
+      (messages) => {
+        const newest =
+          [...messages].reverse().find((m) => m.from.address.toLowerCase() !== own) ??
+          messages[messages.length - 1];
+        if (!newest || !newest.from.address) {
+          setNotice({
+            text: "This message has no sender address, so no rule can be made from it.",
+          });
+          return;
+        }
+        setRuleFrom({
+          accountId: one.accountId,
+          accountEmail: account?.address ?? "",
+          fromAddress: newest.from.address,
+          fromName: newest.from.name === newest.from.address ? "" : newest.from.name,
+          subject: one.subject,
+        });
+      },
+      () => {
+        setNotice({ text: "The message could not be read, so no rule was made. Try again." });
+      },
+    );
+  };
   /** The right-click menu: the toolbar's actions, in its order, each with its key. */
   const menuGroups = (list: Conversation[]): MenuAction[][] => {
     const flags = source.setFlags !== undefined;
@@ -1154,6 +1202,7 @@ export function MailView({
           enabled: moves && !twoAccounts,
         },
       ],
+      ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
     ];
   };
   /** An item of the right-click menu chosen: the menu closes, then it acts. */
@@ -1195,6 +1244,9 @@ export function MailView({
         return;
       case "move":
         openPicker(list, at, isPhone ? "choice-sheet" : "menu", rowId);
+        return;
+      case "createRule":
+        openCreateRule(list);
         return;
     }
   };
@@ -1531,6 +1583,17 @@ export function MailView({
               }}
             />
             <SheetItem icon="tag" label="Tag" hint={NOT_AVAILABLE} data-inert="Tag" />
+            {ruleFilters && (
+              <SheetItem
+                icon="filter"
+                label="Create Rule From This Message…"
+                disabled={list.length !== 1}
+                onClick={() => {
+                  setActionSheet(null);
+                  openCreateRule(list);
+                }}
+              />
+            )}
           </>
         ) : (
           !allChosen && (
@@ -1586,9 +1649,18 @@ export function MailView({
       },
     ],
   ];
-  const readerMoreGroups = readerMoreAll.filter((g) => g.length > 0);
+  if (ruleFilters) readerMoreAll.push([createRuleItem(multi ? targets.length : actionsOn ? 1 : 0)]);
+  // The wide layout's More: only what is not in its toolbar or the contact sidebar.
+  const wideMore = layout.mode === "desktop" && ruleFilters !== null;
+  const readerMoreGroups = wideMore
+    ? [[createRuleItem(multi ? targets.length : actionsOn ? 1 : 0)]]
+    : readerMoreAll.filter((g) => g.length > 0);
   const onReaderMenuAction = (key: string) => {
     setReaderMenu(null);
+    if (key === "createRule") {
+      openCreateRule(multi ? targets : actionsOn ? [actionsOn] : []);
+      return;
+    }
     if (key === "junk" && moves && can) junk(targets);
     else if (key === "flag" && flags && can) toggleFlag(targets);
     else if (key === "contact" && actionsOn) setContactFor(actionsOn.id);
@@ -1838,6 +1910,27 @@ export function MailView({
       )
     ) : null;
 
+  const createRuleDialog =
+    ruleFrom && ruleFilters ? (
+      <CreateRuleDialog
+        client={ruleFilters}
+        from={ruleFrom}
+        onClose={() => {
+          setRuleFrom(null);
+        }}
+        onCreated={(rule, host, changed) => {
+          setRuleFrom(null);
+          setNotice({
+            text: `The rule “${rule.name}” was saved on ${host}, switched on, as your last rule.${changed > 0 ? ` ${String(changed)} ${changed === 1 ? "message" : "messages"} already in Inbox changed.` : ""}`,
+          });
+          if (changed > 0) {
+            setReloads((n) => n + 1);
+            recount();
+          }
+        }}
+      />
+    ) : null;
+
   const pickerAccountAddress = overview.accounts.find((a) => a.id === pickerAccount)?.address ?? "";
   const movePicker =
     picker && pickerList.length > 0 ? (
@@ -2059,6 +2152,7 @@ export function MailView({
           </Sheet>
         )}
         {movePicker}
+        {createRuleDialog}
       </main>
     );
   }
@@ -2172,11 +2266,21 @@ export function MailView({
                 }
               : undefined
           }
+          wideMore={
+            wideMore
+              ? {
+                  onMore: () => {
+                    setReaderMenu((m) => (m ? null : below(readerMoreRef.current)));
+                  },
+                  moreOpen: readerMenu !== null,
+                }
+              : undefined
+          }
           moreRef={readerMoreRef}
         />
       )}
 
-      {twoPane && readerMenu && (
+      {(twoPane || wideMore) && readerMenu && (
         <ConversationMenu
           groups={readerMoreGroups}
           onAction={onReaderMenuAction}
@@ -2190,6 +2294,7 @@ export function MailView({
       )}
 
       {movePicker}
+      {createRuleDialog}
 
       {layout.mode === "desktop" && (
         <ContactSidebar

@@ -16,6 +16,7 @@ import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
+import { FiltersClientContext } from "./settings/filtersClientContext.ts";
 import { filtersClient } from "./settings/filtersModel.ts";
 import { syncSettingsClient } from "./settings/syncSettings.ts";
 import { WebSettings } from "./settings/WebSettings.tsx";
@@ -238,6 +239,10 @@ export function App({
   }, [statusClient, signedInUser, runtime]);
   const syncSettings = useMemo(() => syncSettingsClient(mailClient), [mailClient]);
   const filterSettings = useMemo(() => filtersClient(mailClient), [mailClient]);
+  // Create Rule From This Message: the filters of the mail the window shows (the same
+  // ones as Settings → Filters), none for sample data.
+  const mailFilters =
+    source === serverSource && (runtime === "web" || localMail) ? filterSettings : null;
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -357,62 +362,66 @@ export function App({
       }
       screen = (
         <MailSourceContext value={source}>
-          <AppShell
-            prefs={prefs}
-            engine={engine}
-            onRetryEngine={retryEngine}
-            account={
-              start.user ? { user: start.user, onSignOut: signOut, onOpenPage: setPage } : undefined
-            }
-            onSync={source === serverSource ? syncServerMail : undefined}
-            compose={composeServices}
-            syncStatus={syncStatus}
-            desktopAccounts={
-              runtime === "desktop" && desktop && localMail && source === serverSource
-                ? { client: desktop.accounts, toast: showToast }
-                : undefined
-            }
-            settings={
-              runtime === "desktop" && desktop
-                ? ({ onBack, owner, onSyncSaved }) => (
-                    <DesktopSettings
-                      client={desktop.accounts}
-                      prefs={prefs}
-                      toast={showToast}
-                      onBack={onBack}
-                      owner={owner}
-                      sync={localMail ? syncSettings : null}
-                      filters={localMail ? filterSettings : null}
-                      onSyncSaved={onSyncSaved}
-                      onAccountsChanged={(count) => {
-                        setStart(
-                          count > 0
-                            ? { kind: "mail", user: null, local: true }
-                            : { kind: "mail", user: null },
-                        );
-                        setSyncRevision((n) => n + 1);
-                      }}
-                    />
-                  )
-                : runtime === "web" && start.user && syncSettings && source === serverSource
-                  ? ({ onBack, onSyncSaved }) => (
-                      <WebSettings
-                        client={syncSettings}
-                        filters={filterSettings}
-                        session={start.user?.method}
+          <FiltersClientContext value={mailFilters}>
+            <AppShell
+              prefs={prefs}
+              engine={engine}
+              onRetryEngine={retryEngine}
+              account={
+                start.user
+                  ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                  : undefined
+              }
+              onSync={source === serverSource ? syncServerMail : undefined}
+              compose={composeServices}
+              syncStatus={syncStatus}
+              desktopAccounts={
+                runtime === "desktop" && desktop && localMail && source === serverSource
+                  ? { client: desktop.accounts, toast: showToast }
+                  : undefined
+              }
+              settings={
+                runtime === "desktop" && desktop
+                  ? ({ onBack, owner, onSyncSaved }) => (
+                      <DesktopSettings
+                        client={desktop.accounts}
+                        prefs={prefs}
+                        toast={showToast}
                         onBack={onBack}
-                        account={
-                          start.user
-                            ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
-                            : undefined
-                        }
-                        onSaved={onSyncSaved}
+                        owner={owner}
+                        sync={localMail ? syncSettings : null}
+                        filters={localMail ? filterSettings : null}
+                        onSyncSaved={onSyncSaved}
+                        onAccountsChanged={(count) => {
+                          setStart(
+                            count > 0
+                              ? { kind: "mail", user: null, local: true }
+                              : { kind: "mail", user: null },
+                          );
+                          setSyncRevision((n) => n + 1);
+                        }}
                       />
                     )
-                  : undefined
-            }
-            {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-          />
+                  : runtime === "web" && start.user && syncSettings && source === serverSource
+                    ? ({ onBack, onSyncSaved }) => (
+                        <WebSettings
+                          client={syncSettings}
+                          filters={filterSettings}
+                          session={start.user?.method}
+                          onBack={onBack}
+                          account={
+                            start.user
+                              ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                              : undefined
+                          }
+                          onSaved={onSyncSaved}
+                        />
+                      )
+                    : undefined
+              }
+              {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+            />
+          </FiltersClientContext>
         </MailSourceContext>
       );
       break;

@@ -11,6 +11,11 @@
  * list change is taken back. After each save the page shows the rules as the server now
  * has them (and its new version). Rules made elsewhere (SOGo, a script editor) are only
  * shown, never changed.
+ *
+ * A rule can be moved by dragging its handle (a mouse, a pen or a finger) or with
+ * Alt+Up / Alt+Down on the handle; both go through the same save (`move`). Apply To Mail
+ * Already Here (the row menu, or the editor's box after Save Rule) carries a rule out
+ * once on the mail already in Inbox (`ApplyRuleDialog`).
  */
 
 import {
@@ -21,6 +26,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 
@@ -36,8 +42,10 @@ import {
   type SessionMethod,
 } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { ApplyRuleDialog } from "./ApplyRuleDialog.tsx";
 import { DeleteRuleDialog, DiscardDialog, ForwardDialog } from "./FilterDialogs.tsx";
 import {
+  appliesHere,
   draftOf,
   forwardOf,
   missingFolder,
@@ -72,6 +80,12 @@ export interface FiltersPageProps {
    * service refused the sign-in); `after` reads the filters again once it is saved.
    */
   onChangePassword?: ((email: string, after: () => void) => void) | undefined;
+  /**
+   * Desktop: Server Settings for the account with this address (its filter host and
+   * port); `after` reads the filters again once they are saved. Without it (the web) the
+   * page says to ask the mail administrator.
+   */
+  onServerSettings?: ((email: string, after: () => void) => void) | undefined;
   /** Tests: the read's time limit (default 20 seconds). */
   readTimeoutMs?: number | undefined;
 }
@@ -91,6 +105,8 @@ interface Editing {
   serverErrors: Problems;
   notice: SaveProblem | null;
   focusKey: number;
+  /** Also Apply To Mail Already In Inbox: after Save Rule, the apply dialog opens. */
+  applyAfter: boolean;
 }
 
 type Dialog =
@@ -167,11 +183,14 @@ function inOrder(rules: FilterRuleWire[], ids: string[]): FilterRuleWire[] {
 }
 
 /** The "…" menu of a rule: Up and Down move between its items, Escape closes it. */
+type RowAct = "edit" | "dup" | "apply" | "up" | "down" | "delete";
+
 function RowMenu({
   name,
   first,
   last,
   busy,
+  apply,
   onAct,
   onClose,
 }: {
@@ -180,7 +199,12 @@ function RowMenu({
   last: boolean;
   /** A save is under way: only Move Up and Move Down (queued) can be used. */
   busy: boolean;
-  onAct: (act: "edit" | "dup" | "up" | "down" | "delete") => void;
+  /**
+   * Apply To Mail Already Here: shown when the client can, greyed when the rule only
+   * forwards or copies (never done to mail already here).
+   */
+  apply: "on" | "greyed" | "none";
+  onAct: (act: RowAct) => void;
   onClose: (focusBack: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -215,7 +239,7 @@ function RowMenu({
     } else if (e.key === "Tab") onClose(false);
   };
   const item = (
-    act: "edit" | "dup" | "up" | "down" | "delete",
+    act: RowAct,
     icon: Parameters<typeof Icon>[0]["name"],
     label: string,
     opts: { disabled?: boolean; waits?: boolean; danger?: boolean; kbd?: string } = {},
@@ -245,6 +269,11 @@ function RowMenu({
     >
       {item("edit", "pen", "Edit", { waits: busy })}
       {item("dup", "copy", "Duplicate", { waits: busy })}
+      {apply !== "none" &&
+        item("apply", "folderMove", "Apply To Mail Already Here…", {
+          disabled: apply === "greyed",
+          waits: busy,
+        })}
       <div className="menu-sep" role="separator" />
       {item("up", "arrowUp", "Move Up", { disabled: first, kbd: "Alt+↑" })}
       {item("down", "arrowDown", "Move Down", { disabled: last, kbd: "Alt+↓" })}
@@ -300,6 +329,7 @@ export function FiltersPage({
   onDirtyChange,
   guardUnload = false,
   onChangePassword,
+  onServerSettings,
   readTimeoutMs = READ_TIMEOUT_MS,
 }: FiltersPageProps) {
   const uid = useId();
@@ -318,6 +348,8 @@ export function FiltersPage({
   const [listProblem, setListProblem] = useState<SaveProblem | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** Apply To Mail Already Here: the rule, and where the focus goes afterwards. */
+  const [applying, setApplying] = useState<{ rule: FilterRuleWire; back: string } | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [scriptOpen, setScriptOpen] = useState(false);
   const [reloading, setReloading] = useState(false);
@@ -663,6 +695,7 @@ export function FiltersPage({
       serverErrors: {},
       notice: null,
       focusKey: 0,
+      applyAfter: false,
     });
   };
 
@@ -677,7 +710,16 @@ export function FiltersPage({
       serverErrors: {},
       notice: null,
       focusKey: 0,
+      applyAfter: false,
     });
+  };
+
+  /** Apply To Mail Already Here for a rule in the list (between saves). */
+  const applyRule = (id: string) => {
+    const rule = listNow().find((r) => r.id === id);
+    if (!rule || saving.current || !client.applyFilter) return;
+    setMenu(null);
+    setApplying({ rule, back: `[data-menu-btn="${id}"]` });
   };
 
   // ---------- Editor ----------
@@ -727,6 +769,9 @@ export function FiltersPage({
           setFlash(wire.id);
           announce(`${wire.name} saved on ${result.filters.host}.`);
           closeEditor(`[data-edit="${wire.id}"]`);
+          const saved = result.filters.rules.find((r) => r.id === wire.id) ?? wire;
+          if (ed.applyAfter && client.applyFilter && appliesHere(saved))
+            setApplying({ rule: saved, back: `[data-edit="${wire.id}"]` });
           return;
         }
         setSave("failed");
@@ -838,8 +883,26 @@ export function FiltersPage({
     </div>
   );
 
+  const applyDialog =
+    applying && accountId !== null && client.applyFilter ? (
+      <ApplyRuleDialog
+        client={{ applyFilter: client.applyFilter }}
+        accountId={accountId}
+        rule={applying.rule}
+        onClose={(changed) => {
+          const back = applying.back;
+          setApplying(null);
+          if (changed > 0)
+            announce(
+              `${applying.rule.name}: ${String(changed)} ${changed === 1 ? "message" : "messages"} in Inbox changed.`,
+            );
+          focusLater(back);
+        }}
+      />
+    ) : null;
+
   const dialogs = (() => {
-    if (!dialog) return null;
+    if (!dialog) return applyDialog;
     if (dialog.kind === "discard")
       return (
         <DiscardDialog
@@ -893,6 +956,8 @@ export function FiltersPage({
   })();
 
   if (editing && view && ctx) {
+    const at = view.rules.findIndex((r) => r.id === editing.draft.id);
+    const stored = at < 0 || editing.isNew ? null : (view.code[at] ?? "");
     return (
       <div ref={root} className="flt-page flt-page--editor">
         <RuleEditor
@@ -921,6 +986,12 @@ export function FiltersPage({
           onCancel={leaveEditor}
           onDelete={() => {
             setDialog({ kind: "delete", id: editing.draft.id, fromEditor: true });
+          }}
+          storedCode={stored}
+          canApply={client.applyFilter !== undefined}
+          applyAfter={editing.applyAfter}
+          onApplyAfter={(applyAfter) => {
+            setEditing((e) => (e ? { ...e, applyAfter } : e));
           }}
         />
         {liveRegion}
@@ -1094,15 +1165,38 @@ export function FiltersPage({
         icon="server"
         title="Filters Are Not Available On This Server"
         onRetry={reread}
+        more={
+          onServerSettings && email ? (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                onServerSettings(email, reread);
+              }}
+            >
+              <Icon name="server" size="sm" />
+              Server Settings
+            </button>
+          ) : null
+        }
       >
         <p>
           WeMailIt could not reach the filter service (ManageSieve) on{" "}
-          <span className="mono">{view.host}</span> port 4190. Your mail is not affected.
+          <span className="mono">{view.host}</span> port {String(view.port)}. Your mail is not
+          affected.
         </p>
-        <p>
-          On a Mailcow server the service is normally on. Ask your mail administrator whether port
-          4190 is open.
-        </p>
+        {onServerSettings ? (
+          <p>
+            On a Mailcow server the service is normally on. Ask your mail administrator whether the
+            port is open, or set another host or port in Server Settings.
+          </p>
+        ) : (
+          <p>
+            On a Mailcow server the service is normally on. Ask your mail administrator whether the
+            port is open, or whether the filter service is on another host (the administrator sets
+            that for this WeMailIt server).
+          </p>
+        )}
       </ProblemBox>
     );
   } else if (view && view.status === "sign_in_refused") {
@@ -1178,6 +1272,8 @@ export function FiltersPage({
           setMenu(null);
           setDialog({ kind: "delete", id, fromEditor: false });
         }}
+        canApply={client.applyFilter !== undefined}
+        onApply={applyRule}
         onShowRule={(id) => {
           const li = root.current?.querySelector<HTMLElement>(`[data-rule="${id}"]`);
           li?.scrollIntoView({ block: "center" });
@@ -1219,6 +1315,9 @@ interface ReadyViewProps {
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
   onShowRule: (id: string) => void;
+  /** Apply To Mail Already Here can be offered. */
+  canApply: boolean;
+  onApply: (id: string) => void;
 }
 
 function ReadyView(p: ReadyViewProps) {
@@ -1227,6 +1326,7 @@ function ReadyView(p: ReadyViewProps) {
   const n = rules.length;
   const elsewhere = !view.editable ? (view.madeElsewhere ?? null) : null;
   const forwards = rules.filter(hasForward);
+  const drag = useHandleDrag(rules, p.onMove);
   const fwdCount = forwards.length + (elsewhere?.forwardsMail ? 1 : 0);
 
   const notices = (
@@ -1481,15 +1581,16 @@ function ReadyView(p: ReadyViewProps) {
               <li
                 key={r.id}
                 data-rule={r.id}
-                className={`flt-rule${r.enabled ? "" : " off"}${fwd ? " forward" : ""}${p.flash === r.id ? " flash" : ""}`}
+                className={`flt-rule${r.enabled ? "" : " off"}${fwd ? " forward" : ""}${p.flash === r.id ? " flash" : ""}${drag.classOf(r.id)}`}
               >
                 <button
                   type="button"
                   className="flt-handle"
                   data-handle={r.id}
                   aria-label={`Reorder ${r.name}, position ${String(i + 1)} of ${String(n)}`}
-                  title="Press Alt+Up or Alt+Down"
+                  title="Drag, or press Alt+Up or Alt+Down"
                   aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                  {...drag.handleProps(r.id)}
                   onKeyDown={(e) => {
                     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
                     e.preventDefault();
@@ -1585,12 +1686,14 @@ function ReadyView(p: ReadyViewProps) {
                     first={i === 0}
                     last={i === n - 1}
                     busy={p.busy}
+                    apply={!p.canApply ? "none" : appliesHere(r) ? "on" : "greyed"}
                     onClose={(back) => {
                       p.onCloseMenu(r.id, back);
                     }}
                     onAct={(act) => {
                       if (act === "edit") p.onEdit(r.id);
                       else if (act === "dup") p.onDuplicate(r.id);
+                      else if (act === "apply") p.onApply(r.id);
                       else if (act === "up") p.onMove(r.id, i - 1);
                       else if (act === "down") p.onMove(r.id, i + 1);
                       else p.onDelete(r.id);
@@ -1605,7 +1708,7 @@ function ReadyView(p: ReadyViewProps) {
           <Icon name="info" size="sm" />
           <span>
             Rules run from top to bottom on each new message. Mail already in a folder is not
-            changed.
+            changed unless you choose Apply To Mail Already Here.
           </span>
         </p>
       </section>
@@ -1613,3 +1716,94 @@ function ReadyView(p: ReadyViewProps) {
     </>
   );
 }
+
+/**
+ * Dragging a rule by its handle (a mouse, a pen or a finger): the row under the pointer
+ * shows where it goes (a line above or below it), and letting go moves it there through
+ * `onMove`, the same save as Alt+Up and Alt+Down. A press without movement is no drag
+ * (the handle keeps its keys); Escape or a cancelled pointer changes nothing.
+ */
+function useHandleDrag(rules: FilterRuleWire[], onMove: (id: string, to: number) => void) {
+  const [state, setState] = useState<{ id: string; over: string; before: boolean } | null>(null);
+  const start = useRef<{ id: string; y: number; pointer: number; moved: boolean } | null>(null);
+  const ids = rules.map((r) => r.id);
+
+  /** The row under `y` and whether the rule goes above it. */
+  const target = (el: HTMLElement, y: number): { over: string; before: boolean } | null => {
+    const list = el.closest("ol");
+    if (!list) return null;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>(":scope > [data-rule]"));
+    for (const row of rows) {
+      const box = row.getBoundingClientRect();
+      if (y < box.top || y > box.bottom) continue;
+      const id = row.dataset.rule;
+      if (!id) return null;
+      return { over: id, before: y < box.top + box.height / 2 };
+    }
+    // Above the first row or below the last: the ends of the list.
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+    if (first?.dataset.rule && y < first.getBoundingClientRect().top)
+      return { over: first.dataset.rule, before: true };
+    if (last?.dataset.rule && y > last.getBoundingClientRect().bottom)
+      return { over: last.dataset.rule, before: false };
+    return null;
+  };
+
+  const end = () => {
+    start.current = null;
+    setState(null);
+  };
+
+  const handleProps = (id: string) => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0) return;
+      start.current = { id, y: e.clientY, pointer: e.pointerId, moved: false };
+      // The moves keep coming to the handle while the pointer is elsewhere.
+      if (typeof e.currentTarget.setPointerCapture === "function")
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Not captured: the moves over the handle still work.
+        }
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      const s = start.current;
+      if (!s || s.id !== id) return;
+      if (!s.moved && Math.abs(e.clientY - s.y) < DRAG_START_PX) return;
+      s.moved = true;
+      e.preventDefault();
+      const t = target(e.currentTarget, e.clientY);
+      setState(t ? { id, ...t } : { id, over: id, before: true });
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      const s = start.current;
+      if (!s || s.id !== id) return;
+      const t = s.moved ? target(e.currentTarget, e.clientY) : null;
+      end();
+      if (!t || t.over === id) return;
+      const from = ids.indexOf(id);
+      const over = ids.indexOf(t.over);
+      if (from < 0 || over < 0) return;
+      const slot = over + (t.before ? 0 : 1);
+      const to = slot > from ? slot - 1 : slot;
+      if (to !== from) onMove(id, to);
+    },
+    onPointerCancel: end,
+    onKeyUp: (e: KeyboardEvent<HTMLButtonElement>) => {
+      if (e.key === "Escape" && start.current) end();
+    },
+  });
+
+  const classOf = (id: string): string => {
+    if (!state) return "";
+    if (state.id === id) return " dragging";
+    if (state.over !== id) return "";
+    return state.before ? " drop-before" : " drop-after";
+  };
+
+  return { handleProps, classOf };
+}
+
+/** How far the pointer must move before a press on the handle becomes a drag. */
+const DRAG_START_PX = 4;

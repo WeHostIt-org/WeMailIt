@@ -85,14 +85,16 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_sync_status",
     "mail_filters",
     "mail_save_filters",
+    "mail_apply_filter",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
 /// engine's message cap applies on top.
 pub const MAX_ACTION_IDS: usize = 1000;
 
-/// Largest arguments of every command but `mail_send` and `mail_save_filters`
-/// ([`super::filters::MAX_FILTERS_ARGS_BYTES`]), in bytes of JSON (the
+/// Largest arguments of every command but `mail_send`, `mail_save_filters`
+/// ([`super::filters::MAX_FILTERS_ARGS_BYTES`]) and `mail_apply_filter`
+/// ([`super::filters::MAX_APPLY_ARGS_BYTES`]), in bytes of JSON (the
 /// server's body limit for its other routes).
 pub const MAX_ARGS_BYTES: usize = 64 * 1024;
 
@@ -144,6 +146,7 @@ struct State {
     downloads: Window,
     image_loads: Window,
     filters: Window,
+    filter_apply: Window,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -372,6 +375,16 @@ impl MailHost {
         self.hit(|s| &mut s.filters, |p| p.filters)
     }
 
+    /// Counts one Apply To Mail Already Here request.
+    pub(super) fn hit_filter_apply(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.filter_apply, |p| p.filter_apply)
+    }
+
+    /// One of the mail action slots (as `mail_set_flags` and `mail_move`).
+    pub(super) fn action_slot(&self) -> Result<Slot, CommandError> {
+        self.slot(SlotKind::Action)
+    }
+
     /// One of the saves that may run at once.
     pub(super) fn download_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Download)
@@ -573,6 +586,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
     let limit = match name {
         "mail_send" => max_request_bytes(host.engine()?.limits()),
         "mail_save_filters" => super::filters::MAX_FILTERS_ARGS_BYTES,
+        "mail_apply_filter" => super::filters::MAX_APPLY_ARGS_BYTES,
         _ => MAX_ARGS_BYTES,
     };
     if json_size(&args, limit) > limit {
@@ -597,6 +611,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_sync_status" => to_json(sync_status(host, parse(args)?).await),
         "mail_filters" => to_json(super::filters::filters(host, parse(args)?).await),
         "mail_save_filters" => to_json(super::filters::save_filters(host, args).await),
+        "mail_apply_filter" => to_json(super::filters::apply_filter(host, args).await),
         _ => Err(CommandError::not_found()),
     }
 }

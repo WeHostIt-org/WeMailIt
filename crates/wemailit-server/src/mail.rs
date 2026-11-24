@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use wemailit_core::{
-    AccountConfig, AccountId, ConnectPolicy, EngineLimits, HtmlWorker, OwnerId, Secret, SecretKey,
-    SecretStore, ServerEndpoint, TestHooks, TransportSecurity as CoreSecurity,
+    AccountConfig, AccountId, ConnectPolicy, EngineLimits, FilterServer, HtmlWorker, OwnerId,
+    Secret, SecretKey, SecretStore, ServerEndpoint, TestHooks, TransportSecurity as CoreSecurity,
 };
 
 use crate::clock::Clock;
@@ -330,6 +330,23 @@ pub fn mail_server_endpoints(server: &MailServer) -> (ServerEndpoint, ServerEndp
     }
 }
 
+/// The filter service of the configured Mail Server when the administrator
+/// named a separate host for it (Mail Server → Sieve Host, port 4190): `None`
+/// when there is none, or when it is the IMAP host (the default).
+pub fn mail_filter_server(server: &MailServer) -> Option<FilterServer> {
+    match server {
+        MailServer::Other {
+            imap,
+            sieve_host: Some(host),
+            ..
+        } => {
+            let filters = FilterServer::new(host.trim(), wemailit_core::managesieve::DEFAULT_PORT);
+            (!filters.host.is_empty() && !filters.is_default_for(&imap.host)).then_some(filters)
+        }
+        _ => None,
+    }
+}
+
 /// The account settings for `email` on the configured Mail Server.
 pub fn account_config(server: &MailServer, email: &str, display_name: &str) -> AccountConfig {
     let (imap, smtp) = mail_server_endpoints(server);
@@ -339,6 +356,7 @@ pub fn account_config(server: &MailServer, email: &str, display_name: &str) -> A
         username: None,
         imap,
         smtp,
+        filters: mail_filter_server(server),
     }
 }
 
@@ -372,7 +390,9 @@ pub fn verifier_fingerprint(
 /// An IP address allows that address. A host name must resolve to public
 /// addresses, unless `private_network` is set (the administrator stated that the
 /// mail servers are on a private network): then it may also resolve to private
-/// ones (never to cloud metadata addresses). Nothing else is added.
+/// ones (never to cloud metadata addresses). The Mail Server's separate filter
+/// host ([`mail_filter_server`]) is one such pair, on port 4190. Nothing else
+/// is added.
 ///
 /// # Errors
 ///
@@ -387,6 +407,9 @@ pub fn connect_policy(
         let (imap, smtp) = mail_server_endpoints(s);
         endpoints.push(imap);
         endpoints.push(smtp);
+        if let Some(f) = mail_filter_server(s) {
+            endpoints.push(ServerEndpoint::new(f.host, f.port, CoreSecurity::StartTls));
+        }
     }
     if let Some(m) = mailbox.filter(|m| m.server == MailboxServerChoice::Custom) {
         if let Some(e) = &m.custom_imap {

@@ -97,8 +97,18 @@ port 4190** (ManageSieve with STARTTLS), in addition to the IMAP and SMTP ports 
 already uses. Open 4190 from the WeMailIt server to the mail host in your firewall.
 
 - WeMailIt connects to port 4190 **only on the same host as the account's IMAP server**,
-  never to another host and never on another port, whatever the administrator allows for
-  mail ports.
+  never on another port, whatever the administrator allows for mail ports (4190 is not
+  added to the mail port list, and the mail port list does not widen it).
+- **Another filter host.** If the mail server runs ManageSieve on another host, set
+  **Sieve Host** for the Mail Server in Admin → Mail Server. Filters then use that host,
+  on port 4190, for every Mailbox Login account; it must pass the same connection rules
+  as the mail server (the administrator's allow rules, no private or loopback addresses
+  unless **Private Network** allows them). Because the saved mail passwords would be sent
+  there, changing it asks for Confirm It Is You while Mailbox Login uses the Mail Server,
+  deletes the stored mail passwords (everyone signs in again), and is written to the
+  audit log (`mail.trust_withdrawn` with `filterServerChanged`).
+- In the desktop app, each account can have its own filter host and port (Settings →
+  Accounts → Server Settings → **Filters (ManageSieve)**); a new host is confirmed first.
 - Without it, Filters shows **Filters Are Not Available On This Server**. Mail, sync and
   sending carry on as before.
 - Mailcow serves ManageSieve on port 4190 by default. WeMailIt only talks to it over an

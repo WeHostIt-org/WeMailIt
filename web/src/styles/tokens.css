@@ -295,6 +295,7 @@
   /* Settings → Filters (design/mockups/filters.html) */
   --editor-max: 860px;
   --handle-w: 24px;
+  --drag-opacity: 0.45; /* the rule being dragged */
   --join-w: 44px;
   --cond-field-w: 156px;
   --cond-header-w: 132px;

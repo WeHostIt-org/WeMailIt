@@ -15,13 +15,16 @@ import { FiltersPage } from "./FiltersPage.tsx";
 import type { FiltersClient } from "./filtersModel.ts";
 import { useLeaveGuard } from "./leaveGuard.tsx";
 import { MailSettingsPage } from "./MailSettingsPage.tsx";
+import { VacationLaterPage } from "./VacationLaterPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
 
-type Page = "mail" | "filters";
+type Page = "mail" | "filters" | "vacation";
 
-const NAV: { page: Page; icon: IconName; label: string }[] = [
+const NAV: { page: Page; icon: IconName; label: string; later?: boolean }[] = [
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
+  // Not part of this round: a page that says so (design/mockups/filters.html, view 7).
+  { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
 ];
 
 export interface WebSettingsProps {
@@ -47,7 +50,8 @@ export function WebSettings({
   onSaved,
 }: WebSettingsProps) {
   const [page, setPage] = useState<Page>("mail");
-  const shown = page === "filters" && filters ? "filters" : "mail";
+  const shown =
+    page === "filters" && filters ? "filters" : page === "vacation" ? "vacation" : "mail";
   // Unsaved changes in the rule editor: every way out of the page asks first.
   const leave = useLeaveGuard();
   const menu: AccountProps | undefined = account && {
@@ -100,6 +104,7 @@ export function WebSettings({
                   >
                     <Icon name={n.icon} size="sm" />
                     {n.label}
+                    {n.later && <span className="tag tag-neutral nav-later">Later</span>}
                   </button>
                 </li>
               ))}
@@ -113,6 +118,8 @@ export function WebSettings({
                 onDirtyChange={leave.onDirtyChange}
                 guardUnload
               />
+            ) : shown === "vacation" ? (
+              <VacationLaterPage />
             ) : (
               <MailSettingsPage client={client} app="web" onSaved={onSaved} />
             )}

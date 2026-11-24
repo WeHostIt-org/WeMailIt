@@ -87,6 +87,22 @@ use wemailit_core::{
 };
 
 pub use self::access::{ActionSlot, DownloadSlot, MailAccess, SearchSlot, SendSlot, SyncSlot};
+
+/// What an Apply To Mail Already Here did, for its audit entry
+/// ([`MailAccess::audit_filter_apply`]): counts only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FilterApplyCounts {
+    /// Messages that matched the rule.
+    pub matched: u32,
+    /// Messages changed.
+    pub changed: u32,
+    /// Messages not changed (or not wholly).
+    pub failed: u32,
+    /// Messages changed only in part (moved, flags not set).
+    pub partly_changed: u32,
+    /// Matching messages over the cap, left for another run.
+    pub remaining: u32,
+}
 use wemailit_core::background::PressedSync;
 
 /// What a background sync of an account shares with a Sync of it pressed
@@ -544,6 +560,59 @@ mod access {
                 .map_err(AppError::from)
         }
 
+        /// Records `mail.filter_applied`: an Apply To Mail Already Here that
+        /// changed mail (not a count): the person, how the session signed
+        /// in, the client's address, the account, what kind of change
+        /// (`target`: `trash`, `folder` or `flags_only`) and the counts.
+        /// Never the rule's text or the names of folders in it.
+        ///
+        /// # Errors
+        ///
+        /// The store failed.
+        pub(crate) async fn audit_filter_apply(
+            &self,
+            account: AccountId,
+            target: &'static str,
+            counts: super::FilterApplyCounts,
+        ) -> Result<(), AppError> {
+            let user_id = self.ctx.user_id;
+            let actor = self.ctx.user_email.clone();
+            let method = if self.ctx.mailbox_session {
+                "mailbox_login"
+            } else {
+                "local_accounts"
+            };
+            let ip = self.ctx.client_ip.map(|ip| ip.to_string());
+            let now = self.ctx.state.clock().now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| {
+                    store::audit(
+                        c,
+                        &NewAudit {
+                            actor_user_id: Some(user_id),
+                            actor: &actor,
+                            action: "mail.filter_applied",
+                            client_ip: ip.as_deref(),
+                            details: serde_json::json!({
+                                "account": account.0,
+                                "method": method,
+                                "target": target,
+                                "matched": counts.matched,
+                                "changed": counts.changed,
+                                "failed": counts.failed,
+                                "partlyChanged": counts.partly_changed,
+                                "remaining": counts.remaining,
+                            }),
+                        },
+                        now,
+                    )
+                })
+                .await
+                .map_err(AppError::from)
+        }
+
         /// A Sync of `account` the person pressed worked: its next background
         /// sync comes one interval later, with its failures forgotten.
         pub(crate) fn report_manual_sync(&self, account: AccountId) {
@@ -971,6 +1040,28 @@ mod access {
                 .throttle()
                 .hit(
                     Scope::MailFilters,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes an Apply To Mail Already Here request (counting or applying)
+        /// from the person's rate limit (`mail_filter_apply`). Called first
+        /// thing, before the account or the body is looked at.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_filter_apply(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_filter_apply;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailFilterApply,
                     &self.ctx.user_id.to_string(),
                     limit,
                     now,

@@ -47,6 +47,7 @@ fn main() {
             "mail_sync_status",
             "mail_filters",
             "mail_save_filters",
+            "mail_apply_filter",
             "account_list",
             "account_detect",
             "account_add",
@@ -54,6 +55,7 @@ fn main() {
             "account_change_password",
             "account_remove",
             "account_update_servers",
+            "account_set_filter_server",
             "mail_save_attachment",
         ])),
     )

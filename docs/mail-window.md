@@ -370,7 +370,13 @@ when you have chosen several (see
   says, for example, "Choose fewer conversations: one change can cover at most 1,000
   messages, and these have 1,240." and nothing is sent. The number is the server's
   limit (`maxActionMessages`).
-- **Not available yet:** Tag, **More Actions**, **Open in New Window**, Reply, Reply All
+- **More** (the reading pane's toolbar) holds **Create Rule From This Message…** for
+  server mail: a short dialog, filled in from the newest message from someone else, saves
+  a rule that moves such mail to a folder (see
+  [Filters](filters.md#create-rule-from-this-message)). It is also the last item of a
+  conversation's right-click menu, greyed (**Works On One Message**) with several
+  conversations chosen. With sample data More is not available yet.
+- **Not available yet:** Tag, **Open in New Window**, Reply, Reply All
   and Forward on several conversations at once, and undoing a change (move the
   conversation back by hand instead). See [Mail Sync](mail-sync.md#changing-mail) for how
   changes are made on the mail server.
@@ -509,7 +515,7 @@ toolbar, the right-click menu or the keyboard), load a message's remote images, 
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),
-Tag, More Actions, Open in New Window, Save All and previewing attachments, contact actions, and
+Tag, More Actions (with sample data), Open in New Window, Save All and previewing attachments, contact actions, and
 reviewing quarantined messages. With the desktop app's sample data New Message, Reply, Reply All, Forward and the quick reply
 box are not available yet, and neither is the account button; in the web client the
 account button opens a menu with your name, email address and **Sign Out** (see [Signing In](signing-in.md)). These controls are marked
@@ -523,7 +529,7 @@ The web client fits the window it is in, and changes as you resize it or turn a 
 | Window width | Layout |
 |---|---|
 | 1100 pixels and wider | Everything above: module rail, folder pane, list, reading pane, contact sidebar and status bar. |
-| 720 to 1099 pixels | The list and the reading pane. **Folders** (the three lines at the top left) opens a drawer with the modules, your folders, Theme, Density, your account and the status bar's details. In the reading pane, **More** holds Contact Details, Tag and Open In New Window, and Junk and Flag when they do not fit. |
+| 720 to 1099 pixels | The list and the reading pane. **Folders** (the three lines at the top left) opens a drawer with the modules, your folders, Theme, Density, your account and the status bar's details. In the reading pane, **More** holds Contact Details, Tag and Open In New Window, Junk and Flag when they do not fit, and Create Rule From This Message (server mail). |
 | Narrower than 720 pixels (a phone) | One screen at a time. |
 
 On a phone:
@@ -534,7 +540,7 @@ On a phone:
   right. Nothing opens by itself: tap a conversation to read it.
 - **Reading**: the conversation fills the screen, the newest message open. The top bar
   has Back, Archive, Delete, Mark Read or Unread and **More** (Flag, Move To, Junk,
-  Contact Details, Tag). Reply, Reply All and Forward are at the bottom. Formatted mail
+  Contact Details, Tag, and Create Rule From This Message for server mail). Reply, Reply All and Forward are at the bottom. Formatted mail
   uses the full width and is never taller than the screen; wide mail scrolls sideways.
   After Archive, Delete, Junk or Move To you are back in the list.
 - **Choosing several conversations**: press and hold a conversation, or tap its avatar.

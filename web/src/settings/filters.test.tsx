@@ -53,6 +53,9 @@ function view(over: Partial<FiltersWire> = {}): FiltersWire {
   return {
     accountId: "a1",
     host: HOST,
+    port: 4190,
+    customServer: false,
+    code: [],
     status: "ready",
     version: "v1",
     editable: true,
@@ -636,7 +639,8 @@ describe("Settings → Filters: problem states", () => {
     expect(screen.getByText(/ManageSieve\) on/).textContent).toContain(
       `${HOST} port 4190. Your mail is not affected.`,
     );
-    expect(screen.getByText(/whether port 4190 is open/)).toBeInTheDocument();
+    expect(screen.getByText(/whether the port is open/)).toBeInTheDocument();
+    expect(screen.getByText(/the administrator sets that/)).toBeInTheDocument();
     expect(screen.queryByText(/20 seconds/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Server Settings/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add Rule" })).not.toBeInTheDocument();
@@ -690,7 +694,7 @@ describe("Settings → Filters: navigation", () => {
       within(nav)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Mail", "Filters"]);
+    ).toEqual(["Mail", "Filters", "Vacation ReplyLater"]);
     fireEvent.click(within(nav).getByRole("button", { name: "Filters" }));
     expect(within(nav).getByRole("button", { name: "Filters" })).toHaveAttribute(
       "aria-current",

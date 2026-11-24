@@ -42,6 +42,17 @@ export interface DesktopAccount {
   lastSyncedAt: number | null;
   /** Null until the account is first synced or checked. */
   state: { status: AccountStatus; at: number } | null;
+  /**
+   * Server Settings → Filters (ManageSieve): the account's own filter server; null: the
+   * IMAP host on port 4190.
+   */
+  filterServer?: FilterServer | null | undefined;
+}
+
+/** A filter server (ManageSieve, always STARTTLS). */
+export interface FilterServer {
+  host: string;
+  port: number;
 }
 
 /** `account_detect`: the Mailcow layout of the address's domain, and whether it answered. */
@@ -110,6 +121,12 @@ export interface DesktopAccountsClient {
     imap: Endpoint,
     smtp: Endpoint,
   ): Promise<{ account: DesktopAccount; mailRemoved: boolean }>;
+  /**
+   * Server Settings → Filters (ManageSieve): the account's own filter server, or null for
+   * the default (the IMAP host on 4190). A new host is confirmed in the app's own dialog
+   * first (declined: `409 conflict`); nothing is contacted.
+   */
+  setFilterServer?(accountId: string, server: FilterServer | null): Promise<DesktopAccount>;
 }
 
 const NO_ANSWER = "The desktop app did not answer.";
@@ -189,7 +206,19 @@ function account(value: unknown): DesktopAccount {
       typeof state.at === "number"
         ? { status: state.status as AccountStatus, at: state.at }
         : null,
+    filterServer: filterServerOf(value.filterServer),
   };
+}
+
+function filterServerOf(value: unknown): FilterServer | null {
+  if (
+    isObject(value) &&
+    typeof value.host === "string" &&
+    typeof value.port === "number" &&
+    Number.isInteger(value.port)
+  )
+    return { host: value.host, port: value.port };
+  return null;
 }
 
 /** A server id (a string) as a command argument: a positive whole number. */
@@ -274,5 +303,14 @@ export class TauriAccountsClient implements DesktopAccountsClient {
     });
     if (!isObject(value) || typeof value.mailRemoved !== "boolean") throw malformed();
     return { account: account(value.account), mailRemoved: value.mailRemoved };
+  }
+
+  async setFilterServer(id: string, server: FilterServer | null): Promise<DesktopAccount> {
+    return account(
+      await this.call("account_set_filter_server", {
+        accountId: accountId(id),
+        server: server ? { host: server.host, port: server.port } : null,
+      }),
+    );
   }
 }

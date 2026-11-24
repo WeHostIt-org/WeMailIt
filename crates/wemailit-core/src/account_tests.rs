@@ -498,3 +498,89 @@ async fn server_settings_wait_for_a_running_sync_only_as_long_as_a_check() {
         .await;
     assert!(matches!(update, ServerUpdate::Saved { .. }), "{update:?}");
 }
+
+/// A new IMAP host resets the account's own filter server to the default
+/// (the new IMAP host): the saved password must not keep going to a filter
+/// host chosen for the old server. The same host (in another case) keeps it.
+#[tokio::test]
+async fn a_new_incoming_host_resets_the_filter_server() {
+    let f = setup().await;
+    f.dns.set("sieve.example.org", &[local()]);
+    let custom = crate::config::FilterServer::new("sieve.example.org", 4190);
+    f.engine
+        .set_filter_server(f.account.id, Some(custom.clone()))
+        .await
+        .unwrap();
+    let update = f
+        .update(
+            plain("IMAP.example.org", f.imap.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    let ServerUpdate::Saved { account, .. } = update else {
+        panic!("{update:?}")
+    };
+    assert_eq!(account.config.filters, Some(custom));
+
+    let second = FakeServer::start(FakeConfig::default()).await;
+    let update = f
+        .update(
+            plain("imap2.example.org", second.port),
+            plain("smtp.example.org", f.smtp.port),
+        )
+        .await;
+    let ServerUpdate::Saved {
+        account,
+        mail_removed,
+    } = update
+    else {
+        panic!("{update:?}")
+    };
+    assert!(mail_removed);
+    assert_eq!(account.config.filters, None);
+    let stored = &f.engine.accounts().await.unwrap()[0];
+    assert_eq!(stored.config.filters, None);
+    assert_eq!(stored.config.filter_server().0.host, "imap2.example.org");
+}
+
+/// A filter server set while Server Settings checks the servers is kept: the
+/// change of servers is written onto the account as stored then, not onto
+/// the older copy it started from.
+#[tokio::test]
+async fn a_filter_server_set_during_a_server_check_is_kept() {
+    let f = setup().await;
+    f.dns.set("sieve.example.org", &[local()]);
+    let hold = crate::imap::fake::Hold::new("LIST");
+    f.imap.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let account = f.account.id;
+    let (imap_port, smtp_port) = (f.imap.port, f.smtp.port);
+    let update = tokio::spawn(async move {
+        engine
+            .update_servers(
+                account,
+                plain("imap.example.org", imap_port),
+                plain("smtp.example.org", smtp_port),
+                Duration::from_secs(10),
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), hold.reached.notified())
+        .await
+        .expect("the check reached the folder list");
+    let custom = crate::config::FilterServer::new("sieve.example.org", 4190);
+    f.engine
+        .set_filter_server(account, Some(custom.clone()))
+        .await
+        .unwrap();
+    hold.release.notify_one();
+    let update = update.await.unwrap().unwrap();
+    let ServerUpdate::Saved { account: saved, .. } = update else {
+        panic!("{update:?}")
+    };
+    assert_eq!(saved.config.filters, Some(custom.clone()));
+    assert_eq!(
+        f.engine.accounts().await.unwrap()[0].config.filters,
+        Some(custom)
+    );
+}

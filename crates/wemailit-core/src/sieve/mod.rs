@@ -57,7 +57,7 @@ mod tests;
 pub use model::{
     required_extensions, Action, Condition, MatchKind, Rule, SizeOp, SizeUnit, TextOp,
 };
-pub use reader::{read_script, Elsewhere, ScriptReading};
+pub use reader::{read_script, rule_code, Elsewhere, ScriptReading};
 pub use writer::{
     forward_limit_warning, forward_problems, validate_rules, write_script, write_script_with,
     write_section, write_section_with, ForwardLimitWarning, Problem, RuleField, RuleProblem,

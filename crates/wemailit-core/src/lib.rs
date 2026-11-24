@@ -57,6 +57,7 @@ pub mod config;
 pub mod engine;
 pub mod error;
 pub mod file_name;
+pub mod filter_apply;
 pub mod filters;
 pub mod frame_document;
 mod html;
@@ -80,7 +81,7 @@ pub mod thread;
 mod tls;
 
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
-pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
+pub use config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecurity};
 pub use engine::{
     same_host, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer,
     OwnerHandle, SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation,
@@ -142,6 +143,8 @@ pub(crate) use engine::Db;
 mod account_tests;
 #[cfg(test)]
 mod action_tests;
+#[cfg(test)]
+mod filter_apply_tests;
 #[cfg(test)]
 mod filter_tests;
 #[cfg(test)]

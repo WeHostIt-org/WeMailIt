@@ -214,16 +214,21 @@ fn num(v: &Value) -> i64 {
 /// `answer` and keeps every question.
 #[derive(Debug)]
 struct TestConfirm {
-    answer: bool,
+    answer: AtomicBool,
     asked: Mutex<Vec<HostChange>>,
 }
 
 impl TestConfirm {
     fn answering(answer: bool) -> Arc<Self> {
         Arc::new(Self {
-            answer,
+            answer: AtomicBool::new(answer),
             asked: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The answer from now on (the host keeps the first confirmation it is given).
+    fn set_answer(&self, answer: bool) {
+        self.answer.store(answer, Ordering::SeqCst);
     }
 
     fn asked(&self) -> Vec<HostChange> {
@@ -234,7 +239,7 @@ impl TestConfirm {
 impl ServerConfirm for TestConfirm {
     fn confirm(&self, change: &HostChange) -> bool {
         self.asked.lock().unwrap().push(change.clone());
-        self.answer
+        self.answer.load(Ordering::SeqCst)
     }
 }
 
@@ -833,6 +838,7 @@ async fn a_new_host_is_confirmed_first_and_declining_changes_nothing() {
                 to: "localhost".to_owned(),
             }),
             smtp: None,
+            filters: None,
         }]
     );
     let text = asked[0].text();
@@ -888,6 +894,131 @@ async fn a_new_host_is_confirmed_first_and_declining_changes_nothing() {
     .await
     .unwrap_err();
     assert_eq!(code(&e), "internal");
+    assert_eq!(contacted(), before, "nothing was contacted");
+}
+
+/// `account_set_filter_server` arguments are checked like a mail server the
+/// person enters, before anything else.
+async fn filter_server_arguments_are_checked(f: &Fixture, id: i64) {
+    for (server, want) in [
+        (json!({ "host": "", "port": 4190 }), "server.host"),
+        (
+            json!({ "host": "sieve.example.net", "port": 0 }),
+            "server.port",
+        ),
+        (
+            json!({ "host": "https://sieve.example.net/", "port": 4190 }),
+            "server.host",
+        ),
+    ] {
+        let e = f
+            .fail(
+                "account_set_filter_server",
+                json!({ "accountId": id, "server": server }),
+            )
+            .await;
+        assert_eq!(field(&e).0, want, "{e:?}");
+    }
+    let e = f
+        .fail(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "localhost", "port": 4190, "x": 1 } }),
+        )
+        .await;
+    assert_eq!(code(&e), "invalid_body");
+    let e = f
+        .fail(
+            "account_set_filter_server",
+            json!({ "accountId": id + 100, "server": null }),
+        )
+        .await;
+    assert_eq!(code(&e), "not_found");
+}
+
+/// Server Settings → Filters (ManageSieve): a new filter host is confirmed
+/// first (the saved password will be sent there) and declining changes
+/// nothing; another port on the same host is not asked; nothing is
+/// contacted; the saved password and the mail are kept; `null` goes back to
+/// the default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_filter_host_is_confirmed_first_and_nothing_is_contacted() {
+    let f = fixture().await;
+    let confirm = TestConfirm::answering(false);
+    f.mail.set_server_confirm(confirm.clone());
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    assert_eq!(f.list().await[0]["filterServer"], Value::Null);
+    let contacted = || (f.imap.connections(), f.smtp.connections());
+    let before = contacted();
+
+    filter_server_arguments_are_checked(&f, id).await;
+    assert_eq!(confirm.asked().len(), 0);
+
+    // Another port on the IMAP host: not asked, saved.
+    let saved = f
+        .call(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "127.0.0.1", "port": 4191 } }),
+        )
+        .await;
+    assert_eq!(
+        saved["filterServer"],
+        json!({ "host": "127.0.0.1", "port": 4191 })
+    );
+    assert_eq!(confirm.asked().len(), 0, "{:?}", confirm.asked());
+
+    // A new host: asked, declined, nothing changed.
+    let e = f
+        .fail(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "localhost", "port": 4190 } }),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("conflict", 409));
+    let asked = confirm.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].imap, None);
+    assert_eq!(asked[0].smtp, None);
+    assert_eq!(
+        asked[0].filters,
+        Some(HostMove {
+            from: "127.0.0.1".to_owned(),
+            to: "localhost".to_owned(),
+        })
+    );
+    assert!(asked[0].text().contains("localhost"), "{}", asked[0].text());
+    assert_eq!(
+        f.list().await[0]["filterServer"],
+        json!({ "host": "127.0.0.1", "port": 4191 })
+    );
+
+    // Agreed: saved; the password and the account's servers are kept.
+    confirm.set_answer(true);
+    let saved = f
+        .call(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "localhost", "port": 4190 } }),
+        )
+        .await;
+    assert_eq!(
+        saved["filterServer"],
+        json!({ "host": "localhost", "port": 4190 })
+    );
+    assert_eq!(saved["imap"]["host"], "127.0.0.1");
+    assert_eq!(confirm.asked().len(), 2);
+    assert_eq!(
+        f.saved(id, SecretKind::ImapPassword).as_deref(),
+        Some(ADA_PASSWORD)
+    );
+
+    // Back to the default (the IMAP host on 4190): asked, as a new host.
+    let saved = f
+        .call(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": null }),
+        )
+        .await;
+    assert_eq!(saved["filterServer"], Value::Null);
+    assert_eq!(confirm.asked().len(), 3);
     assert_eq!(contacted(), before, "nothing was contacted");
 }
 
@@ -1704,4 +1835,143 @@ async fn background_sync_follows_the_choice_and_reports_the_next_time() {
     let status = f.call("mail_sync_status", json!({})).await;
     assert_eq!(status["nextSyncAt"], Value::Null);
     assert_eq!(status["running"], false);
+}
+
+/// A new incoming host resets the account's own filter server to the
+/// default (the new IMAP host): the saved password no longer goes to a filter
+/// host chosen for the old server. The confirmation shows that move too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_incoming_host_resets_the_filter_server() {
+    let f = fixture().await;
+    let confirm = TestConfirm::answering(true);
+    f.mail.set_server_confirm(confirm.clone());
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    let saved = f
+        .call(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "sieve.example.net", "port": 4190 } }),
+        )
+        .await;
+    assert_eq!(
+        saved["filterServer"],
+        json!({ "host": "sieve.example.net", "port": 4190 })
+    );
+
+    // Another port on the same IMAP host: the filter server is kept.
+    let saved = f
+        .call(
+            "account_update_servers",
+            servers(id, "127.0.0.1", f.imap2.port(), "127.0.0.1", f.smtp.port()),
+        )
+        .await;
+    assert_eq!(
+        saved["account"]["filterServer"],
+        json!({ "host": "sieve.example.net", "port": 4190 })
+    );
+
+    // A new IMAP host: asked (with the filter server's move), saved, and the
+    // filter server is the default again.
+    let saved = f
+        .call(
+            "account_update_servers",
+            servers(id, "localhost", f.imap2.port(), "127.0.0.1", f.smtp.port()),
+        )
+        .await;
+    assert_eq!(saved["account"]["filterServer"], Value::Null);
+    assert_eq!(f.list().await[0]["filterServer"], Value::Null);
+    let asked = confirm.asked();
+    let last = asked.last().unwrap();
+    assert_eq!(
+        last.filters,
+        Some(HostMove {
+            from: "sieve.example.net".to_owned(),
+            to: "localhost".to_owned(),
+        })
+    );
+    assert!(
+        last.text()
+            .contains("Filter server, saved:\nsieve.example.net\nFilter server, new:\nlocalhost"),
+        "{}",
+        last.text()
+    );
+}
+
+/// A confirmation that waits until it is let go, answering yes.
+#[derive(Debug, Default)]
+struct HeldConfirm {
+    state: Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl HeldConfirm {
+    /// Waits (blocking) until a confirmation is open.
+    fn wait_open(&self) {
+        let guard = self.state.lock().unwrap();
+        let (_guard, timeout) = self
+            .changed
+            .wait_timeout_while(guard, Duration::from_secs(10), |s| !s.0)
+            .unwrap();
+        assert!(!timeout.timed_out(), "no confirmation was opened");
+    }
+
+    fn release(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+impl ServerConfirm for HeldConfirm {
+    fn confirm(&self, _change: &HostChange) -> bool {
+        let mut guard = self.state.lock().unwrap();
+        guard.0 = true;
+        self.changed.notify_all();
+        let (_guard, _) = self
+            .changed
+            .wait_timeout_while(guard, Duration::from_secs(30), |s| !s.1)
+            .unwrap();
+        true
+    }
+}
+
+/// Only one native confirmation of a new filter host at a time: while one
+/// is open, a second filter server change (or a server check) is busy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_filter_host_confirmation_is_not_stacked() {
+    let f = fixture().await;
+    let confirm = Arc::new(HeldConfirm::default());
+    f.mail.set_server_confirm(confirm.clone());
+    let id = num(&f.call("account_add", f.add_args(ADA_PASSWORD)).await["id"]);
+    let mail = f.mail.clone();
+    let first = tokio::spawn(async move {
+        accounts::dispatch(
+            &mail,
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "sieve.example.net", "port": 4190 } }),
+        )
+        .await
+    });
+    let waiting = confirm.clone();
+    tokio::task::spawn_blocking(move || waiting.wait_open())
+        .await
+        .unwrap();
+    let e = f
+        .fail(
+            "account_set_filter_server",
+            json!({ "accountId": id, "server": { "host": "sieve2.example.net", "port": 4190 } }),
+        )
+        .await;
+    assert_eq!(code(&e), "mail_busy", "{e:?}");
+    let e = f
+        .fail(
+            "account_update_servers",
+            servers(id, "localhost", f.imap.port(), "127.0.0.1", f.smtp.port()),
+        )
+        .await;
+    assert_eq!(code(&e), "mail_busy", "{e:?}");
+    confirm.release();
+    let saved = first.await.unwrap().unwrap();
+    assert_eq!(
+        saved["filterServer"],
+        json!({ "host": "sieve.example.net", "port": 4190 })
+    );
 }

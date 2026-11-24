@@ -252,8 +252,10 @@ enum Dial<'a> {
     /// To the endpoint, under the policy's general rules.
     Endpoint,
     /// To the ManageSieve service of the account whose IMAP endpoint this is
-    /// ([`crate::net::ConnectPolicy::check_managesieve`]).
-    MailHost(&'a ServerEndpoint),
+    /// ([`crate::net::ConnectPolicy::check_managesieve`]); `true` when the
+    /// account names its own filter server (checked as a mail server endpoint
+    /// the person entered).
+    MailHost(&'a ServerEndpoint, bool),
 }
 
 impl ManageSieveConnector {
@@ -352,7 +354,49 @@ impl ManageSieveConnector {
             self.sieve_port,
             TransportSecurity::StartTls,
         );
-        self.connect_inner(&endpoint, Dial::MailHost(imap))
+        self.connect_inner(&endpoint, Dial::MailHost(imap, false))
+            .await
+            .map_err(Error::connect("ManageSieve"))
+    }
+
+    /// Checks the policy's rule for `config`'s filter service before anything
+    /// is resolved or stored (the port, the host; addresses are vetted on
+    /// each connection).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PolicyDenied`].
+    pub(crate) fn check_account(&self, config: &crate::config::AccountConfig) -> Result<()> {
+        let (server, custom) = config.filter_server();
+        let port = if custom { server.port } else { self.sieve_port };
+        self.dialer.policy().check_managesieve(
+            &server.host,
+            port,
+            &config.imap.host,
+            config.imap.port,
+            self.sieve_port,
+            custom,
+        )
+    }
+
+    /// Connects to the filter service of `config`'s account: its own
+    /// filter server setting ([`crate::config::AccountConfig::filters`],
+    /// checked and vetted as a mail server endpoint the person entered), else
+    /// as [`ManageSieveConnector::connect_to_mail_host`]. Always STARTTLS.
+    ///
+    /// # Errors
+    ///
+    /// As [`ManageSieveConnector::connect`].
+    pub(crate) async fn connect_for_account(
+        &self,
+        config: &crate::config::AccountConfig,
+    ) -> Result<ManageSieveSession> {
+        let (server, custom) = config.filter_server();
+        if !custom {
+            return self.connect_to_mail_host(&config.imap).await;
+        }
+        let endpoint = ServerEndpoint::new(server.host, server.port, TransportSecurity::StartTls);
+        self.connect_inner(&endpoint, Dial::MailHost(&config.imap, true))
             .await
             .map_err(Error::connect("ManageSieve"))
     }
@@ -377,7 +421,7 @@ impl ManageSieveConnector {
                     .connect(host, endpoint.port, self.read_timeout)
                     .await?
             }
-            Dial::MailHost(imap) => {
+            Dial::MailHost(imap, custom) => {
                 self.dialer
                     .connect_managesieve(
                         host,
@@ -385,6 +429,7 @@ impl ManageSieveConnector {
                         &imap.host,
                         imap.port,
                         self.sieve_port,
+                        custom,
                         self.read_timeout,
                     )
                     .await?

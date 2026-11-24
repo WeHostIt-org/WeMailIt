@@ -1103,12 +1103,21 @@ export interface FiltersWire {
   accountId: string;
   /** The mail host the filters are kept on. */
   host: string;
+  /** The filter service's port (4190 unless the account names another). */
+  port: number;
+  /** The account names its own filter server (not the IMAP host on 4190). */
+  customServer: boolean;
   status: FiltersStatus;
   /** `ready`: to send back when saving (opaque); null otherwise. */
   version?: string | null;
   /** The rules can be edited (false when the active script was made elsewhere). */
   editable: boolean;
   rules: FilterRuleWire[];
+  /**
+   * Show Sieve Code: each rule's part of the script stored on the mail server (same order
+   * as `rules`; "" when not found). Text only: never rendered as HTML.
+   */
+  code: string[];
   madeElsewhere?: MadeElsewhereWire | null;
   scripts: FilterScriptWire[];
   /** The server can check Has An Attachment. */
@@ -1147,6 +1156,53 @@ export interface FiltersSaveResultWire {
   overQuota: boolean;
   /** `name_taken`: the script in the way. */
   scriptName?: string | null;
+}
+
+/** Wire: `FilterApplyMode`. */
+export type FilterApplyMode = "count" | "apply";
+
+/** Wire: `FilterApplyRequest`. The rule need not be saved. */
+export interface FilterApplyRequestWire {
+  mode: FilterApplyMode;
+  rule: FilterRuleWire;
+}
+
+/** Wire: `FilterApplyOutcome`. Only `applied` changed anything. */
+export type FilterApplyOutcome =
+  "counted" | "applied" | "cannot_check" | "nothing_to_apply" | "folder_missing";
+
+/** Wire: `FilterNotApplied`. Actions never applied to mail already here. */
+export type FilterNotApplied = "forward_to" | "copy_to";
+
+/** Wire: `FilterApplyResult`: Apply To Mail Already Here, counted or done. */
+export interface FilterApplyResultWire {
+  outcome: FilterApplyOutcome;
+  /** The folder looked at: the account's Inbox. */
+  folderId: string;
+  folderName: string;
+  /** Messages WeMailIt keeps for that folder. */
+  total: number;
+  /** Messages looked at (the newest, at most 50 000). */
+  scanned: number;
+  matched: number;
+  /** `applied`: messages changed. */
+  changed: number;
+  /** `applied`: messages the mail server did not change. */
+  failed: number;
+  /** `applied`: matching messages over `cap`, left as they are. */
+  remaining: number;
+  /**
+   * `applied`: messages moved whose Mark Read or Flag could not be set (also
+   * counted in `failed`). 0 when an older server leaves it out.
+   */
+  partlyChanged: number;
+  /** The most messages changed in one go (1000). */
+  cap: number;
+  notApplied: FilterNotApplied[];
+  /** `cannot_check`: the header the rule checks. */
+  header?: string | null;
+  /** `folder_missing`: the folder the rule names. */
+  missingFolder?: string | null;
 }
 
 /**
@@ -1261,6 +1317,13 @@ export interface MailClient {
    * outcomes; throws like `filters`, and a `FieldsError` for `422 validation_failed`.
    */
   saveFilters?(accountId: string, request: FiltersSaveRequestWire): Promise<FiltersSaveResultWire>;
+  /**
+   * Apply To Mail Already Here: counts (`count`) or carries out (`apply`) one rule on the
+   * messages already in the account's Inbox. Never forwards and never deletes (Delete is a
+   * move to Trash). Throws like `filters`, and a `FieldsError` for `422 validation_failed`
+   * (paths `rule.conditions[0]` …).
+   */
+  applyFilter?(accountId: string, request: FilterApplyRequestWire): Promise<FilterApplyResultWire>;
 }
 
 export interface ApiClients {

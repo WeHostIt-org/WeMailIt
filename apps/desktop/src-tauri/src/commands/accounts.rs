@@ -11,6 +11,7 @@
 //! | `account_change_password` | Signs in to both servers with the new password(s), then saves them (and the separate sending password, or removes it). |
 //! | `account_remove` | Removes the account, its saved passwords and its downloaded mail from this computer. |
 //! | `account_update_servers` | Server Settings: asks outside the window before a new host gets the saved passwords; signs in to the new servers with them, then saves them; a new IMAP host removes the downloaded mail. |
+//! | `account_set_filter_server` | Server Settings → Filters (ManageSieve): the account's own filter host and port, or `null` for the default (the IMAP host on 4190). Asks outside the window before a new host gets the saved password; contacts nothing; keeps the downloaded mail. |
 //!
 //! The server has no routes for these (its mail accounts are added by Mailbox
 //! Login), so these follow its rules where it has them: its `Endpoint` and
@@ -82,6 +83,7 @@ pub const ACCOUNT_COMMANDS: &[&str] = &[
     "account_change_password",
     "account_remove",
     "account_update_servers",
+    "account_set_filter_server",
 ];
 
 /// Longest name shown to recipients (the server's limit on sender names).
@@ -230,6 +232,19 @@ pub struct AccountView {
     pub last_synced_at: Option<i64>,
     /// What the last sync or check found (kept across restarts).
     pub state: Option<AccountStateView>,
+    /// The account's own filter server (Server Settings → Filters
+    /// (ManageSieve)); `null`: the IMAP host on port 4190.
+    pub filter_server: Option<FilterServerView>,
+}
+
+/// A filter server (ManageSieve, always STARTTLS): a host and a port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterServerView {
+    /// Host name or IP address, without scheme or path.
+    pub host: String,
+    /// TCP port, 1–65535.
+    pub port: u16,
 }
 
 /// What `account_update_servers` saved.
@@ -314,6 +329,16 @@ pub struct UpdateServersArgs {
     pub smtp: Endpoint,
 }
 
+/// `account_set_filter_server`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetFilterServerArgs {
+    /// The account.
+    pub account_id: i64,
+    /// The filter server; `null`: the default (the IMAP host on 4190).
+    pub server: Option<FilterServerView>,
+}
+
 /// `account_change_password`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -368,6 +393,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "account_change_password" => to_json(change_password(host, parse(args)?).await),
         "account_remove" => to_json(remove(host, parse(args)?).await),
         "account_update_servers" => to_json(update_servers(host, parse(args)?).await),
+        "account_set_filter_server" => to_json(set_filter_server(host, parse(args)?).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -861,6 +887,15 @@ async fn view_of(host: &MailHost, account: Account) -> Result<AccountView, Comma
         smtp: Endpoint::from(&account.config.smtp),
         last_synced_at: folders.iter().filter_map(|f| f.last_synced_at).max(),
         state,
+        filter_server: account
+            .config
+            .filters
+            .as_ref()
+            .filter(|f| !f.is_default_for(&account.config.imap.host))
+            .map(|f| FilterServerView {
+                host: f.host.clone(),
+                port: f.port,
+            }),
         email: account.config.email,
         display_name: account.config.display_name,
     })
@@ -1057,6 +1092,9 @@ pub struct HostChange {
     pub imap: Option<HostMove>,
     /// The outgoing host, if the new one is not the saved one.
     pub smtp: Option<HostMove>,
+    /// The filter server's host (ManageSieve), if the new one is not the
+    /// one in use ([`HostChange::filter_server`]).
+    pub filters: Option<HostMove>,
 }
 
 /// One server's host in a [`HostChange`]: the saved one and the new one.
@@ -1078,6 +1116,10 @@ impl HostChange {
     /// host differs (compared as the engine's [`wemailit_core::same_host`]:
     /// without case or a trailing dot); `None` for a change of only ports or
     /// security.
+    ///
+    /// A new IMAP host also resets the account's own filter server to the
+    /// default (the new IMAP host on 4190; the engine's `update_servers`):
+    /// when one is set, the dialog shows that move as well.
     pub fn between(saved: &AccountConfig, imap: &Endpoint, smtp: &Endpoint) -> Option<Self> {
         let changed = |old: &str, new: &str| {
             (!wemailit_core::same_host(old, new)).then(|| HostMove {
@@ -1085,12 +1127,34 @@ impl HostChange {
                 to: new.to_owned(),
             })
         };
+        let imap_move = changed(&saved.imap.host, &imap.host);
+        let filters = match (&imap_move, saved.filter_server()) {
+            (Some(_), (current, true)) => changed(&current.host, &imap.host),
+            _ => None,
+        };
         let change = Self {
             email: saved.email.clone(),
-            imap: changed(&saved.imap.host, &imap.host),
+            imap: imap_move,
             smtp: changed(&saved.smtp.host, &smtp.host),
+            filters,
         };
         (change.imap.is_some() || change.smtp.is_some()).then_some(change)
+    }
+
+    /// The change of the filter server's host from the one `saved` uses now
+    /// (its setting, else its IMAP host) to `new_host`; `None` for the same
+    /// host (a new port asks nothing, as for IMAP and SMTP).
+    pub fn filter_server(saved: &AccountConfig, new_host: &str) -> Option<Self> {
+        let (current, _) = saved.filter_server();
+        (!wemailit_core::same_host(&current.host, new_host)).then(|| Self {
+            email: saved.email.clone(),
+            imap: None,
+            smtp: None,
+            filters: Some(HostMove {
+                from: current.host,
+                to: new_host.to_owned(),
+            }),
+        })
     }
 
     /// `422` with a field problem for each new host longer than
@@ -1102,7 +1166,11 @@ impl HostChange {
     /// The validation error, when a new host is too long.
     pub fn check_lengths(&self) -> Result<(), CommandError> {
         let mut problems = Problems::default();
-        for (field, change) in [("imap.host", &self.imap), ("smtp.host", &self.smtp)] {
+        for (field, change) in [
+            ("imap.host", &self.imap),
+            ("smtp.host", &self.smtp),
+            ("server.host", &self.filters),
+        ] {
             if change
                 .as_ref()
                 .is_some_and(|c| c.to.chars().count() > MAX_CONFIRMED_HOST_CHARS)
@@ -1131,7 +1199,11 @@ impl HostChange {
              with the password saved for this account.",
             self.email
         );
-        for (server, change) in [("Incoming", &self.imap), ("Outgoing", &self.smtp)] {
+        for (server, change) in [
+            ("Incoming", &self.imap),
+            ("Outgoing", &self.smtp),
+            ("Filter", &self.filters),
+        ] {
             if let Some(change) = change {
                 for line in [
                     "\n\n",
@@ -1231,7 +1303,9 @@ pub fn server_change_declined() -> CommandError {
 /// Server Settings: checks the new servers with the saved passwords (the
 /// engine's `update_servers`: IMAP sign-in and folder list, then SMTP sign-in,
 /// nothing sent), then saves them; a new IMAP host name removes the downloaded
-/// mail. In a task of its own that neither a closed window nor app exit cuts
+/// mail and resets the account's own filter server to the default (the new
+/// IMAP host on 4190), so the saved password no longer goes to a filter host
+/// chosen for the old server. In a task of its own that neither a closed window nor app exit cuts
 /// off. A refused saved password is reported and kept (see [`saved_rejected`]).
 ///
 /// When the IMAP or the SMTP host is not the saved one, the person is asked
@@ -1307,6 +1381,85 @@ async fn update_servers(
         Ok(Err(e)) => Err(field_or_mail_error(&e)),
         Err(_) => Err(CommandError::internal()),
     }
+}
+
+/// Server Settings → Filters (ManageSieve): stores the account's own filter
+/// server, or `null` for the default (the IMAP host on 4190; the IMAP host on
+/// 4190 given here is stored as the default too). Contacts nothing: the
+/// Filters page connects there when it is opened, always with STARTTLS and
+/// certificate checks, and signs in with the account's saved password.
+///
+/// The host is validated as a mail server host (`server.host`, `server.port`;
+/// cloud metadata addresses refused), then checked by the engine's connect
+/// policy as a mail server endpoint the person entered. A host other than the
+/// one in use is confirmed first, outside the window ([`ServerConfirm`],
+/// [`HostChange::filter_server`]), because the saved password will be sent
+/// there; declining is `409 conflict` and changes nothing. As with a new IMAP
+/// or SMTP host, the saved password is kept (the desktop's Server Settings
+/// never drop it); the downloaded mail is kept too.
+///
+/// Counted like the other account commands ([`MailHost::hit_check`]), and
+/// holds the one check slot ([`MailHost::check_slot`]) from before the
+/// confirmation to the end, so only one native confirmation is open at a
+/// time (another check or filter server change meanwhile is `429
+/// mail_busy`).
+async fn set_filter_server(
+    host: &MailHost,
+    args: SetFilterServerArgs,
+) -> Result<AccountView, CommandError> {
+    host.hit_check()?;
+    let account_id = id(args.account_id)?;
+    let server = match &args.server {
+        None => None,
+        Some(server) => {
+            let mut problems = Problems::default();
+            let checked = endpoint(
+                &mut problems,
+                "server",
+                &Endpoint {
+                    host: server.host.clone(),
+                    port: server.port,
+                    security: Security::Starttls,
+                },
+            );
+            problems.finish()?;
+            Some(wemailit_core::FilterServer::new(checked.host, checked.port))
+        }
+    };
+    let account = own_account(host, account_id).await?;
+    // One check or confirmation at a time, as in `update_servers`: no second
+    // native dialog over a first one.
+    let (_slot, _cancel) = host.check_slot()?;
+    host.keep_check();
+    let new_host = server
+        .as_ref()
+        .map_or_else(|| account.config.imap.host.clone(), |s| s.host.clone());
+    if let Some(change) = HostChange::filter_server(&account.config, &new_host) {
+        change.check_lengths()?;
+        let confirm = host.server_confirm()?;
+        let agreed = tokio::task::spawn_blocking(move || confirm.confirm(&change))
+            .await
+            .map_err(|_| CommandError::internal())?;
+        if !agreed {
+            return Err(server_change_declined());
+        }
+    }
+    let saved = host
+        .mail()?
+        .set_filter_server(account_id, server)
+        .await
+        .map_err(|e| match (e.code, e.field) {
+            (MailCode::InvalidInput, Some(field @ ("filters.host" | "filters.port"))) => {
+                let field = if field == "filters.host" {
+                    "server.host"
+                } else {
+                    "server.port"
+                };
+                CommandError::problem(field, "invalid", "This filter server cannot be used.")
+            }
+            _ => mail_error(&e),
+        })?;
+    view_of(host, saved).await
 }
 
 /// Removes the account in a task of its own that neither a closed window nor

@@ -62,6 +62,8 @@ import {
   type CompleteSetupResult,
   FieldsError,
   type FieldProblem,
+  type FilterApplyRequestWire,
+  type FilterApplyResultWire,
   type FiltersSaveRequestWire,
   type FiltersSaveResultWire,
   type FiltersWire,
@@ -1425,6 +1427,7 @@ export interface MailExchange {
   syncStatus(): Promise<Reply>;
   filters(accountId: string): Promise<Reply>;
   saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply>;
+  applyFilter(accountId: string, request: FilterApplyRequestWire): Promise<Reply>;
 }
 
 class HttpMailExchange implements MailExchange {
@@ -1562,6 +1565,15 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "PUT",
       `/mail/accounts/${encodeURIComponent(accountId)}/filters`,
+      "session",
+      request,
+    );
+  }
+
+  applyFilter(accountId: string, request: FilterApplyRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/filters/apply`,
       "session",
       request,
     );
@@ -1978,6 +1990,99 @@ export class ReplyMailClient implements MailClient {
       );
     throw filtersFailure(reply, "Saving the filters", this.texts, true);
   }
+
+  /**
+   * POST /mail/accounts/{id}/filters/apply `FilterApplyRequest` → 200 `FilterApplyResult`
+   * (what cannot be done is an `outcome`); 422 `validation_failed` is a `FieldsError`.
+   */
+  async applyFilter(
+    accountId: string,
+    request: FilterApplyRequestWire,
+  ): Promise<FilterApplyResultWire> {
+    const reply = await this.exchange.applyFilter(accountId, {
+      mode: request.mode,
+      rule: request.rule,
+    });
+    if (reply.status === 200) return applyResultOf(reply.body);
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new FieldsError(
+        errorFields(reply.body).some((f) => f.code === "no_inbox")
+          ? "This account has no Inbox WeMailIt knows of yet. Sync the account, then try again."
+          : "This rule needs attention first. Nothing was changed.",
+        422,
+        "validation_failed",
+        errorFields(reply.body),
+      );
+    if (reply.status === 429 && errorCode(reply.body) === "rate_limited")
+      throw new ApiError(
+        "Too many requests to apply rules. Wait a moment and try again.",
+        429,
+        "rate_limited",
+      );
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        "Other changes to your mail are still being made. Wait a moment and try again.",
+        429,
+        "mail_busy",
+      );
+    if (reply.status === 400)
+      throw new ApiError(
+        "The server could not read this rule. Nothing was changed.",
+        400,
+        errorCode(reply.body),
+      );
+    throw filtersFailure(reply, "Applying the rule", this.texts, true);
+  }
+}
+
+const APPLY_OUTCOMES: readonly FilterApplyResultWire["outcome"][] = [
+  "counted",
+  "applied",
+  "cannot_check",
+  "nothing_to_apply",
+  "folder_missing",
+];
+
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+/** A `FilterApplyResult`, checked on its shape; throws on anything else. */
+function applyResultOf(body: unknown): FilterApplyResultWire {
+  if (
+    !isObject(body) ||
+    !APPLY_OUTCOMES.includes(body.outcome as FilterApplyResultWire["outcome"]) ||
+    typeof body.folderId !== "string" ||
+    typeof body.folderName !== "string" ||
+    ![
+      body.total,
+      body.scanned,
+      body.matched,
+      body.changed,
+      body.failed,
+      body.remaining,
+      body.cap,
+    ].every(isCount) ||
+    !Array.isArray(body.notApplied)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: body.outcome as FilterApplyResultWire["outcome"],
+    folderId: body.folderId,
+    folderName: body.folderName,
+    total: body.total as number,
+    scanned: body.scanned as number,
+    matched: body.matched as number,
+    changed: body.changed as number,
+    failed: body.failed as number,
+    remaining: body.remaining as number,
+    partlyChanged: isCount(body.partlyChanged) ? body.partlyChanged : 0,
+    cap: body.cap as number,
+    notApplied: body.notApplied.filter(
+      (n): n is FilterApplyResultWire["notApplied"][number] =>
+        n === "forward_to" || n === "copy_to",
+    ),
+    header: str(body.header) ?? null,
+    missingFolder: str(body.missingFolder) ?? null,
+  };
 }
 
 const FILTER_OUTCOMES: readonly FiltersSaveResultWire["outcome"][] = [
@@ -2046,7 +2151,15 @@ function filtersOf(body: unknown): FiltersWire {
     !isObject(body.limits)
   )
     throw new ApiError("Unexpected filters from the server", 200);
-  return body as unknown as FiltersWire;
+  const rules = body.rules as unknown[];
+  // Show Sieve Code is text: anything that is not a string is shown as nothing.
+  const code = Array.isArray(body.code) ? body.code : [];
+  return {
+    ...(body as unknown as FiltersWire),
+    port: typeof body.port === "number" ? body.port : 4190,
+    customServer: body.customServer === true,
+    code: rules.map((_, i) => (typeof code[i] === "string" ? code[i] : "")),
+  };
 }
 
 /** `403 partial_mail_access`: the choice applies to every account; this sign-in opens some. */

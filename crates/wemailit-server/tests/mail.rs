@@ -156,7 +156,13 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     // sent-copy route in the table). The flag and move routes come last, so B's
     // message is moved to Trash only after every other route has been checked.
     let body_for = |method: &Method, path: &str| -> Option<serde_json::Value> {
-        if path.ends_with("/filters") {
+        if path.ends_with("/filters/apply") {
+            // Count only: nothing of B's mail changes.
+            Some(json!({ "mode": "count", "rule": {
+                "id": "r1", "name": "Read", "enabled": true, "match": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "value": "x" }],
+                "actions": [{ "action": "mark_read" }], "stop": false } }))
+        } else if path.ends_with("/filters") {
             (method == Method::PUT).then(|| json!({ "version": "none", "rules": [] }))
         } else if path.ends_with("/send") {
             Some(

@@ -229,6 +229,7 @@ pub fn run() -> ExitCode {
             commands::mail_sync_status,
             commands::mail_filters,
             commands::mail_save_filters,
+            commands::mail_apply_filter,
             commands::account_list,
             commands::account_detect,
             commands::account_add,
@@ -236,6 +237,7 @@ pub fn run() -> ExitCode {
             commands::account_change_password,
             commands::account_remove,
             commands::account_update_servers,
+            commands::account_set_filter_server,
             commands::mail_save_attachment,
         ])
         .build(tauri::generate_context!())

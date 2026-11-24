@@ -516,25 +516,54 @@ pub(super) async fn add_mailbox(
             return;
         }
     };
-    let config = mail::account_config(server, email, &user.name);
+    let checked = mail::account_config(server, email, &user.name);
     // Only the accounts at the server that just checked the password: an account
     // at an earlier Mail Server stays hidden (and untouched) rather than being
     // replaced by a sign-in that server never checked.
     let handle = state
         .engine()
         .for_owner(owner)
-        .restricted_to_imap(&config.imap.fingerprint());
+        .restricted_to_imap(&checked.imap.fingerprint());
     let secret = Secret::new(password.expose().to_owned());
     let task_state = state.clone();
     let public_id = user.public_id.clone();
+    let (email, name) = (email.to_owned(), user.name.clone());
     let task = tokio::spawn(async move {
+        // The account is built from the Mail Server as stored now, not from
+        // the copy taken when the password was checked: an administrator
+        // may have changed it meanwhile (a new Sieve Host). If its IMAP or
+        // SMTP side changed, this sign-in was checked by a server that is no
+        // longer the one: nothing is stored.
+        let Some(config) = current_account_config(&task_state, &checked, &email, &name).await
+        else {
+            tracing::info!("the mail server changed during the sign-in; the mailbox is not added");
+            return Ok(());
+        };
         let accounts = handle.accounts().await?;
         let existing = accounts
             .into_iter()
             .find(|a| a.config.email.eq_ignore_ascii_case(&config.email));
         let stored = match existing {
             Some(a) if a.config.imap == config.imap && a.config.smtp == config.smtp => {
-                handle.set_password(a.id, secret).await
+                // The password first, then the filter host: at no moment does
+                // the account point at a newly set filter host (Sieve Host)
+                // while it still holds the previously stored password, so a
+                // filters read meanwhile never sends that password there.
+                handle.set_password(a.id, secret).await?;
+                if a.config.filters != config.filters {
+                    handle
+                        .set_filter_server(a.id, config.filters.clone())
+                        .await?;
+                }
+                // Changed again while this ran: follow it once more.
+                if let Some(again) =
+                    current_account_config(&task_state, &checked, &email, &name).await
+                {
+                    if again.filters != config.filters {
+                        handle.set_filter_server(a.id, again.filters).await?;
+                    }
+                }
+                Ok(())
             }
             Some(a) => {
                 // Same IMAP server, other settings (for example the SMTP side
@@ -564,6 +593,28 @@ pub(super) async fn add_mailbox(
             "adding the mailbox continues in the background"
         ),
     }
+}
+
+/// The account settings for a mailbox whose password was checked against the
+/// servers of `checked`, built from the Mail Server as stored now (its
+/// current Sieve Host). `None` when no Mail Server is stored any more, its
+/// IMAP or SMTP side is no longer the one in `checked` (that sign-in was not
+/// checked by the server it would now be stored for), or the read failed.
+pub(super) async fn current_account_config(
+    state: &AppState,
+    checked: &wemailit_core::AccountConfig,
+    email: &str,
+    name: &str,
+) -> Option<wemailit_core::AccountConfig> {
+    let server = match state.db().call(|c| store::mail_server(c)).await {
+        Ok(server) => server?,
+        Err(e) => {
+            tracing::warn!(error = %e, "reading the mail server failed");
+            return None;
+        }
+    };
+    let config = mail::account_config(&server, email, name);
+    (config.imap == checked.imap && config.smtp == checked.smtp).then_some(config)
 }
 
 /// The answer of the mail server to a signed-in person's own mailbox password

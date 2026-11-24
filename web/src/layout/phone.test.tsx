@@ -285,6 +285,25 @@ describe("Move To on a phone", () => {
   });
 });
 
+describe("Create Rule From This Message on a phone", () => {
+  it("is in the reading screen's More sheet and opens the dialog", async () => {
+    await phoneWithServerMail();
+    fireEvent.click(row(/Welcome to the Test Mailbox/));
+    const reader = await screen.findByRole("article");
+    fireEvent.click(within(reader).getByRole("button", { name: "More" }));
+    const more = await screen.findByRole("dialog", { name: /Welcome to the Test Mailbox/ });
+    fireEvent.click(within(more).getByRole("button", { name: "Create Rule From This Message…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create Rule From This Message" });
+    expect(
+      await within(dialog).findByRole("checkbox", { name: /Is From sender@example.test/ }),
+    ).toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Create Rule From This Message" })).toBeNull();
+    });
+  });
+});
+
 describe("the composer on a phone", () => {
   it("is full screen, and Back keeps the draft", async () => {
     await phoneWithServerMail();

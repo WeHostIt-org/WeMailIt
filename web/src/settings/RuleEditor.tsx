@@ -4,6 +4,9 @@
  * Processing More Rules and the rule in plain words. Save Rule checks the form first: a
  * summary at the top links to each problem and gets the focus; the problems clear as
  * they are fixed. Saving itself (and the server's answer) is the page's.
+ *
+ * Show Sieve Code shows, read-only and as plain text, what WeMailIt stores on the server
+ * for this rule (its own section of the script), as last saved.
  */
 
 import {
@@ -259,6 +262,15 @@ export interface RuleEditorProps {
   onSave: () => void;
   onCancel: () => void;
   onDelete: () => void;
+  /**
+   * Show Sieve Code: the rule's code as stored on the server; null for a rule that is not
+   * saved yet.
+   */
+  storedCode?: string | null | undefined;
+  /** Also Apply To Mail Already In Inbox can be offered (the client can). */
+  canApply?: boolean | undefined;
+  applyAfter?: boolean | undefined;
+  onApplyAfter?: ((on: boolean) => void) | undefined;
 }
 
 export function RuleEditor({
@@ -279,8 +291,13 @@ export function RuleEditor({
   onSave,
   onCancel,
   onDelete,
+  storedCode = null,
+  canApply = false,
+  applyAfter = false,
+  onApplyAfter,
 }: RuleEditorProps) {
   const id = useId();
+  const [showCode, setShowCode] = useState(false);
   // A rule whose folder is gone shows that problem at once (the mockup's Folder Missing).
   const [tried, setTried] = useState(
     () => Object.keys(serverErrors).length > 0 || missingFolder(draft, ctx.folders) !== null,
@@ -294,6 +311,10 @@ export function RuleEditor({
   const nameRef = useRef<HTMLInputElement>(null);
 
   const local = tried ? validate(draft, ctx) : {};
+  // Nothing of the rule can be done to mail already here (it only forwards or copies).
+  const onlyElsewhere =
+    draft.actions.length > 0 &&
+    draft.actions.every((a) => a.action === "forward_to" || a.action === "copy_to");
   const errors: Problems = { ...serverErrors, ...local };
   const keys = Object.keys(errors);
 
@@ -812,13 +833,70 @@ export function RuleEditor({
               </div>
             </div>
 
+            {canApply && (
+              <div className="flt-sec">
+                <div className="flt-sec-h">
+                  <h2>Mail Already Here</h2>
+                </div>
+                <div className="check">
+                  <input
+                    type="checkbox"
+                    id={`${id}-exist`}
+                    checked={applyAfter && !onlyElsewhere}
+                    disabled={onlyElsewhere}
+                    aria-describedby={`${id}-exist-help`}
+                    onChange={(e) => {
+                      onApplyAfter?.(e.target.checked);
+                    }}
+                  />
+                  <label htmlFor={`${id}-exist`}>Also Apply To Mail Already In Inbox</label>
+                  <p className="help" id={`${id}-exist-help`}>
+                    {onlyElsewhere
+                      ? "Forward To and Copy To are never applied to mail already here."
+                      : "The mail server only acts on new mail. With this ticked, WeMailIt also goes through Inbox once after saving and shows how many messages match before changing them. Forward To is never applied to old mail."}
+                  </p>
+                </div>
+              </div>
+            )}
+
             <div className="flt-sec">
               <div className="flt-sec-h">
                 <h2>In Plain Words</h2>
+                <span className="flt-spacer" />
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  aria-expanded={showCode}
+                  aria-controls={`${id}-code`}
+                  onClick={() => {
+                    setShowCode((o) => !o);
+                  }}
+                >
+                  <Icon name="code" size="sm" />
+                  {showCode ? "Hide Sieve Code" : "Show Sieve Code"}
+                </button>
               </div>
               <p className="flt-plain-words">
                 <PlainWords words={summary(draft)} />
               </p>
+              <div id={`${id}-code`} hidden={!showCode}>
+                {!showCode ? null : storedCode === null ? (
+                  <p className="help">
+                    This rule is not on the server yet. Its code is shown here once it is saved.
+                  </p>
+                ) : (
+                  <>
+                    <p className="help">
+                      What WeMailIt stores on the server for this rule, inside its own section of
+                      the script, as last saved. Read only.
+                    </p>
+                    {/* Text only: the code is never read as HTML. */}
+                    <pre className="flt-script flt-code" tabIndex={0} aria-label="Sieve Code">
+                      {storedCode}
+                    </pre>
+                  </>
+                )}
+              </div>
             </div>
 
             <div className="flt-form-foot">

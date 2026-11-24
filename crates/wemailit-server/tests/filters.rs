@@ -1,4 +1,5 @@
-//! The Filters routes (`GET`/`PUT /api/v1/mail/accounts/{accountId}/filters`)
+//! The Filters routes (`GET`/`PUT /api/v1/mail/accounts/{accountId}/filters`,
+//! `POST .../filters/apply`)
 //! against the engine's fake IMAP server and its fake ManageSieve server, both
 //! on 127.0.0.1 (nothing reaches the internet). The engine is told the fake
 //! ManageSieve's port through the test-only `TestHooks::with_sieve_port`; the
@@ -16,7 +17,7 @@ use wemailit_core::TestHooks;
 use wemailit_server::mail::MailOptions;
 
 struct Fakes {
-    _imap: FakeImap,
+    imap: FakeImap,
     sieve: FakeManageSieve,
 }
 
@@ -47,7 +48,7 @@ async fn start(
     let s = b.build();
     s.set_up().await;
     mailfake::point_mail_server(&s, imap.port()).await;
-    (Fakes { _imap: imap, sieve }, s)
+    (Fakes { imap, sieve }, s)
 }
 
 async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Client<'a>, String) {
@@ -509,4 +510,430 @@ async fn forwards_switched_on_or_off_are_audited() {
             "b@y.example".into()
         )]
     );
+}
+
+// ------------------------------------------------------------------ apply
+
+fn apply_path(account: &str) -> String {
+    format!("/api/v1/mail/accounts/{account}/filters/apply")
+}
+
+/// Ada signed in, with her mail synced.
+async fn synced_user(s: &TestServer) -> (Client<'_>, String) {
+    let (mut c, id) = mailbox_user(s, ADA, ADA_PASSWORD).await;
+    let r = c
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/accounts/{id}/sync"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    (c, id)
+}
+
+#[tokio::test]
+async fn apply_counts_then_changes_mail_already_in_inbox() {
+    let (f, s) = start(None, None).await;
+    f.imap.add_mailbox("Receipts", None);
+    f.imap
+        .add_message("INBOX", "<r1@example.org>", "Your receipt 1", "One.");
+    f.imap
+        .add_message("INBOX", "<r2@example.org>", "Your receipt 2", "Two.");
+    let (mut c, id) = synced_user(&s).await;
+    let sieve_commands = f.sieve.commands().len();
+
+    // Count: two match, nothing changes.
+    let mut rule = receipts_rule();
+    rule["actions"] = json!([
+        { "action": "move_to", "folder": "Receipts" },
+        { "action": "mark_read" },
+        { "action": "forward_to", "address": "keep@example.net" }
+    ]);
+    let r = c
+        .post(&apply_path(&id), &json!({ "mode": "count", "rule": rule }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let counted = r.json();
+    assert_eq!(counted["outcome"], "counted", "{counted}");
+    assert_eq!(counted["matched"], 2, "{counted}");
+    assert_eq!(counted["total"], 3, "{counted}");
+    assert_eq!(counted["changed"], 0, "{counted}");
+    assert_eq!(counted["cap"], 1000, "{counted}");
+    assert_eq!(counted["notApplied"], json!(["forward_to"]), "{counted}");
+    assert!(counted["folderId"].is_string());
+    assert_eq!(f.imap.uids("Receipts").len(), 0);
+
+    // Apply: moved and marked read; never forwarded.
+    let r = c
+        .post(&apply_path(&id), &json!({ "mode": "apply", "rule": rule }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let done = r.json();
+    assert_eq!(done["outcome"], "applied", "{done}");
+    assert_eq!(done["changed"], 2, "{done}");
+    assert_eq!(done["failed"], 0, "{done}");
+    assert_eq!(done["remaining"], 0, "{done}");
+    let moved = f.imap.uids("Receipts");
+    assert_eq!(moved.len(), 2);
+    for uid in moved {
+        let flags = f.imap.flags("Receipts", uid).unwrap();
+        assert!(flags.iter().any(|f| f == "\\Seen"), "{flags:?}");
+    }
+    assert_eq!(f.imap.uids("INBOX").len(), 1);
+    // The filter service is not involved.
+    assert_eq!(f.sieve.commands().len(), sieve_commands);
+}
+
+#[tokio::test]
+async fn apply_reports_what_it_cannot_do_and_changes_nothing() {
+    let (f, s) = start(None, None).await;
+    let (mut c, id) = synced_user(&s).await;
+    let ask = |rule: Value| json!({ "mode": "apply", "rule": rule });
+
+    // A Header cannot be checked on stored mail.
+    let mut header = receipts_rule();
+    header["conditions"] =
+        json!([{ "field": "header", "header": "List-Id", "op": "contains", "value": "x" }]);
+    header["actions"] = json!([{ "action": "flag" }]);
+    let r = c.post(&apply_path(&id), &ask(header)).await;
+    assert_eq!(r.json()["outcome"], "cannot_check", "{}", r.body);
+    assert_eq!(r.json()["header"], "List-Id", "{}", r.body);
+
+    // Only forwards: nothing applies to old mail.
+    let mut forward = receipts_rule();
+    forward["actions"] = json!([{ "action": "forward_to", "address": "a@example.net" }]);
+    let r = c.post(&apply_path(&id), &ask(forward)).await;
+    assert_eq!(r.json()["outcome"], "nothing_to_apply", "{}", r.body);
+
+    // A folder the account does not have.
+    let mut missing = receipts_rule();
+    missing["conditions"] = json!([{ "field": "subject", "op": "contains", "value": "Hello" }]);
+    let r = c.post(&apply_path(&id), &ask(missing)).await;
+    assert_eq!(r.json()["outcome"], "folder_missing", "{}", r.body);
+    assert_eq!(r.json()["missingFolder"], "Receipts", "{}", r.body);
+
+    assert!(!f.imap.received("STORE") && !f.imap.received("MOVE"));
+    assert_eq!(f.imap.uids("INBOX").len(), 1);
+}
+
+#[tokio::test]
+async fn apply_is_confined_validated_and_needs_the_csrf_token() {
+    let (f, s) = start(None, None).await;
+    let (mut a, a_id) = synced_user(&s).await;
+    let (_b, b_id) = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let body = json!({ "mode": "count", "rule": receipts_rule() });
+
+    // Another person's account: the same 404 as a missing one.
+    let foreign = a.post(&apply_path(&b_id), &body).await;
+    let absent = a.post(&apply_path("987654321"), &body).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND);
+    assert_eq!(foreign.body, absent.body);
+    let r = a.post(&apply_path("x"), &body).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+
+    // Invalid rules: field paths under `rule`, no value echoed.
+    let mut bad = receipts_rule();
+    bad["actions"] = json!([{ "action": "forward_to", "address": "not an address" }]);
+    let r = a
+        .post(&apply_path(&a_id), &json!({ "mode": "apply", "rule": bad }))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(
+        r.json()["fields"][0]["field"],
+        "rule.actions[0]",
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("not an address"));
+    let mut empty = receipts_rule();
+    empty["conditions"] = json!([]);
+    let r = a
+        .post(
+            &apply_path(&a_id),
+            &json!({ "mode": "count", "rule": empty }),
+        )
+        .await;
+    assert_eq!(
+        r.json()["fields"][0]["field"],
+        "rule.conditions",
+        "{}",
+        r.body
+    );
+
+    // Unknown fields, an unknown mode, no rule, not an object.
+    for bad in [
+        json!({ "mode": "count", "rule": receipts_rule(), "folderId": "1" }),
+        json!({ "mode": "delete", "rule": receipts_rule() }),
+        json!({ "mode": "count" }),
+        json!([1]),
+    ] {
+        let r = a.post(&apply_path(&a_id), &bad).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad}: {}", r.body);
+    }
+    // A body over 256 KiB.
+    let r = a
+        .post(
+            &apply_path(&a_id),
+            &json!({ "mode": "count", "rule": receipts_rule(), "pad": "x".repeat(300_000) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+
+    // Without the CSRF token.
+    a.csrf = None;
+    let r = a
+        .send(
+            Method::POST,
+            &apply_path(&a_id),
+            Some(&json!({ "mode": "apply", "rule": receipts_rule() })),
+            &[],
+        )
+        .await;
+    assert_eq!(r.code(), "csrf_rejected");
+    assert!(!f.imap.received("MOVE"));
+}
+
+#[tokio::test]
+async fn apply_requests_are_rate_limited() {
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.mail_filter_apply.max = 3;
+    let (_f, s) = start(None, Some(&policies)).await;
+    let (mut c, id) = synced_user(&s).await;
+    let body = json!({ "mode": "count", "rule": receipts_rule() });
+    for _ in 0..3 {
+        let r = c.post(&apply_path(&id), &body).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    // Counted first: also a request for an account that is not there.
+    let r = c.post(&apply_path("987654321"), &body).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    // Its own limit: reading the filters still works.
+    assert_eq!(c.get(&path(&id)).await.status, StatusCode::OK);
+}
+
+// ------------------------------------------------- the Mail Server's filter host
+
+/// The `mail.trust_withdrawn` entries' details, oldest first.
+async fn trust_entries(s: &TestServer) -> Vec<Value> {
+    s.state
+        .db()
+        .call(|c| {
+            let mut stmt = c.prepare(
+                "SELECT details FROM audit_log WHERE action = 'mail.trust_withdrawn' ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .map(|d| serde_json::from_str(&d).unwrap())
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// The administrator's separate filter host (Mail Server → Sieve Host): the
+/// stored mail passwords would go there, so changing it is a re-pointed mail
+/// server: "Confirm It Is You" while Mailbox Login uses the Mail Server, the
+/// stored passwords deleted (audited), and the account follows at the next
+/// sign-in.
+#[tokio::test]
+async fn a_new_filter_host_is_handled_like_a_repointed_mail_server() {
+    let (f, s) = start(None, None).await;
+    let (mut c, id) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let view = c.get(&path(&id)).await.json();
+    assert_eq!(view["host"], "127.0.0.1");
+    assert_eq!(view["port"], 4190);
+    assert_eq!(view["customServer"], false);
+    let imap_port = s
+        .state
+        .db()
+        .call(|c| wemailit_server::store::mail_server(c))
+        .await
+        .unwrap()
+        .map(|m| wemailit_server::mail::mail_server_endpoints(&m).0.port)
+        .unwrap();
+    let server = |sieve: Option<&str>| {
+        let mut body = json!({ "kind": "other", "privateNetwork": true,
+            "imap": { "host": "127.0.0.1", "port": imap_port, "security": "tls" },
+            "smtp": { "host": "127.0.0.1", "port": imap_port, "security": "tls" } });
+        if let Some(h) = sieve {
+            body["sieveHost"] = json!(h);
+        }
+        body
+    };
+
+    // Needs a fresh "Confirm It Is You".
+    let mut admin = s.client();
+    assert_eq!(
+        admin
+            .login(common::ADMIN_EMAIL, common::ADMIN_PASSWORD)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let r = admin
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &server(Some("localhost")),
+        )
+        .await;
+    assert_eq!(r.code(), "confirm_required", "{}", r.body);
+    // The IMAP host itself as the filter host is the default: no change.
+    let before = trust_entries(&s).await.len();
+    admin.confirm_password(common::ADMIN_PASSWORD).await;
+    let r = admin
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &server(Some("127.0.0.1")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(trust_entries(&s).await.len(), before);
+
+    let r = admin
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &server(Some("localhost")),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let entries = trust_entries(&s).await;
+    let last = entries.last().unwrap();
+    assert_eq!(last["filterServerChanged"], true, "{last}");
+    assert_eq!(last["mailServerChanged"], false, "{last}");
+    assert!(
+        last["mailPasswordsDeleted"].as_u64().unwrap() >= 1,
+        "{last}"
+    );
+
+    // The stored password is gone: nothing is sent anywhere.
+    let commands = f.sieve.commands().len();
+    let r = c.get(&path(&id)).await;
+    assert_eq!(r.code(), "mail_authentication_failed", "{}", r.body);
+    assert_eq!(f.sieve.commands().len(), commands);
+
+    // Signing in again stores the password with the account now pointing at
+    // the new filter host (allowed for exactly that host on 4190).
+    let (mut c, id2) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    assert_eq!(id2, id, "the same account, not a new one");
+    let r = c.get(&path(&id)).await;
+    if r.status == StatusCode::OK {
+        let view = r.json();
+        assert_eq!(view["host"], "localhost", "{view}");
+        assert_eq!(view["port"], 4190, "{view}");
+        assert_eq!(view["customServer"], true, "{view}");
+    } else {
+        // Something else listens on this machine's 4190: still not the fake.
+        assert_eq!(r.code(), "filter_service_failed", "{}", r.body);
+    }
+    assert_eq!(f.sieve.commands().len(), commands);
+    // The policy allows the filter host on 4190 only.
+    let policy = s
+        .state
+        .db()
+        .call(|c| wemailit_server::mail::stored_connect_policy(c))
+        .await
+        .unwrap();
+    let expected = wemailit_core::ConnectPolicy::server()
+        .allow_endpoint("127.0.0.1", imap_port, true)
+        .unwrap()
+        .allow_endpoint("localhost", 4190, true)
+        .unwrap();
+    assert_eq!(policy, expected);
+}
+
+/// The `mail.filter_applied` entries: actor, whether a client address was
+/// recorded, details.
+async fn apply_entries(s: &TestServer) -> Vec<(String, bool, Value)> {
+    s.state
+        .db()
+        .call(|c| {
+            let mut stmt = c.prepare(
+                "SELECT actor, client_ip IS NOT NULL, details FROM audit_log \
+                 WHERE action = 'mail.filter_applied' ORDER BY id",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .map(|(a, b, d)| (a, b, serde_json::from_str(&d).unwrap()))
+                .collect())
+        })
+        .await
+        .unwrap()
+}
+
+/// An apply that changed mail is audited (a count is not): the person, the
+/// account, the kind of change and the counts, never the rule's text or its
+/// folder names. An apply also counts as a mail action (`mail_action`).
+#[tokio::test]
+async fn applies_are_audited_and_count_as_mail_actions() {
+    let mut policies = wemailit_server::throttle::Policies::default();
+    policies.mail_action.max = 2;
+    let (f, s) = start(None, Some(&policies)).await;
+    f.imap.add_mailbox("Secret Projects", None);
+    f.imap
+        .add_message("INBOX", "<r1@example.org>", "Your receipt 1", "One.");
+    let (mut c, id) = synced_user(&s).await;
+    let mut rule = receipts_rule();
+    rule["conditions"] =
+        json!([{ "field": "subject", "op": "contains", "value": "hidden-receipt-text" }]);
+    rule["actions"] = json!([{ "action": "move_to", "folder": "Secret Projects" }]);
+    let ask = |mode: &str, rule: &Value| json!({ "mode": mode, "rule": rule });
+
+    // Counting: no entry, and not a mail action.
+    for _ in 0..3 {
+        let r = c.post(&apply_path(&id), &ask("count", &rule)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    assert_eq!(apply_entries(&s).await.len(), 0);
+
+    // Applying (nothing matches the text): one entry, with counts only.
+    let r = c.post(&apply_path(&id), &ask("apply", &rule)).await;
+    assert_eq!(r.json()["outcome"], "applied", "{}", r.body);
+    let entries = apply_entries(&s).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let (actor, has_ip, details) = &entries[0];
+    assert_eq!(actor, ADA);
+    assert!(has_ip);
+    assert_eq!(details["account"].to_string(), id);
+    assert_eq!(details["method"], "mailbox_login");
+    assert_eq!(details["target"], "folder");
+    assert_eq!(details["matched"], 0);
+    assert_eq!(details["changed"], 0);
+    let text = details.to_string();
+    assert!(!text.contains("hidden-receipt-text"), "{text}");
+    assert!(!text.contains("Secret Projects"), "{text}");
+
+    // Flags only.
+    let mut flags = rule.clone();
+    flags["conditions"] = json!([{ "field": "subject", "op": "contains", "value": "receipt" }]);
+    flags["actions"] = json!([{ "action": "mark_read" }]);
+    let r = c.post(&apply_path(&id), &ask("apply", &flags)).await;
+    assert_eq!(r.json()["outcome"], "applied", "{}", r.body);
+    let entries = apply_entries(&s).await;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(entries[1].2["target"], "flags_only");
+    assert_eq!(entries[1].2["changed"], 1);
+
+    // The mail action limit (2 a minute here) is used up by the two
+    // applies: a third is refused, counting still works.
+    let r = c.post(&apply_path(&id), &ask("apply", &flags)).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    assert_eq!(r.code(), "rate_limited");
+    let r = c.post(&apply_path(&id), &ask("count", &flags)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(apply_entries(&s).await.len(), 2);
+    assert_eq!(f.imap.uids("Secret Projects").len(), 0);
 }

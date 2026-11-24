@@ -1,12 +1,16 @@
-//! Filters (Settings → Filters): `mail_filters` and `mail_save_filters`, an
-//! account's filter rules kept on its mail server
-//! ([`wemailit_core::filters`]). The server's `GET` and
-//! `PUT /mail/accounts/{accountId}/filters`
+//! Filters (Settings → Filters): `mail_filters`, `mail_save_filters` and
+//! `mail_apply_filter`, an account's filter rules kept on its mail server
+//! ([`wemailit_core::filters`]) and Apply To Mail Already Here
+//! ([`wemailit_core::filter_apply`]). The server's `GET` and
+//! `PUT /mail/accounts/{accountId}/filters` and
+//! `POST /mail/accounts/{accountId}/filters/apply`
 //! (`crates/wemailit-server/src/api/filters.rs`), with the same wire shapes,
 //! validation and error mapping.
 //!
-//! Every request counts towards the `filters` window (30 a minute, the
-//! server's `mail_filters`) before the account is looked at.
+//! Every read or save counts towards the `filters` window (30 a minute, the
+//! server's `mail_filters`), every apply request towards `filter_apply` (20 a
+//! minute, the server's `mail_filter_apply`), before the account is looked
+//! at. Applying (not counting) also takes one of the mail action slots.
 //!
 //! # Validation
 //!
@@ -461,8 +465,13 @@ impl FilterLimitsView {
 pub struct FiltersView {
     /// The account.
     pub account_id: String,
-    /// The mail host the filters are kept on (the account's IMAP host).
+    /// The host the filters are kept on: the account's filter server
+    /// setting (Server Settings), else its IMAP host.
     pub host: String,
+    /// The filter service's port: the setting's, else 4190.
+    pub port: u16,
+    /// Whether the account names its own filter server.
+    pub custom_server: bool,
     /// Whether they could be read.
     pub status: FiltersStatus,
     /// `ready`: the version to send back when saving (opaque).
@@ -471,6 +480,9 @@ pub struct FiltersView {
     pub editable: bool,
     /// The rules, in order (empty unless `editable`).
     pub rules: Vec<FilterRule>,
+    /// Show Sieve Code: each rule's part of the stored script, as text (same
+    /// order as `rules`; empty when not found).
+    pub code: Vec<String>,
     /// The active script when it was made elsewhere: read-only.
     pub made_elsewhere: Option<MadeElsewhereView>,
     /// The scripts on the mail server.
@@ -503,10 +515,13 @@ impl FiltersView {
         Self {
             account_id: account.0.to_string(),
             host,
+            port: wemailit_core::managesieve::DEFAULT_PORT,
+            custom_server: false,
             status,
             version: None,
             editable: false,
             rules: Vec::new(),
+            code: Vec::new(),
             made_elsewhere: None,
             scripts: Vec::new(),
             attachments: false,
@@ -537,6 +552,8 @@ impl FiltersView {
             FilterContent::Editable { rules } => {
                 view.editable = true;
                 view.rules = rules.into_iter().map(Into::into).collect();
+                view.code = set.code;
+                view.code.resize(view.rules.len(), String::new());
             }
             FilterContent::MadeElsewhere(made) => {
                 let (reason, format_version) = elsewhere_reason(made.reason);
@@ -555,14 +572,26 @@ impl FiltersView {
     }
 
     fn of(account: AccountId, filters: Filters) -> Self {
-        match filters.state {
+        let mut view = match filters.state {
             FiltersState::Ready(set) => Self::ready(account, filters.host, set),
             FiltersState::SignInRefused => {
                 Self::new(account, filters.host, FiltersStatus::SignInRefused)
             }
             // `Unavailable`, and anything a newer engine adds.
             _ => Self::new(account, filters.host, FiltersStatus::Unavailable),
-        }
+        };
+        view.port = filters.port;
+        view.custom_server = filters.custom_server;
+        view
+    }
+
+    /// Where `config`'s filters are kept, on this view.
+    fn kept_at(mut self, config: &wemailit_core::AccountConfig) -> Self {
+        let (server, custom) = config.filter_server();
+        self.host = server.host;
+        self.port = server.port;
+        self.custom_server = custom;
+        self
     }
 }
 
@@ -819,17 +848,21 @@ pub(super) async fn save_filters(
         SaveOutcome::Saved {
             filters, warnings, ..
         } => {
-            // The host as read is the account's IMAP host. The rules are
-            // saved: a failed lookup leaves the host empty, never turns the
-            // answer into an error.
-            let host = mail
+            // Where the filters are kept, as read. The rules are saved: a
+            // failed lookup leaves the host empty, never turns the answer
+            // into an error.
+            let config = mail
                 .accounts()
                 .await
                 .ok()
                 .and_then(|accounts| accounts.into_iter().find(|a| a.id == account))
-                .map_or_else(String::new, |a| a.config.imap.host.trim().to_owned());
+                .map(|a| a.config);
+            let mut view = FiltersView::ready(account, String::new(), filters);
+            if let Some(config) = &config {
+                view = view.kept_at(config);
+            }
             FiltersSaveResult {
-                filters: Some(FiltersView::ready(account, host, filters)),
+                filters: Some(view),
                 warnings,
                 ..FiltersSaveResult::outcome(FiltersSaveOutcome::Saved)
             }
@@ -856,6 +889,239 @@ pub(super) async fn save_filters(
         // `Unavailable`, and anything a newer engine adds: nothing saved.
         _ => FiltersSaveResult::outcome(FiltersSaveOutcome::Unavailable),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Apply To Mail Already Here (`mail_apply_filter`)
+// ---------------------------------------------------------------------------
+
+/// Largest arguments of `mail_apply_filter`, in bytes of JSON: the server's
+/// body limit for the apply route (256 KiB).
+pub const MAX_APPLY_ARGS_BYTES: usize = 256 * 1024;
+
+/// `FilterApplyMode`: count only, or carry the rule out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterApplyMode {
+    /// Count the matching messages in Inbox; nothing changes.
+    Count,
+    /// Change them (at most `cap` in one go, newest first).
+    Apply,
+}
+
+/// `FilterApplyRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilterApplyRequest {
+    /// Count or apply.
+    pub mode: FilterApplyMode,
+    /// The rule (it need not be saved yet).
+    pub rule: FilterRule,
+}
+
+/// `{ accountId, request }` (the server's path and body).
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApplyFilterArgs {
+    /// Account id.
+    pub account_id: i64,
+    /// What to do.
+    pub request: FilterApplyRequest,
+}
+
+/// `FilterApplyOutcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterApplyOutcome {
+    /// Counted; nothing changed.
+    Counted,
+    /// Carried out.
+    Applied,
+    /// The rule checks a header WeMailIt does not keep (A Header).
+    CannotCheck,
+    /// The rule only forwards or copies: nothing applies to old mail.
+    NothingToApply,
+    /// The rule moves to a folder the account does not have.
+    FolderMissing,
+}
+
+/// `FilterNotApplied`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterNotApplied {
+    /// Forward To: old mail is never forwarded.
+    ForwardTo,
+    /// Copy To Folder.
+    CopyTo,
+}
+
+/// `FilterApplyResult`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterApplyResult {
+    /// What happened.
+    pub outcome: FilterApplyOutcome,
+    /// The folder looked at: the account's Inbox.
+    pub folder_id: String,
+    /// Its name.
+    pub folder_name: String,
+    /// Messages kept for that folder.
+    pub total: u32,
+    /// Messages looked at (the newest, at most 50 000).
+    pub scanned: u32,
+    /// Messages that match.
+    pub matched: u32,
+    /// `applied`: messages changed.
+    pub changed: u32,
+    /// `applied`: messages the mail server did not change.
+    pub failed: u32,
+    /// `applied`: matching messages over `cap`, left as they are.
+    pub remaining: u32,
+    /// `applied`: messages moved whose Mark Read or Flag could not be set
+    /// (also counted in `failed`).
+    pub partly_changed: u32,
+    /// The most messages changed in one go.
+    pub cap: u32,
+    /// Actions never applied to mail already here.
+    pub not_applied: Vec<FilterNotApplied>,
+    /// `cannot_check`: the header the rule checks.
+    pub header: Option<String>,
+    /// `folder_missing`: the folder the rule names.
+    pub missing_folder: Option<String>,
+}
+
+impl FilterApplyResult {
+    /// The engine's answer on the wire.
+    pub fn of(r: wemailit_core::filter_apply::RuleApplication) -> Self {
+        use wemailit_core::filter_apply::{ApplyOutcome, NotApplied};
+        let (outcome, header, missing_folder) = match r.outcome {
+            ApplyOutcome::Counted => (FilterApplyOutcome::Counted, None, None),
+            ApplyOutcome::Applied => (FilterApplyOutcome::Applied, None, None),
+            ApplyOutcome::CannotCheck { header } => {
+                (FilterApplyOutcome::CannotCheck, Some(header), None)
+            }
+            ApplyOutcome::FolderMissing { folder } => {
+                (FilterApplyOutcome::FolderMissing, None, Some(folder))
+            }
+            // `NothingToApply`, and anything a newer engine adds.
+            _ => (FilterApplyOutcome::NothingToApply, None, None),
+        };
+        Self {
+            outcome,
+            folder_id: r.folder.0.to_string(),
+            folder_name: r.folder_name,
+            total: r.total,
+            scanned: r.scanned,
+            matched: r.matched,
+            changed: r.changed,
+            failed: r.failed,
+            remaining: r.remaining,
+            partly_changed: r.partly_changed,
+            cap: r.cap,
+            not_applied: r
+                .not_applied
+                .into_iter()
+                .map(|n| match n {
+                    NotApplied::CopyTo => FilterNotApplied::CopyTo,
+                    NotApplied::ForwardTo => FilterNotApplied::ForwardTo,
+                })
+                .collect(),
+            header,
+            missing_folder,
+        }
+    }
+}
+
+/// The `422` for problems of the one rule of an apply request (`rule.…`,
+/// the server's `invalid_rule`).
+pub(super) fn invalid_rule(problems: &[sieve::RuleProblem]) -> CommandError {
+    CommandError::validation(
+        problems
+            .iter()
+            .take(MAX_PROBLEMS)
+            .map(|p| {
+                let code = serde_json::to_value(p.problem)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "invalid".to_owned());
+                let field = problem_field(p);
+                let field = field
+                    .strip_prefix("rules[0]")
+                    .map_or_else(|| "rule".to_owned(), |rest| format!("rule{rest}"));
+                field_error(field, &code, p.problem.to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Maps an engine error of an apply request (the server's `apply_error`).
+pub(super) fn apply_error(err: &MailError) -> CommandError {
+    match err.code {
+        MailCode::Busy => CommandError::mail_busy(
+            "Other changes to your mail are still being made, or too many connections to mail \
+             servers are open right now. Wait a moment and try again.",
+        ),
+        MailCode::InvalidInput if err.field == Some("folder") => {
+            CommandError::validation(vec![field_error(
+                "rule",
+                "no_inbox",
+                "This account has no Inbox WeMailIt knows of yet. Sync the account, then try again.",
+            )])
+        }
+        MailCode::InvalidInput => CommandError::validation(vec![field_error(
+            "rule",
+            "invalid",
+            "This rule cannot be applied.",
+        )]),
+        _ => super::error::action_error(err),
+    }
+}
+
+/// `mail_apply_filter`: Apply To Mail Already Here, one rule carried out
+/// once on the messages already in the account's Inbox (counted first with
+/// `count`). `args` is the raw JSON: like the server, only an object is
+/// read as the request.
+pub(super) async fn apply_filter(
+    host: &MailHost,
+    args: Value,
+) -> Result<FilterApplyResult, CommandError> {
+    host.hit_filter_apply()?;
+    if !args.get("request").is_some_and(Value::is_object) {
+        return Err(CommandError::invalid_body());
+    }
+    let args: ApplyFilterArgs = super::mail::parse(args)?;
+    let account = AccountId(id(args.account_id)?);
+    let rule: sieve::Rule = args.request.rule.into();
+    if let Err(problems) = sieve::validate_rules(std::slice::from_ref(&rule)) {
+        return Err(invalid_rule(&problems));
+    }
+    let mode = match args.request.mode {
+        FilterApplyMode::Count => wemailit_core::filter_apply::ApplyMode::Count,
+        FilterApplyMode::Apply => wemailit_core::filter_apply::ApplyMode::Apply,
+    };
+    let mail = host.mail()?;
+    if mode == wemailit_core::filter_apply::ApplyMode::Count {
+        return mail
+            .apply_filter_rule(account, rule, mode)
+            .await
+            .map(FilterApplyResult::of)
+            .map_err(|e| apply_error(&e));
+    }
+    // Changing mail: an action slot, in a task of its own that neither a
+    // closed window nor app exit cuts off (as `mail_move`).
+    let slot = host.action_slot()?;
+    let guard = host.in_flight().start();
+    let task = tokio::spawn(async move {
+        let _held = (slot, guard);
+        mail.apply_filter_rule(account, rule, mode).await
+    });
+    match task.await {
+        Ok(Ok(result)) => Ok(FilterApplyResult::of(result)),
+        Ok(Err(e)) => Err(apply_error(&e)),
+        Err(_) => Err(CommandError::internal()),
+    }
 }
 
 #[cfg(test)]
@@ -1146,6 +1412,97 @@ mod tests {
             &mail,
             "mail_save_filters",
             json!({ "accountId": 1, "request": { "version": huge, "rules": [] } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "payload_too_large");
+    }
+
+    /// Apply To Mail Already Here counts before anything is looked at, a bad
+    /// request too; nothing reaches an engine (there is none).
+    #[tokio::test]
+    async fn apply_requests_are_rate_limited() {
+        let policy = Policy {
+            filter_apply: WindowLimit {
+                max: 2,
+                window: Duration::from_secs(60),
+            },
+            ..Policy::desktop()
+        };
+        let mail = MailHost::with_policy(None, policy);
+        let ok = json!({ "accountId": 1, "request": { "mode": "count", "rule": sample() } });
+        let e = dispatch(&mail, "mail_apply_filter", ok.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code.as_str(), "internal");
+        let e = dispatch(&mail, "mail_apply_filter", json!({ "accountId": 1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code.as_str(), "invalid_body");
+        let e = dispatch(&mail, "mail_apply_filter", ok).await.unwrap_err();
+        assert_eq!((e.code.as_str(), e.status), ("rate_limited", 429));
+        assert!(e.retry_after_seconds.is_some());
+        // The filters window is a separate one.
+        let e = dispatch(&mail, "mail_filters", json!({ "accountId": 1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code.as_str(), "internal");
+        assert_eq!(
+            Policy::desktop().filter_apply,
+            WindowLimit {
+                max: 20,
+                window: Duration::from_secs(60)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn apply_arguments_are_checked_before_the_engine() {
+        let mail = MailHost::new(None);
+        for bad in [
+            json!({ "accountId": 1 }),
+            json!({ "accountId": 1, "request": [] }),
+            json!({ "accountId": 1, "request": { "mode": "count" } }),
+            json!({ "accountId": 1, "request": { "mode": "delete", "rule": sample() } }),
+            json!({ "accountId": 1, "request": { "mode": "count", "rule": sample(), "x": 1 } }),
+            json!({ "accountId": "1", "request": { "mode": "count", "rule": sample() } }),
+        ] {
+            let e = dispatch(&mail, "mail_apply_filter", bad.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(e.code.as_str(), "invalid_body", "{bad}");
+        }
+        let e = dispatch(
+            &mail,
+            "mail_apply_filter",
+            json!({ "accountId": 0, "request": { "mode": "count", "rule": sample() } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.code.as_str(), "not_found");
+        // A rule that is not valid: its problems, under "rule".
+        let mut nameless = sample();
+        nameless["name"] = json!("");
+        let e = dispatch(
+            &mail,
+            "mail_apply_filter",
+            json!({ "accountId": 1, "request": { "mode": "apply", "rule": nameless } }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.status, 422);
+        let found = fields(&e);
+        assert!(
+            !found.is_empty() && found.iter().all(|(f, _)| f.starts_with("rule")),
+            "{found:?}"
+        );
+        // Larger than the server's body limit.
+        let mut big = sample();
+        big["name"] = json!("x".repeat(MAX_APPLY_ARGS_BYTES + 1));
+        let e = dispatch(
+            &mail,
+            "mail_apply_filter",
+            json!({ "accountId": 1, "request": { "mode": "count", "rule": big } }),
         )
         .await
         .unwrap_err();

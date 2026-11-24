@@ -107,6 +107,11 @@ interface ReadingPaneProps {
   several?: SeveralChosen | null | undefined;
   phone?: PhoneReader | undefined;
   narrow?: NarrowReader | undefined;
+  /**
+   * The wide layout: More is a working menu (Create Rule From This Message) when the mail
+   * has filters; without it More is not available yet.
+   */
+  wideMore?: { onMore: () => void; moreOpen: boolean } | undefined;
   /** The More button of the phone or two-pane toolbar (the focus comes back to it). */
   moreRef?: RefObject<HTMLButtonElement | null> | undefined;
   /**
@@ -313,6 +318,7 @@ export function ReadingPane({
   several,
   phone,
   narrow,
+  wideMore,
   moreRef,
   movedAway = false,
   listedByItself = false,
@@ -604,10 +610,27 @@ export function ReadingPane({
             <InertButton label="Open in New Window" className="icon-btn opt-narrow">
               <Icon name="expand" />
             </InertButton>
-            <InertButton label="More Actions" className="btn btn-ghost">
-              <Icon name="more" />
-              <span className="lbl-core">More</span>
-            </InertButton>
+            {wideMore ? (
+              <button
+                ref={moreRef}
+                type="button"
+                className="btn btn-ghost"
+                aria-label="More Actions"
+                title="More Actions"
+                aria-haspopup="menu"
+                aria-expanded={wideMore.moreOpen}
+                disabled={!enabled}
+                onClick={wideMore.onMore}
+              >
+                <Icon name="more" />
+                <span className="lbl-core">More</span>
+              </button>
+            ) : (
+              <InertButton label="More Actions" className="btn btn-ghost">
+                <Icon name="more" />
+                <span className="lbl-core">More</span>
+              </InertButton>
+            )}
           </>
         )}
       </div>

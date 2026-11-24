@@ -703,6 +703,10 @@ export class FakeServer implements ApiClients {
   busyFilters = false;
   /** Tests: what the next filter saves meet, one entry per save. */
   readonly nextFilterSaves: FakeFilterSaveTrouble[] = [];
+  /** Tests: what the next Apply To Mail Already Here requests meet (then normal again). */
+  readonly nextFilterApplies: ("busy" | "throttled")[] = [];
+  /** Filters: the account's own filter server (desktop Server Settings); null: the default. */
+  filterServer: { host: string; port: number } | null = null;
   /** The rules and version of each person's filters, by address. */
   private readonly filterState = new Map<string, { rules: FilterRuleWire[]; version: number }>();
   /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
@@ -3282,7 +3286,10 @@ export class FakeServer implements ApiClients {
   private filtersView(email: string, box: FakeMailbox): Record<string, unknown> {
     const base = {
       accountId: box.account.id,
-      host: "mail.example.test",
+      host: this.filterServer?.host ?? "mail.example.test",
+      port: this.filterServer?.port ?? 4190,
+      customServer: this.filterServer !== null,
+      code: [] as string[],
       attachments: this.filtersAttachments,
       maxRedirects: this.filtersMaxRedirects,
       limits: FAKE_FILTER_LIMITS,
@@ -3311,6 +3318,11 @@ export class FakeServer implements ApiClients {
       version: `v${String(state.version)}`,
       editable: elsewhere === null,
       rules,
+      // Show Sieve Code: what a real server would hold, roughly (text only).
+      code: rules.map(
+        (r) =>
+          `# wemailit:rule {"id":${JSON.stringify(r.id)},"name":${JSON.stringify(r.name)}}\nif ${r.match === "all" ? "allof" : "anyof"} (…) {\n  …\n}`,
+      ),
       madeElsewhere: elsewhere,
       scripts: [
         { name: elsewhere ? elsewhere.scriptName : "wemailit", active: true },
@@ -3416,6 +3428,113 @@ export class FakeServer implements ApiClients {
     });
   }
 
+  /**
+   * `POST /mail/accounts/{id}/filters/apply` like the server's: the rule is checked on
+   * the stored Inbox messages (A Header cannot be: `cannot_check`), and carried out with
+   * the fake's own flag and move actions. Forward To and Copy To are never applied;
+   * Delete is a move to Trash.
+   */
+  private applyFilter(box: FakeMailbox, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      (body.mode !== "count" && body.mode !== "apply") ||
+      !isObject(body.rule) ||
+      Object.keys(body).some((k) => k !== "mode" && k !== "rule")
+    )
+      return err(400, "invalid_body", "The request could not be read.");
+    const trouble = this.nextFilterApplies.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "Other changes of yours are still running.");
+    if (trouble === "throttled")
+      return err(429, "rate_limited", "Too many requests.", { retryAfterSeconds: 30 });
+    const rule = body.rule as unknown as FilterRuleWire;
+    const problems = filterProblems([rule]).map((p) => ({
+      ...p,
+      field: p.field.replace(/^rules\[0\]/, "rule"),
+    }));
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const inbox = box.folders.find((f) => f.role === "inbox");
+    if (!inbox)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: "rule", code: "no_inbox", message: "No Inbox yet." }],
+      });
+    const metas = box.synced
+      ? box.conversations
+          .filter((c) => c.folderId === inbox.id)
+          .flatMap((c) => c.messages.map((m) => m.meta as unknown as FakeMeta))
+      : [];
+    const cap = this.limits.maxActionMessages;
+    const notApplied: string[] = [];
+    if (rule.actions.some((a) => a.action === "forward_to")) notApplied.push("forward_to");
+    if (rule.actions.some((a) => a.action === "copy_to")) notApplied.push("copy_to");
+    const result = (outcome: string, extra: Record<string, unknown> = {}): Answer =>
+      ok({
+        outcome,
+        folderId: inbox.id,
+        folderName: inbox.name,
+        total: metas.length,
+        scanned: 0,
+        matched: 0,
+        changed: 0,
+        failed: 0,
+        remaining: 0,
+        partlyChanged: 0,
+        cap,
+        notApplied,
+        header: null,
+        missingFolder: null,
+        ...extra,
+      });
+    const header = rule.conditions.find((c) => c.field === "header");
+    if (header) return result("cannot_check", { header: header.header });
+    const seen = rule.actions.some((a) => a.action === "mark_read") ? true : null;
+    const flagged = rule.actions.some((a) => a.action === "flag") ? true : null;
+    const move = rule.actions.find((a) => a.action === "move_to" || a.action === "move_to_trash");
+    if (seen === null && flagged === null && !move) return result("nothing_to_apply");
+    const target =
+      move?.action === "move_to_trash"
+        ? box.folders.find((f) => f.role === "trash")
+        : move?.action === "move_to"
+          ? box.folders.find((f) => f.name === move.folder)
+          : undefined;
+    if (move && !target)
+      return result("folder_missing", {
+        missingFolder: "folder" in move ? move.folder : "Trash",
+      });
+    const matches = metas.filter((m) => fakeRuleMatches(rule, m));
+    const counts = { scanned: metas.length, matched: matches.length };
+    if (body.mode === "count") return result("counted", counts);
+    const chosen = matches
+      .filter(
+        (m) =>
+          move !== undefined ||
+          (seen !== null && !m.flags.seen) ||
+          (flagged !== null && !m.flags.flagged),
+      )
+      .slice(0, cap);
+    const ids = chosen.map((m) => m.id);
+    let failed = 0;
+    if (ids.length > 0 && (seen !== null || flagged !== null)) {
+      const done = this.mailAction(box, inbox, "flags", { messageIds: ids, seen, flagged });
+      if (done.status !== 200) return done;
+    }
+    if (ids.length > 0 && target) {
+      const done = this.mailAction(box, inbox, "move", {
+        messageIds: ids,
+        targetFolderId: target.id,
+      });
+      if (done.status !== 200) return done;
+      failed = (done.body as { failed: number }).failed;
+    }
+    return result("applied", {
+      ...counts,
+      changed: ids.length - failed,
+      failed,
+      remaining: Math.max(0, matches.length - cap),
+    });
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -3441,6 +3560,18 @@ export class FakeServer implements ApiClients {
       );
     if (route === "PUT sync-settings/") return this.putSyncSettings(session.email, body);
     if (route === "GET sync-status/") return ok(this.syncStatusOf(session.email, box));
+    if (
+      method === "POST" &&
+      parts.length === 4 &&
+      parts[0] === "accounts" &&
+      parts[2] === "filters" &&
+      parts[3] === "apply"
+    ) {
+      if (this.filtersForbidden || session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      if (!box || id !== box.account.id) return notFound;
+      return this.applyFilter(box, body);
+    }
     if (route === "GET accounts/{id}/filters" || route === "PUT accounts/{id}/filters") {
       if (this.filtersForbidden || session.method === "single_sign_on")
         return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
@@ -3553,6 +3684,73 @@ export class FakeServer implements ApiClients {
         return err(404, "not_found", "No such API endpoint");
     }
   }
+}
+
+/** The stored message fields the fake's Apply To Mail Already Here looks at. */
+interface FakeMeta {
+  id: string;
+  subject?: string | null;
+  from: { address: string }[];
+  to: { address: string }[];
+  cc: { address: string }[];
+  flags: { seen: boolean; flagged: boolean };
+  hasAttachments: boolean;
+  size: number;
+}
+
+/** Sieve's `:matches` (`*`, `?`, `\` escapes) as a whole-text pattern, ignoring case. */
+function fakeGlob(pattern: string): RegExp {
+  let out = "";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const c = pattern.charAt(i);
+    if (c === "\\" && i + 1 < pattern.length) {
+      i += 1;
+      out += pattern.charAt(i).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    } else if (c === "*") out += ".*";
+    else if (c === "?") out += ".";
+    else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "is");
+}
+
+function fakeText(op: string, value: string, have: string): boolean {
+  const a = have.toLowerCase();
+  const b = value.toLowerCase();
+  switch (op) {
+    case "is":
+      return a === b;
+    case "begins_with":
+      return a.startsWith(b);
+    case "ends_with":
+      return a.endsWith(b);
+    case "matches_pattern":
+      return fakeGlob(value).test(have);
+    default:
+      return a.includes(b);
+  }
+}
+
+/** Whether a stored message matches the rule (A Header is never checked here). */
+function fakeRuleMatches(rule: FilterRuleWire, m: FakeMeta): boolean {
+  const one = (c: FilterRuleWire["conditions"][number]): boolean => {
+    switch (c.field) {
+      case "from":
+        return m.from.some((a) => fakeText(c.op, c.value, a.address));
+      case "to_or_cc":
+        return [...m.to, ...m.cc].some((a) => fakeText(c.op, c.value, a.address));
+      case "subject":
+        return typeof m.subject === "string" && fakeText(c.op, c.value, m.subject);
+      case "size": {
+        const limit = c.amount * (c.unit === "mb" ? 1024 * 1024 : 1024);
+        return c.op === "larger_than" ? m.size > limit : m.size < limit;
+      }
+      case "has_attachment":
+        return m.hasAttachments;
+      default:
+        return false;
+    }
+  };
+  return rule.match === "all" ? rule.conditions.every(one) : rule.conditions.some(one);
 }
 
 interface FakeMailbox {

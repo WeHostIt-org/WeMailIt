@@ -135,6 +135,35 @@ pub fn read_script(script: &[u8]) -> ScriptReading<'_> {
     elsewhere(Elsewhere::Changed)
 }
 
+/// The stored Sieve text of each rule of `script`, in order, when it reads
+/// as [`ScriptReading::Ours`] (empty otherwise): from the rule's
+/// `# wemailit:rule` line to its closing `}`, with LF line endings. For Show
+/// Sieve Code: exactly what is stored, never written again from the rules.
+pub fn rule_code(script: &[u8]) -> Vec<String> {
+    if !matches!(read_script(script), ScriptReading::Ours(_)) {
+        return Vec::new();
+    }
+    let Ok(text) = std::str::from_utf8(script) else {
+        return Vec::new();
+    };
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        if line.starts_with(RULE_PREFIX) {
+            current = Some(vec![line]);
+            continue;
+        }
+        if let Some(block) = current.as_mut() {
+            block.push(line);
+            if line == "}" {
+                blocks.push(block.join("\n"));
+                current = None;
+            }
+        }
+    }
+    blocks
+}
+
 /// The format version in a first line that starts with WeMailIt's header
 /// prefix: `0`, or digits without a leading zero, followed by the end of the
 /// line or a non-digit. `None` when the line is not WeMailIt's header.

@@ -294,9 +294,65 @@ describe("mail actions with server mail", () => {
 
   it("the actions without a route stay not available", async () => {
     await serverMail();
-    for (const name of ["Tag", "Open in New Window", "More Actions"]) {
+    for (const name of ["Tag", "Open in New Window"]) {
       expect(action(name), name).toHaveAttribute("aria-disabled", "true");
       expect(action(name), name).toHaveAccessibleDescription("Not Available Yet");
     }
+  });
+
+  it("More: Create Rule From This Message saves a rule from the open message", async () => {
+    const fake = await serverMail();
+    fireEvent.click(action("More Actions"));
+    const menu = screen.getByRole("menu", { name: "More Actions" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Create Rule From This Message…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create Rule From This Message" });
+    expect(
+      await within(dialog).findByRole("checkbox", { name: /Is From sender@example.test/ }),
+    ).toBeChecked();
+    expect(within(dialog).getByRole("textbox", { name: "Subject Text" })).toHaveValue(
+      "Welcome to the Test Mailbox",
+    );
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "Move It To" }), {
+      target: { value: "Archive" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Rule" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Create Rule From This Message" })).toBeNull();
+    });
+    expect(
+      within(reader()).getByText(/was saved on .*, switched on, as your last rule/),
+    ).toBeInTheDocument();
+    const put = fake.exchanges.filter((e) => e.method === "PUT" && e.path.endsWith("/filters"));
+    expect(put).toHaveLength(1);
+    const rules = (put[0]?.request as { rules: { enabled: boolean; conditions: unknown[] }[] })
+      .rules;
+    expect(rules[rules.length - 1]).toMatchObject({
+      enabled: true,
+      conditions: [{ field: "from", op: "is", value: "sender@example.test" }],
+      actions: [{ action: "move_to", folder: "Archive" }],
+    });
+  });
+
+  it("the right-click menu ends with Create Rule From This Message", async () => {
+    await serverMail();
+    const first = options()[0];
+    if (!first) throw new Error("a row");
+    fireEvent.contextMenu(first, { clientX: 40, clientY: 40 });
+    const menu = screen.getByRole("menu", { name: /Conversation Actions/ });
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items[items.length - 1]).toHaveAccessibleName("Create Rule From This Message…");
+    fireEvent.click(items[items.length - 1] as HTMLElement);
+    expect(
+      await screen.findByRole("dialog", { name: "Create Rule From This Message" }),
+    ).toBeInTheDocument();
+  });
+
+  it("sample data has no Create Rule From This Message", async () => {
+    await renderApp();
+    expect(action("More Actions")).toHaveAttribute("aria-disabled", "true");
+    const first = options()[0];
+    if (!first) throw new Error("a row");
+    fireEvent.contextMenu(first, { clientX: 40, clientY: 40 });
+    expect(screen.queryByRole("menuitem", { name: /Create Rule/ })).toBeNull();
   });
 });

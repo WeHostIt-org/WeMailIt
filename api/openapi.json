@@ -932,7 +932,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (Mailbox Login is on and checks passwords against this server, and the change gives it another IMAP server)",
+            "description": "`forbidden`, `csrf_rejected`, or `confirm_required` (Mailbox Login is on and checks passwords against this server, and the change gives it another IMAP server or another separate filter host)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3520,6 +3520,155 @@
           },
           "504": {
             "description": "`filter_service_failed`: the filter service did not answer in time (load the filters again to see whether the save finished)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/accounts/{accountId}/filters/apply": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Apply To Mail Already Here: one filter rule, carried out once on the\nmessages already in the account's Inbox (the mail server's filters only\nsee new mail).",
+        "description": "`count` counts the matching messages and changes nothing; `apply` changes\nthem, at most `cap` (1000) in one go, the newest first, with the mail\nwindow's own actions: Mark Read and Flag set the flags, Move To Folder\nmoves, and Delete moves to Trash (nothing is deleted permanently). Forward\nTo is never applied to old mail and Copy To Folder is not either\n(`notApplied`). The rule is checked by WeMailIt on the messages it keeps\n(the newest 50 000): From, To Or Cc, Subject, Size and Has An Attachment;\na rule with A Header cannot be checked here (`cannot_check`), and nothing\nchanges. Each address or subject is compared by its first 1000\ncharacters. A move to a folder the account lacks, or Delete without a\nTrash folder, is `folder_missing` before anything changes. The move is\nmade first, then the flags on the moved messages; messages moved whose\nflags could not be set are counted in `partlyChanged` (and `failed`). The\nrule need not be saved.",
+        "operationId": "apply_filter",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FilterApplyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Counted, applied, or why not (see `outcome`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilterApplyResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 256 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: the rule is invalid (`rule.conditions[0]` …, codes as for saving), or the account has no Inbox yet (`rule`, `no_inbox`); nothing changed. Or `mail_action_refused` (the mail server cannot move safely, a read-only folder) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (20 apply requests a minute; an `apply` also counts as a mail action, 120 a minute), or `mail_busy`: other changes of yours or another count or apply of yours are still running, too many are running on the server, or checking the stored messages took longer than 10 seconds; nothing changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
             "content": {
               "application/json": {
                 "schema": {
@@ -6952,6 +7101,145 @@
         ],
         "description": "What a rule does with a matching message."
       },
+      "FilterApplyMode": {
+        "type": "string",
+        "description": "Count only, or carry the rule out.",
+        "enum": [
+          "count",
+          "apply"
+        ]
+      },
+      "FilterApplyOutcome": {
+        "type": "string",
+        "description": "What an apply request found or did.",
+        "enum": [
+          "counted",
+          "applied",
+          "cannot_check",
+          "nothing_to_apply",
+          "folder_missing"
+        ]
+      },
+      "FilterApplyRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/accounts/{accountId}/filters/apply`.",
+        "required": [
+          "mode",
+          "rule"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/FilterApplyMode",
+            "description": "Count or apply."
+          },
+          "rule": {
+            "$ref": "#/components/schemas/FilterRule",
+            "description": "The rule, as in the filters (it need not be saved yet). Whether it is\nswitched on does not matter here."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FilterApplyResult": {
+        "type": "object",
+        "description": "The answer to an apply request.",
+        "required": [
+          "outcome",
+          "folderId",
+          "folderName",
+          "total",
+          "scanned",
+          "matched",
+          "changed",
+          "failed",
+          "remaining",
+          "partlyChanged",
+          "cap",
+          "notApplied"
+        ],
+        "properties": {
+          "cap": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The most messages changed in one go.",
+            "minimum": 0
+          },
+          "changed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`applied`: messages changed.",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`applied`: messages the mail server did not change.",
+            "minimum": 0
+          },
+          "folderId": {
+            "type": "string",
+            "description": "The folder looked at: the account's Inbox."
+          },
+          "folderName": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "header": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`cannot_check`: the header the rule checks."
+          },
+          "matched": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages that match the rule.",
+            "minimum": 0
+          },
+          "missingFolder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`folder_missing`: the folder the rule names."
+          },
+          "notApplied": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterNotApplied"
+            },
+            "description": "Actions of the rule that are never applied to mail already here."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/FilterApplyOutcome",
+            "description": "What happened."
+          },
+          "partlyChanged": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`applied`: messages the rule was carried out on only in part: moved,\nbut Mark Read or Flag could not be set (or is not known to be). Also\ncounted in `failed`.",
+            "minimum": 0
+          },
+          "remaining": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`applied`: matching messages over `cap`, left as they are (apply\nagain for the next ones).",
+            "minimum": 0
+          },
+          "scanned": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages looked at (the newest, at most 50 000).",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Messages WeMailIt keeps for that folder.",
+            "minimum": 0
+          }
+        }
+      },
       "FilterCondition": {
         "oneOf": [
           {
@@ -7167,6 +7455,14 @@
           "any"
         ]
       },
+      "FilterNotApplied": {
+        "type": "string",
+        "description": "An action of the rule never applied to mail already here.",
+        "enum": [
+          "forward_to",
+          "copy_to"
+        ]
+      },
       "FilterRule": {
         "type": "object",
         "description": "One filter rule. Rules run in list order.",
@@ -7363,9 +7659,12 @@
         "required": [
           "accountId",
           "host",
+          "port",
+          "customServer",
           "status",
           "editable",
           "rules",
+          "code",
           "scripts",
           "attachments",
           "limits"
@@ -7378,6 +7677,17 @@
           "attachments": {
             "type": "boolean",
             "description": "The server can check for attachments (Sieve `mime`)."
+          },
+          "code": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Show Sieve Code: for each rule (same order), its part of the script\nstored on the mail server, as text (empty when it could not be\nfound). Shown as text, never as HTML."
+          },
+          "customServer": {
+            "type": "boolean",
+            "description": "Whether the filters are kept on another host or port than the IMAP\nhost on 4190."
           },
           "editable": {
             "type": "boolean",
@@ -7396,7 +7706,7 @@
           },
           "host": {
             "type": "string",
-            "description": "The mail host the filters are kept on (the account's IMAP host)."
+            "description": "The host the filters are kept on: the account's IMAP host, or the\nfilter host the administrator set for the mail server."
           },
           "limits": {
             "$ref": "#/components/schemas/FilterLimitsView",
@@ -7420,6 +7730,12 @@
             ],
             "format": "int32",
             "description": "The server's `MAXREDIRECTS`, if announced.",
+            "minimum": 0
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The filter service's port (4190, or the account's own setting on the\ndesktop app).",
             "minimum": 0
           },
           "rules": {

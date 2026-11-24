@@ -132,6 +132,10 @@ pub struct Policies {
     /// service (ManageSieve), so this is low: a page load and a few saves a
     /// minute are far below it.
     pub mail_filters: WindowLimit,
+    /// Apply To Mail Already Here (`POST /mail/accounts/{accountId}/filters/apply`,
+    /// counting and applying) per signed-in user. Each request may look at
+    /// up to 50 000 stored messages and change up to 1000.
+    pub mail_filter_apply: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -147,6 +151,13 @@ pub struct Policies {
     pub known_address_ttl: i64,
     /// Upper bound on tracked keys per scope.
     pub max_entries: usize,
+}
+
+impl WindowLimit {
+    /// At most `max` events a minute.
+    const fn per_minute(max: u32) -> Self {
+        Self { max, window: 60 }
+    }
 }
 
 impl Default for Policies {
@@ -222,14 +233,9 @@ impl Default for Policies {
                 max: 120,
                 window: 60,
             },
-            mail_images: WindowLimit {
-                max: 30,
-                window: 60,
-            },
-            mail_filters: WindowLimit {
-                max: 30,
-                window: 60,
-            },
+            mail_images: WindowLimit::per_minute(30),
+            mail_filters: WindowLimit::per_minute(30),
+            mail_filter_apply: WindowLimit::per_minute(20),
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -290,6 +296,8 @@ pub enum Scope {
     MailImages,
     /// Filter reads and saves per signed-in user.
     MailFilters,
+    /// Apply To Mail Already Here requests per signed-in user.
+    MailFilterApply,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

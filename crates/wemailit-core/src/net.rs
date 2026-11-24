@@ -664,6 +664,16 @@ impl ConnectPolicy {
     /// ([`ConnectPolicy::check_endpoint_address`] with `mail_port`), so an
     /// administrator's endpoint entry for the IMAP server covers its filter
     /// service and nothing else.
+    ///
+    /// With `custom` (the account names its own filter server in Server
+    /// Settings, [`crate::config::AccountConfig::filters`]) the host and port
+    /// are instead checked exactly as a mail server endpoint the person
+    /// entered: [`ConnectPolicy::check_endpoint_port`] here, and every address
+    /// with [`ConnectPolicy::check_endpoint_address`] on that port. On the
+    /// `server` preset that means only the standard mail ports and what the
+    /// administrator allowed (an allowed host, network or port, or an endpoint
+    /// entry for exactly this host and port); 4190 is never added to the
+    /// standard ports.
     pub(crate) fn check_managesieve(
         &self,
         host: &str,
@@ -671,7 +681,14 @@ impl ConnectPolicy {
         mail_host: &str,
         mail_port: u16,
         sieve_port: u16,
+        custom: bool,
     ) -> Result<()> {
+        if custom {
+            if endpoint_host(host).is_empty() {
+                return Err(Error::PolicyDenied("no filter server host".into()));
+            }
+            return self.check_endpoint_port(host, port);
+        }
         if port == 0 || port != sieve_port {
             return Err(Error::PolicyDenied(format!(
                 "port {port} is not the ManageSieve port"
@@ -956,6 +973,11 @@ impl Dialer {
     /// `host` equal to the account's IMAP host `mail_host`, only on
     /// `sieve_port` ([`ConnectPolicy::check_managesieve`]), addresses vetted as
     /// for the IMAP endpoint (`mail_host` on `mail_port`).
+    ///
+    /// With `custom`, `host` and `port` are the account's own filter server
+    /// setting, checked and vetted as a mail server endpoint the person
+    /// entered (see [`ConnectPolicy::check_managesieve`]).
+    #[allow(clippy::too_many_arguments)]
     pub async fn connect_managesieve(
         &self,
         host: &str,
@@ -963,15 +985,17 @@ impl Dialer {
         mail_host: &str,
         mail_port: u16,
         sieve_port: u16,
+        custom: bool,
         limit: Duration,
     ) -> Result<TcpStream> {
         let deadline = Instant::now() + limit;
         let policy = self.policy();
         let host = host.trim();
         let mail_host = mail_host.trim();
-        policy.check_managesieve(host, port, mail_host, mail_port, sieve_port)?;
+        policy.check_managesieve(host, port, mail_host, mail_port, sieve_port, custom)?;
+        let address_port = if custom { port } else { mail_port };
         let addrs = self
-            .resolve_and_vet(&policy, host, port, mail_port, deadline)
+            .resolve_and_vet(&policy, host, port, address_port, deadline)
             .await?;
         connect_vetted(addrs, deadline).await
     }
