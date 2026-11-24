@@ -22,6 +22,8 @@
     "allow-mail-sync-settings",
     "allow-mail-set-sync-settings",
     "allow-mail-sync-status",
+    "allow-mail-filters",
+    "allow-mail-save-filters",
     "allow-account-list",
     "allow-account-detect",
     "allow-account-add",

@@ -24,6 +24,10 @@ import type {
   ApiClients,
   AuthClient,
   FieldProblem,
+  FilterLimitsWire,
+  FilterRuleWire,
+  FiltersStatus,
+  MadeElsewhereWire,
   MailClient,
   MailLimits,
   NewPeoplePolicy,
@@ -97,6 +101,66 @@ export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
 /** See `FakeServer.nextDownloads`. */
 export type FakeDownloadTrouble = "busy" | "unavailable";
+
+/**
+ * See `FakeServer.nextFilterSaves`: what the next filter saves meet. The outcomes are the
+ * server's `FiltersSaveResult` outcomes (nothing saved; `over_quota` is `not_accepted`
+ * over the server's limits); `warnings` saves with a warning; `invalid` is `422
+ * validation_failed` on the first rule's first condition; `failed` and `timeout` are
+ * `502`/`504 filter_service_failed`; `busy` `429 mail_busy`; `throttled` `429
+ * rate_limited`; `noStoredPassword` `422 mail_authentication_failed`.
+ */
+export type FakeFilterSaveTrouble =
+  | "changed_elsewhere"
+  | "not_accepted"
+  | "over_quota"
+  | "no_space"
+  | "missing_extensions"
+  | "name_taken"
+  | "unavailable"
+  | "sign_in_refused"
+  | "warnings"
+  | "invalid"
+  | "failed"
+  | "timeout"
+  | "busy"
+  | "throttled"
+  | "noStoredPassword";
+
+/** Filter limits as the real server's (wemailit-core `filters`). */
+export const FAKE_FILTER_LIMITS: FilterLimitsWire = {
+  maxRules: 500,
+  maxNameChars: 100,
+  maxValueBytes: 1000,
+  maxHeaderNameBytes: 100,
+  maxFolderBytes: 1000,
+  maxAddressBytes: 254,
+};
+
+/** The fake mailbox's rules at the start (fictional). */
+export const FAKE_FILTER_RULES: readonly FilterRuleWire[] = [
+  {
+    id: "rnews",
+    name: "Newsletters",
+    enabled: true,
+    match: "any",
+    conditions: [
+      { field: "header", header: "List-Id", op: "contains", value: "news.example.test" },
+      { field: "from", op: "ends_with", value: "@news.example.test" },
+    ],
+    actions: [{ action: "move_to", folder: "Archive" }, { action: "mark_read" }],
+    stop: true,
+  },
+  {
+    id: "rlarge",
+    name: "Large Files",
+    enabled: false,
+    match: "all",
+    conditions: [{ field: "size", op: "larger_than", amount: 10, unit: "mb" }],
+    actions: [{ action: "flag" }],
+    stop: false,
+  },
+];
 
 /** See `FakeServer.nextActions`. */
 export type FakeActionTrouble =
@@ -424,6 +488,58 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The server's checks of a rule list (a subset, with its paths and codes). */
+function filterProblems(rules: FilterRuleWire[]): FieldProblem[] {
+  const problems: FieldProblem[] = [];
+  const add = (field: string, code: string, message: string) => {
+    problems.push({ field, code, message });
+  };
+  if (rules.length > FAKE_FILTER_LIMITS.maxRules)
+    add("rules", "too_many", "Use at most 500 rules.");
+  const seen = new Set<string>();
+  rules.forEach((rule, i) => {
+    const at = `rules[${String(i)}]`;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(rule.id)) add(`${at}.id`, "bad_id", "Not a rule id.");
+    else if (seen.has(rule.id)) add(`${at}.id`, "duplicate_id", "Two rules have this id.");
+    seen.add(rule.id);
+    if (!rule.name.trim()) add(`${at}.name`, "empty_name", "Give the rule a name.");
+    else if (
+      rule.name.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "_").length >
+      FAKE_FILTER_LIMITS.maxNameChars
+    )
+      add(`${at}.name`, "too_long", "Use at most 100 characters.");
+    if (rule.conditions.length === 0)
+      add(`${at}.conditions`, "no_conditions", "Add at least one condition.");
+    rule.conditions.forEach((c, j) => {
+      const here = `${at}.conditions[${String(j)}]`;
+      if (c.field === "header" && !/^[!-9;-~]{1,100}$/.test(c.header))
+        add(here, "bad_header_name", "Enter a header name without spaces, such as List-Id.");
+      else if (c.field === "size" && (c.amount < 1 || c.amount > 999_999))
+        add(here, "bad_size", "Enter a whole number, such as 10.");
+      else if ("value" in c && !c.value.trim()) add(here, "empty_value", "Enter what to look for.");
+    });
+    if (rule.actions.length === 0) add(`${at}.actions`, "no_actions", "Add at least one action.");
+    let moves = 0;
+    let forwards = 0;
+    const trash = rule.actions.some((a) => a.action === "move_to_trash");
+    rule.actions.forEach((a, j) => {
+      const here = `${at}.actions[${String(j)}]`;
+      if (a.action === "move_to") {
+        moves += 1;
+        if (moves > 1) add(here, "two_moves", "A message can only be moved to one folder.");
+        else if (trash) add(here, "move_and_trash", "Choose either Move To Folder or Delete.");
+      }
+      if ("folder" in a && !a.folder) add(here, "no_folder", "Choose a folder.");
+      if (a.action === "forward_to") {
+        forwards += 1;
+        if (forwards > 1) add(here, "two_forwards", "A rule can forward to one address.");
+        else if (!isEmail(a.address)) add(here, "bad_address", "Enter one full email address.");
+      }
+    });
+  });
+  return problems;
+}
+
 class Lockout {
   private readonly failures = new Map<string, { count: number; until: number }>();
   constructor(private readonly policy: { free: number; base: number; max: number }) {}
@@ -569,6 +685,26 @@ export class FakeServer implements ApiClients {
   syncProblems: SyncProblemWire[] = [];
   /** Tests: `PUT /mail/sync-settings` answers `403 partial_mail_access`. */
   partialMailAccess = false;
+  /** Filters: `ready`, or the filter service is missing or refuses the sign-in. */
+  filtersStatus: FiltersStatus = "ready";
+  /** Filters: the active script was made elsewhere (read-only); null: WeMailIt's own. */
+  filtersMadeElsewhere: MadeElsewhereWire | null = null;
+  /** Filters: the other scripts on the mail server (not active). */
+  filterScripts: string[] = [];
+  /** Filters: the server can check for attachments (Sieve `mime`). */
+  filtersAttachments = true;
+  /** Filters: the server's `MAXREDIRECTS`; null when it does not announce one. */
+  filtersMaxRedirects: number | null = 4;
+  /** Tests: the filter requests answer `403 forbidden` (as for a single sign-on session). */
+  filtersForbidden = false;
+  /** Tests: reading the filters answers `502 filter_service_failed`. */
+  failingFilters = false;
+  /** Tests: reading the filters answers `429 mail_busy` (a save for the account is under way). */
+  busyFilters = false;
+  /** Tests: what the next filter saves meet, one entry per save. */
+  readonly nextFilterSaves: FakeFilterSaveTrouble[] = [];
+  /** The rules and version of each person's filters, by address. */
+  private readonly filterState = new Map<string, { rules: FilterRuleWire[]; version: number }>();
   /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
   readonly transmitted: {
     from: string;
@@ -3133,6 +3269,153 @@ export class FakeServer implements ApiClients {
     };
   }
 
+  private filtersOf(email: string): { rules: FilterRuleWire[]; version: number } {
+    let state = this.filterState.get(email);
+    if (!state) {
+      state = { rules: structuredClone([...FAKE_FILTER_RULES]), version: 1 };
+      this.filterState.set(email, state);
+    }
+    return state;
+  }
+
+  /** `FiltersView` of one person's (only) account. */
+  private filtersView(email: string, box: FakeMailbox): Record<string, unknown> {
+    const base = {
+      accountId: box.account.id,
+      host: "mail.example.test",
+      attachments: this.filtersAttachments,
+      maxRedirects: this.filtersMaxRedirects,
+      limits: FAKE_FILTER_LIMITS,
+    };
+    if (this.filtersStatus !== "ready")
+      return {
+        ...base,
+        status: this.filtersStatus,
+        version: null,
+        editable: false,
+        rules: [],
+        madeElsewhere: null,
+        scripts: [],
+        forwardLimit: null,
+      };
+    const state = this.filtersOf(email);
+    const elsewhere = this.filtersMadeElsewhere;
+    const rules = elsewhere ? [] : state.rules;
+    const forwarding = rules.filter(
+      (r) => r.enabled && r.actions.some((a) => a.action === "forward_to"),
+    ).length;
+    const max = this.filtersMaxRedirects;
+    return {
+      ...base,
+      status: "ready",
+      version: `v${String(state.version)}`,
+      editable: elsewhere === null,
+      rules,
+      madeElsewhere: elsewhere,
+      scripts: [
+        { name: elsewhere ? elsewhere.scriptName : "wemailit", active: true },
+        ...this.filterScripts.map((name) => ({ name, active: false })),
+      ],
+      forwardLimit:
+        max !== null && forwarding > max
+          ? { forwardingRules: forwarding, maxRedirects: max }
+          : null,
+    };
+  }
+
+  /** `PUT /mail/accounts/{id}/filters` like the server's: read, compare, write. */
+  private putFilters(email: string, box: FakeMailbox, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      typeof body.version !== "string" ||
+      !Array.isArray(body.rules) ||
+      Object.keys(body).some((k) => k !== "version" && k !== "rules")
+    )
+      return err(400, "invalid_body", "The request could not be read.");
+    const state = this.filtersOf(email);
+    const asked = /^v[0-9]{1,9}$/.test(body.version) ? Number(body.version.slice(1)) : 0;
+    if (asked < 1 || asked > state.version)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: "version", code: "unknown_version", message: "Load the filters again." }],
+      });
+    const rules = body.rules as FilterRuleWire[];
+    const problems = filterProblems(rules);
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const outcome = (name: string, extra: Record<string, unknown> = {}): Answer =>
+      ok({
+        outcome: name,
+        filters: null,
+        warnings: false,
+        missingExtensions: [],
+        overQuota: false,
+        scriptName: null,
+        ...extra,
+      });
+    const trouble = this.nextFilterSaves.shift();
+    switch (trouble) {
+      case "invalid":
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            {
+              field: "rules[0].conditions[0]",
+              code: "empty_value",
+              message: "Enter what to look for.",
+            },
+          ],
+        });
+      case "failed":
+        return err(
+          502,
+          "filter_service_failed",
+          "The filter service of the mail server refused the request. Nothing was saved.",
+        );
+      case "timeout":
+        return err(
+          504,
+          "filter_service_failed",
+          "The filter service of the mail server did not answer in time. Nothing was saved.",
+        );
+      case "busy":
+        return err(429, "mail_busy", "These filters are being saved already.");
+      case "throttled":
+        return err(429, "rate_limited", "Too many filter requests.", { retryAfterSeconds: 30 });
+      case "noStoredPassword":
+        return err(422, "mail_authentication_failed", "No password is saved for this account.");
+      case "changed_elsewhere":
+        // Someone else saved in the meantime: the version moves on.
+        state.version += 1;
+        return outcome("changed_elsewhere");
+      case "over_quota":
+        return outcome("not_accepted", { overQuota: true });
+      case "missing_extensions":
+        return outcome("missing_extensions", { missingExtensions: ["mime", "copy"] });
+      case "name_taken":
+        return outcome("name_taken", { scriptName: "wemailit" });
+      case "not_accepted":
+      case "no_space":
+      case "unavailable":
+      case "sign_in_refused":
+        return outcome(trouble);
+      case "warnings":
+      case undefined:
+        break;
+    }
+    if (this.filtersStatus !== "ready") return outcome(this.filtersStatus);
+    if (this.filtersMadeElsewhere) return outcome("read_only");
+    if (asked !== state.version) return outcome("changed_elsewhere");
+    state.rules = structuredClone(rules);
+    state.version += 1;
+    return ok({
+      outcome: "saved",
+      filters: this.filtersView(email, box),
+      warnings: trouble === "warnings",
+      missingExtensions: [],
+      overQuota: false,
+      scriptName: null,
+    });
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -3158,6 +3441,22 @@ export class FakeServer implements ApiClients {
       );
     if (route === "PUT sync-settings/") return this.putSyncSettings(session.email, body);
     if (route === "GET sync-status/") return ok(this.syncStatusOf(session.email, box));
+    if (route === "GET accounts/{id}/filters" || route === "PUT accounts/{id}/filters") {
+      if (this.filtersForbidden || session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      if (!box || id !== box.account.id) return notFound;
+      if (method === "GET") {
+        if (this.failingFilters)
+          return err(
+            502,
+            "filter_service_failed",
+            "The filter service of the mail server could not be reached securely.",
+          );
+        if (this.busyFilters) return err(429, "mail_busy", "The filters are busy.");
+        return ok(this.filtersView(session.email, box));
+      }
+      return this.putFilters(session.email, box, body);
+    }
     if (!box) return notFound;
     if (
       method === "GET" &&

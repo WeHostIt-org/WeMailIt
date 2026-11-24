@@ -212,6 +212,102 @@ impl FakeImap {
     }
 }
 
+/// A running fake ManageSieve server (the filter service, STARTTLS on
+/// `127.0.0.1`). It stops when the test's Tokio runtime ends.
+///
+/// Point an engine at it with [`TestHooks::with_sieve_port`] (the account's
+/// mail host must be `127.0.0.1`) and trust [`FakeManageSieve::certificate_der`]
+/// with [`TestHooks::trust_roots`]. A script containing `BROKEN` is refused, one
+/// containing `WARN` gets warnings, one larger than the quota (100 000 bytes)
+/// is refused as over quota. It announces `MAXREDIRECTS 4`.
+pub struct FakeManageSieve {
+    server: crate::managesieve::fake::FakeSieve,
+    cert: Vec<u8>,
+}
+
+impl std::fmt::Debug for FakeManageSieve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeManageSieve")
+            .field("port", &self.server.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeManageSieve {
+    /// Starts a server that accepts `user` with `password` and offers the Sieve
+    /// `extensions` (space-separated; `None`: Dovecot Pigeonhole's usual list,
+    /// with `mime`).
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(user: &str, password: &str, extensions: Option<&str>) -> Self {
+        use crate::managesieve::fake::{FakeSieve, FakeSieveConfig};
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+        let defaults = FakeSieveConfig::default();
+        let config = FakeSieveConfig {
+            tls: FakeTls::StartTls(cert.server_config.clone()),
+            user: user.to_owned(),
+            password: password.to_owned(),
+            extensions: extensions.map_or(defaults.extensions.clone(), str::to_owned),
+            ..defaults
+        };
+        let server = FakeSieve::start(config).await;
+        Self {
+            server,
+            cert: cert.cert.to_vec(),
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.server.port
+    }
+
+    /// The server certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// The scripts, by name.
+    pub fn scripts(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
+        self.server.with(|s| s.scripts.clone())
+    }
+
+    /// The active script's name.
+    pub fn active(&self) -> Option<String> {
+        self.server.with(|s| s.active.clone())
+    }
+
+    /// Stores `script` as `name` (as another program would), and makes it
+    /// active if `active`.
+    pub fn put(&self, name: &str, script: &[u8], active: bool) {
+        self.server.with(|s| {
+            s.scripts.insert(name.to_owned(), script.to_vec());
+            if active {
+                s.active = Some(name.to_owned());
+            }
+        });
+    }
+
+    /// Sets the largest script accepted.
+    pub fn set_quota(&self, bytes: usize) {
+        self.server.with(|s| s.quota = bytes);
+    }
+
+    /// Command names received so far, in order (for example `PUTSCRIPT`).
+    pub fn commands(&self) -> Vec<String> {
+        self.server.with(|s| s.commands.clone())
+    }
+
+    /// Answers a correct sign-in with `reply` instead (for example
+    /// `NO "Sieve is off"`); `None` accepts it again.
+    pub fn set_auth_reply(&self, reply: Option<&str>) {
+        let reply = reply.map(str::to_owned);
+        self.server.with(|s| s.auth_reply = reply);
+    }
+}
+
 /// What a [`FakeSmtp`] does besides accepting mail.
 #[derive(Debug, Clone, Default)]
 pub struct FakeSmtpOptions {

@@ -1,7 +1,7 @@
 /**
  * Settings in the desktop app (design/mockups/desktop-accounts.html), opened with the
  * Settings button at the bottom of the rail: a top bar with Back To Mail, and the
- * Settings navigation with Accounts, Mail (when the engine runs) and Appearance. Rendered inside the mail window's
+ * Settings navigation with Accounts, Mail and Filters (when the engine runs) and Appearance. Rendered inside the mail window's
  * grid, in place of the top bar and the workspace.
  */
 
@@ -15,15 +15,24 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { MailSettingsPage } from "../settings/MailSettingsPage.tsx";
+import { FiltersPage } from "../settings/FiltersPage.tsx";
+import type { FiltersClient } from "../settings/filtersModel.ts";
+import { useLeaveGuard } from "../settings/leaveGuard.tsx";
 import type { SyncSettingsClient } from "../settings/syncSettings.ts";
 import { AccountsPage } from "./AccountsPage.tsx";
+import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { AddAccountPage } from "./AddAccountPage.tsx";
 
-type Page = "accounts" | "add" | "mail" | "appearance";
+type Page = "accounts" | "add" | "mail" | "filters" | "appearance";
 
-const NAV: { page: "accounts" | "mail" | "appearance"; icon: IconName; label: string }[] = [
+const NAV: {
+  page: "accounts" | "mail" | "filters" | "appearance";
+  icon: IconName;
+  label: string;
+}[] = [
   { page: "accounts", icon: "mail", label: "Accounts" },
   { page: "mail", icon: "refresh", label: "Mail" },
+  { page: "filters", icon: "filter", label: "Filters" },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
 
@@ -41,6 +50,8 @@ export interface DesktopSettingsProps {
   sync?: SyncSettingsClient | null | undefined;
   /** After the sync choice was saved. */
   onSyncSaved?: (() => void) | undefined;
+  /** The rules kept on the mail server (Settings → Filters); without it there is no Filters page. */
+  filters?: FiltersClient | null | undefined;
 }
 
 export function DesktopSettings({
@@ -52,6 +63,7 @@ export function DesktopSettings({
   owner,
   sync,
   onSyncSaved,
+  filters,
 }: DesktopSettingsProps) {
   const [page, setPage] = useState<Page>("accounts");
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
@@ -86,6 +98,18 @@ export function DesktopSettings({
     };
   }, [client, reload]);
 
+  // Unsaved changes in the rule editor: the navigation and Back To Mail ask first.
+  const leave = useLeaveGuard();
+  // Change Password from Settings → Filters (the filter service refused the sign-in).
+  const [password, setPassword] = useState<{
+    account: DesktopAccount;
+    after: () => void;
+  } | null>(null);
+  const changePassword = (email: string, after: () => void) => {
+    const account = accounts?.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    if (account) setPassword({ account, after });
+  };
+
   const refresh = useCallback(() => {
     changed.current = true;
     setReload((n) => n + 1);
@@ -109,6 +133,14 @@ export function DesktopSettings({
     );
   } else if (page === "mail" && sync) {
     content = <MailSettingsPage client={sync} app="desktop" onSaved={onSyncSaved} />;
+  } else if (page === "filters" && filters) {
+    content = (
+      <FiltersPage
+        client={filters}
+        onDirtyChange={leave.onDirtyChange}
+        onChangePassword={accounts ? changePassword : undefined}
+      />
+    );
   } else if (page === "appearance") {
     content = (
       <>
@@ -148,7 +180,13 @@ export function DesktopSettings({
   return (
     <>
       <header className="topbar settings-topbar">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => {
+            leave.guard(onBack);
+          }}
+        >
           <Icon name="chevronLeft" size="sm" />
           Back To Mail
         </button>
@@ -166,14 +204,19 @@ export function DesktopSettings({
           <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
             <p className="sub-head">Settings</p>
             <ul>
-              {NAV.filter((n) => n.page !== "mail" || sync).map((n) => (
+              {NAV.filter(
+                (n) => (n.page !== "mail" || sync) && (n.page !== "filters" || filters),
+              ).map((n) => (
                 <li key={n.page}>
                   <button
                     type="button"
                     className="menu-item"
                     aria-current={n.page === navPage ? "page" : undefined}
                     onClick={() => {
-                      setPage(n.page);
+                      if (n.page === page) return;
+                      leave.guard(() => {
+                        setPage(n.page);
+                      });
                     }}
                   >
                     <Icon name={n.icon} size="sm" />
@@ -188,6 +231,22 @@ export function DesktopSettings({
           </div>
         </div>
       </main>
+      {leave.dialog}
+      {password && (
+        <ChangePasswordDialog
+          client={client}
+          account={password.account}
+          onClose={() => {
+            setPassword(null);
+          }}
+          onSaved={(saved) => {
+            setPassword(null);
+            toast(`Password saved for ${saved.email}. WeMailIt reads the filters again.`);
+            password.after();
+            refresh();
+          }}
+        />
+      )}
     </>
   );
 }

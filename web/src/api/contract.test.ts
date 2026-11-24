@@ -235,6 +235,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/folders/{folderId}/move",
       "/mail/sync-settings",
       "/mail/sync-status",
+      "/mail/accounts/{accountId}/filters",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -270,7 +271,7 @@ describe("contract with api/openapi.json", () => {
       expect(spec.paths[path], path).toBeDefined();
   });
 
-  it("the only mail routes that change anything are sync, send, flags, move and the sync choice", () => {
+  it("the only mail routes that change anything are sync, send, flags, move, the sync choice and the filters", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))
       .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
@@ -287,6 +288,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/folders/{folderId}/sync",
       "POST /mail/messages/{messageId}/images",
       "POST /mail/search",
+      "PUT /mail/accounts/{accountId}/filters",
       "PUT /mail/sync-settings",
     ]);
   });
@@ -1125,6 +1127,207 @@ describe("contract with api/openapi.json", () => {
     expect((await mail.syncSettings?.())?.serverMinutes).toBeNull();
     expect(await mail.syncStatus?.()).toMatchObject({ nextSyncAt: null, intervalMinutes: null });
     expectContract(fake);
+  });
+
+  it("filters: every request and answer matches, in every state", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const loaded = await mail.filters?.("a1");
+    expect(loaded).toMatchObject({
+      accountId: "a1",
+      status: "ready",
+      version: "v1",
+      editable: true,
+      madeElsewhere: null,
+      maxRedirects: 4,
+      forwardLimit: null,
+      scripts: [{ name: "wemailit", active: true }],
+    });
+    expect(loaded?.rules.map((r) => r.id)).toEqual(["rnews", "rlarge"]);
+    // Every condition and action, two forwards over a limit of one.
+    fake.filtersMaxRedirects = 1;
+    const forward = (id: string, address: string) => ({
+      id,
+      name: `Forward ${id}`,
+      enabled: true,
+      match: "all" as const,
+      conditions: [{ field: "to_or_cc" as const, op: "is" as const, value: "team@example.test" }],
+      actions: [{ action: "forward_to" as const, address }],
+      stop: false,
+    });
+    const rules = [
+      ...(loaded?.rules ?? []),
+      {
+        id: "r-all_1",
+        name: "Everything",
+        enabled: true,
+        match: "all" as const,
+        conditions: [
+          { field: "from" as const, op: "contains" as const, value: "a" },
+          { field: "subject" as const, op: "begins_with" as const, value: "b" },
+          { field: "header" as const, header: "X-Tag", op: "matches_pattern" as const, value: "*" },
+          { field: "size" as const, op: "smaller_than" as const, amount: 5, unit: "kb" as const },
+          { field: "has_attachment" as const },
+        ],
+        actions: [
+          { action: "copy_to" as const, folder: "Archive" },
+          { action: "flag" as const },
+          { action: "move_to_trash" as const, folder: "Trash" },
+        ],
+        stop: true,
+      },
+      forward("f1", "one@example.net"),
+      forward("f2", "two@example.net"),
+    ];
+    const saved = await mail.saveFilters?.("a1", { version: "v1", rules });
+    expect(saved).toMatchObject({ outcome: "saved", warnings: false, scriptName: null });
+    expect(saved?.filters).toMatchObject({
+      version: "v2",
+      forwardLimit: { forwardingRules: 2, maxRedirects: 1 },
+    });
+    // An old version is not saved over; nothing changes.
+    expect(await mail.saveFilters?.("a1", { version: "v1", rules: [] })).toMatchObject({
+      outcome: "changed_elsewhere",
+      filters: null,
+    });
+    // Each refusal of the mail server is an outcome.
+    fake.nextFilterSaves.push(
+      "warnings",
+      "not_accepted",
+      "over_quota",
+      "no_space",
+      "missing_extensions",
+      "name_taken",
+      "changed_elsewhere",
+    );
+    const outcomes = [];
+    for (let i = 0; i < 7; i++) {
+      const version = (await mail.filters?.("a1"))?.version ?? "";
+      outcomes.push(await mail.saveFilters?.("a1", { version, rules }));
+    }
+    expect(outcomes.map((o) => o?.outcome)).toEqual([
+      "saved",
+      "not_accepted",
+      "not_accepted",
+      "no_space",
+      "missing_extensions",
+      "name_taken",
+      "changed_elsewhere",
+    ]);
+    expect(outcomes[0]?.warnings).toBe(true);
+    expect(outcomes[2]?.overQuota).toBe(true);
+    expect(outcomes[4]?.missingExtensions).toEqual(["mime", "copy"]);
+    expect(outcomes[5]?.scriptName).toBe("wemailit");
+    // The rules' problems come back with their paths; nothing is saved.
+    const version = (await mail.filters?.("a1"))?.version ?? "";
+    await expect(
+      mail.saveFilters?.("a1", {
+        version,
+        rules: [{ ...forward("f1", "not an address"), name: " " }, forward("f1", "x@example.net")],
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      fields: [
+        { field: "rules[0].name", code: "empty_name" },
+        { field: "rules[0].actions[0]", code: "bad_address" },
+        { field: "rules[1].id", code: "duplicate_id" },
+      ],
+    });
+    await expect(mail.saveFilters?.("a1", { version: "v999", rules })).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "version" }],
+    });
+    fake.nextFilterSaves.push("failed", "timeout", "busy", "throttled", "noStoredPassword");
+    await expect(mail.saveFilters?.("a1", { version, rules })).rejects.toMatchObject({
+      status: 502,
+      code: "filter_service_failed",
+      message: "The filter service of the mail server refused the request. Nothing was saved.",
+    });
+    await expect(mail.saveFilters?.("a1", { version, rules })).rejects.toMatchObject({
+      status: 504,
+      code: "filter_service_failed",
+    });
+    await expect(mail.saveFilters?.("a1", { version, rules })).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+      message: "These rules are being saved already. Wait a moment and try again.",
+    });
+    await expect(mail.saveFilters?.("a1", { version, rules })).rejects.toMatchObject({
+      status: 429,
+      code: "rate_limited",
+    });
+    await expect(mail.saveFilters?.("a1", { version, rules })).rejects.toMatchObject({
+      status: 422,
+      code: "mail_authentication_failed",
+    });
+    // Made elsewhere: read-only, with and without its text.
+    fake.filtersMaxRedirects = null;
+    fake.filterScripts = ["old-rules"];
+    fake.filtersMadeElsewhere = {
+      scriptName: "sogo",
+      reason: "newer_format",
+      forwardsMail: true,
+      formatVersion: 3,
+      text: 'redirect "x@example.net";',
+    };
+    expect(await mail.filters?.("a1")).toMatchObject({
+      editable: false,
+      rules: [],
+      maxRedirects: null,
+      scripts: [
+        { name: "sogo", active: true },
+        { name: "old-rules", active: false },
+      ],
+      madeElsewhere: { reason: "newer_format", formatVersion: 3 },
+    });
+    fake.filtersMadeElsewhere = {
+      scriptName: "big",
+      reason: "too_large",
+      forwardsMail: false,
+      formatVersion: null,
+      text: null,
+    };
+    expect((await mail.filters?.("a1"))?.madeElsewhere?.text).toBeNull();
+    expect(
+      await mail.saveFilters?.("a1", {
+        version: (await mail.filters?.("a1"))?.version ?? "",
+        rules,
+      }),
+    ).toMatchObject({ outcome: "read_only" });
+    fake.filtersMadeElsewhere = null;
+    // No filter service, a refused sign-in, a broken one, and a session without mail.
+    fake.filtersStatus = "unavailable";
+    expect(await mail.filters?.("a1")).toMatchObject({ status: "unavailable", version: null });
+    fake.filtersStatus = "sign_in_refused";
+    expect(await mail.filters?.("a1")).toMatchObject({ status: "sign_in_refused" });
+    fake.filtersStatus = "ready";
+    fake.failingFilters = true;
+    await expect(mail.filters?.("a1")).rejects.toMatchObject({
+      status: 502,
+      code: "filter_service_failed",
+      message: "The filter service of the mail server could not be reached securely.",
+    });
+    fake.failingFilters = false;
+    // Busy on a read: not "being saved" words (nothing of the person's is being saved).
+    fake.busyFilters = true;
+    await expect(mail.filters?.("a1")).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+      message: "The mail server is busy with these filters. Try again in a moment.",
+    });
+    fake.busyFilters = false;
+    await expect(mail.filters?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    fake.filtersForbidden = true;
+    await expect(mail.filters?.("a1")).rejects.toMatchObject({ status: 403, code: "forbidden" });
+    await expect(mail.saveFilters?.("a1", { version, rules })).rejects.toMatchObject({
+      status: 403,
+    });
+    expectContract(fake);
+    // Only the version and the rules travel.
+    for (const e of fake.exchanges.filter((x) => x.method === "PUT"))
+      expect(Object.keys(e.request as object).sort()).toEqual(["rules", "version"]);
   });
 
   it("mail actions: every request and answer matches, and nothing is deleted", async () => {

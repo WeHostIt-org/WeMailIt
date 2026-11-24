@@ -60,7 +60,11 @@ import {
   type TwoStepSettings,
   type TwoStepSetup,
   type CompleteSetupResult,
+  FieldsError,
   type FieldProblem,
+  type FiltersSaveRequestWire,
+  type FiltersSaveResultWire,
+  type FiltersWire,
   type FlagsRequestWire,
   type LoginKind,
   type LoginResult,
@@ -1419,6 +1423,8 @@ export interface MailExchange {
   syncSettings(): Promise<Reply>;
   setSyncSettings(choice: SyncChoice): Promise<Reply>;
   syncStatus(): Promise<Reply>;
+  filters(accountId: string): Promise<Reply>;
+  saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply>;
 }
 
 class HttpMailExchange implements MailExchange {
@@ -1542,6 +1548,23 @@ class HttpMailExchange implements MailExchange {
 
   syncStatus(): Promise<Reply> {
     return this.http.request("GET", "/mail/sync-status", "none");
+  }
+
+  filters(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/filters`,
+      "none",
+    );
+  }
+
+  saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/accounts/${encodeURIComponent(accountId)}/filters`,
+      "session",
+      request,
+    );
   }
 }
 
@@ -1892,6 +1915,138 @@ export class ReplyMailClient implements MailClient {
       throw new ApiError("Unexpected sync status from the server", 200);
     return body as unknown as SyncStatusWire;
   }
+
+  /**
+   * GET /mail/accounts/{id}/filters → 200 `FiltersView` (also for a server without a
+   * filter service, or one that refuses the sign-in: see `status`).
+   */
+  async filters(accountId: string): Promise<FiltersWire> {
+    const reply = await this.exchange.filters(accountId);
+    if (reply.status === 200) return filtersOf(reply.body);
+    throw filtersFailure(reply, "Loading the filters", this.texts, false);
+  }
+
+  /**
+   * PUT /mail/accounts/{id}/filters `FiltersSaveRequest` → 200 `FiltersSaveResult` (every
+   * refusal by the mail server is an `outcome`); 422 `validation_failed` is a
+   * `FieldsError` with the paths of the rules' problems.
+   */
+  async saveFilters(
+    accountId: string,
+    request: FiltersSaveRequestWire,
+  ): Promise<FiltersSaveResultWire> {
+    const reply = await this.exchange.saveFilters(accountId, {
+      version: request.version,
+      rules: request.rules,
+    });
+    if (reply.status === 200) {
+      const body = reply.body;
+      if (
+        !isObject(body) ||
+        typeof body.outcome !== "string" ||
+        !FILTER_OUTCOMES.includes(body.outcome as FiltersSaveResultWire["outcome"]) ||
+        typeof body.warnings !== "boolean" ||
+        typeof body.overQuota !== "boolean" ||
+        !Array.isArray(body.missingExtensions)
+      )
+        throw new ApiError("Unexpected answer from the server", 200);
+      const filters =
+        body.filters === null || body.filters === undefined ? null : filtersOf(body.filters);
+      if (body.outcome === "saved" && filters === null)
+        throw new ApiError("Unexpected answer from the server", 200);
+      return {
+        outcome: body.outcome as FiltersSaveResultWire["outcome"],
+        filters,
+        warnings: body.warnings,
+        missingExtensions: body.missingExtensions.filter((e): e is string => typeof e === "string"),
+        overQuota: body.overQuota,
+        scriptName: str(body.scriptName) ?? null,
+      };
+    }
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new FieldsError(
+        "Some rules need attention. Nothing was saved.",
+        422,
+        "validation_failed",
+        errorFields(reply.body),
+      );
+    if (reply.status === 400)
+      throw new ApiError(
+        "The server could not read these rules. Nothing was saved.",
+        400,
+        errorCode(reply.body),
+      );
+    throw filtersFailure(reply, "Saving the filters", this.texts, true);
+  }
+}
+
+const FILTER_OUTCOMES: readonly FiltersSaveResultWire["outcome"][] = [
+  "saved",
+  "changed_elsewhere",
+  "read_only",
+  "missing_extensions",
+  "not_accepted",
+  "no_space",
+  "name_taken",
+  "unavailable",
+  "sign_in_refused",
+];
+
+/** `403 forbidden` on the filters: a recovery or single sign-on session cannot open mail. */
+export const FILTERS_FORBIDDEN =
+  "This sign-in cannot open your mail, so it cannot read or change your filters either.";
+
+/** A failed filters reply as an `ApiError` whose message can be shown as it is. */
+function filtersFailure(reply: Reply, what: string, texts: MailTexts, saving: boolean): ApiError {
+  const code = errorCode(reply.body);
+  // WeMailIt's own wording for the filter service's trouble (never the server's text).
+  if ((reply.status === 502 || reply.status === 504) && code === "filter_service_failed") {
+    const message = errorMessage(reply.body);
+    return new ApiError(
+      message || "The filter service of the mail server could not be used. Try again later.",
+      reply.status,
+      code,
+    );
+  }
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(FILTERS_FORBIDDEN, 403, code);
+  if (reply.status === 403 && code === "csrf_rejected")
+    return new ApiError(
+      "The server refused the request. Reload the page and try again.",
+      403,
+      code,
+    );
+  if (reply.status === 404) return new ApiError("This account is no longer available.", 404, code);
+  if (reply.status === 429 && code === "mail_busy")
+    return new ApiError(
+      saving
+        ? "These rules are being saved already. Wait a moment and try again."
+        : "The mail server is busy with these filters. Try again in a moment.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError("Too many filter requests. Wait a moment and try again.", 429, code);
+  return mailFailure(reply, what, texts);
+}
+
+const FILTERS_STATUSES = ["ready", "unavailable", "sign_in_refused"];
+
+/** A `FiltersView`, checked on its shape; throws on anything else. */
+function filtersOf(body: unknown): FiltersWire {
+  if (
+    !isObject(body) ||
+    typeof body.accountId !== "string" ||
+    typeof body.host !== "string" ||
+    !FILTERS_STATUSES.includes(body.status as string) ||
+    typeof body.editable !== "boolean" ||
+    objects(body.rules) === null ||
+    objects(body.scripts) === null ||
+    typeof body.attachments !== "boolean" ||
+    !isObject(body.limits)
+  )
+    throw new ApiError("Unexpected filters from the server", 200);
+  return body as unknown as FiltersWire;
 }
 
 /** `403 partial_mail_access`: the choice applies to every account; this sign-in opens some. */

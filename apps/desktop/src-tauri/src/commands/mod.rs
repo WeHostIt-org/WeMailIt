@@ -8,7 +8,8 @@
 //! - The mail commands ([`mail::MAIL_COMMANDS`]): the local owner's mail, see
 //!   [`mail`]. Each takes one JSON object of arguments; wrong or unknown fields
 //!   are refused, and every error has the server's `{code, message, fields?}`
-//!   shape ([`error::CommandError`]).
+//!   shape ([`error::CommandError`]). The Filters commands among them
+//!   (`mail_filters`, `mail_save_filters`) are in [`filters`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -20,6 +21,7 @@
 pub mod accounts;
 pub mod attachments;
 pub mod error;
+pub mod filters;
 pub mod limits;
 pub mod mail;
 pub mod send;
@@ -58,6 +60,8 @@ pub const COMMANDS: &[&str] = &[
     "mail_sync_settings",
     "mail_set_sync_settings",
     "mail_sync_status",
+    "mail_filters",
+    "mail_save_filters",
     "account_list",
     "account_detect",
     "account_add",
@@ -148,6 +152,8 @@ mail_commands!(
     mail_sync_settings,
     mail_set_sync_settings,
     mail_sync_status,
+    mail_filters,
+    mail_save_filters,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

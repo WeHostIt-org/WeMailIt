@@ -804,6 +804,10 @@ pub struct TestHooks {
     /// refused.
     #[cfg(feature = "test-support")]
     picture_loopback_port: Option<u16>,
+    /// The filter service (ManageSieve) is asked on this port of the
+    /// account's mail host instead of 4190 (a test's local listener).
+    #[cfg(feature = "test-support")]
+    sieve_port: Option<u16>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -849,6 +853,7 @@ impl TestHooks {
         Ok(Self {
             tls: Some(crate::tls::config_with_roots(roots)?),
             picture_loopback_port: None,
+            sieve_port: None,
         })
     }
 
@@ -858,6 +863,15 @@ impl TestHooks {
     #[must_use]
     pub fn allow_picture_loopback_port(mut self, port: u16) -> Self {
         self.picture_loopback_port = Some(port);
+        self
+    }
+
+    /// Asks the filter service (ManageSieve) of an account's mail host on
+    /// `port` instead of 4190 (a test's local listener). The host is still the
+    /// account's own and every other check still applies.
+    #[must_use]
+    pub fn with_sieve_port(mut self, port: u16) -> Self {
+        self.sieve_port = Some(port);
         self
     }
 }
@@ -1429,6 +1443,14 @@ struct Inner {
     secrets: Arc<dyn SecretStore>,
     connector: Connector,
     smtp: SmtpConnector,
+    /// The filter service (ManageSieve) of the accounts' mail hosts, over the
+    /// same dialer as IMAP and SMTP ([`crate::filters`]).
+    sieve: crate::managesieve::ManageSieveConnector,
+    /// Accounts whose filters are being saved (one save per account at once).
+    filter_saves: Mutex<HashSet<AccountId>>,
+    /// The longest a filters read or save may take ([`FILTERS_TIME`];
+    /// shorter in tests).
+    filters_time: Duration,
     limits: EngineLimits,
     /// Whether client errors may say why a connection failed (desktop policy).
     detailed_connect_errors: bool,
@@ -1471,6 +1493,55 @@ struct Inner {
     /// restarted host differs from the one a window saw before, and a marker
     /// tells nothing (not when the host started). Fixed for the engine's life.
     changes_base: u64,
+}
+
+/// The longest a filters read or save may take, from the first connection
+/// attempt to the end.
+const FILTERS_TIME: Duration = Duration::from_secs(120);
+
+/// A session with an account's filter service, or why there is none.
+enum SieveOpen {
+    /// No usable filter service ([`crate::filters::FiltersState::Unavailable`]).
+    Unavailable,
+    /// The sign-in was refused ([`crate::filters::FiltersState::SignInRefused`]).
+    SignInRefused,
+    /// Signed in; the permit counts the connection until both are dropped.
+    Ready(
+        Box<crate::managesieve::ManageSieveSession>,
+        crate::net::ConnectionPermit,
+    ),
+}
+
+/// One save of an account's filters at a time; released when dropped.
+struct FilterSaveClaim {
+    inner: Arc<Inner>,
+    id: AccountId,
+}
+
+impl FilterSaveClaim {
+    fn take(inner: &Arc<Inner>, id: AccountId) -> Result<Self> {
+        let mut saves = inner
+            .filter_saves
+            .lock()
+            .map_err(|_| Error::Internal("filter save lock poisoned".into()))?;
+        if !saves.insert(id) {
+            return Err(Error::Busy(
+                "The filters of this account are being saved; try again in a moment".into(),
+            ));
+        }
+        Ok(Self {
+            inner: inner.clone(),
+            id,
+        })
+    }
+}
+
+impl Drop for FilterSaveClaim {
+    fn drop(&mut self) {
+        if let Ok(mut saves) = self.inner.filter_saves.lock() {
+            saves.remove(&self.id);
+        }
+    }
 }
 
 /// A counted reference to an account's gate. The gate is dropped from the map when
@@ -1742,6 +1813,7 @@ impl Engine {
             Arc::new(MemorySecretStore::new()),
             Connector::default(),
             SmtpConnector::default(),
+            None,
             EngineLimits::default(),
             HtmlWorker::InProcess,
             crate::remote_images::Fetcher::default(),
@@ -1762,6 +1834,7 @@ impl Engine {
         // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
         let dialer = Dialer::new(options.policy);
         let connector = Connector::default().with_dialer(dialer.clone());
+        let sieve = crate::managesieve::ManageSieveConnector::with_dialer(dialer.clone());
         let smtp = SmtpConnector::default().with_dialer(dialer);
         #[cfg(feature = "test-support")]
         let pictures = crate::remote_images::Fetcher::for_tests(
@@ -1770,12 +1843,18 @@ impl Engine {
             options.test_hooks.picture_loopback_port,
         );
         #[cfg(feature = "test-support")]
-        let (connector, smtp) = match options.test_hooks.tls {
+        let sieve = match options.test_hooks.sieve_port {
+            Some(port) => sieve.with_sieve_port(port),
+            None => sieve,
+        };
+        #[cfg(feature = "test-support")]
+        let (connector, smtp, sieve) = match options.test_hooks.tls {
             Some(tls) => (
                 connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
-                smtp.with_tls(crate::tls::TlsSource::Fixed(tls)),
+                smtp.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
+                sieve.with_tls(crate::tls::TlsSource::Fixed(tls)),
             ),
-            None => (connector, smtp),
+            None => (connector, smtp, sieve),
         };
         #[cfg(not(feature = "test-support"))]
         let TestHooks {} = options.test_hooks;
@@ -1787,17 +1866,20 @@ impl Engine {
             options.secrets,
             connector,
             smtp,
+            Some(sieve),
             options.limits,
             options.html_worker,
             pictures,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)] // the parts of an engine, each named
     fn build(
         db: Db,
         secrets: Arc<dyn SecretStore>,
         connector: Connector,
         smtp: SmtpConnector,
+        sieve: Option<crate::managesieve::ManageSieveConnector>,
         limits: EngineLimits,
         html_worker: HtmlWorker,
         pictures: crate::remote_images::Fetcher,
@@ -1836,12 +1918,18 @@ impl Engine {
             limits.account_check_interval,
         ));
         let detailed_connect_errors = !connector.policy().is_server();
+        let sieve = sieve.unwrap_or_else(|| {
+            crate::managesieve::ManageSieveConnector::with_dialer(connector.dialer().clone())
+        });
         Self {
             inner: Arc::new(Inner {
                 db,
                 secrets,
                 connector,
                 smtp,
+                sieve,
+                filter_saves: Mutex::new(HashSet::new()),
+                filters_time: FILTERS_TIME,
                 limits,
                 detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
@@ -2257,11 +2345,36 @@ impl Engine {
             Arc::new(MemorySecretStore::new()),
             connector,
             smtp,
+            None,
             limits,
             HtmlWorker::InProcess,
             crate::remote_images::Fetcher::default(),
         )
         .scope(OwnerId::local())
+    }
+
+    /// An ephemeral engine with a custom IMAP connector and filter service
+    /// connector, and `filters_time` as the time limit of a filters read or
+    /// save (normally [`FILTERS_TIME`]), for the local owner.
+    pub(crate) fn with_sieve_time(
+        connector: Connector,
+        sieve: crate::managesieve::ManageSieveConnector,
+        filters_time: Duration,
+    ) -> Scope {
+        let mut engine = Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            SmtpConnector::for_tests(crate::tls::TlsSource::Platform, true),
+            Some(sieve),
+            EngineLimits::default(),
+            HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
+        );
+        if let Some(inner) = Arc::get_mut(&mut engine.inner) {
+            inner.filters_time = filters_time;
+        }
+        engine.scope(OwnerId::local())
     }
 
     /// An ephemeral engine with custom connectors and picture fetcher (Load
@@ -2276,6 +2389,7 @@ impl Engine {
             Arc::new(MemorySecretStore::new()),
             connector,
             smtp,
+            None,
             EngineLimits::default(),
             HtmlWorker::InProcess,
             pictures,
@@ -2476,6 +2590,115 @@ impl Scope {
             .map_err(Error::connect("IMAP"))?;
         session.hold(permit);
         Ok(session)
+    }
+
+    /// Opens a signed-in session with the filter service of `account`'s mail
+    /// host, holding one of the owner's connection permits. A missing service
+    /// and a refused sign-in are states, not errors ([`crate::filters`]).
+    async fn open_sieve(&self, account: &Account) -> Result<SieveOpen> {
+        let password = self
+            .secret_get(account.id, SecretKind::ImapPassword)
+            .await?
+            .ok_or(Error::MissingSecret(account.id.0))?;
+        let permit = self.inner().connections.acquire(&self.owner).await?;
+        let mut session = match self
+            .inner()
+            .sieve
+            .connect_to_mail_host(&account.config.imap)
+            .await
+        {
+            Ok(session) => session,
+            Err(e) if crate::filters::is_unavailable(&e) => {
+                tracing::debug!(error = %Error::sieve(e), "no usable filter service");
+                return Ok(SieveOpen::Unavailable);
+            }
+            Err(e) => return Err(Error::sieve(e)),
+        };
+        match session
+            .authenticate_plain(account.config.login_name(), &password)
+            .await
+        {
+            Ok(()) => Ok(SieveOpen::Ready(Box::new(session), permit)),
+            // A user name or password with a NUL cannot be sent in a PLAIN
+            // sign-in (nothing was sent): to the filter service it is a
+            // sign-in that cannot work, not a request to load again.
+            Err(
+                Error::AuthenticationFailed(_)
+                | Error::CredentialsRefused(_)
+                | Error::InvalidConfig { .. },
+            ) => Ok(SieveOpen::SignInRefused),
+            Err(e) => Err(Error::sieve(e)),
+        }
+    }
+
+    /// [`OwnerHandle::filters`].
+    pub(crate) async fn filters(&self, id: AccountId) -> Result<crate::filters::Filters> {
+        use crate::filters::{Filters, FiltersState};
+        let access = self.access(id, Access::Shared).await?;
+        let account = &access.account;
+        let host = account.config.imap.host.trim().to_owned();
+        let work = async {
+            Ok::<_, Error>(match self.open_sieve(account).await? {
+                SieveOpen::Unavailable => FiltersState::Unavailable,
+                SieveOpen::SignInRefused => FiltersState::SignInRefused,
+                SieveOpen::Ready(mut session, _permit) => {
+                    let set = crate::filters::read(&mut session)
+                        .await
+                        .map_err(Error::sieve)?;
+                    session.logout().await;
+                    FiltersState::Ready(set)
+                }
+            })
+        };
+        let state = tokio::time::timeout(self.inner().filters_time, work)
+            .await
+            .map_err(|_| Error::sieve(Error::Timeout("reading the filters")))??;
+        Ok(Filters { host, state })
+    }
+
+    /// [`OwnerHandle::save_filters`].
+    pub(crate) async fn save_filters(
+        &self,
+        id: AccountId,
+        request: crate::filters::FiltersSave,
+    ) -> Result<crate::filters::SaveOutcome> {
+        use crate::filters::SaveOutcome;
+        let access = self.access(id, Access::Shared).await?;
+        if request.version.is_empty()
+            || request.version.chars().count() > crate::filters::MAX_VERSION_CHARS
+        {
+            return Err(Error::invalid_config(
+                "filters.version",
+                "not a version WeMailIt gave",
+            ));
+        }
+        if request.rules.len() > crate::sieve::MAX_RULES {
+            return Err(Error::TooMany(format!(
+                "More than {} filter rules",
+                crate::sieve::MAX_RULES
+            )));
+        }
+        if let Some(invalid) = crate::filters::check(&request)? {
+            return Ok(invalid);
+        }
+        let _claim = FilterSaveClaim::take(&self.engine.inner, id)?;
+        let account = &access.account;
+        let work = async {
+            Ok::<_, Error>(match self.open_sieve(account).await? {
+                SieveOpen::Unavailable => SaveOutcome::Unavailable,
+                SieveOpen::SignInRefused => SaveOutcome::SignInRefused,
+                SieveOpen::Ready(mut session, _permit) => {
+                    let outcome = crate::filters::save(&mut session, &request)
+                        .await
+                        .map_err(Error::sieve)?;
+                    session.logout().await;
+                    outcome
+                }
+            })
+        };
+        tokio::time::timeout(self.inner().filters_time, work)
+            .await
+            .map_err(|_| Error::sieve(Error::Timeout("saving the filters")))?
     }
 
     /// Takes one credential check of this owner, or fails as busy.
@@ -4617,6 +4840,39 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::render_html`].
     RenderHtmlWithImages => fn render_html_with_images(id: MessageId) -> MessageHtml;
+
+    /// The filter rules of account `account`, read from its mail server's
+    /// filter service (ManageSieve on the IMAP host, port 4190, STARTTLS) with
+    /// the account's saved user name and password ([`crate::filters`]). A
+    /// server without the service, and one that refuses the sign-in for
+    /// filters, are states of the result, not errors. A script made elsewhere
+    /// comes back read-only.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::AuthenticationFailed`] when no password is saved;
+    /// [`ErrorCode::Busy`] at the connection limits; ManageSieve's own
+    /// connection, time-out and server errors (worded for the filter
+    /// service, never with the server's text).
+    ReadFilters => fn filters(account: AccountId) -> crate::filters::Filters;
+
+    /// Saves the filter rules of account `account` (read, compare, write: see
+    /// [`crate::filters`]). Nothing is saved when the active script is not
+    /// the version read, was made elsewhere, or the server refuses; the
+    /// [`crate::filters::SaveOutcome`] says which. Never deletes a script.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::filters`]; [`ErrorCode::InvalidInput`] for a version
+    /// WeMailIt never gave; [`ErrorCode::TooLarge`] for more than
+    /// [`crate::sieve::MAX_RULES`] rules (no field) or rules whose script
+    /// would be too large (field [`crate::sieve::SCRIPT_FIELD`]);
+    /// [`ErrorCode::Busy`] while another save of the account runs, or at the
+    /// connection limits. An error once the new script was stored (a failed
+    /// `SETACTIVE`, a lost connection, the time limit) may leave the save
+    /// half done: load the filters again.
+    SaveFilters => fn save_filters(account: AccountId, request: crate::filters::FiltersSave) -> crate::filters::SaveOutcome;
 
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///

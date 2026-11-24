@@ -174,6 +174,14 @@ pub async fn client_ip(parts: &mut Parts, state: &AppState) -> IpAddr {
     state.trusted_proxies().client_ip(peer, &parts.headers)
 }
 
+/// [`client_ip`] of a whole request (the mail guard, which has no `Parts`).
+pub async fn request_client_ip(req: &mut axum::extract::Request, state: &AppState) -> IpAddr {
+    let (mut parts, body) = std::mem::take(req).into_parts();
+    let ip = client_ip(&mut parts, state).await;
+    *req = axum::extract::Request::from_parts(parts, body);
+    ip
+}
+
 /// The value of cookie `name`, if it appears exactly once. Duplicates are treated as
 /// absent so a cookie injected under the same name cannot shadow the real one.
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {

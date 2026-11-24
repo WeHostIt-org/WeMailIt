@@ -16,6 +16,7 @@ import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
+import { filtersClient } from "./settings/filtersModel.ts";
 import { syncSettingsClient } from "./settings/syncSettings.ts";
 import { WebSettings } from "./settings/WebSettings.tsx";
 import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
@@ -52,6 +53,7 @@ import "./admin/admin.css";
 import "./accounts/accounts.css";
 import "./layout/narrow.css";
 import "./settings/settings.css";
+import "./settings/filters.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -235,6 +237,7 @@ export function App({
     // `signedInUser`: asked afresh for the next person who signs in.
   }, [statusClient, signedInUser, runtime]);
   const syncSettings = useMemo(() => syncSettingsClient(mailClient), [mailClient]);
+  const filterSettings = useMemo(() => filtersClient(mailClient), [mailClient]);
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -379,6 +382,7 @@ export function App({
                       onBack={onBack}
                       owner={owner}
                       sync={localMail ? syncSettings : null}
+                      filters={localMail ? filterSettings : null}
                       onSyncSaved={onSyncSaved}
                       onAccountsChanged={(count) => {
                         setStart(
@@ -394,6 +398,8 @@ export function App({
                   ? ({ onBack, onSyncSaved }) => (
                       <WebSettings
                         client={syncSettings}
+                        filters={filterSettings}
+                        session={start.user?.method}
                         onBack={onBack}
                         account={
                           start.user

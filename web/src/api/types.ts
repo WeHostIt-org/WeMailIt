@@ -1022,6 +1022,147 @@ export interface SyncProblemWire {
   nextTryAt: number | null;
 }
 
+/** Wire: `FilterTextOp`. How a text condition compares (ignoring case). */
+export type FilterTextOp = "contains" | "is" | "begins_with" | "ends_with" | "matches_pattern";
+
+/** Wire: `FilterSizeOp`. */
+export type FilterSizeOp = "larger_than" | "smaller_than";
+
+/** Wire: `FilterSizeUnit`. KB (1024 bytes) or MB (1024² bytes). */
+export type FilterSizeUnit = "kb" | "mb";
+
+/** Wire: `FilterMatch`. */
+export type FilterMatch = "all" | "any";
+
+/** Wire: `FilterCondition` (tagged by `field`). */
+export type FilterConditionWire =
+  | { field: "from" | "to_or_cc" | "subject"; op: FilterTextOp; value: string }
+  | { field: "header"; header: string; op: FilterTextOp; value: string }
+  | { field: "size"; op: FilterSizeOp; amount: number; unit: FilterSizeUnit }
+  | { field: "has_attachment" };
+
+/** Wire: `FilterAction` (tagged by `action`). Folders are full names from the folder list. */
+export type FilterActionWire =
+  | { action: "move_to" | "copy_to" | "move_to_trash"; folder: string }
+  | { action: "mark_read" | "flag" }
+  | { action: "forward_to"; address: string };
+
+/** Wire: `FilterRule`. Rules run in list order. */
+export interface FilterRuleWire {
+  /** 1 to 64 of `A-Z a-z 0-9 - _`, unique in the list; the client makes it. */
+  id: string;
+  name: string;
+  enabled: boolean;
+  match: FilterMatch;
+  conditions: FilterConditionWire[];
+  actions: FilterActionWire[];
+  stop: boolean;
+}
+
+/** Wire: `FiltersStatus`. */
+export type FiltersStatus = "ready" | "unavailable" | "sign_in_refused";
+
+/** Wire: `ElsewhereReason`. Why the active script cannot be edited in WeMailIt. */
+export type ElsewhereReason =
+  "too_large" | "not_utf8" | "not_wemailit" | "older_format" | "newer_format" | "changed";
+
+/** Wire: `MadeElsewhereView`. Shown read-only, never changed. */
+export interface MadeElsewhereWire {
+  scriptName: string;
+  reason: ElsewhereReason;
+  forwardsMail: boolean;
+  formatVersion?: number | null;
+  /** The script's text, shown as text; null when too large. */
+  text?: string | null;
+}
+
+/** Wire: `ForwardLimitView`. */
+export interface ForwardLimitWire {
+  forwardingRules: number;
+  maxRedirects: number;
+}
+
+/** Wire: `FilterLimitsView`. The limits a rule must keep (the server checks the same). */
+export interface FilterLimitsWire {
+  maxRules: number;
+  maxNameChars: number;
+  maxValueBytes: number;
+  maxHeaderNameBytes: number;
+  maxFolderBytes: number;
+  maxAddressBytes: number;
+}
+
+/** Wire: `FilterScriptView`. */
+export interface FilterScriptWire {
+  name: string;
+  active: boolean;
+}
+
+/** Wire: `FiltersView`. One account's filters. */
+export interface FiltersWire {
+  accountId: string;
+  /** The mail host the filters are kept on. */
+  host: string;
+  status: FiltersStatus;
+  /** `ready`: to send back when saving (opaque); null otherwise. */
+  version?: string | null;
+  /** The rules can be edited (false when the active script was made elsewhere). */
+  editable: boolean;
+  rules: FilterRuleWire[];
+  madeElsewhere?: MadeElsewhereWire | null;
+  scripts: FilterScriptWire[];
+  /** The server can check Has An Attachment. */
+  attachments: boolean;
+  maxRedirects?: number | null;
+  forwardLimit?: ForwardLimitWire | null;
+  limits: FilterLimitsWire;
+}
+
+/** Wire: `FiltersSaveRequest`: the whole list, in order. */
+export interface FiltersSaveRequestWire {
+  version: string;
+  rules: FilterRuleWire[];
+}
+
+/** Wire: `FiltersSaveOutcome`. Only `saved` changed anything on the mail server. */
+export type FiltersSaveOutcome =
+  | "saved"
+  | "changed_elsewhere"
+  | "read_only"
+  | "missing_extensions"
+  | "not_accepted"
+  | "no_space"
+  | "name_taken"
+  | "unavailable"
+  | "sign_in_refused";
+
+/** Wire: `FiltersSaveResult`. */
+export interface FiltersSaveResultWire {
+  outcome: FiltersSaveOutcome;
+  /** `saved`: the filters now. */
+  filters?: FiltersWire | null;
+  /** `saved`: accepted with a warning (its text is never shown). */
+  warnings: boolean;
+  missingExtensions: string[];
+  overQuota: boolean;
+  /** `name_taken`: the script in the way. */
+  scriptName?: string | null;
+}
+
+/**
+ * An `ApiError` with the server's field problems (`422 validation_failed`): the saving of
+ * filters maps them onto the rule editor by their paths (`rules[2].conditions[0]` …).
+ */
+export class FieldsError extends ApiError {
+  readonly fields: FieldProblem[];
+
+  constructor(message: string, status: number, code: string | undefined, fields: FieldProblem[]) {
+    super(message, status, code);
+    this.name = "FieldsError";
+    this.fields = fields;
+  }
+}
+
 /** How saving an attachment with the desktop app's Save dialog ended. */
 export type SaveOutcome = "saved" | "cancelled";
 
@@ -1107,6 +1248,19 @@ export interface MailClient {
   setSyncSettings?(choice: SyncChoice): Promise<SyncSettingsWire>;
   /** Whether a sync by itself runs, when the next is due, and when mail last synced. */
   syncStatus?(): Promise<SyncStatusWire>;
+  /**
+   * The account's filter rules, read from its mail server. A server without a filter
+   * service or one that refuses the sign-in for it is a `status`, not an error. Throws an
+   * `ApiError` whose message can be shown as it is (`403 forbidden`: a recovery or single
+   * sign-on session; `502`/`504 filter_service_failed`: WeMailIt's own text …).
+   * Clients without it have no Settings → Filters page.
+   */
+  filters?(accountId: string): Promise<FiltersWire>;
+  /**
+   * Saves the whole list in order on top of `version`. Refusals by the mail server are
+   * outcomes; throws like `filters`, and a `FieldsError` for `422 validation_failed`.
+   */
+  saveFilters?(accountId: string, request: FiltersSaveRequestWire): Promise<FiltersSaveResultWire>;
 }
 
 export interface ApiClients {

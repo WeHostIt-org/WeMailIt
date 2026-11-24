@@ -892,7 +892,7 @@ pub async fn limits(mail: MailAccess) -> Json<MailLimitsView> {
 }
 
 /// The declared `Content-Length`, if any.
-fn content_length(headers: &HeaderMap) -> Option<u64> {
+pub(super) fn content_length(headers: &HeaderMap) -> Option<u64> {
     headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -900,7 +900,7 @@ fn content_length(headers: &HeaderMap) -> Option<u64> {
 }
 
 /// Reads the body: at most `limit` bytes, within the size-dependent deadline.
-async fn read_body(
+pub(super) async fn read_body(
     body: Body,
     limit: usize,
     declared: Option<u64>,

@@ -292,6 +292,24 @@
   /* Motion and states */
   --transition-fast: 120ms ease;
 
+  /* Settings → Filters (design/mockups/filters.html) */
+  --editor-max: 860px;
+  --handle-w: 24px;
+  --join-w: 44px;
+  --cond-field-w: 156px;
+  --cond-header-w: 132px;
+  --cond-match-w: 150px;
+  --cond-value-min: 160px;
+  --size-num-w: 88px;
+  --unit-w: 72px;
+  --act-w: 196px;
+  --pick-btn-w: 240px;
+  --script-max-h: 260px;
+  --row-menu-w: 232px;
+  --skel-h: 10px;
+  --skel-w-name: 28%;
+  --skel-w-sum: 62%;
+
   color-scheme: light;
 }
 

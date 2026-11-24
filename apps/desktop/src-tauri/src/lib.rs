@@ -227,6 +227,8 @@ pub fn run() -> ExitCode {
             commands::mail_sync_settings,
             commands::mail_set_sync_settings,
             commands::mail_sync_status,
+            commands::mail_filters,
+            commands::mail_save_filters,
             commands::account_list,
             commands::account_detect,
             commands::account_add,

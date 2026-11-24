@@ -1,18 +1,35 @@
 /**
  * Settings in the web client (design/mockups/background-sync.html, view 5), opened with
  * the Settings button in the rail (or the drawer): a top bar with Back To Mail, and the
- * Settings navigation with Mail. The same frame as the desktop app's Settings
+ * Settings navigation with Mail and Filters. The same frame as the desktop app's Settings
  * (accounts/DesktopSettings.tsx), rendered inside the mail window's grid.
  */
 
+import { useState } from "react";
+
+import type { SessionMethod } from "../api/types.ts";
 import { AccountMenu } from "../shell/AccountMenu.tsx";
 import type { AccountProps } from "../shell/TopBar.tsx";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, type IconName } from "../ui/Icon.tsx";
+import { FiltersPage } from "./FiltersPage.tsx";
+import type { FiltersClient } from "./filtersModel.ts";
+import { useLeaveGuard } from "./leaveGuard.tsx";
 import { MailSettingsPage } from "./MailSettingsPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
 
+type Page = "mail" | "filters";
+
+const NAV: { page: Page; icon: IconName; label: string }[] = [
+  { page: "mail", icon: "refresh", label: "Mail" },
+  { page: "filters", icon: "filter", label: "Filters" },
+];
+
 export interface WebSettingsProps {
   client: SyncSettingsClient;
+  /** The rules kept on the mail server (Settings → Filters); without it there is no Filters page. */
+  filters?: FiltersClient | null | undefined;
+  /** How the person signed in: Filters explains what a single sign-on session cannot do. */
+  session?: SessionMethod | undefined;
   /** Back To Mail. */
   onBack: () => void;
   /** The signed-in person: the account button opens the account menu. */
@@ -21,23 +38,46 @@ export interface WebSettingsProps {
   onSaved?: (() => void) | undefined;
 }
 
-export function WebSettings({ client, onBack, account, onSaved }: WebSettingsProps) {
+export function WebSettings({
+  client,
+  filters,
+  session,
+  onBack,
+  account,
+  onSaved,
+}: WebSettingsProps) {
+  const [page, setPage] = useState<Page>("mail");
+  const shown = page === "filters" && filters ? "filters" : "mail";
+  // Unsaved changes in the rule editor: every way out of the page asks first.
+  const leave = useLeaveGuard();
+  const menu: AccountProps | undefined = account && {
+    ...account,
+    onOpenPage: account.onOpenPage
+      ? (p) => {
+          leave.guard(() => {
+            account.onOpenPage?.(p);
+          });
+        }
+      : undefined,
+  };
   return (
     <>
       <header className="topbar settings-topbar">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => {
+            leave.guard(onBack);
+          }}
+        >
           <Icon name="chevronLeft" size="sm" />
           Back To Mail
         </button>
         <span className="settings-sep" aria-hidden="true" />
         <span className="settings-bar-title">Settings</span>
         <span className="settings-spacer" />
-        {account && (
-          <AccountMenu
-            user={account.user}
-            onSignOut={account.onSignOut}
-            onOpenPage={account.onOpenPage}
-          />
+        {menu && (
+          <AccountMenu user={menu.user} onSignOut={menu.onSignOut} onOpenPage={menu.onOpenPage} />
         )}
       </header>
       <main className="desktop-settings" id="main">
@@ -45,19 +85,41 @@ export function WebSettings({ client, onBack, account, onSaved }: WebSettingsPro
           <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
             <p className="sub-head">Settings</p>
             <ul>
-              <li>
-                <button type="button" className="menu-item" aria-current="page">
-                  <Icon name="refresh" size="sm" />
-                  Mail
-                </button>
-              </li>
+              {NAV.filter((n) => n.page !== "filters" || filters).map((n) => (
+                <li key={n.page}>
+                  <button
+                    type="button"
+                    className="menu-item"
+                    aria-current={n.page === shown ? "page" : undefined}
+                    onClick={() => {
+                      if (n.page === shown) return;
+                      leave.guard(() => {
+                        setPage(n.page);
+                      });
+                    }}
+                  >
+                    <Icon name={n.icon} size="sm" />
+                    {n.label}
+                  </button>
+                </li>
+              ))}
             </ul>
           </nav>
-          <div className="page-inner">
-            <MailSettingsPage client={client} app="web" onSaved={onSaved} />
+          <div className="page-inner" key={shown}>
+            {shown === "filters" && filters ? (
+              <FiltersPage
+                client={filters}
+                session={session}
+                onDirtyChange={leave.onDirtyChange}
+                guardUnload
+              />
+            ) : (
+              <MailSettingsPage client={client} app="web" onSaved={onSaved} />
+            )}
           </div>
         </div>
       </main>
+      {leave.dialog}
     </>
   );
 }

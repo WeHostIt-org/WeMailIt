@@ -45,6 +45,8 @@ fn main() {
             "mail_sync_settings",
             "mail_set_sync_settings",
             "mail_sync_status",
+            "mail_filters",
+            "mail_save_filters",
             "account_list",
             "account_detect",
             "account_add",

@@ -1927,6 +1927,8 @@ for one route of the server and returns that route's result shape:
 | `mail_move` | `{folderId, request: MoveRequest}` | `ActionReportView` | `POST /mail/folders/{id}/move` |
 | `mail_send` | `{accountId, request: SendMessageRequest}` | `SendResultView` | `POST /mail/accounts/{id}/send` |
 | `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
+| `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
+| `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
@@ -1963,6 +1965,13 @@ pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
   opened or run. The window has no dialog or file
   system permission; logs carry the command and the error code only.
 
+- **Filters.** `mail_filters` and `mail_save_filters` take `{accountId}` and
+  `{accountId, request: {version, rules}}` and return the shapes of the `GET` and `PUT`
+  routes (see **Routes** under [Mail Filters](#mail-filters-sieve-and-managesieve)).
+  Both count towards one window of 30 a minute (`429 rate_limited`) before the account is
+  looked at, and use the same engine service as the server: the account's own mail host
+  on port 4190 only, no path, URL or host in any argument. A failure of the filter
+  service is `502` or `504 filter_service_failed` with ManageSieve's own wording.
 - **Arguments.** Ids are JSON integers (in results they stay strings, as on the
   server). Every argument type refuses unknown fields; a wrong type, a missing field or
   an unknown field is `400 invalid_body`, and the parser's detail is not echoed. An id
@@ -2955,17 +2964,24 @@ Notes:
 
 ### Mail Filters: Sieve And ManageSieve
 
-The engine half of mail filters (`design/mockups/filters.html`). Nothing uses it yet:
-there are no server routes, desktop commands or UI.
+Mail filters (`design/mockups/filters.html`, user page [Filters](filters.md)): the
+engine's Sieve rules and ManageSieve client, the filters service built on them
+(`filters.rs`), the server routes (`api/filters.rs`), the desktop commands
+`mail_filters` and `mail_save_filters`, and Settings → Filters in the web client
+(`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx`,
+`filtersModel.ts`).
 
 | File | What it does |
 | --- | --- |
+| `filters.rs` | The filters service: `OwnerHandle::filters` and `save_filters`, the version, the save flow (below). |
 | `sieve/model.rs` | `Rule`, `Condition`, `Action`: exactly what the rule editor offers. |
 | `sieve/writer.rs` | `validate_rules`, `write_script`, `write_section`. |
 | `sieve/reader.rs` | `read_script`: `Ours(rules)` or `MadeElsewhere { script, reason }`. |
 | `managesieve/wire.rs` | RFC 5804 framing: atoms, quoted strings, literals, with limits. |
 | `managesieve/mod.rs` | `ManageSieveConnector` and `ManageSieveSession`. |
 | `managesieve/fake.rs` | The in-process fake ManageSieve server for tests. |
+| `filter_tests.rs` | Tests of the filters service against the fake (see **Tests** below). |
+| `api/filters.rs` (server) | `GET` and `PUT /mail/accounts/{accountId}/filters`: wire types, limits, validation, outcomes (module docs). |
 
 - **Script format 1.** First line `# WeMailIt filters, format 1. …`, then the `require`
   line, then the rules between `# --- BEGIN WeMailIt rules ---` and
@@ -2983,13 +2999,12 @@ there are no server routes, desktop commands or UI.
   else needs a new `FORMAT_VERSION`, and the reader keeps reading the old formats.
   `format_1_output_for_existing_rules_never_changes` and
   `the_stored_json_shape_is_stable` guard it.
-- **Rules made elsewhere: undecided.** How they are merged with or converted into
-  WeMailIt's rules waits on a look at a real SOGo/Mailcow mailbox. The extension point
-  is `sieve::Elsewhere` (its doc comment) plus `write_section_with`, which returns
-  WeMailIt's marked block on its own for a future merge. Until then a caller treats such
-  a script as read-only. A consequence: one line another tool adds to WeMailIt's own
-  script makes the whole script `Changed`, and its rules are read-only until the merge
-  exists.
+- **Rules made elsewhere: read-only, by decision.** The filters service shows such a
+  script as it is and never edits, replaces, merges or imports it (`SaveOutcome::ReadOnly`).
+  `sieve::Elsewhere` gives the reason and `write_section_with` still returns WeMailIt's
+  marked block on its own, but nothing uses it for a merge. A consequence: one line
+  another tool adds to WeMailIt's own script makes the whole script `Changed`, and a
+  WeMailIt section inside a larger script is wholly read-only.
 - **No injection.** User text is only ever a Sieve quoted string (`\` and `"` escaped);
   control characters are refused in every field; Begins With and Ends With escape `*`,
   `?` and `\`; `variables` and `encoded-character` are never required. Folder names
@@ -3034,15 +3049,139 @@ there are no server routes, desktop commands or UI.
   command future dropped half way (a caller's timeout), every later command fails
   instead of reading the leftover reply. Data that arrives before a command is sent
   also breaks it.
-- **Connect policy.** The server preset allows only the standard mail ports, so an
-  administrator must allow 4190 (`ConnectPolicy::allow_port` or `allow_endpoint`).
-  The session takes no connection permit itself; engine code that opens one must hold
-  one for its lifetime.
+- **Connect policy.** The bare `ManageSieveConnector` still goes through the ordinary
+  policy, which allows only the standard mail ports, and takes no connection permit
+  itself. The filters service does not use that path: it uses
+  `ConnectPolicy::check_managesieve` (see **Filters service** below), so an
+  administrator does not have to allow 4190.
+- **Filters service** (`filters.rs`, `OwnerHandle::filters` and `save_filters`).
+  - **Connection.** The account's saved IMAP user name and password, its IMAP host, port
+    4190, STARTTLS required, one of the owner's connection permits held for the whole
+    call, and a 120 second budget (`FILTERS_TIME`; tests shorten it with
+    `Engine::with_sieve_time`). One save of an account runs at a time: a second save
+    meanwhile is `ErrorCode::Busy` (`mail_busy`). Reads are not serialised; a read or a
+    save is also `Busy` when the owner's connection limits are reached, and the
+    messages say so (a read: too many connections; a save: being saved, or too many
+    connections). `check_managesieve` requires the port to be exactly
+    4190 (`DEFAULT_PORT`; 4190 is not in `STANDARD_MAIL_PORTS`), the host to be exactly
+    the account's IMAP host, and that IMAP endpoint (host and port) to be allowed
+    itself; the addresses are then vetted as for the IMAP endpoint. Nothing else may
+    use the port and ManageSieve may go nowhere else.
+  - **No filter service is a state, not an error.** Nothing listening on 4190, an answer
+    that is not ManageSieve, a timeout or no STARTTLS is `FiltersState::Unavailable`
+    (`is_unavailable`); a name that does not resolve, a certificate that does not
+    verify and a connect policy refusal are errors. A sign-in refused although IMAP
+    works is `FiltersState::SignInRefused`.
+  - **Version.** SHA-256 in hex of the active script's name, a NUL byte and its content;
+    `none` when no script is active. Clients keep it opaque and send it back (at most
+    128 characters, `MAX_VERSION_CHARS`).
+  - **Reading.** `LISTSCRIPTS`, `GETSCRIPT` of the active one, `sieve::read_script`: no
+    active script, or an active `wemailit` or `wemailit-previous` that is empty or
+    WeMailIt's own, is `FilterContent::Editable`; anything else is `MadeElsewhere` with
+    its reason, its text (at most 512 KiB, else `None`) and `forwards_mail`. An active
+    script with **any other name** is always `MadeElsewhere`: `NotWeMailIt` when it is
+    empty, `Changed` when it holds byte-exact WeMailIt rules (copied or renamed),
+    otherwise its reader reason. `forwards_mail` comes from a small tokeniser
+    (`seems_to_forward`): `redirect`, `notify`, `enotify` or `include` as a word of code,
+    outside `#` and `/* */` comments, quoted strings and `text:` multi-line strings. An
+    active script whose name has a control character or is over 256 bytes is a
+    filter-service failure (`ServerRejected`, `502 filter_service_failed`), not an
+    input error. `attachments` is whether the server offers `mime`; `max_redirects` is
+    its `MAXREDIRECTS`, and `forward_limit` the warning for editable rules read from the
+    server (a save can no longer exceed it, see **Limits**).
+  - **Limits.** Per rule at most 50 conditions (`too_many_conditions` on
+    `rules[i].conditions`) and 50 actions (`too_many_actions` on `rules[i].actions`);
+    per script at most 20 enabled forwarding rules (`MAX_FORWARDS`), or the server's
+    `MAXREDIRECTS` when smaller (`too_many_forwards` on the Forward To of each rule past
+    the limit, `sieve::forward_problems`). `validate_rules` checks 20 before connecting;
+    the save checks `MAXREDIRECTS` once connected (`SaveOutcome::Invalid`, still `422`).
+    Rules whose script would be over 512 KiB are `ErrorCode::TooLarge` with field
+    `sieve::SCRIPT_FIELD` (`filters.script`), answered as `422 script_too_large` on
+    `rules`, never as "Use at most 500 rules" (checked with the default options before
+    connecting, and with the server's once connected).
+  - **Save flow.** Validate the rules and the script's size (before any connection) →
+    read the active script again; a version that is not the one sent is
+    `ChangedElsewhere`, a script made elsewhere (any other name included) is `ReadOnly`
+    → more enabled forwards than `MAXREDIRECTS` is `Invalid` → extensions the rules need
+    and the server lacks is `MissingExtensions` → write the script and run the host
+    `require` check → rules identical to the active `wemailit` write nothing (`Saved`) →
+    an inactive `wemailit` that is not WeMailIt's is `NameTaken("wemailit")` → when
+    there are rules to keep, a `wemailit-previous` that is not WeMailIt's is
+    `NameTaken("wemailit-previous")` → `CHECKSCRIPT` when offered → `HAVESPACE` for the
+    scripts to write (`NoSpace`) → `LISTSCRIPTS` and `GETSCRIPT` of the active script
+    once more; any difference is `ChangedElsewhere` → **`PUTSCRIPT wemailit`** (refused:
+    `NotAccepted { quota }`, nothing has changed, the previous version untouched) →
+    **`SETACTIVE wemailit`** unless it is already active → **`PUTSCRIPT
+    wemailit-previous`** with the rules that were in effect before (the active
+    `wemailit`'s content; nothing when the active script was empty or there was none,
+    and nothing to write when `wemailit-previous` itself was active, since it already is
+    that copy; an inactive old `wemailit` is never kept). A failure of that last step is
+    still `Saved`, with `previous_not_kept` (`warnings: true` on the wire). An error after
+    the first `PUTSCRIPT` (`SETACTIVE` refused, a lost connection, the time limit) may
+    leave the new script stored but not active: the client loads the filters again.
+    `Saved` also carries `replaced`, the rules in effect before as read in that save (for
+    the audit log).
+  - **The `SETACTIVE` rule.** `SETACTIVE wemailit` is sent only when there is no active
+    script or the active one is `wemailit` or WeMailIt's own `wemailit-previous`. An
+    active script of any other name is never deactivated, even when it is empty or holds
+    WeMailIt's rules: it is read-only (above). The design mockup says WeMailIt never
+    switches the active script; the code switches only from no script or its own.
+  - **No `DELETESCRIPT`.** The client has no such command. The only scripts replaced are
+    WeMailIt's own `wemailit` and `wemailit-previous`.
+  - **A race remains.** ManageSieve has no compare-and-swap. The second read right
+    before the first write narrows the window to that one round trip; a change made
+    elsewhere within it is overwritten.
+  - **Audit log (server).** A save that stored rules records, compared with `replaced`,
+    `mail.filter_forward_added` for each forward that is new, has another address
+    (`address_changed`, with `previousAddress`) or was switched on, and
+    `mail.filter_forward_removed` for each one removed or switched off, matched by rule
+    id (`api/filters.rs` `forward_changes`, written by
+    `MailAccess::audit_filter_forwards` in one transaction). Each entry has the actor
+    (person id and address), the client address and `details` `{account, method
+    (local_accounts or mailbox_login), rule, address, change}`. An unchanged save or one
+    that wrote nothing records nothing. A failure to write the entries is logged as an
+    error; the answer stays `saved`, since the rules are already live. The desktop app
+    has no audit log.
+  - **Error wording.** `Error::ManageSieve` wraps the session's error. Its log text and
+    the client message carry no server text (`sieve_summary`; a refused sign-in or
+    command shows only its kind, command and response code), and read "the mail server's
+    filter service (ManageSieve)", never IMAP. Over the API: `filter_service_failed`
+    (`502`, `504` for a timeout), `mail_busy`, and `mail_authentication_failed` when no
+    password is saved.
+- **Routes** (`api/filters.rs`, tag `mail`; mail access, so another person's account is
+  `404`, and a recovery or single sign-on session is `403`):
+
+  | Route | Body | Result |
+  |---|---|---|
+  | `GET /mail/accounts/{accountId}/filters` | none | `FiltersView`: `status` (`ready`, `unavailable`, `sign_in_refused`, the last two with `200`), `host`, `version`, `editable`, `rules`, `madeElsewhere`, `scripts`, `attachments`, `maxRedirects`, `forwardLimit`, `limits` |
+  | `PUT /mail/accounts/{accountId}/filters` | `{version, rules}` (CSRF; at most 1 MiB, `payload_too_large`) | `FiltersSaveResult`: `outcome` (`saved`, `changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`, `name_taken`, `unavailable`, `sign_in_refused`), `filters` (when saved), `warnings`, `missingExtensions`, `overQuota`, `scriptName` |
+
+  Every request counts towards `Policies::mail_filters`, 30 a minute per person, before
+  the account is looked at. A save sends the whole list, at most 500 rules. A bad rule is
+  `422 validation_failed` with one field error per problem (`rules[2].conditions[0]`,
+  `rules[0].actions[1]`, code such as `bad_address`), before any connection; a missing
+  or over-long `version` is `422` on `version`. Refusals by the mail server are
+  outcomes with `200`, never its text. Rules are `FilterRule` (`id`, `name`, `enabled`,
+  `match` `all` or `any`, `conditions`, `actions`, `stop`), field for field the
+  engine's `sieve::Rule`; unknown fields are `400`.
+- **Desktop commands** (`mail_filters {accountId}` and `mail_save_filters {accountId,
+  request: {version, rules}}`): the same shapes and the same 30 a minute window; see
+  [Desktop Mail Commands](#desktop-mail-commands).
 - **Tests.** `cargo test -p wemailit-core sieve` runs the writer and reader tests
   (golden output for the mockup's rules, validation, injection attempts, generated
   round trips checked with a small Sieve lexer) and the client tests (hostile servers
   over an in-memory stream, and every command against the fake over TLS and STARTTLS).
-  Not yet tried against a real Dovecot/Mailcow server.
+  `cargo test -p wemailit-core filter` runs `filter_tests.rs`: the service against the
+  fake ManageSieve server (read states, every save outcome, the previous script, no
+  `DELETESCRIPT`, the port policy). `cargo test -p wemailit-server --test filters` runs
+  `tests/filters.rs`: the routes over a real server, a fake mail server and a fake
+  ManageSieve server (access, CSRF, validation, rate limit, outcomes, the forward
+  limit). Both reach the fake through the test-only `TestHooks::with_sieve_port(port)`
+  (feature `test-support`; refused in release builds): the filter service is then asked
+  on that port instead of 4190, and the host is still the account's own with every
+  other check applying. The server's shared mail fake points it at a closed port, so
+  other tests see "no filter service". Not yet tried against a real Dovecot/Mailcow
+  server, nor the attachment test (`mime`) on Pigeonhole.
 
 ## API Contract
 
@@ -3057,6 +3196,12 @@ On Windows, run it from Git Bash. `cargo test` fails while the committed file is
 date, and `pnpm test` in `web/` fails while the web client does not match it (see
 [Trying Setup And Sign-In Without A Server](#trying-setup-and-sign-in-without-a-server)).
 The running server also serves it at `/api/v1/openapi.json`.
+
+The Filters routes, `GET` and `PUT /mail/accounts/{accountId}/filters`, are in the
+contract with their outcomes (`FiltersView`, `FiltersSaveResult`); the web client's
+`http.ts`, `fake.ts` and `tauri.ts` and the desktop commands `mail_filters` and
+`mail_save_filters` follow it (see **Routes** under
+[Mail Filters](#mail-filters-sieve-and-managesieve)).
 
 `GET /mail/messages/{messageId}/html` is in the contract but is not called by
 `http.ts`: the client only builds its address (`MailClient.htmlUrl`) for the frame's

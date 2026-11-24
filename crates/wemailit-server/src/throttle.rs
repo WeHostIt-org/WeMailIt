@@ -127,6 +127,11 @@ pub struct Policies {
     /// signed-in user. Each load may make up to 50 requests to other sites,
     /// so this is lower than the other mail limits.
     pub mail_images: WindowLimit,
+    /// Reading and saving filter rules (`/mail/accounts/{accountId}/filters`)
+    /// per signed-in user. Each request signs in to the mail server's filter
+    /// service (ManageSieve), so this is low: a page load and a few saves a
+    /// minute are far below it.
+    pub mail_filters: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -221,6 +226,10 @@ impl Default for Policies {
                 max: 30,
                 window: 60,
             },
+            mail_filters: WindowLimit {
+                max: 30,
+                window: 60,
+            },
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -279,6 +288,8 @@ pub enum Scope {
     MailAction,
     /// Load Images requests per signed-in user.
     MailImages,
+    /// Filter reads and saves per signed-in user.
+    MailFilters,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

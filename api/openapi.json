@@ -3282,6 +3282,261 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/filters": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Your filter rules of one mail account, read from its mail server.",
+        "description": "A server without a filter service (`unavailable`) and one that refuses\nthe sign-in for filters (`sign_in_refused`) are answered with `200` and\nthat `status`. When the active script was made elsewhere (SOGo, a script\neditor), it is returned read-only in `madeElsewhere` and `editable` is\nfalse.",
+        "operationId": "get_filters",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The filters, or why they cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FiltersView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`: no password is saved for the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (30 filter requests a minute), or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`filter_service_failed`: the filter service could not be reached securely or answered unexpectedly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`filter_service_failed`: the filter service did not answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Saves your filter rules of one mail account: the whole list, in order.",
+        "description": "Read, compare, write: when the rules on the server are not the `version`\nloaded, nothing is saved (`changed_elsewhere`). Rules made elsewhere are\nnever changed (`read_only`). The version before is kept on the server as\n`wemailit-previous`; no script is ever deleted. Refusals by the mail\nserver are outcomes (`200`), never its text.",
+        "operationId": "put_filters",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FiltersSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved, or why not (see `outcome`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FiltersSaveResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 1 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a rule is invalid (`rules[0].conditions[1]` …, code such as `bad_address`, `too_long`, `too_many_conditions`, `too_many_actions` or `too_many_forwards`), more than 500 rules (`rules`, `too_many`), rules whose script would be too large (`rules`, `script_too_large`), or a `version` WeMailIt never gave; nothing was saved (and, except for more forwards than the server's `MAXREDIRECTS`, nothing was connected to). Or `mail_authentication_failed`: no password is saved for the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (30 filter requests a minute), or `mail_busy` (another save of this account runs, or too many connections to mail servers are open)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`filter_service_failed`: the filter service could not be reached securely, refused a request, answered unexpectedly or holds something WeMailIt cannot use. Before the new rules were stored nothing was saved; after (rarely) they may be stored but not yet active: load the filters again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`filter_service_failed`: the filter service did not answer in time (load the filters again to see whether the save finished)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/accounts/{accountId}/folders": {
       "get": {
         "tags": [
@@ -6469,6 +6724,18 @@
           "forward"
         ]
       },
+      "ElsewhereReason": {
+        "type": "string",
+        "description": "Why a script cannot be edited in WeMailIt.",
+        "enum": [
+          "too_large",
+          "not_utf8",
+          "not_wemailit",
+          "older_format",
+          "newer_format",
+          "changed"
+        ]
+      },
       "EmptyRequest": {
         "type": "object",
         "description": "An empty JSON object.",
@@ -6541,6 +6808,7 @@
           "wrong_step",
           "two_step_required",
           "partial_mail_access",
+          "filter_service_failed",
           "internal"
         ]
       },
@@ -6566,6 +6834,618 @@
           "message": {
             "type": "string",
             "description": "Human-readable explanation."
+          }
+        }
+      },
+      "FilterAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Move To Folder (at most one, not with `move_to_trash`).",
+            "required": [
+              "folder",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "move_to"
+                ]
+              },
+              "folder": {
+                "type": "string",
+                "description": "The folder's full name as in the folder list (`name`)."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Copy To Folder.",
+            "required": [
+              "folder",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "copy_to"
+                ]
+              },
+              "folder": {
+                "type": "string",
+                "description": "The folder's full name as in the folder list."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Mark Read.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "mark_read"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Flag.",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "flag"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Delete: move to the account's Trash folder (nothing is deleted for\ngood).",
+            "required": [
+              "folder",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "move_to_trash"
+                ]
+              },
+              "folder": {
+                "type": "string",
+                "description": "The Trash folder's full name."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Forward To one address, always keeping a copy here (at most one).",
+            "required": [
+              "address",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "forward_to"
+                ]
+              },
+              "address": {
+                "type": "string",
+                "description": "One full address, `name@example.net`."
+              }
+            }
+          }
+        ],
+        "description": "What a rule does with a matching message."
+      },
+      "FilterCondition": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The sender's address.",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "from"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/FilterTextOp",
+                "description": "How the text is compared."
+              },
+              "value": {
+                "type": "string",
+                "description": "What to look for."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Any address in To or Cc.",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "to_or_cc"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/FilterTextOp",
+                "description": "How the text is compared."
+              },
+              "value": {
+                "type": "string",
+                "description": "What to look for."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The subject.",
+            "required": [
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "subject"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/FilterTextOp",
+                "description": "How the text is compared."
+              },
+              "value": {
+                "type": "string",
+                "description": "What to look for."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Another header, such as `List-Id`.",
+            "required": [
+              "header",
+              "op",
+              "value",
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "header"
+                ]
+              },
+              "header": {
+                "type": "string",
+                "description": "The header's name: printable ASCII without spaces or `:`."
+              },
+              "op": {
+                "$ref": "#/components/schemas/FilterTextOp",
+                "description": "How the text is compared."
+              },
+              "value": {
+                "type": "string",
+                "description": "What to look for."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The message size.",
+            "required": [
+              "op",
+              "amount",
+              "unit",
+              "field"
+            ],
+            "properties": {
+              "amount": {
+                "type": "integer",
+                "format": "int32",
+                "description": "A whole number from 1 to 999 999.",
+                "minimum": 0
+              },
+              "field": {
+                "type": "string",
+                "enum": [
+                  "size"
+                ]
+              },
+              "op": {
+                "$ref": "#/components/schemas/FilterSizeOp",
+                "description": "Larger or smaller."
+              },
+              "unit": {
+                "$ref": "#/components/schemas/FilterSizeUnit",
+                "description": "KB or MB."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Has An Attachment (only when the filters' `attachments` is true).",
+            "required": [
+              "field"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "enum": [
+                  "has_attachment"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "What a condition checks."
+      },
+      "FilterLimitsView": {
+        "type": "object",
+        "description": "The limits a rule must keep (the same the server checks).",
+        "required": [
+          "maxRules",
+          "maxNameChars",
+          "maxValueBytes",
+          "maxHeaderNameBytes",
+          "maxFolderBytes",
+          "maxAddressBytes"
+        ],
+        "properties": {
+          "maxAddressBytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest forward address, in bytes.",
+            "minimum": 0
+          },
+          "maxFolderBytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest folder name, in bytes (UTF-8).",
+            "minimum": 0
+          },
+          "maxHeaderNameBytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest header name, in bytes.",
+            "minimum": 0
+          },
+          "maxNameChars": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest rule name, in characters.",
+            "minimum": 0
+          },
+          "maxRules": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Most rules.",
+            "minimum": 0
+          },
+          "maxValueBytes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest text to look for, in bytes (UTF-8).",
+            "minimum": 0
+          }
+        }
+      },
+      "FilterMatch": {
+        "type": "string",
+        "description": "Whether all conditions or any one of them must match.",
+        "enum": [
+          "all",
+          "any"
+        ]
+      },
+      "FilterRule": {
+        "type": "object",
+        "description": "One filter rule. Rules run in list order.",
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "match",
+          "conditions",
+          "actions",
+          "stop"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterAction"
+            },
+            "description": "At least one."
+          },
+          "conditions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterCondition"
+            },
+            "description": "At least one."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Off rules stay in the list but never act."
+          },
+          "id": {
+            "type": "string",
+            "description": "Stable id, unique in the list: 1 to 64 ASCII letters, digits, `-` or\n`_` (the client makes it)."
+          },
+          "match": {
+            "$ref": "#/components/schemas/FilterMatch",
+            "description": "All or any of the conditions."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name shown in the list."
+          },
+          "stop": {
+            "type": "boolean",
+            "description": "Stop Processing More Rules."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FilterScriptView": {
+        "type": "object",
+        "description": "One script on the mail server.",
+        "required": [
+          "name",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "Whether it is the one that runs."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        }
+      },
+      "FilterSizeOp": {
+        "type": "string",
+        "description": "Larger or smaller.",
+        "enum": [
+          "larger_than",
+          "smaller_than"
+        ]
+      },
+      "FilterSizeUnit": {
+        "type": "string",
+        "description": "KB (1024 bytes) or MB (1024² bytes).",
+        "enum": [
+          "kb",
+          "mb"
+        ]
+      },
+      "FilterTextOp": {
+        "type": "string",
+        "description": "How a text condition compares (ignoring case).",
+        "enum": [
+          "contains",
+          "is",
+          "begins_with",
+          "ends_with",
+          "matches_pattern"
+        ]
+      },
+      "FiltersSaveOutcome": {
+        "type": "string",
+        "description": "What a save did. Only `saved` changed anything on the mail server.",
+        "enum": [
+          "saved",
+          "changed_elsewhere",
+          "read_only",
+          "missing_extensions",
+          "not_accepted",
+          "no_space",
+          "name_taken",
+          "unavailable",
+          "sign_in_refused"
+        ]
+      },
+      "FiltersSaveRequest": {
+        "type": "object",
+        "description": "The body of `PUT /mail/accounts/{accountId}/filters`: the whole list.",
+        "required": [
+          "version",
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterRule"
+            },
+            "description": "Every rule, in order (at most 500)."
+          },
+          "version": {
+            "type": "string",
+            "description": "`version` from the filters as loaded."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FiltersSaveResult": {
+        "type": "object",
+        "description": "The answer to a save.",
+        "required": [
+          "outcome",
+          "warnings",
+          "missingExtensions",
+          "overQuota"
+        ],
+        "properties": {
+          "filters": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FiltersView",
+                "description": "`saved`: the filters now; otherwise `null`."
+              }
+            ]
+          },
+          "missingExtensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`missing_extensions`: the Sieve extensions missing, e.g. `mime`."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/FiltersSaveOutcome",
+            "description": "What happened."
+          },
+          "overQuota": {
+            "type": "boolean",
+            "description": "`not_accepted`: over the server's limits."
+          },
+          "scriptName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`name_taken`: the script in the way."
+          },
+          "warnings": {
+            "type": "boolean",
+            "description": "`saved`: the server accepted them with a warning (its text is not\nshown), or the rules before could not be kept as `wemailit-previous`."
+          }
+        }
+      },
+      "FiltersStatus": {
+        "type": "string",
+        "description": "Whether the account's filters could be read.",
+        "enum": [
+          "ready",
+          "unavailable",
+          "sign_in_refused"
+        ]
+      },
+      "FiltersView": {
+        "type": "object",
+        "description": "An account's filters.",
+        "required": [
+          "accountId",
+          "host",
+          "status",
+          "editable",
+          "rules",
+          "scripts",
+          "attachments",
+          "limits"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The account."
+          },
+          "attachments": {
+            "type": "boolean",
+            "description": "The server can check for attachments (Sieve `mime`)."
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "`ready` and the active script is WeMailIt's (or there is none): the\nrules can be edited. `false` when it was made elsewhere."
+          },
+          "forwardLimit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ForwardLimitView",
+                "description": "Set when the enabled forwarding rules outnumber `maxRedirects`."
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "description": "The mail host the filters are kept on (the account's IMAP host)."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/FilterLimitsView",
+            "description": "The limits a rule must keep."
+          },
+          "madeElsewhere": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MadeElsewhereView",
+                "description": "The active script when it was made elsewhere: read-only."
+              }
+            ]
+          },
+          "maxRedirects": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The server's `MAXREDIRECTS`, if announced.",
+            "minimum": 0
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterRule"
+            },
+            "description": "The rules, in order (empty unless `editable`)."
+          },
+          "scripts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilterScriptView"
+            },
+            "description": "The scripts on the mail server; only the active one runs."
+          },
+          "status": {
+            "$ref": "#/components/schemas/FiltersStatus",
+            "description": "Whether they could be read."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`ready`: the version to send back when saving (opaque); `null`\notherwise."
           }
         }
       },
@@ -6628,6 +7508,28 @@
           "forgotten": {
             "type": "integer",
             "description": "Trusted browsers forgotten.",
+            "minimum": 0
+          }
+        }
+      },
+      "ForwardLimitView": {
+        "type": "object",
+        "description": "More enabled forwarding rules than the mail server carries out for one\nmessage: a message matching more of them is kept in Inbox with none of\nthe rules applied.",
+        "required": [
+          "forwardingRules",
+          "maxRedirects"
+        ],
+        "properties": {
+          "forwardingRules": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Enabled rules that forward.",
+            "minimum": 0
+          },
+          "maxRedirects": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The server's limit for one message (`MAXREDIRECTS`).",
             "minimum": 0
           }
         }
@@ -6798,6 +7700,45 @@
           }
         },
         "additionalProperties": false
+      },
+      "MadeElsewhereView": {
+        "type": "object",
+        "description": "The active script, made elsewhere: shown read-only, never changed.",
+        "required": [
+          "scriptName",
+          "reason",
+          "forwardsMail"
+        ],
+        "properties": {
+          "formatVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "For `older_format` and `newer_format`: the format's number.",
+            "minimum": 0
+          },
+          "forwardsMail": {
+            "type": "boolean",
+            "description": "`redirect`, `notify` or `include` appears as code (outside comments\nand strings): it seems to send mail elsewhere."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ElsewhereReason",
+            "description": "Why WeMailIt cannot edit it."
+          },
+          "scriptName": {
+            "type": "string",
+            "description": "The script's name."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The script's text (shown as is, as text); `null` when too large."
+          }
+        }
       },
       "MailAccountView": {
         "type": "object",

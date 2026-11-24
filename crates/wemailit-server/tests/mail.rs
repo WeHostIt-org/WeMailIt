@@ -155,8 +155,10 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     // below makes B's idempotency key known (the send route comes before the
     // sent-copy route in the table). The flag and move routes come last, so B's
     // message is moved to Trash only after every other route has been checked.
-    let body_for = |path: &str| -> Option<serde_json::Value> {
-        if path.ends_with("/send") {
+    let body_for = |method: &Method, path: &str| -> Option<serde_json::Value> {
+        if path.ends_with("/filters") {
+            (method == Method::PUT).then(|| json!({ "version": "none", "rules": [] }))
+        } else if path.ends_with("/send") {
             Some(
                 json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
                 "subject": "To myself", "text": "Hello." }),
@@ -184,7 +186,7 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         if !r.path.contains('{') {
             continue;
         }
-        let body = body_for(r.path);
+        let body = body_for(&r.method, r.path);
         let foreign = a
             .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;

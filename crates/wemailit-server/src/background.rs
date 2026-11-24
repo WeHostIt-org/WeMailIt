@@ -445,7 +445,8 @@ impl BackgroundHost for ServerHost {
             return Attempt::Skipped;
         };
         let now = self.state.clock().now();
-        let Ok(mail) = MailAccess::new(&self.state, &person, &scope, versions, now, None) else {
+        let Ok(mail) = MailAccess::new(&self.state, &person, &scope, versions, now, None, None)
+        else {
             return Attempt::Skipped;
         };
         let Some(slot) = mail.begin_background_sync(key.account) else {

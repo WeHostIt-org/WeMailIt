@@ -412,6 +412,103 @@ fn too_many_rules_or_too_large_a_script_is_refused() {
     ));
     let err: crate::Error = WriteError::TooManyRules.into();
     assert!(matches!(err, crate::Error::TooMany(_)));
+    // An oversized script has its own field, never "too many rules".
+    let err: crate::Error = write_script(&big).unwrap_err().into();
+    assert!(
+        matches!(err, crate::Error::InvalidConfig { field, .. } if field == SCRIPT_FIELD),
+        "{err:?}"
+    );
+    let mail = crate::MailError::from_internal(&err, false);
+    assert_eq!(
+        (mail.code, mail.field),
+        (crate::ErrorCode::TooLarge, Some(SCRIPT_FIELD))
+    );
+}
+
+#[test]
+fn conditions_actions_and_forwards_have_limits() {
+    let forward = |i: usize| Action::ForwardTo {
+        address: format!("f{i}@example.net"),
+    };
+    let at_limit = rule(
+        "r0",
+        vec![from(TextOp::Is, "a@b.c"); MAX_CONDITIONS],
+        vec![
+            Action::CopyTo {
+                folder: "Archive".into(),
+            };
+            MAX_ACTIONS
+        ],
+    );
+    assert_eq!(validate_rules(std::slice::from_ref(&at_limit)), Ok(()));
+    let over = rule(
+        "r0",
+        vec![from(TextOp::Is, "a@b.c"); MAX_CONDITIONS + 1],
+        vec![
+            Action::CopyTo {
+                folder: "Archive".into(),
+            };
+            MAX_ACTIONS + 1
+        ],
+    );
+    let problems = validate_rules(&[over]).unwrap_err();
+    assert_eq!(
+        problems
+            .iter()
+            .map(|p| (p.field, p.problem))
+            .collect::<Vec<_>>(),
+        [
+            (RuleField::Conditions, Problem::TooManyConditions),
+            (RuleField::Actions, Problem::TooManyActions),
+        ]
+    );
+
+    // 20 enabled forwarding rules; off ones do not count.
+    let mut rules: Vec<Rule> = (0..MAX_FORWARDS)
+        .map(|i| {
+            rule(
+                &format!("f{i}"),
+                vec![from(TextOp::Is, "a@b.c")],
+                vec![Action::Flag, forward(i)],
+            )
+        })
+        .collect();
+    rules.push(Rule {
+        enabled: false,
+        ..rule("off", vec![from(TextOp::Is, "a@b.c")], vec![forward(99)])
+    });
+    assert_eq!(validate_rules(&rules), Ok(()));
+    rules.push(rule(
+        "more",
+        vec![from(TextOp::Is, "a@b.c")],
+        vec![forward(21)],
+    ));
+    let problems = validate_rules(&rules).unwrap_err();
+    assert_eq!(
+        problems,
+        [RuleProblem {
+            rule: MAX_FORWARDS + 1,
+            field: RuleField::Action(0),
+            problem: Problem::TooManyForwards,
+        }]
+    );
+    // The server's MAXREDIRECTS when it is smaller.
+    let problems = forward_problems(&rules[..5], Some(4)).unwrap_err();
+    assert_eq!(
+        problems,
+        [RuleProblem {
+            rule: 4,
+            field: RuleField::Action(1),
+            problem: Problem::TooManyForwards,
+        }]
+    );
+    assert_eq!(forward_problems(&rules[..4], Some(4)), Ok(()));
+    assert!(forward_problems(&rules[..1], Some(0)).is_err());
+    assert_eq!(forward_problems(&rules[..MAX_FORWARDS], Some(1000)), Ok(()));
+    assert_eq!(
+        serde_json::to_value(Problem::TooManyForwards).unwrap(),
+        "too_many_forwards"
+    );
 }
 
 // ------------------------------------------------------------------ injection

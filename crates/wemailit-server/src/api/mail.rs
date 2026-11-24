@@ -208,6 +208,7 @@ pub async fn authorize(
             ))
         }
     };
+    let client_ip = super::extract::request_client_ip(req, state).await;
     let access = MailAccess::new(
         state,
         &current.session.user,
@@ -215,6 +216,7 @@ pub async fn authorize(
         versions,
         state.clock().now(),
         Some(hash),
+        Some(client_ip),
     )
     .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     req.extensions_mut().insert(access);
@@ -292,6 +294,9 @@ mod access {
         session: Option<[u8; 32]>,
         /// The IMAP server that checked a Mailbox Login session's password.
         checked_by: Option<String>,
+        /// The client's address (`None` for background sync), for the audit
+        /// log.
+        client_ip: Option<std::net::IpAddr>,
     }
 
     impl std::fmt::Debug for MailAccess {
@@ -439,6 +444,7 @@ mod access {
             versions: Vec<(i64, i64)>,
             started: i64,
             session: Option<[u8; 32]>,
+            client_ip: Option<std::net::IpAddr>,
         ) -> Result<Self> {
             let owner = crate::mail::owner_of(&user.public_id)?;
             let handle = state.engine().for_owner(owner);
@@ -459,6 +465,7 @@ mod access {
                     started,
                     session,
                     checked_by,
+                    client_ip,
                 }),
             })
         }
@@ -484,6 +491,57 @@ mod access {
         /// The engine, restricted to the signed-in person.
         pub fn mail(&self) -> &OwnerHandle {
             &self.handle
+        }
+
+        /// Records each forward a filter save switched on or off
+        /// (`mail.filter_forward_added`, `mail.filter_forward_removed`;
+        /// [`super::super::filters::ForwardChange`]): the person, how the
+        /// session signed in, the account, the client's address and the
+        /// forward address, all in one transaction.
+        ///
+        /// # Errors
+        ///
+        /// The store failed.
+        pub(crate) async fn audit_filter_forwards(
+            &self,
+            account: AccountId,
+            changes: Vec<super::super::filters::ForwardChange>,
+        ) -> Result<(), AppError> {
+            if changes.is_empty() {
+                return Ok(());
+            }
+            let user_id = self.ctx.user_id;
+            let actor = self.ctx.user_email.clone();
+            let method = if self.ctx.mailbox_session {
+                "mailbox_login"
+            } else {
+                "local_accounts"
+            };
+            let ip = self.ctx.client_ip.map(|ip| ip.to_string());
+            let now = self.ctx.state.clock().now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| {
+                    let tx = c.transaction()?;
+                    for change in &changes {
+                        store::audit(
+                            &tx,
+                            &NewAudit {
+                                actor_user_id: Some(user_id),
+                                actor: &actor,
+                                action: change.action(),
+                                client_ip: ip.as_deref(),
+                                details: change.details(account, method),
+                            },
+                            now,
+                        )?;
+                    }
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await
+                .map_err(AppError::from)
         }
 
         /// A Sync of `account` the person pressed worked: its next background
@@ -895,6 +953,28 @@ mod access {
             state
                 .throttle()
                 .hit(Scope::MailImages, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a filters request (read or save) from the person's rate limit
+        /// (`mail_filters`). Called first thing, before the account is looked
+        /// at, so every request counts, also one that only probes ids.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_filters(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_filters;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailFilters,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 

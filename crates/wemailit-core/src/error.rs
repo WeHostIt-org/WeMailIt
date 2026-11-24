@@ -235,6 +235,13 @@ pub enum Error {
     /// `UIDPLUS`). Engine text only.
     #[error("refused: {0}")]
     Refused(String),
+
+    /// A failure of the mail server's filter service (ManageSieve), wrapping
+    /// the session's error. Shown (and so logged) without any server text: a
+    /// refused sign-in or command shows its kind, command and response code
+    /// only (see [`Error::sieve_summary`]).
+    #[error("ManageSieve: {}", .0.sieve_summary())]
+    ManageSieve(Box<Error>),
 }
 
 impl Error {
@@ -274,6 +281,34 @@ impl Error {
         match self {
             Self::Connect { source, .. } => source,
             other => other,
+        }
+    }
+
+    /// Wraps an error of a ManageSieve session (see [`Error::ManageSieve`]).
+    pub(crate) fn sieve(err: Self) -> Self {
+        match err {
+            already @ Self::ManageSieve(_) => already,
+            other => Self::ManageSieve(Box::new(other)),
+        }
+    }
+
+    /// How an error of a ManageSieve session reads in logs: no server text
+    /// (a sign-in refusal or a refused command may quote the mailbox, a
+    /// script or an address).
+    pub(crate) fn sieve_summary(&self) -> String {
+        match self {
+            Self::AuthenticationFailed(_) | Self::CredentialsRefused(_) => {
+                "the sign-in was refused".to_owned()
+            }
+            Self::AuthUnavailable(_) => "the sign-in cannot be checked now".to_owned(),
+            Self::CommandFailed { command, code, .. } => format!(
+                "{command} failed{}",
+                code.as_deref()
+                    .map_or_else(String::new, |c| format!(" [{}]", server_text(c)))
+            ),
+            Self::Protocol(_) => "the server sent a response WeMailIt could not use".to_owned(),
+            Self::Connect { source, .. } => format!("connecting failed: {source}"),
+            other => other.to_string(),
         }
     }
 
@@ -411,6 +446,14 @@ pub enum AuthDetail {
     NoSavedPassword,
 }
 
+/// `text` with its first letter upper case.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// The context of an [`Error::Io`] raised while resolving a server name.
 pub(crate) const RESOLVING: &str = "resolving the server name";
 
@@ -509,6 +552,76 @@ impl MailError {
         }
     }
 
+    /// The client-safe form of an error of the filter service (ManageSieve):
+    /// its own wording, never the server's text.
+    fn from_sieve(err: &Error, detailed_connect: bool) -> Self {
+        use ErrorCode as C;
+        const SERVICE: &str = "the mail server's filter service (ManageSieve)";
+        match err {
+            Error::AuthenticationFailed(_) | Error::CredentialsRefused(_) => Self::new(
+                C::AuthenticationFailed,
+                format!("{} did not accept the sign-in.", capital(SERVICE)),
+            ),
+            Error::AuthUnavailable(_) => Self::new(
+                C::ServerRejected,
+                format!(
+                    "{} cannot check the sign-in right now. Try again later.",
+                    capital(SERVICE)
+                ),
+            ),
+            Error::Connect { .. } => {
+                let imap = Self::from_internal(err, detailed_connect);
+                let hint = imap
+                    .message
+                    .strip_prefix("Could not connect to the mail server.")
+                    .unwrap_or_default();
+                Self::new(
+                    C::ConnectionFailed,
+                    format!("Could not connect to {SERVICE}.{hint}"),
+                )
+            }
+            Error::Io { .. } | Error::Tls(_) | Error::PolicyDenied(_) | Error::Insecure(_) => {
+                Self::new(
+                    C::ConnectionFailed,
+                    format!("The connection to {SERVICE} failed."),
+                )
+            }
+            Error::Timeout(_) => Self::new(
+                C::Timeout,
+                format!("{} did not answer in time.", capital(SERVICE)),
+            ),
+            Error::Protocol(_) => Self::new(
+                C::ServerRejected,
+                format!(
+                    "{} sent a response WeMailIt could not use.",
+                    capital(SERVICE)
+                ),
+            ),
+            Error::CommandFailed { command, .. } => Self::new(
+                C::ServerRejected,
+                format!("{} refused the request ({command}).", capital(SERVICE)),
+            ),
+            Error::Unsupported(_) => Self::new(
+                C::ServerRejected,
+                format!("{} cannot do this.", capital(SERVICE)),
+            ),
+            // Rules too large for a script: the client's to fix.
+            Error::InvalidConfig { field, .. } if *field == crate::sieve::SCRIPT_FIELD => {
+                Self::from_internal(err, detailed_connect)
+            }
+            // Something the server listed that WeMailIt cannot use (a script
+            // name with a control character, too many scripts): never "load
+            // the filters again" or "too many rules", which the client cannot
+            // fix.
+            Error::InvalidConfig { .. } | Error::TooMany(_) => Self::new(
+                C::ServerRejected,
+                format!("{} holds something WeMailIt cannot use.", capital(SERVICE)),
+            ),
+            Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
+            other => Self::from_internal(other, detailed_connect),
+        }
+    }
+
     /// Builds the client-safe form of `err`. `detailed_connect` (the desktop
     /// policy) adds a hint why a connection failed; with the server policy every
     /// connection failure reads the same.
@@ -516,6 +629,14 @@ impl MailError {
     pub(crate) fn from_internal(err: &Error, detailed_connect: bool) -> Self {
         use ErrorCode as C;
         match err {
+            Error::InvalidConfig { field, .. } if *field == crate::sieve::SCRIPT_FIELD => Self {
+                field: Some(field),
+                ..Self::new(
+                    C::TooLarge,
+                    "These filter rules make a larger filter script than WeMailIt writes. \
+                     Use fewer rules, or shorter text in them.",
+                )
+            },
             Error::InvalidConfig { field, reason } => Self {
                 field: Some(field),
                 ..Self::new(C::InvalidInput, format!("Invalid {field}: {reason}."))
@@ -653,6 +774,7 @@ impl MailError {
                 ..Self::new(C::InvalidInput, reason.clone())
             },
             Error::Refused(reason) => Self::new(C::Refused, reason.clone()),
+            Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
             Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {
                 Self::new(C::Internal, "Something went wrong in WeMailIt.")
             }
@@ -835,6 +957,57 @@ mod tests {
         };
         assert_eq!(err.to_string(), "IMAP SELECT failed");
         assert!(!format!("{err}").contains("Lawyer"));
+    }
+
+    /// Filter service errors read as ManageSieve, never as IMAP, and carry
+    /// none of the server's text, in logs or for clients.
+    #[test]
+    fn managesieve_errors_have_their_own_wording_and_no_server_text() {
+        let secret = "Private/Lawyer forward@evil.example";
+        for (inner, code) in [
+            (
+                Error::AuthenticationFailed(secret.into()),
+                ErrorCode::AuthenticationFailed,
+            ),
+            (
+                Error::AuthUnavailable(secret.into()),
+                ErrorCode::ServerRejected,
+            ),
+            (
+                Error::CommandFailed {
+                    command: "PUTSCRIPT",
+                    code: Some("TRYLATER".into()),
+                    reason: secret.into(),
+                },
+                ErrorCode::ServerRejected,
+            ),
+            (Error::protocol(secret), ErrorCode::ServerRejected),
+            (Error::Timeout("reading"), ErrorCode::Timeout),
+            (
+                Error::connect("ManageSieve")(Error::Io {
+                    context: "connecting to the server",
+                    message: "refused".into(),
+                }),
+                ErrorCode::ConnectionFailed,
+            ),
+        ] {
+            let err = Error::sieve(inner);
+            let shown = err.to_string();
+            assert!(shown.starts_with("ManageSieve"), "{shown}");
+            assert!(!shown.contains("IMAP"), "{shown}");
+            assert!(!shown.contains("Lawyer"), "{shown}");
+            for detailed in [false, true] {
+                let client = MailError::from_internal(&err, detailed);
+                assert_eq!(client.code, code, "{client:?}");
+                assert!(client.message.contains("ManageSieve"), "{client:?}");
+                assert!(!client.message.contains("IMAP"), "{client:?}");
+                assert!(!client.message.contains("Lawyer"), "{client:?}");
+                assert!(!client.message.contains("evil"), "{client:?}");
+            }
+        }
+        // Wrapping twice changes nothing.
+        let once = Error::sieve(Error::Timeout("x"));
+        assert_eq!(Error::sieve(Error::sieve(Error::Timeout("x"))), once);
     }
 
     #[test]

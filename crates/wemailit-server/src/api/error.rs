@@ -129,6 +129,14 @@ pub enum ErrorCode {
     /// password, or with Mailbox Login of an account at the same mail server
     /// as all the others.
     PartialMailAccess,
+    /// Filters: the mail server's filter service (ManageSieve) failed: it
+    /// could not be reached securely (a certificate, the connection policy),
+    /// refused a request, answered something unusable (502), or did not answer
+    /// in time (504). `message` says which in WeMailIt's words, never the
+    /// server's. Nothing was saved. A server without a filter service, and one
+    /// that refuses the sign-in for filters, are not errors (see the filters
+    /// `status`).
+    FilterServiceFailed,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

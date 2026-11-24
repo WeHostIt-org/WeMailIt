@@ -38,6 +38,8 @@
 //!   reader).
 //! - [`managesieve`]: the ManageSieve client that stores those scripts on
 //!   the mail server.
+//! - [`filters`]: the Filters page's service over both
+//!   ([`OwnerHandle::filters`], [`OwnerHandle::save_filters`]).
 //! - `store` (private): the SQLite store. All SQL lives there.
 //! - `imap` (private): the IMAP client.
 //! - `smtp` (private): the SMTP submission client.
@@ -55,6 +57,7 @@ pub mod config;
 pub mod engine;
 pub mod error;
 pub mod file_name;
+pub mod filters;
 pub mod frame_document;
 mod html;
 mod html_cache;
@@ -139,6 +142,8 @@ pub(crate) use engine::Db;
 mod account_tests;
 #[cfg(test)]
 mod action_tests;
+#[cfg(test)]
+mod filter_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]

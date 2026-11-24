@@ -259,6 +259,78 @@ describe("TauriMailClient", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("reads and saves filters with an integer account id, mapping errors like the server's", async () => {
+    const view = {
+      accountId: "1",
+      host: "mail.example.com",
+      status: "ready",
+      version: "abc",
+      editable: true,
+      rules: [],
+      madeElsewhere: null,
+      scripts: [],
+      attachments: true,
+      maxRedirects: null,
+      forwardLimit: null,
+      limits: {
+        maxRules: 500,
+        maxNameChars: 100,
+        maxValueBytes: 1000,
+        maxHeaderNameBytes: 100,
+        maxFolderBytes: 1000,
+        maxAddressBytes: 254,
+      },
+    };
+    const answers: Record<string, unknown> = {
+      mail_filters: view,
+      mail_save_filters: {
+        outcome: "saved",
+        filters: view,
+        warnings: false,
+        missingExtensions: [],
+        overQuota: false,
+        scriptName: null,
+      },
+    };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.filters("1")).toEqual(view);
+    const request = { version: "abc", rules: [] };
+    expect(await mail.saveFilters("1", request)).toMatchObject({ outcome: "saved", filters: view });
+    expect(calls).toEqual([
+      { command: "mail_filters", args: { accountId: 1 } },
+      { command: "mail_save_filters", args: { accountId: 1, request } },
+    ]);
+    answers.mail_save_filters = reject(
+      commandError(422, "validation_failed", {
+        fields: [{ field: "rules[0].name", code: "empty_name", message: "Give it a name." }],
+      }),
+    );
+    await expect(mail.saveFilters("1", request)).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "rules[0].name", code: "empty_name" }],
+    });
+    answers.mail_filters = reject({
+      status: 504,
+      code: "filter_service_failed",
+      message: "The filter service did not answer in time.",
+    });
+    await expect(mail.filters("1")).rejects.toMatchObject({
+      status: 504,
+      message: "The filter service did not answer in time.",
+    });
+    answers.mail_filters = reject(commandError(422, "mail_authentication_failed"));
+    await expect(mail.filters("1")).rejects.toThrow(
+      "The mail server no longer accepts the password saved on this computer for this account.",
+    );
+    answers.mail_filters = reject(commandError(429, "mail_busy"));
+    await expect(mail.filters("1")).rejects.toMatchObject({ status: 429, code: "mail_busy" });
+    answers.mail_filters = { status: "odd" };
+    await expect(mail.filters("1")).rejects.toBeInstanceOf(ApiError);
+    await expect(mail.filters("x")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(7);
+  });
+
   it("saves attachments through the app with the two ids only, and reads its errors", async () => {
     const answers: Record<string, unknown> = { mail_save_attachment: { status: "saved" } };
     const { invoke, calls } = fakeInvoke(answers);

@@ -30,6 +30,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
   it does not.
 - [Sending mail](sending.md): what happens when you send (SMTP, attachments, Bcc, the
   Sent folder, limits, results), and what is not supported yet.
+- [Filters](filters.md): rules that sort new mail on your mail server, Settings →
+  Filters, conditions and actions, order and Stop, forwarding, rules made elsewhere
+  (read only), and when the mail server has no filter service.
 - [Releases](releases.md): what a release contains (the web client image and its tags,
   the Windows desktop app, release notes, source code), when one is made, and how to
   use it.
@@ -67,6 +70,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Archive, Delete (move to Trash; nothing is deleted permanently), Flag and marking read in the web client (see [The Mail Window](mail-window.md#changing-mail)) | Available; Move To, Mark Unread, Junk and choosing several conversations planned (the server API can already move to any folder, mark unread and mark as junk) |
 | Drafts saved on the server, forwarding the original's attachments | Planned |
 | Writing and sending in the desktop app | Available |
-| Filters and vacation replies (ManageSieve) | Planned |
+| Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
+| Vacation replies | Planned |
 | Calendars and contacts (SOGo CalDAV/CardDAV) | Planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

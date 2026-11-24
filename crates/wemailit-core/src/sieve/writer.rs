@@ -26,8 +26,9 @@ use super::model::{
     required_extensions, Action, Condition, MatchKind, Rule, SizeOp, SizeUnit, TextOp,
 };
 use super::{
-    FORMAT_VERSION, MAX_ADDRESS_BYTES, MAX_FOLDER_BYTES, MAX_HEADER_NAME_BYTES, MAX_NAME_CHARS,
-    MAX_RULES, MAX_SCRIPT_BYTES, MAX_VALUE_BYTES, RULE_PREFIX, SECTION_BEGIN, SECTION_END,
+    FORMAT_VERSION, MAX_ACTIONS, MAX_ADDRESS_BYTES, MAX_CONDITIONS, MAX_FOLDER_BYTES, MAX_FORWARDS,
+    MAX_HEADER_NAME_BYTES, MAX_NAME_CHARS, MAX_RULES, MAX_SCRIPT_BYTES, MAX_VALUE_BYTES,
+    RULE_PREFIX, SECTION_BEGIN, SECTION_END,
 };
 
 /// Sieve line break.
@@ -105,6 +106,16 @@ pub enum Problem {
     /// More than one Forward To.
     #[error("A rule can forward to one address only.")]
     TwoForwards,
+    /// More than [`MAX_CONDITIONS`] conditions.
+    #[error("Use at most {} conditions in a rule.", MAX_CONDITIONS)]
+    TooManyConditions,
+    /// More than [`MAX_ACTIONS`] actions.
+    #[error("Use at most {} actions in a rule.", MAX_ACTIONS)]
+    TooManyActions,
+    /// An enabled forwarding rule past the script's limit
+    /// ([`MAX_FORWARDS`], or the server's `MAXREDIRECTS` when smaller).
+    #[error("Too many rules forward mail. Turn some of them off, or forward from fewer rules.")]
+    TooManyForwards,
 }
 
 /// One validation failure.
@@ -158,10 +169,20 @@ impl From<WriteError> for crate::Error {
                     .map_or_else(String::new, |p| p.problem.to_string()),
             ),
             would @ WriteError::WouldExpand { .. } => crate::Error::Refused(would.to_string()),
+            // Its own field, so a client can tell it from too many rules.
+            large @ WriteError::TooLarge { .. } => crate::Error::InvalidConfig {
+                field: SCRIPT_FIELD,
+                reason: large.to_string(),
+            },
             other => crate::Error::TooMany(other.to_string()),
         }
     }
 }
+
+/// The field of the error for rules whose script would be larger than
+/// [`MAX_SCRIPT_BYTES`] (see [`crate::MailError::field`]): its code is
+/// [`crate::ErrorCode::TooLarge`].
+pub const SCRIPT_FIELD: &str = "filters.script";
 
 /// The `require` name of the Unicode case-insensitive comparator (RFC 5051).
 pub const UNICODE_CASEMAP: &str = "comparator-i;unicode-casemap";
@@ -332,6 +353,11 @@ pub fn validate_rules(rules: &[Rule]) -> Result<(), Vec<RuleProblem>> {
         }
         if rule.conditions.is_empty() {
             add(RuleField::Conditions, Problem::NoConditions);
+        } else if rule.conditions.len() > MAX_CONDITIONS {
+            add(RuleField::Conditions, Problem::TooManyConditions);
+        }
+        if rule.actions.len() > MAX_ACTIONS {
+            add(RuleField::Actions, Problem::TooManyActions);
         }
         for (i, condition) in rule.conditions.iter().enumerate() {
             if let Err(p) = check_condition(condition) {
@@ -377,6 +403,55 @@ pub fn validate_rules(rules: &[Rule]) -> Result<(), Vec<RuleProblem>> {
             if let Some(p) = problem {
                 add(RuleField::Action(i), p);
             }
+        }
+    }
+    if let Err(more) = forward_problems(rules, None) {
+        problems.extend(more);
+        problems.sort_by_key(|p| p.rule);
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// Checks the number of enabled forwarding rules: at most [`MAX_FORWARDS`],
+/// or `max_redirects` (the server's `MAXREDIRECTS`) when that is smaller.
+/// [`validate_rules`] checks [`MAX_FORWARDS`] alone; a save checks again
+/// with the server's limit once it is known.
+///
+/// # Errors
+///
+/// [`Problem::TooManyForwards`] on the Forward To of each enabled rule past
+/// the limit, in rule order.
+pub fn forward_problems(
+    rules: &[Rule],
+    max_redirects: Option<u32>,
+) -> Result<(), Vec<RuleProblem>> {
+    let limit = max_redirects
+        .and_then(|m| usize::try_from(m).ok())
+        .map_or(MAX_FORWARDS, |m| m.min(MAX_FORWARDS));
+    let mut seen = 0usize;
+    let mut problems = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
+        if !rule.enabled {
+            continue;
+        }
+        let Some(action) = rule
+            .actions
+            .iter()
+            .position(|a| matches!(a, Action::ForwardTo { .. }))
+        else {
+            continue;
+        };
+        seen += 1;
+        if seen > limit {
+            problems.push(RuleProblem {
+                rule: index,
+                field: RuleField::Action(action),
+                problem: Problem::TooManyForwards,
+            });
         }
     }
     if problems.is_empty() {

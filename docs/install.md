@@ -89,6 +89,23 @@ If you change `ports` to listen on all interfaces, keep `WEMAILIT_TRUSTED_PROXIE
 limited to your proxy's address. Otherwise anyone on your network could fake their
 client address.
 
+### Filters And Port 4190
+
+Settings → Filters (see [Filters](filters.md)) keeps its rules on the mail server over
+ManageSieve. For that, the WeMailIt server must be able to reach **your mail host on TCP
+port 4190** (ManageSieve with STARTTLS), in addition to the IMAP and SMTP ports it
+already uses. Open 4190 from the WeMailIt server to the mail host in your firewall.
+
+- WeMailIt connects to port 4190 **only on the same host as the account's IMAP server**,
+  never to another host and never on another port, whatever the administrator allows for
+  mail ports.
+- Without it, Filters shows **Filters Are Not Available On This Server**. Mail, sync and
+  sending carry on as before.
+- Mailcow serves ManageSieve on port 4190 by default. WeMailIt only talks to it over an
+  encrypted connection: a server that does not offer STARTTLS is treated like one
+  without a filter service (Filters shows **Filters Are Not Available On This Server**),
+  and a certificate that does not verify is shown as an error of the filter service.
+
 ### Mail Server Brute-Force Protection
 
 Every Mailbox Login check is an IMAP login **from the WeMailIt server's address**, for

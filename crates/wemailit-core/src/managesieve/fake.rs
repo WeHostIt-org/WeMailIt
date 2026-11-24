@@ -70,6 +70,29 @@ pub(crate) struct FakeSieveState {
     pub auth_reply: Option<String>,
     /// Largest script accepted.
     pub quota: usize,
+    /// `PUTSCRIPT` of this name is refused (`NO`, no code).
+    pub refuse_put: Option<String>,
+    /// Waits this long before answering each command of this name.
+    pub stall: Option<(String, std::time::Duration)>,
+    /// Runs once, before the answer to a command (see [`Hook`]).
+    pub hook: Option<Hook>,
+}
+
+/// A change made "elsewhere" while a client works: `run` is called once, on
+/// the `nth` (from 0) command named `command`, before it is answered.
+pub(crate) struct Hook {
+    pub command: &'static str,
+    pub nth: usize,
+    pub run: Box<dyn FnOnce(&mut FakeSieveState) + Send>,
+}
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hook")
+            .field("command", &self.command)
+            .field("nth", &self.nth)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A running fake server.
@@ -233,7 +256,27 @@ async fn session<S: Io>(
     let mut authenticated = false;
     while let Some(tokens) = read_command(io).await? {
         let name = text(tokens.first()).to_ascii_uppercase();
-        state.lock().unwrap().commands.push(name.clone());
+        let stall = {
+            let mut s = state.lock().unwrap();
+            let seen = s.commands.iter().filter(|c| **c == name).count();
+            s.commands.push(name.clone());
+            let fire = s
+                .hook
+                .as_ref()
+                .is_some_and(|h| h.command == name && h.nth == seen);
+            if fire {
+                if let Some(hook) = s.hook.take() {
+                    (hook.run)(&mut s);
+                }
+            }
+            s.stall
+                .as_ref()
+                .filter(|(command, _)| *command == name)
+                .map(|(_, wait)| *wait)
+        };
+        if let Some(wait) = stall {
+            tokio::time::sleep(wait).await;
+        }
         let mut reply = String::new();
         match name.as_str() {
             "STARTTLS" if !tls && config.offer_starttls => {
@@ -301,7 +344,11 @@ async fn session<S: Io>(
                 let name = text(tokens.get(1));
                 let script = bytes(tokens.get(2));
                 let mut s = state.lock().unwrap();
-                let (ok, answer) = judge(&script, s.quota);
+                let (ok, answer) = if s.refuse_put.as_deref() == Some(name.as_str()) {
+                    (false, "NO \"Not now.\"".to_owned())
+                } else {
+                    judge(&script, s.quota)
+                };
                 if ok {
                     s.scripts.insert(name, script);
                 }

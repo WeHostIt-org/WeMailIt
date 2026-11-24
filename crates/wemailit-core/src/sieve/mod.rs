@@ -59,9 +59,9 @@ pub use model::{
 };
 pub use reader::{read_script, Elsewhere, ScriptReading};
 pub use writer::{
-    forward_limit_warning, validate_rules, write_script, write_script_with, write_section,
-    write_section_with, ForwardLimitWarning, Problem, RuleField, RuleProblem, SieveSection,
-    WriteError, WriteOptions, UNICODE_CASEMAP,
+    forward_limit_warning, forward_problems, validate_rules, write_script, write_script_with,
+    write_section, write_section_with, ForwardLimitWarning, Problem, RuleField, RuleProblem,
+    SieveSection, WriteError, WriteOptions, SCRIPT_FIELD, UNICODE_CASEMAP,
 };
 
 /// The script format this version writes and reads.
@@ -90,3 +90,10 @@ pub const MAX_HEADER_NAME_BYTES: usize = 100;
 pub const MAX_FOLDER_BYTES: usize = 1000;
 /// Longest forwarding address, in bytes.
 pub const MAX_ADDRESS_BYTES: usize = 254;
+/// Most conditions in one rule.
+pub const MAX_CONDITIONS: usize = 50;
+/// Most actions in one rule.
+pub const MAX_ACTIONS: usize = 50;
+/// Most enabled forwarding rules in one script (fewer when the server's
+/// `MAXREDIRECTS` is smaller: see [`forward_problems`]).
+pub const MAX_FORWARDS: usize = 20;

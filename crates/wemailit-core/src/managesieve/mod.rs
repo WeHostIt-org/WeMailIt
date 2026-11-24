@@ -34,8 +34,8 @@
 
 mod wire;
 
-#[cfg(test)]
-mod fake;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod fake;
 #[cfg(test)]
 mod tests;
 
@@ -240,19 +240,42 @@ pub struct ManageSieveConnector {
     dialer: Dialer,
     read_timeout: Duration,
     command_timeout: Duration,
+    /// The port [`ManageSieveConnector::connect_to_mail_host`] uses:
+    /// [`DEFAULT_PORT`], or a test's local listener (tests and the
+    /// `test-support` feature only).
+    sieve_port: u16,
+}
+
+/// How the TCP connection is opened.
+#[derive(Clone, Copy)]
+enum Dial<'a> {
+    /// To the endpoint, under the policy's general rules.
+    Endpoint,
+    /// To the ManageSieve service of the account whose IMAP endpoint this is
+    /// ([`crate::net::ConnectPolicy::check_managesieve`]).
+    MailHost(&'a ServerEndpoint),
 }
 
 impl ManageSieveConnector {
     /// A connector that verifies certificates against the system's trust
     /// store and connects only where `policy` allows. With the server preset,
     /// port 4190 must be allowed by the administrator
-    /// ([`ConnectPolicy::allow_port`] or [`ConnectPolicy::allow_endpoint`]).
+    /// ([`ConnectPolicy::allow_port`] or [`ConnectPolicy::allow_endpoint`])
+    /// for [`ManageSieveConnector::connect`];
+    /// [`ManageSieveConnector::connect_to_mail_host`] needs no such entry.
     pub fn new(policy: ConnectPolicy) -> Self {
+        Self::with_dialer(Dialer::new(policy))
+    }
+
+    /// A connector over the engine's own dialer (its policy, shared with
+    /// IMAP and SMTP).
+    pub(crate) fn with_dialer(dialer: Dialer) -> Self {
         Self {
             tls: TlsConfigCache::default(),
-            dialer: Dialer::new(policy),
+            dialer,
             read_timeout: READ_TIMEOUT,
             command_timeout: COMMAND_TIMEOUT,
+            sieve_port: DEFAULT_PORT,
         }
     }
 
@@ -264,7 +287,35 @@ impl ManageSieveConnector {
             dialer: Dialer::new(ConnectPolicy::desktop()),
             read_timeout: timeout,
             command_timeout: timeout * 3,
+            sieve_port: DEFAULT_PORT,
         }
+    }
+
+    /// Replaces the TLS source (the `test-support` feature: trust a test
+    /// root).
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub(crate) fn with_tls(mut self, source: crate::tls::TlsSource) -> Self {
+        self.tls = TlsConfigCache::new(source);
+        self
+    }
+
+    /// Uses `port` instead of [`DEFAULT_PORT`] for the account's mail host
+    /// (tests and the `test-support` feature: a local fake listener). Nothing
+    /// in configuration reaches this.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub(crate) fn with_sieve_port(mut self, port: u16) -> Self {
+        self.sieve_port = port;
+        self
+    }
+
+    /// Replaces the dialer (tests: a fixed resolver, another policy).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_test_dialer(mut self, dialer: Dialer) -> Self {
+        self.dialer = dialer;
+        self
     }
 
     /// Connects, secures the connection and reads the capabilities. Does not
@@ -277,12 +328,40 @@ impl ManageSieveConnector {
     /// does not offer STARTTLS ([`Error::Insecure`] inside), a greeting that
     /// is not a ManageSieve capability list, or no answer in time.
     pub async fn connect(&self, endpoint: &ServerEndpoint) -> Result<ManageSieveSession> {
-        self.connect_inner(endpoint)
+        self.connect_inner(endpoint, Dial::Endpoint)
             .await
             .map_err(Error::connect("ManageSieve"))
     }
 
-    async fn connect_inner(&self, endpoint: &ServerEndpoint) -> Result<ManageSieveSession> {
+    /// Connects to the filter service of the account whose IMAP endpoint is
+    /// `imap`: the same host, port [`DEFAULT_PORT`], STARTTLS (RFC 5804),
+    /// under the policy's ManageSieve rule
+    /// ([`crate::net::ConnectPolicy::check_managesieve`]): the port is allowed
+    /// for this host only, and its addresses are vetted as the IMAP
+    /// endpoint's.
+    ///
+    /// # Errors
+    ///
+    /// As [`ManageSieveConnector::connect`].
+    pub(crate) async fn connect_to_mail_host(
+        &self,
+        imap: &ServerEndpoint,
+    ) -> Result<ManageSieveSession> {
+        let endpoint = ServerEndpoint::new(
+            imap.host.trim(),
+            self.sieve_port,
+            TransportSecurity::StartTls,
+        );
+        self.connect_inner(&endpoint, Dial::MailHost(imap))
+            .await
+            .map_err(Error::connect("ManageSieve"))
+    }
+
+    async fn connect_inner(
+        &self,
+        endpoint: &ServerEndpoint,
+        dial: Dial<'_>,
+    ) -> Result<ManageSieveSession> {
         let insecure = || {
             Error::Insecure(
                 "unencrypted ManageSieve connections are not supported; use TLS or STARTTLS".into(),
@@ -292,10 +371,25 @@ impl ManageSieveConnector {
             return Err(insecure());
         }
         let host = endpoint.host.trim();
-        let tcp = self
-            .dialer
-            .connect(host, endpoint.port, self.read_timeout)
-            .await?;
+        let tcp = match dial {
+            Dial::Endpoint => {
+                self.dialer
+                    .connect(host, endpoint.port, self.read_timeout)
+                    .await?
+            }
+            Dial::MailHost(imap) => {
+                self.dialer
+                    .connect_managesieve(
+                        host,
+                        endpoint.port,
+                        &imap.host,
+                        imap.port,
+                        self.sieve_port,
+                        self.read_timeout,
+                    )
+                    .await?
+            }
+        };
         let stream: Box<dyn Io> = match endpoint.security {
             TransportSecurity::Tls => self.handshake(host, tcp).await?,
             TransportSecurity::StartTls => {
@@ -692,7 +786,7 @@ fn script_refusal(code: Option<&str>) -> bool {
 }
 
 /// RFC 5804 section 1.6: no control characters, not empty, and short.
-fn check_script_name(name: &str) -> Result<()> {
+pub(crate) fn check_script_name(name: &str) -> Result<()> {
     let bad = |reason: &str| Err(Error::invalid_config("managesieve.script", reason));
     if name.is_empty() {
         return bad("the script name is empty");

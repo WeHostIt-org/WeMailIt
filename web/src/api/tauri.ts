@@ -32,6 +32,7 @@ import {
 } from "./http.ts";
 import {
   ApiError,
+  type FiltersSaveRequestWire,
   type FlagsRequestWire,
   type MoveRequestWire,
   type SaveOutcome,
@@ -256,6 +257,17 @@ export class TauriMailExchange implements MailExchange {
 
   syncStatus(): Promise<Reply> {
     return this.call("mail_sync_status", () => ({}));
+  }
+
+  filters(accountId: string): Promise<Reply> {
+    return this.call("mail_filters", () => ({ accountId: id(accountId) }));
+  }
+
+  saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply> {
+    return this.call("mail_save_filters", () => ({
+      accountId: id(accountId),
+      request: { version: request.version, rules: request.rules },
+    }));
   }
 }
 

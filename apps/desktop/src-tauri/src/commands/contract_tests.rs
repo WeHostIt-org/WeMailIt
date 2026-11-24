@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::error::{CommandError, FieldError};
+use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
 use super::wire::*;
 
@@ -89,6 +90,18 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
     ("mail_sync_settings", "get", "/mail/sync-settings", 200),
     ("mail_set_sync_settings", "put", "/mail/sync-settings", 200),
     ("mail_sync_status", "get", "/mail/sync-status", 200),
+    (
+        "mail_filters",
+        "get",
+        "/mail/accounts/{accountId}/filters",
+        200,
+    ),
+    (
+        "mail_save_filters",
+        "put",
+        "/mail/accounts/{accountId}/filters",
+        200,
+    ),
 ];
 
 struct Checker {
@@ -491,6 +504,114 @@ fn send_result(full: bool) -> SendResultView {
     }
 }
 
+/// A rule with every kind of condition and action.
+fn filter_rule() -> flt::FilterRule {
+    use flt::{FilterAction as A, FilterCondition as C, FilterTextOp as T};
+    flt::FilterRule {
+        id: "r1".into(),
+        name: "Invoices".into(),
+        enabled: true,
+        match_kind: flt::FilterMatch::Any,
+        conditions: vec![
+            C::From {
+                op: T::Contains,
+                value: "billing@".into(),
+            },
+            C::ToOrCc {
+                op: T::Is,
+                value: "me@example.org".into(),
+            },
+            C::Subject {
+                op: T::BeginsWith,
+                value: "Invoice".into(),
+            },
+            C::Header {
+                header: "List-Id".into(),
+                op: T::EndsWith,
+                value: ".example".into(),
+            },
+            C::Header {
+                header: "X-Tag".into(),
+                op: T::MatchesPattern,
+                value: "a*".into(),
+            },
+            C::Size {
+                op: flt::FilterSizeOp::LargerThan,
+                amount: 10,
+                unit: flt::FilterSizeUnit::Mb,
+            },
+            C::Size {
+                op: flt::FilterSizeOp::SmallerThan,
+                amount: 5,
+                unit: flt::FilterSizeUnit::Kb,
+            },
+            C::HasAttachment {},
+        ],
+        actions: vec![
+            A::MoveTo {
+                folder: "Invoices".into(),
+            },
+            A::CopyTo {
+                folder: "Archive".into(),
+            },
+            A::MarkRead {},
+            A::Flag {},
+            A::MoveToTrash {
+                folder: "Trash".into(),
+            },
+            A::ForwardTo {
+                address: "a@example.net".into(),
+            },
+        ],
+        stop: true,
+    }
+}
+
+fn filters_view(full: bool) -> flt::FiltersView {
+    let account = wemailit_core::AccountId(1);
+    let host = "mail.example.org".to_owned();
+    if !full {
+        return flt::FiltersView::new(account, host, flt::FiltersStatus::Unavailable);
+    }
+    flt::FiltersView {
+        version: Some("none".into()),
+        editable: true,
+        rules: vec![filter_rule()],
+        made_elsewhere: Some(flt::MadeElsewhereView {
+            script_name: "roundcube".into(),
+            reason: flt::ElsewhereReason::NewerFormat,
+            format_version: Some(9),
+            text: Some("keep;".into()),
+            forwards_mail: true,
+        }),
+        scripts: vec![flt::FilterScriptView {
+            name: "wemailit".into(),
+            active: true,
+        }],
+        attachments: true,
+        max_redirects: Some(1),
+        forward_limit: Some(flt::ForwardLimitView {
+            forwarding_rules: 2,
+            max_redirects: 1,
+        }),
+        ..flt::FiltersView::new(account, host, flt::FiltersStatus::Ready)
+    }
+}
+
+fn filters_save_result(full: bool) -> flt::FiltersSaveResult {
+    if !full {
+        return flt::FiltersSaveResult::outcome(flt::FiltersSaveOutcome::ChangedElsewhere);
+    }
+    flt::FiltersSaveResult {
+        filters: Some(filters_view(true)),
+        warnings: true,
+        missing_extensions: vec!["mime".into()],
+        over_quota: true,
+        script_name: Some("wemailit-previous".into()),
+        ..flt::FiltersSaveResult::outcome(flt::FiltersSaveOutcome::Saved)
+    }
+}
+
 /// Results of each command: (command, status, value, every optional field
 /// filled).
 #[allow(clippy::too_many_lines)] // One entry per command.
@@ -613,7 +734,51 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
                 }),
                 full,
             ),
+            ("mail_filters", 200, to_value(filters_view(full)), full),
+            (
+                "mail_save_filters",
+                200,
+                to_value(filters_save_result(full)),
+                full,
+            ),
         ]);
+    }
+    // Every status, reason and outcome is one the contract knows.
+    for status in [
+        flt::FiltersStatus::Ready,
+        flt::FiltersStatus::Unavailable,
+        flt::FiltersStatus::SignInRefused,
+    ] {
+        let view = flt::FiltersView::new(wemailit_core::AccountId(2), String::new(), status);
+        all.push(("mail_filters", 200, to_value(view), false));
+    }
+    for reason in [
+        flt::ElsewhereReason::TooLarge,
+        flt::ElsewhereReason::NotUtf8,
+        flt::ElsewhereReason::NotWemailit,
+        flt::ElsewhereReason::OlderFormat,
+        flt::ElsewhereReason::NewerFormat,
+        flt::ElsewhereReason::Changed,
+    ] {
+        let mut view = filters_view(true);
+        if let Some(made) = view.made_elsewhere.as_mut() {
+            made.reason = reason;
+        }
+        all.push(("mail_filters", 200, to_value(view), true));
+    }
+    for outcome in [
+        flt::FiltersSaveOutcome::Saved,
+        flt::FiltersSaveOutcome::ChangedElsewhere,
+        flt::FiltersSaveOutcome::ReadOnly,
+        flt::FiltersSaveOutcome::MissingExtensions,
+        flt::FiltersSaveOutcome::NotAccepted,
+        flt::FiltersSaveOutcome::NoSpace,
+        flt::FiltersSaveOutcome::NameTaken,
+        flt::FiltersSaveOutcome::Unavailable,
+        flt::FiltersSaveOutcome::SignInRefused,
+    ] {
+        let result = flt::FiltersSaveResult::outcome(outcome);
+        all.push(("mail_save_filters", 200, to_value(result), false));
     }
     all.push((
         "mail_sync_account",
@@ -742,6 +907,17 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
         ("mail_sync_status", to_value(NoArgs {})),
+        ("mail_filters", to_value(AccountArgs { account_id: 1 })),
+        (
+            "mail_save_filters",
+            to_value(flt::SaveFiltersArgs {
+                account_id: 1,
+                request: flt::FiltersSaveRequest {
+                    version: "none".into(),
+                    rules: vec![filter_rule()],
+                },
+            }),
+        ),
     ]
 }
 
@@ -790,7 +966,14 @@ fn errors() -> Vec<CommandError> {
         all.push(super::error::mail_error(&err));
         all.push(super::error::action_error(&err));
         all.push(super::send::send_error(&err, &[], false));
+        all.push(flt::filters_error(&err, false));
+        all.push(flt::filters_error(&err, true));
     }
+    // Rule problems, as `mail_save_filters` reports them.
+    let mut bad: wemailit_core::sieve::Rule = filter_rule().into();
+    bad.name = String::new();
+    let problems = wemailit_core::sieve::validate_rules(&[bad]).unwrap_err();
+    all.push(flt::invalid_rules(&problems));
     all
 }
 
@@ -886,6 +1069,11 @@ fn the_smallest_arguments_match_too() {
             "mail_send",
             json!({ "accountId": 1, "request": { "idempotencyKey": "k", "text": "" } }),
         ),
+        ("mail_filters", json!({ "accountId": 1 })),
+        (
+            "mail_save_filters",
+            json!({ "accountId": 1, "request": { "version": "none", "rules": [] } }),
+        ),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...
@@ -896,6 +1084,10 @@ fn the_smallest_arguments_match_too() {
             "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
             "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
             "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
+            "mail_filters" => serde_json::from_value::<AccountArgs>(args.clone()).map(drop),
+            "mail_save_filters" => {
+                serde_json::from_value::<flt::SaveFiltersArgs>(args.clone()).map(drop)
+            }
             _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
         };
         assert!(parsed.is_ok(), "{command}: {parsed:?}");

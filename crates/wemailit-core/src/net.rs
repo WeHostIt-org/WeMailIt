@@ -653,6 +653,39 @@ impl ConnectPolicy {
         self.check_address(host, ip)
     }
 
+    /// Checks a ManageSieve connection (the Filters page) before resolving:
+    /// `port` must be exactly `sieve_port` (4190, [`crate::managesieve::DEFAULT_PORT`])
+    /// and `host` exactly the account's own IMAP host `mail_host`, whose own
+    /// endpoint (`mail_host` on `mail_port`) must still be allowed.
+    ///
+    /// The ManageSieve port is not one of the [`STANDARD_MAIL_PORTS`]: no other
+    /// connection may use it, and a ManageSieve connection may not go anywhere
+    /// else. The addresses are then vetted exactly as for the IMAP endpoint
+    /// ([`ConnectPolicy::check_endpoint_address`] with `mail_port`), so an
+    /// administrator's endpoint entry for the IMAP server covers its filter
+    /// service and nothing else.
+    pub(crate) fn check_managesieve(
+        &self,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+        sieve_port: u16,
+    ) -> Result<()> {
+        if port == 0 || port != sieve_port {
+            return Err(Error::PolicyDenied(format!(
+                "port {port} is not the ManageSieve port"
+            )));
+        }
+        let host = endpoint_host(host);
+        if host.is_empty() || host != endpoint_host(mail_host) {
+            return Err(Error::PolicyDenied(
+                "ManageSieve connects only to the account's own mail host".into(),
+            ));
+        }
+        self.check_endpoint_port(mail_host, mail_port)
+    }
+
     /// Checks the port. Done before resolving, so a refused port costs no lookup.
     pub(crate) fn check_port(&self, port: u16) -> Result<()> {
         if port == 0 {
@@ -879,6 +912,20 @@ impl Dialer {
         // One policy for the whole connection, even if it is replaced meanwhile.
         let policy = self.policy();
         policy.check_endpoint_port(host, port)?;
+        self.resolve_and_vet(&policy, host, port, port, deadline)
+            .await
+    }
+
+    /// Resolves `host` and vets every address as one of `host` on
+    /// `address_port` (the endpoint whose allow-list entries apply).
+    async fn resolve_and_vet(
+        &self,
+        policy: &ConnectPolicy,
+        host: &str,
+        port: u16,
+        address_port: u16,
+        deadline: Instant,
+    ) -> Result<Vec<SocketAddr>> {
         let mut addrs = tokio::time::timeout_at(deadline, self.resolver.resolve(host, port))
             .await
             .map_err(|_| Error::Timeout("resolving the server name"))??;
@@ -892,7 +939,7 @@ impl Dialer {
         }
         // All or nothing: one refused address refuses the host.
         for addr in &addrs {
-            policy.check_endpoint_address(host, port, addr.ip())?;
+            policy.check_endpoint_address(host, address_port, addr.ip())?;
         }
         Ok(addrs)
     }
@@ -902,33 +949,62 @@ impl Dialer {
     pub async fn connect(&self, host: &str, port: u16, limit: Duration) -> Result<TcpStream> {
         let deadline = Instant::now() + limit;
         let addrs = self.vet_until(host.trim(), port, deadline).await?;
-        let mut last = None;
-        for addr in addrs.into_iter().take(MAX_ADDRESSES) {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match timeout(remaining, TcpStream::connect(addr)).await {
-                Err(_) => return Err(Error::Timeout("connecting to the server")),
-                Ok(Ok(tcp)) => {
-                    // Connected to exactly the vetted address.
-                    if tcp.peer_addr().ok() != Some(addr) {
-                        return Err(Error::PolicyDenied(
-                            "connected peer differs from the vetted address".into(),
-                        ));
-                    }
-                    tcp.set_nodelay(true)
-                        .map_err(|e| Error::io("configuring the connection", &e))?;
-                    return Ok(tcp);
-                }
-                Ok(Err(e)) => last = Some(e),
-            }
-        }
-        Err(last.map_or_else(
-            || Error::Io {
-                context: "connecting to the server",
-                message: "no address answered".into(),
-            },
-            |e| Error::io("connecting to the server", &e),
-        ))
+        connect_vetted(addrs, deadline).await
     }
+
+    /// Connects to the ManageSieve service of an account's mail server: only
+    /// `host` equal to the account's IMAP host `mail_host`, only on
+    /// `sieve_port` ([`ConnectPolicy::check_managesieve`]), addresses vetted as
+    /// for the IMAP endpoint (`mail_host` on `mail_port`).
+    pub async fn connect_managesieve(
+        &self,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+        sieve_port: u16,
+        limit: Duration,
+    ) -> Result<TcpStream> {
+        let deadline = Instant::now() + limit;
+        let policy = self.policy();
+        let host = host.trim();
+        let mail_host = mail_host.trim();
+        policy.check_managesieve(host, port, mail_host, mail_port, sieve_port)?;
+        let addrs = self
+            .resolve_and_vet(&policy, host, port, mail_port, deadline)
+            .await?;
+        connect_vetted(addrs, deadline).await
+    }
+}
+
+/// Connects to the first of the vetted `addrs` that answers before `deadline`.
+async fn connect_vetted(addrs: Vec<SocketAddr>, deadline: Instant) -> Result<TcpStream> {
+    let mut last = None;
+    for addr in addrs.into_iter().take(MAX_ADDRESSES) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match timeout(remaining, TcpStream::connect(addr)).await {
+            Err(_) => return Err(Error::Timeout("connecting to the server")),
+            Ok(Ok(tcp)) => {
+                // Connected to exactly the vetted address.
+                if tcp.peer_addr().ok() != Some(addr) {
+                    return Err(Error::PolicyDenied(
+                        "connected peer differs from the vetted address".into(),
+                    ));
+                }
+                tcp.set_nodelay(true)
+                    .map_err(|e| Error::io("configuring the connection", &e))?;
+                return Ok(tcp);
+            }
+            Ok(Err(e)) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(
+        || Error::Io {
+            context: "connecting to the server",
+            message: "no address answered".into(),
+        },
+        |e| Error::io("connecting to the server", &e),
+    ))
 }
 
 // --------------------------------------------------------------- connection limits

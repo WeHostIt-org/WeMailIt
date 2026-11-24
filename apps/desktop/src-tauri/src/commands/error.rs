@@ -59,6 +59,9 @@ pub enum ErrorCode {
     SendOutcomeUnknown,
     /// The outgoing server refused the sign-in.
     SendSignInRejected,
+    /// The account's filter service (ManageSieve) could not be reached
+    /// securely, refused a request, or answered unexpectedly or not in time.
+    FilterServiceFailed,
     /// Something went wrong inside WeMailIt.
     Internal,
 }
@@ -83,6 +86,7 @@ impl ErrorCode {
             Self::MailActionRefused => "mail_action_refused",
             Self::SendOutcomeUnknown => "send_outcome_unknown",
             Self::SendSignInRejected => "send_sign_in_rejected",
+            Self::FilterServiceFailed => "filter_service_failed",
             Self::Internal => "internal",
         }
     }

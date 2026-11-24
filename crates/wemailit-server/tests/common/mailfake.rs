@@ -91,7 +91,8 @@ pub fn worker_start_up() -> std::time::Duration {
 /// Mail options whose engine trusts `fake`'s certificate.
 pub fn options(fake: &FakeImap) -> MailOptions {
     MailOptions {
-        test_hooks: fake.test_hooks().unwrap(),
+        // No ManageSieve: the Filters routes find the filter service unavailable.
+        test_hooks: fake.test_hooks().unwrap().with_sieve_port(closed_port()),
         ..MailOptions::default()
     }
 }
@@ -180,7 +181,8 @@ pub async fn start_with(
             imap.certificate_der().to_vec(),
             smtp.certificate_der().to_vec(),
         ])
-        .unwrap(),
+        .unwrap()
+        .with_sieve_port(closed_port()),
         ..MailOptions::default()
     };
     let s = builder(TestServer::builder().mail(mail(options))).build();

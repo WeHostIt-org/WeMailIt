@@ -232,6 +232,18 @@ async fn attempt(
             handle.render_html_with_images(ids.cached).await.map(drop),
             handle.render_html_with_images(ids.message).await.map(drop),
         ],
+        // Another owner's account: not found before any connection.
+        Operation::ReadFilters => vec![handle.filters(ids.account).await.map(drop)],
+        Operation::SaveFilters => vec![handle
+            .save_filters(
+                ids.account,
+                crate::filters::FiltersSave {
+                    version: "none".into(),
+                    rules: Vec::new(),
+                },
+            )
+            .await
+            .map(drop)],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)

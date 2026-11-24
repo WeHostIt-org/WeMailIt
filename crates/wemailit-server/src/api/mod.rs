@@ -47,6 +47,7 @@ pub mod auth;
 pub mod download;
 pub mod error;
 pub mod extract;
+pub mod filters;
 pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
@@ -634,6 +635,17 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         // Passive: an open window asks about it by itself, so it must not keep
         // the session alive or count as the person being active.
         .mail_passive("/mail/sync-status", sync_settings::sync_status)
+        // Filters (see `filters`): the rules kept on the account's mail server.
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/filters",
+            filters::get_filters,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/accounts/{accountId}/filters",
+            filters::put_filters,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
             Method::GET,
@@ -1015,6 +1027,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sync_settings::get_sync_settings,
         sync_settings::put_sync_settings,
         sync_settings::sync_status,
+        filters::get_filters,
+        filters::put_filters,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

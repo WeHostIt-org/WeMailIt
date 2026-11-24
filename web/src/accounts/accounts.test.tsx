@@ -899,7 +899,7 @@ describe("desktop settings: mail", () => {
       within(nav)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Accounts", "Mail", "Appearance"]);
+    ).toEqual(["Accounts", "Mail", "Filters", "Appearance"]);
     fireEvent.click(within(nav).getByRole("button", { name: "Mail" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Mail" })).toBeInTheDocument();
     expect(
@@ -912,6 +912,121 @@ describe("desktop settings: mail", () => {
     expect(calls(engine.invoke, "mail_set_sync_settings")).toEqual([
       { request: { choice: "every15" } },
     ]);
+  });
+
+  it("opens Filters, read with the integer account id", async () => {
+    const engine = desktop([account("1", "dana@example.com")], {
+      mail_sync_status: () => ({
+        running: false,
+        nextSyncAt: null,
+        lastSyncedAt: null,
+        intervalMinutes: 5,
+      }),
+      mail_filters: () => ({
+        accountId: "1",
+        host: "imap.example.com",
+        status: "ready",
+        version: "v1",
+        editable: true,
+        rules: [],
+        madeElsewhere: null,
+        scripts: [],
+        attachments: true,
+        maxRedirects: null,
+        forwardLimit: null,
+        limits: {
+          maxRules: 500,
+          maxNameChars: 100,
+          maxValueBytes: 1000,
+          maxHeaderNameBytes: 100,
+          maxFolderBytes: 1000,
+          maxAddressBytes: 254,
+        },
+      }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    const nav = screen.getByRole("navigation", { name: "Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Filters" }));
+    expect(await screen.findByRole("heading", { name: "No Rules Yet" })).toBeInTheDocument();
+    // No save line on the empty page (the mockup's empty state).
+    expect(screen.queryByText("Saved On imap.example.com")).not.toBeInTheDocument();
+    expect(calls(engine.invoke, "mail_filters")).toEqual([{ accountId: 1 }]);
+  });
+
+  const filtersView = (over: Record<string, unknown> = {}) => ({
+    accountId: "1",
+    host: "imap.example.com",
+    status: "ready",
+    version: "v1",
+    editable: true,
+    rules: [
+      {
+        id: "r1",
+        name: "Receipts",
+        enabled: true,
+        match: "all",
+        conditions: [{ field: "from", op: "contains", value: "shop" }],
+        actions: [{ action: "flag" }],
+        stop: false,
+      },
+    ],
+    madeElsewhere: null,
+    scripts: [],
+    attachments: true,
+    maxRedirects: null,
+    forwardLimit: null,
+    limits: {
+      maxRules: 500,
+      maxNameChars: 100,
+      maxValueBytes: 1000,
+      maxHeaderNameBytes: 100,
+      maxFolderBytes: 1000,
+      maxAddressBytes: 254,
+    },
+    ...over,
+  });
+  const syncStatus = () => ({
+    running: false,
+    nextSyncAt: null,
+    lastSyncedAt: null,
+    intervalMinutes: 5,
+  });
+
+  it("asks before the Settings navigation or Back To Mail drops an edited rule", async () => {
+    const engine = desktop([account("1", "dana@example.com")], {
+      mail_sync_status: syncStatus,
+      mail_filters: () => filtersView(),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    const nav = screen.getByRole("navigation", { name: "Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Filters" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Receipts" }));
+    type("Rule Name", "Shops");
+    fireEvent.click(within(nav).getByRole("button", { name: "Accounts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep Editing" }));
+    expect(screen.getByLabelText("Rule Name")).toHaveValue("Shops");
+    click("Back To Mail");
+    expect(
+      screen.getByRole("alertdialog", { name: "Discard Your Changes To This Rule?" }),
+    ).toBeInTheDocument();
+    click("Discard Changes");
+    expect(screen.queryByRole("navigation", { name: "Settings" })).not.toBeInTheDocument();
+  });
+
+  it("sign-in refused for filters: Change Password opens the password dialog", async () => {
+    const engine = desktop([account("1", "dana@example.com")], {
+      mail_sync_status: syncStatus,
+      mail_filters: () => filtersView({ status: "sign_in_refused", editable: false, rules: [] }),
+    });
+    renderDesktop(engine.host);
+    await openAccounts();
+    const nav = screen.getByRole("navigation", { name: "Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Filters" }));
+    await screen.findByRole("heading", { name: "The Mail Server Refused The Sign-In For Filters" });
+    click("Change Password");
+    expect(await screen.findByRole("dialog", { name: "Change Password" })).toBeInTheDocument();
   });
 
   it("has no Mail page without accounts (the sample data)", async () => {
