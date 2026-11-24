@@ -242,6 +242,12 @@ pub enum Error {
     /// only (see [`Error::sieve_summary`]).
     #[error("ManageSieve: {}", .0.sieve_summary())]
     ManageSieve(Box<Error>),
+
+    /// A failure of the mail server's calendar and contacts service (DAV,
+    /// [`crate::dav`]), wrapping the session's error. Shown (and so logged)
+    /// without any server text, like [`Error::ManageSieve`].
+    #[error("DAV: {}", .0.sieve_summary())]
+    Dav(Box<Error>),
 }
 
 impl Error {
@@ -289,6 +295,14 @@ impl Error {
         match err {
             already @ Self::ManageSieve(_) => already,
             other => Self::ManageSieve(Box::new(other)),
+        }
+    }
+
+    /// Wraps an error of a DAV session (see [`Error::Dav`]).
+    pub(crate) fn dav(err: Self) -> Self {
+        match err {
+            already @ Self::Dav(_) => already,
+            other => Self::Dav(Box::new(other)),
         }
     }
 
@@ -555,18 +569,37 @@ impl MailError {
     /// The client-safe form of an error of the filter service (ManageSieve):
     /// its own wording, never the server's text.
     fn from_sieve(err: &Error, detailed_connect: bool) -> Self {
+        Self::from_service(
+            err,
+            detailed_connect,
+            "the mail server's filter service (ManageSieve)",
+        )
+    }
+
+    /// The client-safe form of an error of the calendar and contacts service
+    /// (DAV): its own wording (never "IMAP"), never the server's text.
+    fn from_dav(err: &Error, detailed_connect: bool) -> Self {
+        Self::from_service(
+            err,
+            detailed_connect,
+            "the mail server's calendar and contacts service (DAV)",
+        )
+    }
+
+    /// The client-safe form of an error of a service of the mail host other
+    /// than IMAP and SMTP, named `service` (lower case, with its article).
+    fn from_service(err: &Error, detailed_connect: bool, service: &str) -> Self {
         use ErrorCode as C;
-        const SERVICE: &str = "the mail server's filter service (ManageSieve)";
         match err {
             Error::AuthenticationFailed(_) | Error::CredentialsRefused(_) => Self::new(
                 C::AuthenticationFailed,
-                format!("{} did not accept the sign-in.", capital(SERVICE)),
+                format!("{} did not accept the sign-in.", capital(service)),
             ),
             Error::AuthUnavailable(_) => Self::new(
                 C::ServerRejected,
                 format!(
                     "{} cannot check the sign-in right now. Try again later.",
-                    capital(SERVICE)
+                    capital(service)
                 ),
             ),
             Error::Connect { .. } => {
@@ -577,33 +610,33 @@ impl MailError {
                     .unwrap_or_default();
                 Self::new(
                     C::ConnectionFailed,
-                    format!("Could not connect to {SERVICE}.{hint}"),
+                    format!("Could not connect to {service}.{hint}"),
                 )
             }
             Error::Io { .. } | Error::Tls(_) | Error::PolicyDenied(_) | Error::Insecure(_) => {
                 Self::new(
                     C::ConnectionFailed,
-                    format!("The connection to {SERVICE} failed."),
+                    format!("The connection to {service} failed."),
                 )
             }
             Error::Timeout(_) => Self::new(
                 C::Timeout,
-                format!("{} did not answer in time.", capital(SERVICE)),
+                format!("{} did not answer in time.", capital(service)),
             ),
             Error::Protocol(_) => Self::new(
                 C::ServerRejected,
                 format!(
                     "{} sent a response WeMailIt could not use.",
-                    capital(SERVICE)
+                    capital(service)
                 ),
             ),
             Error::CommandFailed { command, .. } => Self::new(
                 C::ServerRejected,
-                format!("{} refused the request ({command}).", capital(SERVICE)),
+                format!("{} refused the request ({command}).", capital(service)),
             ),
             Error::Unsupported(_) => Self::new(
                 C::ServerRejected,
-                format!("{} cannot do this.", capital(SERVICE)),
+                format!("{} cannot do this.", capital(service)),
             ),
             // Rules too large for a script: the client's to fix.
             Error::InvalidConfig { field, .. } if *field == crate::sieve::SCRIPT_FIELD => {
@@ -615,9 +648,10 @@ impl MailError {
             // fix.
             Error::InvalidConfig { .. } | Error::TooMany(_) => Self::new(
                 C::ServerRejected,
-                format!("{} holds something WeMailIt cannot use.", capital(SERVICE)),
+                format!("{} holds something WeMailIt cannot use.", capital(service)),
             ),
             Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
+            Error::Dav(inner) => Self::from_dav(inner, detailed_connect),
             other => Self::from_internal(other, detailed_connect),
         }
     }
@@ -775,6 +809,7 @@ impl MailError {
             },
             Error::Refused(reason) => Self::new(C::Refused, reason.clone()),
             Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
+            Error::Dav(inner) => Self::from_dav(inner, detailed_connect),
             Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {
                 Self::new(C::Internal, "Something went wrong in WeMailIt.")
             }

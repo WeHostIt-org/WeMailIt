@@ -1,0 +1,2014 @@
+//! DAV tests: the XML reader, addresses and the connect policy's DAV rule
+//! on their own; discovery and sync through the engine against the fake DAV
+//! server ([`super::fake`]) on `127.0.0.1` with a test certificate; the
+//! stored copy and its clean-up. Nothing leaves `127.0.0.1`.
+
+use std::time::Duration;
+
+use super::client::{DavConnector, Endpoint};
+use super::fake::{Canned, DavState, FakeDav, WellKnown, CALENDAR_HOME, PASSWORD, PRINCIPAL, USER};
+use super::xml::{self, Ns, XmlProblem};
+use super::{
+    is_inside, path_key, DavDiscovery, DavKind, DavStorageLimit, DavSync, DavSyncMethod, DavTimes,
+    DavTried, DavTriedReason, DavUnavailable, MAX_ITEM_BYTES, MAX_SMALL_BYTES,
+};
+use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
+use crate::engine::{Engine, Scope};
+use crate::error::ErrorCode;
+use crate::imap::fake::{FakeConfig, FakeServer, TestCert};
+use crate::imap::session::Connector;
+use crate::model::{Account, DavCollectionId, Paging};
+use crate::net::{ConnectPolicy, Dialer};
+use crate::owner::OwnerId;
+use crate::secret::{Secret, SecretKey, SecretKind};
+use crate::store::{Cap, DavCaps, ItemsStored};
+use crate::tls::{config_with_roots, TlsSource};
+use crate::OwnerHandle;
+
+// ------------------------------------------------------------------- XML
+
+const MULTISTATUS_DEFAULT_NS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<multistatus xmlns="DAV:" xmlns:x="http://calendarserver.org/ns/">
+  <response>
+    <href>/a/</href>
+    <propstat><prop><x:getctag>c1</x:getctag><displayname>A &amp; B &#233;</displayname></prop>
+    <status>HTTP/1.1 200 OK</status></propstat>
+    <propstat><prop><getetag/></prop><status>HTTP/1.1 404 Not Found</status></propstat>
+  </response>
+  <sync-token>tok</sync-token>
+</multistatus>"#;
+
+#[test]
+fn xml_matches_namespaces_whatever_the_prefixes() {
+    let m = xml::multistatus(MULTISTATUS_DEFAULT_NS.as_bytes()).unwrap();
+    assert_eq!(m.sync_token.as_deref(), Some("tok"));
+    let entry = &m.responses[0];
+    assert_eq!(entry.hrefs, ["/a/"]);
+    assert_eq!(
+        entry.prop(Ns::CalServer, "getctag").unwrap().trimmed(),
+        "c1"
+    );
+    assert_eq!(
+        entry.prop(Ns::Dav, "displayname").unwrap().trimmed(),
+        "A & B \u{e9}"
+    );
+    // A property only in a 404 propstat is not there.
+    assert!(entry.prop(Ns::Dav, "getetag").is_none());
+    // The same name in another namespace is not the DAV one.
+    let other = r#"<m:multistatus xmlns:m="urn:other"><m:response/></m:multistatus>"#;
+    assert_eq!(
+        xml::multistatus(other.as_bytes()),
+        Err(XmlProblem::NotMultistatus)
+    );
+}
+
+#[test]
+fn xml_refuses_dtds_entities_and_deep_or_odd_documents() {
+    let laughs = r#"<?xml version="1.0"?>
+<!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;&lol;&lol;">]>
+<D:multistatus xmlns:D="DAV:"><D:response><D:href>&lol2;</D:href></D:response></D:multistatus>"#;
+    assert_eq!(xml::parse(laughs.as_bytes()), Err(XmlProblem::Doctype));
+    let external = r#"<!DOCTYPE x SYSTEM "file:///etc/passwd"><x/>"#;
+    assert_eq!(xml::parse(external.as_bytes()), Err(XmlProblem::Doctype));
+    let entity = r#"<D:multistatus xmlns:D="DAV:"><D:href>&secret;</D:href></D:multistatus>"#;
+    assert_eq!(xml::parse(entity.as_bytes()), Err(XmlProblem::Entity));
+    let deep = format!(
+        "{}{}",
+        "<a>".repeat(xml::MAX_DEPTH + 1),
+        "</a>".repeat(xml::MAX_DEPTH + 1)
+    );
+    assert_eq!(xml::parse(deep.as_bytes()), Err(XmlProblem::TooDeep));
+    let latin1 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>";
+    assert_eq!(xml::parse(latin1), Err(XmlProblem::Encoding));
+    assert_eq!(xml::parse(b"\xff\xfe<a/>"), Err(XmlProblem::Encoding));
+    assert_eq!(xml::parse(b"  "), Err(XmlProblem::Empty));
+    assert_eq!(xml::parse(b"<a><b></a>"), Err(XmlProblem::Malformed));
+    assert_eq!(xml::parse(b"<a/><b/>"), Err(XmlProblem::Malformed));
+    assert_eq!(
+        xml::parse(b"<html><body>Not here</body></html>").map(|r| r.is(Ns::Dav, "multistatus")),
+        Ok(false)
+    );
+    // Refused problems never quote the document.
+    for problem in [
+        XmlProblem::Doctype,
+        XmlProblem::Entity,
+        XmlProblem::Malformed,
+    ] {
+        assert!(!problem.describe().contains("lol"));
+    }
+}
+
+#[test]
+fn xml_keeps_item_data_byte_for_byte() {
+    let ical =
+        "BEGIN:VCALENDAR\r\nSUMMARY:Tom & Jerry <3 caf\u{e9}\r\n  folded\r\nEND:VCALENDAR\r\n";
+    let doc = format!(
+        "<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:response>\
+         <D:href>/c/x.ics</D:href><D:propstat><D:prop><C:calendar-data>{}</C:calendar-data>\
+         </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>",
+        xml::escape(ical)
+    );
+    let m = xml::multistatus(doc.as_bytes()).unwrap();
+    assert_eq!(
+        m.responses[0]
+            .prop(Ns::CalDav, "calendar-data")
+            .unwrap()
+            .text,
+        ical
+    );
+    // CDATA too.
+    let doc = format!(
+        "<D:multistatus xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\"><D:response>\
+         <D:href>/c/x.ics</D:href><D:propstat><D:prop><C:calendar-data><![CDATA[{ical}]]>\
+         </C:calendar-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>\
+         </D:response></D:multistatus>"
+    );
+    let m = xml::multistatus(doc.as_bytes()).unwrap();
+    assert!(m.responses[0]
+        .prop(Ns::CalDav, "calendar-data")
+        .unwrap()
+        .text
+        .starts_with(ical));
+}
+
+#[test]
+fn request_bodies_escape_what_they_carry() {
+    let body = String::from_utf8(xml::sync_collection("a<b>&\"c")).unwrap();
+    assert!(body.contains("a&lt;b&gt;&amp;"), "{body}");
+    assert!(xml::parse(body.as_bytes()).is_ok());
+    let body =
+        String::from_utf8(xml::multiget(DavKind::Contacts, &["/x/<y>.vcf".to_owned()])).unwrap();
+    assert!(body.contains("addressbook-multiget"), "{body}");
+    assert!(xml::parse(body.as_bytes()).is_ok());
+    assert_eq!(xml::ical_utc(0), "19700101T000000Z");
+    assert_eq!(xml::ical_utc(1_700_000_000), "20231114T221320Z");
+}
+
+// --------------------------------------------------------------- addresses
+
+#[test]
+fn paths_compare_by_key_and_stay_inside_their_parent() {
+    assert_eq!(path_key("/a%7euser/%2f/%41"), "/a~user/%2F/A");
+    assert!(is_inside("/home/cal/", "/home/"));
+    assert!(is_inside("/home/cal", "/home"));
+    assert!(!is_inside("/home/", "/home/"));
+    assert!(!is_inside("/homework/", "/home/"));
+    assert!(!is_inside("/other/", "/home/"));
+}
+
+fn mailcow(host: &str) -> AccountConfig {
+    let mut config = AccountConfig::mailcow("Ada", USER, host);
+    config.imap = ServerEndpoint::new(host, 993, TransportSecurity::Tls);
+    config
+}
+
+#[test]
+fn hrefs_resolve_only_to_the_mail_host_over_https() {
+    let endpoint = Endpoint::for_account(&mailcow("mail.example.org"), 443).unwrap();
+    let base = endpoint.url("/SOGo/dav/").unwrap();
+    assert_eq!(base.as_str(), "https://mail.example.org/SOGo/dav/");
+    let ok = |href: &str| endpoint.resolve(&base, href).map(|u| u.path().to_owned());
+    assert_eq!(ok("ada/").as_deref(), Some("/SOGo/dav/ada/"));
+    assert_eq!(ok("/x/y/").as_deref(), Some("/x/y/"));
+    assert_eq!(
+        ok("https://MAIL.example.org:443/x/").as_deref(),
+        Some("/x/")
+    );
+    for refused in [
+        "https://evil.example/x/",
+        "//evil.example/x/",
+        "http://mail.example.org/x/",
+        "https://mail.example.org:8443/x/",
+        "https://ada:pw@mail.example.org/x/",
+        "https://mail.example.org.evil.example/x/",
+        "/x/?q=1",
+        "file:///etc/passwd",
+        "",
+    ] {
+        assert_eq!(ok(refused), None, "{refused}");
+    }
+    assert_eq!(ok(&format!("/{}", "a".repeat(5000))), None);
+    // A host that is not one.
+    assert!(Endpoint::for_account(&mailcow("evil.example/x"), 443).is_err());
+    assert!(Endpoint::for_account(&mailcow("a@b"), 443).is_err());
+}
+
+#[test]
+fn the_dav_rule_allows_only_the_mail_host_on_the_dav_port() {
+    for policy in [ConnectPolicy::server(), ConnectPolicy::desktop()] {
+        let check = |host: &str, port: u16| policy.check_dav(host, port, "mail.example.org", 993);
+        assert!(check("mail.example.org", 443).is_ok());
+        assert!(check("MAIL.example.org.", 443).is_ok());
+        for (host, port) in [
+            ("mail.example.org", 8443),
+            ("mail.example.org", 80),
+            ("mail.example.org", 993),
+            ("mail.example.org", 0),
+            ("other.example.org", 443),
+            ("example.org", 443),
+            ("", 443),
+        ] {
+            assert!(
+                matches!(check(host, port), Err(crate::Error::PolicyDenied(_))),
+                "{host}:{port}"
+            );
+        }
+    }
+    // 443 is never a mail port of its own.
+    assert!(!crate::net::STANDARD_MAIL_PORTS.contains(&443));
+    // The IMAP endpoint must itself be allowed (the server policy refuses a
+    // non-mail port unless the administrator allows it).
+    assert!(ConnectPolicy::server()
+        .check_dav("mail.example.org", 443, "mail.example.org", 8993)
+        .is_err());
+}
+
+/// The rule's port is its own: a caller asking on another port is refused
+/// unless a test build's dialer was given that port.
+#[tokio::test]
+async fn a_port_other_than_443_is_refused_without_the_test_hook() {
+    let dialer = Dialer::new(ConnectPolicy::desktop());
+    for port in [8443, 80, 993, 4190] {
+        assert!(
+            matches!(
+                dialer.check_dav("127.0.0.1", port, "127.0.0.1", 993),
+                Err(crate::Error::PolicyDenied(_))
+            ),
+            "{port}"
+        );
+    }
+    assert!(dialer.check_dav("127.0.0.1", 443, "127.0.0.1", 993).is_ok());
+    // The hook moves the port for that dialer only.
+    let hooked = dialer.clone().with_dav_test_port(8443);
+    assert!(hooked
+        .check_dav("127.0.0.1", 8443, "127.0.0.1", 993)
+        .is_ok());
+    assert!(hooked
+        .check_dav("127.0.0.1", 443, "127.0.0.1", 993)
+        .is_err());
+    assert!(dialer
+        .check_dav("127.0.0.1", 8443, "127.0.0.1", 993)
+        .is_err());
+
+    // Through the engine: a connector that asks on a test port without the
+    // hook connects nowhere.
+    let cert = TestCert::new(&["127.0.0.1"]);
+    let dav = FakeDav::start(Some(cert.server_config.clone()), DavState::default()).await;
+    let imap = FakeServer::start(FakeConfig {
+        user: USER.into(),
+        password: PASSWORD.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let connector = DavConnector::new(Dialer::new(ConnectPolicy::desktop()))
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![cert.cert.clone()]).unwrap(),
+        ))
+        .with_port_unchecked(dav.port)
+        .with_times(quick());
+    let scope = Engine::with_dav(Connector::for_tests(TlsSource::Platform, true), connector);
+    let handle = scope.for_owner(OwnerId::local());
+    let mut config = AccountConfig::mailcow("Ada", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", 2525, TransportSecurity::None);
+    let account = handle
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle
+            .discover_dav(account.id, DavKind::Calendar)
+            .await
+            .unwrap(),
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::NotAllowed
+        }
+    );
+    assert_eq!(dav.with(|s| s.connections), 0);
+}
+
+// --------------------------------------------------------------- the fake
+
+struct Env {
+    _imap: FakeServer,
+    dav: FakeDav,
+    scope: Scope,
+    handle: OwnerHandle,
+    account: Account,
+}
+
+fn quick() -> DavTimes {
+    DavTimes {
+        connect: Duration::from_secs(5),
+        head: Duration::from_secs(5),
+        idle: Duration::from_secs(5),
+        request: Duration::from_secs(10),
+        discovery: Duration::from_secs(20),
+        sync: Duration::from_secs(30),
+    }
+}
+
+/// An engine with one account on the IMAP fake, its DAV service the DAV
+/// fake (on `127.0.0.1`, trusted through `cert`).
+async fn env_with(
+    state: DavState,
+    server_cert: &TestCert,
+    trusted: &TestCert,
+    tls: bool,
+    policy: ConnectPolicy,
+    times: DavTimes,
+) -> Env {
+    let imap = FakeServer::start(FakeConfig {
+        user: USER.into(),
+        password: PASSWORD.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let dav = FakeDav::start(tls.then(|| server_cert.server_config.clone()), state).await;
+    let connector = DavConnector::new(Dialer::new(policy))
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![trusted.cert.clone()]).unwrap(),
+        ))
+        .with_port(dav.port)
+        .with_times(times);
+    let scope = Engine::with_dav(Connector::for_tests(TlsSource::Platform, true), connector);
+    let handle = scope.for_owner(OwnerId::local());
+    let mut config = AccountConfig::mailcow("Ada", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", 2525, TransportSecurity::None);
+    let account = handle
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    Env {
+        _imap: imap,
+        dav,
+        scope,
+        handle,
+        account,
+    }
+}
+
+async fn env(state: DavState) -> Env {
+    let cert = TestCert::new(&["127.0.0.1"]);
+    env_with(state, &cert, &cert, true, ConnectPolicy::desktop(), quick()).await
+}
+
+async fn env_times(state: DavState, times: DavTimes) -> Env {
+    let cert = TestCert::new(&["127.0.0.1"]);
+    env_with(state, &cert, &cert, true, ConnectPolicy::desktop(), times).await
+}
+
+impl Env {
+    async fn discover(&self, kind: DavKind) -> DavDiscovery {
+        self.handle
+            .discover_dav(self.account.id, kind)
+            .await
+            .unwrap()
+    }
+
+    /// Discovers the calendars and returns the one at `path`.
+    async fn calendar(&self, path: &str) -> DavCollectionId {
+        let DavDiscovery::Found { collections, .. } = self.discover(DavKind::Calendar).await else {
+            panic!("no calendars");
+        };
+        collections.iter().find(|c| c.href == path).unwrap().id
+    }
+
+    async fn sync(&self, id: DavCollectionId) -> super::DavSyncReport {
+        match self.handle.sync_dav_collection(id).await.unwrap() {
+            DavSync::Synced(report) => report,
+            other => panic!("not synced: {other:?}"),
+        }
+    }
+
+    /// The stored items: href → raw bytes.
+    async fn items(&self, id: DavCollectionId) -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = self
+                .handle
+                .dav_items(id, Paging { offset, limit: 100 })
+                .await
+                .unwrap();
+            if page.is_empty() {
+                break;
+            }
+            offset += u32::try_from(page.len()).unwrap();
+            out.extend(page.into_iter().map(|i| (i.href, i.raw)));
+        }
+        out.sort();
+        out
+    }
+
+    fn base(&self) -> String {
+        format!("https://127.0.0.1:{}", self.dav.port)
+    }
+}
+
+fn basic() -> String {
+    use base64::Engine as _;
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{USER}:{PASSWORD}"))
+    )
+}
+
+// --------------------------------------------------------------- discovery
+
+#[tokio::test]
+async fn discovery_follows_the_well_known_redirect_to_sogo() {
+    let env = env(DavState::default()).await;
+    let work = env
+        .dav
+        .add_collection(DavKind::Calendar, "work", "Work & play");
+    env.dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    let found = env.discover(DavKind::Calendar).await;
+    let DavDiscovery::Found {
+        collections,
+        skipped,
+    } = found
+    else {
+        panic!("{found:?}");
+    };
+    assert_eq!(skipped, 0);
+    assert_eq!(collections.len(), 1);
+    let c = &collections[0];
+    assert_eq!(c.href, work);
+    assert_eq!(c.kind, DavKind::Calendar);
+    assert_eq!(c.display_name.as_deref(), Some("Work & play"));
+    assert_eq!(c.color.as_deref(), Some("#3366cc"));
+    assert_eq!(c.components, ["VEVENT", "VTODO"]);
+    assert!(!c.read_only);
+    assert!(c.shown);
+    assert_eq!(c.last_synced_at, None);
+
+    let log = env.dav.log();
+    let asked: Vec<(&str, &str)> = log
+        .iter()
+        .map(|l| (l.method.as_str(), l.path.as_str()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("PROPFIND", "/.well-known/caldav"),
+            ("PROPFIND", "/SOGo/dav/"),
+            ("PROPFIND", PRINCIPAL),
+            ("PROPFIND", CALENDAR_HOME),
+        ]
+    );
+    assert!(log
+        .iter()
+        .all(|l| l.authorization.as_deref() == Some(basic().as_str())));
+    assert_eq!(log[3].depth.as_deref(), Some("1"));
+    // One connection for all of it (keep-alive).
+    assert_eq!(env.dav.with(|s| s.connections), 1);
+
+    // Contacts the same way, stored apart.
+    let DavDiscovery::Found { collections, .. } = env.discover(DavKind::Contacts).await else {
+        panic!("no contacts");
+    };
+    assert_eq!(collections.len(), 1);
+    assert_eq!(collections[0].components, Vec::<String>::new());
+    let stored = env
+        .handle
+        .dav_collections(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+}
+
+#[tokio::test]
+async fn discovery_falls_back_to_the_sogo_root() {
+    let env = env(DavState {
+        well_known: WellKnown::NotFound,
+        ..DavState::default()
+    })
+    .await;
+    env.dav
+        .add_collection(DavKind::Calendar, "personal", "Personal");
+    let found = env.discover(DavKind::Calendar).await;
+    assert!(
+        matches!(&found, DavDiscovery::Found { collections, .. } if collections.len() == 1),
+        "{found:?}"
+    );
+    let paths: Vec<String> = env.dav.log().into_iter().map(|l| l.path).collect();
+    assert_eq!(paths[..2], ["/.well-known/caldav", "/SOGo/dav/"]);
+
+    // A well-known address that answers itself needs no fallback.
+    env.dav.with(|s| {
+        s.well_known = WellKnown::Root;
+        s.sogo = false;
+    });
+    env.dav.clear_log();
+    let found = env.discover(DavKind::Calendar).await;
+    assert!(matches!(&found, DavDiscovery::Found { .. }), "{found:?}");
+    assert!(env.dav.log().iter().all(|l| l.path != "/SOGo/dav/"));
+}
+
+#[tokio::test]
+async fn no_service_is_none_found_with_the_addresses_tried() {
+    let env = env(DavState {
+        well_known: WellKnown::NotFound,
+        sogo: false,
+        ..DavState::default()
+    })
+    .await;
+    let found = env.discover(DavKind::Contacts).await;
+    assert_eq!(
+        found,
+        DavDiscovery::NoneFound {
+            tried: vec![
+                DavTried {
+                    url: format!("{}/.well-known/carddav", env.base()),
+                    reason: DavTriedReason::NotFound,
+                },
+                DavTried {
+                    url: format!("{}/SOGo/dav/", env.base()),
+                    reason: DavTriedReason::NotFound,
+                },
+            ]
+        }
+    );
+    // A web page where the service was expected is "not DAV".
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/carddav",
+        Canned::xml(200, "<html><body>Welcome</body></html>"),
+    );
+    let DavDiscovery::NoneFound { tried } = env.discover(DavKind::Contacts).await else {
+        panic!("found");
+    };
+    assert_eq!(tried[0].reason, DavTriedReason::NotDav);
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_is_an_outcome_and_keeps_the_password() {
+    let env = env(DavState {
+        password: "another password".into(),
+        ..DavState::default()
+    })
+    .await;
+    assert_eq!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::SignInRefused
+    );
+    // Both addresses refused it; nothing more was asked.
+    let paths: Vec<String> = env.dav.log().into_iter().map(|l| l.path).collect();
+    assert_eq!(paths, ["/.well-known/caldav", "/SOGo/dav/"]);
+    // The mail password is still saved: mail may work with it.
+    let key = SecretKey::new(OwnerId::local(), env.account.id, SecretKind::ImapPassword);
+    assert!(env.scope.secrets_for_tests().get(&key).unwrap().is_some());
+
+    // A refusal at the well-known address alone: SOGo's root is still
+    // tried, and its collections found.
+    env.dav.with(|s| s.password = PASSWORD.into());
+    env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    for status in [401, 403] {
+        env.dav
+            .canned("PROPFIND", "/.well-known/caldav", Canned::status(status));
+        let found = env.discover(DavKind::Calendar).await;
+        assert!(
+            matches!(&found, DavDiscovery::Found { collections, .. } if collections.len() == 1),
+            "{status}: {found:?}"
+        );
+    }
+    // Refused there and nothing at the root: the refusal is the outcome.
+    env.dav
+        .canned("PROPFIND", "/SOGo/dav/", Canned::status(404));
+    assert_eq!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::SignInRefused
+    );
+}
+
+/// A redirect to another host, port or scheme is not followed: nothing
+/// connects there, so the password never goes there.
+#[tokio::test]
+async fn redirects_elsewhere_are_refused_without_credentials() {
+    let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+    let other = FakeDav::start(Some(cert.server_config.clone()), DavState::default()).await;
+    for location in [
+        format!("https://localhost:{}/SOGo/dav/", other.port),
+        format!("https://127.0.0.1:{}/SOGo/dav/", other.port),
+        "http://127.0.0.1:{port}/SOGo/dav/".to_owned(),
+        "https://ada:pw@127.0.0.1:{port}/SOGo/dav/".to_owned(),
+        "https://evil.example/SOGo/dav/".to_owned(),
+    ] {
+        let env = env_with(
+            DavState {
+                well_known: WellKnown::Redirect(location.clone()),
+                sogo: false,
+                ..DavState::default()
+            },
+            &cert,
+            &cert,
+            true,
+            ConnectPolicy::desktop(),
+            quick(),
+        )
+        .await;
+        let found = env.discover(DavKind::Calendar).await;
+        let DavDiscovery::NoneFound { tried } = &found else {
+            panic!("{location}: {found:?}");
+        };
+        assert_eq!(
+            tried[0].reason,
+            DavTriedReason::RedirectRefused,
+            "{location}"
+        );
+        // The redirect itself was not asked again anywhere.
+        let paths: Vec<String> = env.dav.log().into_iter().map(|l| l.path).collect();
+        assert_eq!(paths, ["/.well-known/caldav", "/SOGo/dav/"], "{location}");
+    }
+    assert_eq!(other.with(|s| s.connections), 0);
+    assert!(other.log().is_empty());
+
+    // Same host and port: followed, at most a few times.
+    let env = env(DavState {
+        sogo: false,
+        ..DavState::default()
+    })
+    .await;
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned::redirect("/loop/1"),
+    );
+    for i in 1..10 {
+        env.dav.canned(
+            "PROPFIND",
+            &format!("/loop/{i}"),
+            Canned::redirect(&format!("/loop/{}", i + 1)),
+        );
+    }
+    let DavDiscovery::NoneFound { tried } = env.discover(DavKind::Calendar).await else {
+        panic!("found");
+    };
+    assert_eq!(tried[0].reason, DavTriedReason::RedirectRefused);
+    let loops = env
+        .dav
+        .log()
+        .iter()
+        .filter(|l| l.path.starts_with("/loop/"))
+        .count();
+    assert_eq!(loops, super::MAX_REDIRECTS);
+}
+
+#[tokio::test]
+async fn hrefs_off_the_host_or_outside_the_home_are_ignored() {
+    let env = env(DavState::default()).await;
+    env.dav.add_collection(DavKind::Calendar, "mine", "Mine");
+    let calendar = |href: &str| {
+        format!(
+            "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype>\
+             <D:collection/><C:calendar/></D:resourcetype></D:prop>\
+             <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        )
+    };
+    let port = env.dav.port;
+    env.dav.with(|s| {
+        s.extra_home_members = vec![
+            calendar("https://evil.example/SOGo/dav/ada@example.org/Calendar/x/"),
+            calendar(&format!("https://127.0.0.1:{}/x/", port + 1)),
+            calendar("/SOGo/dav/bob@example.org/Calendar/shared/"),
+            calendar("../../bob@example.org/Calendar/other/"),
+        ];
+    });
+    let found = env.discover(DavKind::Calendar).await;
+    let DavDiscovery::Found {
+        collections,
+        skipped,
+    } = &found
+    else {
+        panic!("{found:?}");
+    };
+    assert_eq!(collections.len(), 1, "{found:?}");
+    assert_eq!(*skipped, 4);
+
+    // A principal off the host is no principal, and is never asked.
+    env.dav.clear_log();
+    env.dav.canned(
+        "PROPFIND",
+        "/SOGo/dav/",
+        Canned::xml(
+            207,
+            "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/SOGo/dav/</D:href>\
+             <D:propstat><D:prop><D:current-user-principal><D:href>https://evil.example/p/\
+             </D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status>\
+             </D:propstat></D:response></D:multistatus>",
+        ),
+    );
+    let DavDiscovery::NoneFound { tried } = env.discover(DavKind::Calendar).await else {
+        panic!("found");
+    };
+    assert_eq!(
+        tried.iter().map(|t| t.reason).collect::<Vec<_>>(),
+        [DavTriedReason::NoPrincipal, DavTriedReason::NoPrincipal]
+    );
+    assert!(env.dav.log().iter().all(|l| l.path != "/p/"));
+}
+
+#[tokio::test]
+async fn xml_with_a_dtd_or_entities_is_refused() {
+    let env = env(DavState::default()).await;
+    let laughs = "<?xml version=\"1.0\"?><!DOCTYPE m [<!ENTITY a \"aaaaaaaaaa\">\
+                  <!ENTITY b \"&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;\">]>\
+                  <D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>&b;</D:href>\
+                  </D:response></D:multistatus>";
+    env.dav
+        .canned("PROPFIND", "/.well-known/caldav", Canned::xml(207, laughs));
+    env.dav.canned(
+        "PROPFIND",
+        "/SOGo/dav/",
+        Canned::xml(
+            207,
+            "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>&ext;</D:href>\
+             </D:response></D:multistatus>",
+        ),
+    );
+    let DavDiscovery::NoneFound { tried } = env.discover(DavKind::Calendar).await else {
+        panic!("found");
+    };
+    assert_eq!(
+        tried.iter().map(|t| t.reason).collect::<Vec<_>>(),
+        [DavTriedReason::NotDav, DavTriedReason::NotDav]
+    );
+}
+
+// ------------------------------------------------------- bounds and states
+
+#[tokio::test]
+async fn oversized_answers_are_cut_off() {
+    let env = env(DavState::default()).await;
+    // Streams past the cap without announcing a length.
+    let big = format!(
+        "<D:multistatus xmlns:D=\"DAV:\">{}</D:multistatus>",
+        " ".repeat(MAX_SMALL_BYTES + 1)
+    );
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            no_length: true,
+            ..Canned::xml(207, big)
+        },
+    );
+    let err = env
+        .handle
+        .discover_dav(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ServerRejected, "{err:?}");
+    assert!(
+        err.message.contains("calendar and contacts service (DAV)"),
+        "{err:?}"
+    );
+    assert!(!err.message.contains("IMAP"), "{err:?}");
+
+    // An announced length over the cap stops it before the body.
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            declared_length: Some(10 * 1024 * 1024 * 1024),
+            ..Canned::xml(207, "<x/>")
+        },
+    );
+    let err = env
+        .handle
+        .discover_dav(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ServerRejected, "{err:?}");
+}
+
+#[tokio::test]
+async fn slow_answers_end_in_time() {
+    // No head in time: the service does not answer.
+    let env = env_times(
+        DavState::default(),
+        DavTimes {
+            head: Duration::from_millis(300),
+            idle: Duration::from_millis(300),
+            ..quick()
+        },
+    )
+    .await;
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            delay: Some(Duration::from_secs(3)),
+            ..Canned::status(404)
+        },
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::NoAnswer
+        }
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+
+    // A body that pauses too long.
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            trickle: Some(Duration::from_secs(1)),
+            ..Canned::xml(207, "<D:multistatus xmlns:D=\"DAV:\"/>")
+        },
+    );
+    assert_eq!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::NoAnswer
+        }
+    );
+
+    // A body that keeps coming, just fast enough: the whole operation's
+    // limit ends it.
+    let env = env_times(
+        DavState::default(),
+        DavTimes {
+            discovery: Duration::from_millis(800),
+            ..quick()
+        },
+    )
+    .await;
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            trickle: Some(Duration::from_millis(20)),
+            ..Canned::xml(207, " ".repeat(10_000))
+        },
+    );
+    let started = std::time::Instant::now();
+    let err = env
+        .handle
+        .discover_dav(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Timeout, "{err:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn an_unusable_service_is_a_typed_outcome() {
+    // Plain HTTP on the port: not HTTPS.
+    let cert = TestCert::new(&["127.0.0.1"]);
+    let env = env_with(
+        DavState::default(),
+        &cert,
+        &cert,
+        false,
+        ConnectPolicy::desktop(),
+        quick(),
+    )
+    .await;
+    assert_eq!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::NotHttps
+        }
+    );
+    // A certificate that is not trusted.
+    let untrusted = TestCert::new(&["127.0.0.1"]);
+    let env = env_with(
+        DavState::default(),
+        &untrusted,
+        &cert,
+        true,
+        ConnectPolicy::desktop(),
+        quick(),
+    )
+    .await;
+    assert_eq!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::Tls
+        }
+    );
+    assert!(env.dav.log().is_empty(), "the password went before TLS");
+    // An address the policy refuses: nothing connects.
+    let dav = FakeDav::start(Some(cert.server_config.clone()), DavState::default()).await;
+    let imap = FakeServer::start(FakeConfig {
+        user: USER.into(),
+        password: PASSWORD.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let connector = DavConnector::new(Dialer::new(ConnectPolicy::server()))
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![cert.cert.clone()]).unwrap(),
+        ))
+        .with_port(dav.port);
+    let scope = Engine::with_dav(Connector::for_tests(TlsSource::Platform, true), connector);
+    let handle = scope.for_owner(OwnerId::local());
+    let mut config = AccountConfig::mailcow("Ada", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", 2525, TransportSecurity::None);
+    let account = handle
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle
+            .discover_dav(account.id, DavKind::Calendar)
+            .await
+            .unwrap(),
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::NotAllowed
+        }
+    );
+    assert_eq!(dav.with(|s| s.connections), 0);
+    // Nothing listening: unreachable.
+    let port = dav.port;
+    drop(dav);
+    let connector = DavConnector::new(Dialer::new(ConnectPolicy::desktop()))
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![cert.cert.clone()]).unwrap(),
+        ))
+        .with_port(port)
+        .with_times(quick());
+    let scope = Engine::with_dav(Connector::for_tests(TlsSource::Platform, true), connector);
+    let handle = scope.for_owner(OwnerId::local());
+    let mut config = AccountConfig::mailcow("Ada", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", 2525, TransportSecurity::None);
+    let account = handle
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(
+        handle
+            .discover_dav(account.id, DavKind::Calendar)
+            .await
+            .unwrap(),
+        DavDiscovery::Unavailable {
+            reason: DavUnavailable::Unreachable
+        }
+    );
+}
+
+#[tokio::test]
+async fn without_a_saved_password_nothing_is_asked() {
+    let env = env(DavState::default()).await;
+    env.handle
+        .remove_password(env.account.id, SecretKind::ImapPassword)
+        .await
+        .unwrap();
+    let err = env
+        .handle
+        .discover_dav(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::AuthenticationFailed);
+    assert_eq!(env.dav.with(|s| s.connections), 0);
+}
+
+// ------------------------------------------------------------------- sync
+
+const EVENT_A: &[u8] =
+    b"BEGIN:VCALENDAR\r\nSUMMARY:Lunch & <talk> caf\xc3\xa9\r\nEND:VCALENDAR\r\n";
+const EVENT_B: &[u8] = b"BEGIN:VCALENDAR\r\nSUMMARY:B\r\nEND:VCALENDAR\r\n";
+const EVENT_C: &[u8] = b"BEGIN:VCALENDAR\r\nSUMMARY:C\r\nEND:VCALENDAR\r\n";
+
+#[tokio::test]
+async fn sync_tokens_bring_only_the_changes() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    env.dav.put_item(&path, "b.ics", EVENT_B);
+    let id = env.calendar(&path).await;
+
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::FullSync);
+    assert_eq!((report.changed, report.removed), (2, 0));
+    assert!(report.complete);
+    assert_eq!(
+        env.items(id).await,
+        [
+            (format!("{path}a.ics"), EVENT_A.to_vec()),
+            (format!("{path}b.ics"), EVENT_B.to_vec()),
+        ]
+    );
+
+    // Change one, delete one, add one.
+    env.dav.put_item(&path, "a.ics", EVENT_C);
+    env.dav.delete_item(&path, "b.ics");
+    env.dav.put_item(&path, "c.ics", EVENT_C);
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::SyncToken);
+    assert_eq!((report.changed, report.removed), (2, 1));
+    assert_eq!(
+        env.items(id).await,
+        [
+            (format!("{path}a.ics"), EVENT_C.to_vec()),
+            (format!("{path}c.ics"), EVENT_C.to_vec()),
+        ]
+    );
+    let first = &env.dav.log()[0];
+    assert_eq!(first.method, "REPORT");
+    assert!(
+        first.body.contains("http://example.org/ns/sync/3"),
+        "{}",
+        first.body
+    );
+
+    // Nothing changed: nothing fetched.
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert_eq!((report.changed, report.removed), (0, 0));
+    assert_eq!(env.dav.log().len(), 1);
+    let collections = env
+        .handle
+        .dav_collections(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap();
+    assert!(collections[0].last_synced_at.is_some());
+}
+
+#[tokio::test]
+async fn a_refused_sync_token_starts_a_full_resync() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    env.dav.put_item(&path, "b.ics", EVENT_B);
+    let id = env.calendar(&path).await;
+    env.sync(id).await;
+
+    env.dav.with(|s| s.expire_tokens = true);
+    env.dav.put_item(&path, "a.ics", EVENT_C);
+    env.dav.delete_item(&path, "b.ics");
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert!(report.token_refused);
+    assert_eq!(report.method, DavSyncMethod::FullSync);
+    // Only the changed item was fetched; the gone one removed.
+    assert_eq!((report.changed, report.removed), (1, 1));
+    assert_eq!(
+        env.items(id).await,
+        [(format!("{path}a.ics"), EVENT_C.to_vec())]
+    );
+    assert_eq!(env.dav.with(|s| s.multiget_sizes.last().copied()), Some(1));
+}
+
+#[tokio::test]
+async fn without_sync_tokens_the_ctag_and_etags_are_used() {
+    let env = env(DavState {
+        sync_tokens: false,
+        ..DavState::default()
+    })
+    .await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    env.dav.put_item(&path, "b.ics", EVENT_B);
+    let id = env.calendar(&path).await;
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::EtagListing);
+    assert_eq!(report.changed, 2);
+
+    // Same ctag: one small request, nothing else.
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::Unchanged);
+    let log = env.dav.log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].depth.as_deref(), Some("0"));
+
+    env.dav.put_item(&path, "b.ics", EVENT_C);
+    env.dav.delete_item(&path, "a.ics");
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::EtagListing);
+    assert_eq!((report.changed, report.removed), (1, 1));
+    assert_eq!(
+        env.items(id).await,
+        [(format!("{path}b.ics"), EVENT_C.to_vec())]
+    );
+
+    // Without a ctag either, the listing every time.
+    env.dav.with(|s| s.ctags = false);
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::EtagListing);
+    assert_eq!(report.changed, 0);
+}
+
+#[tokio::test]
+async fn changes_are_fetched_in_bounded_batches() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    for i in 0..120 {
+        env.dav.put_item(&path, &format!("{i:03}.ics"), EVENT_B);
+    }
+    let id = env.calendar(&path).await;
+    let report = env.sync(id).await;
+    assert_eq!(report.changed, 120);
+    assert_eq!(
+        env.dav.with(|s| s.multiget_sizes.clone()),
+        [super::MULTIGET_BATCH, super::MULTIGET_BATCH, 20]
+    );
+    assert_eq!(env.items(id).await.len(), 120);
+
+    // Without multiget: one GET each.
+    env.dav.with(|s| s.multiget = false);
+    env.dav.put_item(&path, "000.ics", EVENT_A);
+    env.dav.put_item(&path, "001.ics", EVENT_A);
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert_eq!(report.changed, 2);
+    assert_eq!(
+        env.dav.log().iter().filter(|l| l.method == "GET").count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_item_too_large_is_left_out() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    env.dav
+        .put_item(&path, "huge.ics", &vec![b'x'; MAX_ITEM_BYTES + 1]);
+    let id = env.calendar(&path).await;
+    let report = env.sync(id).await;
+    assert_eq!((report.changed, report.too_large), (1, 1));
+    assert_eq!(env.items(id).await.len(), 1);
+}
+
+#[tokio::test]
+async fn members_outside_the_collection_are_never_fetched() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    let member = |href: &str| {
+        format!(
+            "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:getetag>\"x\"\
+             </D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>\
+             </D:response>"
+        )
+    };
+    env.dav.with(|s| {
+        s.collections[0].extra_members = vec![
+            member("https://evil.example/x.ics"),
+            member("/SOGo/dav/bob@example.org/Calendar/work/x.ics"),
+            member("../other/x.ics"),
+            member("/SOGo/dav/ada@example.org/Calendar/work/x.ics?y=1"),
+        ];
+    });
+    let id = env.calendar(&path).await;
+    let report = env.sync(id).await;
+    assert_eq!(report.changed, 1);
+    for l in env.dav.log() {
+        assert!(!l.body.contains("evil"), "{}", l.body);
+        assert!(!l.body.contains("bob@"), "{}", l.body);
+        assert!(!l.body.contains("other/x"), "{}", l.body);
+    }
+}
+
+#[tokio::test]
+async fn sync_outcomes_are_states_too() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    let id = env.calendar(&path).await;
+    env.sync(id).await;
+    env.dav.with(|s| s.password = "changed".into());
+    assert_eq!(
+        env.handle.sync_dav_collection(id).await.unwrap(),
+        DavSync::SignInRefused
+    );
+    // What was stored stays.
+    assert_eq!(env.items(id).await.len(), 1);
+}
+
+// ---------------------------------------------------------------- storage
+
+#[tokio::test]
+async fn rediscovery_keeps_choices_and_drops_what_is_gone() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let home = env.dav.add_collection(DavKind::Calendar, "home", "Home");
+    env.dav.put_item(&work, "a.ics", EVENT_A);
+    let id = env.calendar(&work).await;
+    env.sync(id).await;
+    let hidden = env
+        .handle
+        .set_dav_collection_shown(id, false)
+        .await
+        .unwrap();
+    assert!(!hidden.shown);
+
+    env.dav.with(|s| s.collections.retain(|c| c.path != home));
+    let DavDiscovery::Found { collections, .. } = env.discover(DavKind::Calendar).await else {
+        panic!("none");
+    };
+    assert_eq!(collections.len(), 1);
+    assert_eq!(collections[0].id, id);
+    assert!(!collections[0].shown);
+    assert_eq!(env.items(id).await.len(), 1);
+
+    // None found keeps what was stored.
+    env.dav.with(|s| {
+        s.well_known = WellKnown::NotFound;
+        s.sogo = false;
+    });
+    assert!(matches!(
+        env.discover(DavKind::Calendar).await,
+        DavDiscovery::NoneFound { .. }
+    ));
+    assert_eq!(
+        env.handle
+            .dav_collections(env.account.id, DavKind::Calendar)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn removing_the_account_drops_its_dav_data() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    let id = env.calendar(&path).await;
+    env.sync(id).await;
+    let account = env.account.id;
+    let rows = || async {
+        env.scope
+            .db_for_tests()
+            .call(move |s| s.dav_rows(account))
+            .await
+            .unwrap()
+    };
+    assert_eq!(rows().await, (1, 1));
+    env.handle.remove_account(account).await.unwrap();
+    assert_eq!(rows().await, (0, 0));
+    let err = env
+        .handle
+        .dav_items(id, Paging::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+/// Pointing the account at another mail host drops its DAV data in the
+/// same transaction, and a sync of the old host stores nothing after it.
+#[tokio::test]
+async fn re_pointing_the_account_drops_its_dav_data() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&path, "a.ics", EVENT_A);
+    let id = env.calendar(&path).await;
+    env.sync(id).await;
+    let account = env.account.id;
+    let owner = OwnerId::local();
+    let db = env.scope.db_for_tests().clone();
+
+    // Another IMAP port on the same host keeps it.
+    let mut config = env.account.config.clone();
+    config.imap.port += 1;
+    let (o, c) = (owner.clone(), config.clone());
+    db.call(move |s| s.update_account_servers(&o, account, &c, None))
+        .await
+        .unwrap();
+    assert_eq!(db.call(move |s| s.dav_rows(account)).await.unwrap(), (1, 1));
+
+    // Another host drops it.
+    config.imap.host = "imap.example.net".into();
+    let (o, c) = (owner.clone(), config.clone());
+    db.call(move |s| s.update_account_servers(&o, account, &c, None))
+        .await
+        .unwrap();
+    assert_eq!(db.call(move |s| s.dav_rows(account)).await.unwrap(), (0, 0));
+
+    // A sync that read the old host stores nothing now.
+    let o = owner.clone();
+    let stored = db
+        .call(move |s| {
+            s.store_dav_items(
+                &o,
+                account,
+                id,
+                "127.0.0.1",
+                &[crate::store::NewItem {
+                    href: "/x/a.ics",
+                    key: "/x/a.ics",
+                    etag: None,
+                    raw: b"x",
+                }],
+                default_caps(),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored, None);
+    let o = owner.clone();
+    let found = crate::dav::discover::FoundCollection::for_tests(CALENDAR_HOME, &path);
+    let replaced = db
+        .call(move |s| {
+            s.replace_dav_collections(&o, account, DavKind::Calendar, "127.0.0.1", &[found])
+        })
+        .await
+        .unwrap();
+    assert_eq!(replaced, None);
+    // And nothing is asked of any host for the dropped collection.
+    env.dav.clear_log();
+    let err = env.handle.sync_dav_collection(id).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert!(env.dav.log().is_empty());
+}
+
+fn default_caps() -> DavCaps {
+    let limits = crate::EngineLimits::default();
+    DavCaps::new(
+        Cap {
+            items: limits.max_dav_items_per_account,
+            bytes: limits.max_dav_bytes_per_account,
+        },
+        Cap {
+            items: limits.max_dav_items_per_owner,
+            bytes: limits.max_dav_bytes_per_owner,
+        },
+    )
+}
+
+const BIG: Cap = Cap {
+    items: u64::MAX,
+    bytes: u64::MAX,
+};
+
+/// Stores `size`-byte items named `names` in collection `id` of the local
+/// owner's `account` within `caps`.
+async fn store_items(
+    db: &crate::engine::Db,
+    account: crate::model::AccountId,
+    id: DavCollectionId,
+    names: Vec<String>,
+    size: usize,
+    caps: DavCaps,
+) -> ItemsStored {
+    db.call(move |s| {
+        let raw = vec![b'x'; size];
+        let items: Vec<crate::store::NewItem<'_>> = names
+            .iter()
+            .map(|n| crate::store::NewItem {
+                href: n,
+                key: n,
+                etag: None,
+                raw: &raw,
+            })
+            .collect();
+        s.store_dav_items(&OwnerId::local(), account, id, "127.0.0.1", &items, caps)
+    })
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// Every collection's running totals agree with its items.
+async fn assert_totals(db: &crate::engine::Db) {
+    for (id, kept, counted) in db.call(|s| s.dav_totals()).await.unwrap() {
+        assert_eq!(kept, counted, "collection {id}");
+    }
+}
+
+#[tokio::test]
+async fn the_storage_caps_hold() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let id = env.calendar(&path).await;
+    let account = env.account.id;
+    let db = env.scope.db_for_tests().clone();
+    let collection = |items: u64, bytes: u64| DavCaps {
+        collection: Cap { items, bytes },
+        account: BIG,
+        owner: BIG,
+    };
+    let names = |range: std::ops::Range<usize>| -> Vec<String> {
+        range.map(|i| format!("{path}{i}.ics")).collect()
+    };
+    // At most 3 items.
+    let done = store_items(&db, account, id, names(0..5), 1, collection(3, 1_000)).await;
+    assert_eq!(
+        (done.stored, done.limit),
+        (3, Some(DavStorageLimit::Collection))
+    );
+    // Replacing one counts its new size only.
+    let done = store_items(&db, account, id, names(0..1), 10, collection(3, 1_000)).await;
+    assert_eq!((done.stored, done.limit), (1, None));
+    // At most 20 bytes: 10 + 1 + 1 stored, +9 fits, +1 more does not.
+    let done = store_items(&db, account, id, names(1..2), 9, collection(10, 20)).await;
+    assert_eq!((done.stored, done.limit), (1, None));
+    let done = store_items(&db, account, id, names(5..6), 2, collection(10, 20)).await;
+    assert_eq!(
+        (done.stored, done.limit),
+        (0, Some(DavStorageLimit::Collection))
+    );
+    assert_totals(&db).await;
+
+    // The account and owner caps count every collection: 3 items, 21 bytes
+    // stored so far.
+    let other = env.dav.add_collection(DavKind::Calendar, "home", "Home");
+    let DavDiscovery::Found { collections, .. } = env.discover(DavKind::Calendar).await else {
+        panic!("none");
+    };
+    let other = collections.iter().find(|c| c.href == other).unwrap().id;
+    let other_name = |i: usize| vec![format!("/SOGo/dav/ada@example.org/Calendar/home/{i}.ics")];
+    let account_cap = DavCaps {
+        collection: BIG,
+        account: Cap {
+            items: 4,
+            bytes: 1_000,
+        },
+        owner: BIG,
+    };
+    let done = store_items(&db, account, other, other_name(0), 1, account_cap).await;
+    assert_eq!((done.stored, done.limit), (1, None));
+    let done = store_items(&db, account, other, other_name(1), 1, account_cap).await;
+    assert_eq!(
+        (done.stored, done.limit),
+        (0, Some(DavStorageLimit::Account))
+    );
+    let owner_cap = DavCaps {
+        collection: BIG,
+        account: BIG,
+        owner: Cap {
+            items: 100,
+            bytes: 30,
+        },
+    };
+    // 21 bytes so far: +8 fits, then +2 is one over, +1 fills it exactly.
+    let done = store_items(&db, account, other, other_name(1), 8, owner_cap).await;
+    assert_eq!((done.stored, done.limit), (1, None));
+    let done = store_items(&db, account, other, other_name(2), 2, owner_cap).await;
+    assert_eq!((done.stored, done.limit), (0, Some(DavStorageLimit::Owner)));
+    let done = store_items(&db, account, other, other_name(2), 1, owner_cap).await;
+    assert_eq!((done.stored, done.limit), (1, None));
+    // Used up: the check before fetching says so.
+    let full = db
+        .call(move |s| s.dav_cap_full(&OwnerId::local(), account, other, owner_cap))
+        .await
+        .unwrap();
+    assert_eq!(full, Some(DavStorageLimit::Owner));
+    assert_totals(&db).await;
+
+    // The page byte limit, with the engine's own caps.
+    let done = store_items(&db, account, id, names(10..30), 1024 * 1024, default_caps()).await;
+    assert_eq!(done.stored, 20);
+    // A page stops at its byte limit.
+    let page = env.handle.dav_items(id, Paging::first(100)).await.unwrap();
+    assert!(page.len() < 23, "{}", page.len());
+    let bytes: usize = page.iter().map(|i| i.raw.len()).sum();
+    assert!(bytes >= super::MAX_PAGE_BYTES, "{bytes}");
+    assert!(bytes < super::MAX_PAGE_BYTES + 1024 * 1024 + 100, "{bytes}");
+}
+
+#[tokio::test]
+async fn one_dav_operation_per_account_at_a_time() {
+    let env = env(DavState::default()).await;
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            delay: Some(Duration::from_millis(800)),
+            ..Canned::status(404)
+        },
+    );
+    let handle = env.handle.clone();
+    let account = env.account.id;
+    let first = tokio::spawn(async move { handle.discover_dav(account, DavKind::Calendar).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let err = env
+        .handle
+        .discover_dav(account, DavKind::Contacts)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy);
+    assert!(first.await.unwrap().is_ok());
+}
+
+#[test]
+fn engine_errors_of_the_service_never_read_as_imap() {
+    let err = crate::Error::dav(crate::Error::Connect {
+        server: "DAV",
+        source: Box::new(crate::Error::Timeout("x")),
+    });
+    let client = crate::MailError::from_internal(&err, true);
+    assert_eq!(client.code, ErrorCode::ConnectionFailed);
+    assert!(
+        client
+            .message
+            .contains("calendar and contacts service (DAV)"),
+        "{client:?}"
+    );
+    let err = crate::Error::dav(crate::Error::CommandFailed {
+        command: "REPORT",
+        code: Some("500".into()),
+        reason: "secret server text".into(),
+    });
+    assert!(!err.to_string().contains("secret"), "{err}");
+    let client = crate::MailError::from_internal(&err, false);
+    assert!(!client.message.contains("secret"), "{client:?}");
+    assert!(!client.message.contains("IMAP"), "{client:?}");
+}
+
+/// The running totals agree with the items after every kind of write:
+/// insert, replace, removal at the end of a sync, a full listing's
+/// clean-up, a collection dropped by rediscovery, and the account removed.
+#[tokio::test]
+async fn running_totals_follow_every_change() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let home = env.dav.add_collection(DavKind::Calendar, "home", "Home");
+    env.dav.put_item(&work, "a.ics", EVENT_A);
+    env.dav.put_item(&work, "b.ics", EVENT_B);
+    env.dav.put_item(&home, "c.ics", EVENT_C);
+    let DavDiscovery::Found { collections, .. } = env.discover(DavKind::Calendar).await else {
+        panic!("none");
+    };
+    let db = env.scope.db_for_tests().clone();
+    for c in &collections {
+        env.sync(c.id).await;
+    }
+    assert_totals(&db).await;
+    let totals = db.call(|s| s.dav_totals()).await.unwrap();
+    let bytes = i64::try_from(EVENT_A.len() + EVENT_B.len()).unwrap();
+    assert!(
+        totals.iter().any(|(_, kept, _)| *kept == (2, bytes)),
+        "{totals:?}"
+    );
+
+    // Replaced with another size, removed.
+    env.dav.put_item(&work, "a.ics", &[b'y'; 300]);
+    env.dav.delete_item(&work, "b.ics");
+    let work_id = collections.iter().find(|c| c.href == work).unwrap().id;
+    let report = env.sync(work_id).await;
+    assert_eq!((report.changed, report.removed), (1, 1));
+    assert_totals(&db).await;
+    let totals = db.call(|s| s.dav_totals()).await.unwrap();
+    assert!(
+        totals.iter().any(|(_, kept, _)| *kept == (1, 300)),
+        "{totals:?}"
+    );
+
+    // A full listing's clean-up (the token refused, an item gone meanwhile).
+    env.dav.with(|s| s.expire_tokens = true);
+    env.dav.delete_item(&work, "a.ics");
+    let report = env.sync(work_id).await;
+    assert!(report.token_refused);
+    assert_eq!(report.removed, 1);
+    assert_totals(&db).await;
+    env.dav.with(|s| s.expire_tokens = false);
+
+    // Rediscovery drops a collection with its items; then the account goes.
+    env.dav.with(|s| s.collections.retain(|c| c.path != home));
+    env.discover(DavKind::Calendar).await;
+    assert_totals(&db).await;
+    let account = env.account.id;
+    env.handle.remove_account(account).await.unwrap();
+    assert_eq!(db.call(move |s| s.dav_rows(account)).await.unwrap(), (0, 0));
+    assert_eq!(db.call(|s| s.dav_totals()).await.unwrap(), Vec::new());
+}
+
+/// An engine and account like [`env`], with engine limits of its own.
+async fn env_limits(state: DavState, limits: crate::EngineLimits) -> Env {
+    let cert = TestCert::new(&["127.0.0.1"]);
+    let imap = FakeServer::start(FakeConfig {
+        user: USER.into(),
+        password: PASSWORD.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let dav = FakeDav::start(Some(cert.server_config.clone()), state).await;
+    let connector = DavConnector::new(Dialer::new(ConnectPolicy::desktop()))
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![cert.cert.clone()]).unwrap(),
+        ))
+        .with_port(dav.port)
+        .with_times(quick());
+    let scope = Engine::with_dav_parts(
+        Connector::for_tests(TlsSource::Platform, true),
+        crate::smtp::client::SmtpConnector::for_tests(TlsSource::Platform, true),
+        connector,
+        limits,
+    );
+    let handle = scope.for_owner(OwnerId::local());
+    let mut config = AccountConfig::mailcow("Ada", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("127.0.0.1", 2525, TransportSecurity::None);
+    let account = handle
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    Env {
+        _imap: imap,
+        dav,
+        scope,
+        handle,
+        account,
+    }
+}
+
+/// Over the account's cap a sync is "too large to keep": what fits is
+/// kept, the token stays, and the next sync stops before fetching.
+#[tokio::test]
+async fn a_sync_over_a_cap_is_too_large_to_keep() {
+    let limits = crate::EngineLimits {
+        max_dav_items_per_account: 3,
+        ..crate::EngineLimits::default()
+    };
+    let env = env_limits(DavState::default(), limits).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    for i in 0..5 {
+        env.dav.put_item(&path, &format!("{i}.ics"), EVENT_B);
+    }
+    let id = env.calendar(&path).await;
+    let outcome = env.handle.sync_dav_collection(id).await.unwrap();
+    let DavSync::TooLargeToKeep { limit, report } = &outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(*limit, DavStorageLimit::Account);
+    assert_eq!(report.changed, 3);
+    assert!(!report.complete);
+    assert_eq!(env.items(id).await.len(), 3);
+    let json = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(json["outcome"], "too_large_to_keep");
+    assert_eq!(json["limit"], "account");
+
+    // Again: stops at once, nothing fetched, nothing lost; no loop.
+    env.dav.clear_log();
+    let outcome = env.handle.sync_dav_collection(id).await.unwrap();
+    assert!(
+        matches!(
+            &outcome,
+            DavSync::TooLargeToKeep { limit: DavStorageLimit::Account, report }
+                if report.changed == 0
+        ),
+        "{outcome:?}"
+    );
+    let log = env.dav.log();
+    assert!(log.iter().all(|l| !l.body.contains("multiget")));
+    assert_eq!(log.len(), 1, "one listing, no fetch");
+    assert_eq!(env.items(id).await.len(), 3);
+    // The collection was never marked synced.
+    let collections = env
+        .handle
+        .dav_collections(env.account.id, DavKind::Calendar)
+        .await
+        .unwrap();
+    assert_eq!(collections[0].last_synced_at, None);
+}
+
+/// A sync whose answer comes in more parts than one sync reads keeps each
+/// part's progress; the next sync continues, and a full listing spread over
+/// several syncs still removes what it never listed.
+#[tokio::test]
+async fn truncated_sync_answers_keep_progress_per_round() {
+    let env = env(DavState {
+        sync_page: Some(1),
+        ..DavState::default()
+    })
+    .await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let total = super::MAX_SYNC_ROUNDS + 10;
+    for i in 0..total {
+        env.dav.put_item(&path, &format!("{i:03}.ics"), EVENT_B);
+    }
+    let id = env.calendar(&path).await;
+    // Stored before but not on the server: removed when the full listing
+    // ends.
+    let account = env.account.id;
+    let db = env.scope.db_for_tests().clone();
+    store_items(
+        &db,
+        account,
+        id,
+        vec![format!("{path}stale.ics")],
+        3,
+        default_caps(),
+    )
+    .await;
+
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::FullSync);
+    assert_eq!(
+        report.changed,
+        u32::try_from(super::MAX_SYNC_ROUNDS).unwrap()
+    );
+    assert_eq!(report.removed, 0);
+    assert!(!report.complete);
+    assert_eq!(env.items(id).await.len(), super::MAX_SYNC_ROUNDS + 1);
+
+    // The next sync continues from the stored token: only the rest.
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::FullSync);
+    assert_eq!((report.changed, report.removed), (10, 1));
+    assert!(report.complete);
+    let first = &env.dav.log()[0];
+    assert!(
+        first.body.contains(&format!(
+            "http://example.org/ns/sync/{}",
+            super::MAX_SYNC_ROUNDS + 1
+        )),
+        "{}",
+        first.body
+    );
+    let items = env.items(id).await;
+    assert_eq!(items.len(), total);
+    assert!(items.iter().all(|(h, _)| !h.ends_with("stale.ics")));
+
+    // Changes in parts too: a change, a removal, an addition.
+    env.dav.put_item(&path, "000.ics", EVENT_A);
+    env.dav.delete_item(&path, "001.ics");
+    env.dav.put_item(&path, "new.ics", EVENT_C);
+    let report = env.sync(id).await;
+    assert_eq!(report.method, DavSyncMethod::SyncToken);
+    assert_eq!((report.changed, report.removed), (2, 1));
+    assert!(report.complete);
+    assert_eq!(env.items(id).await.len(), total);
+    assert_totals(&db).await;
+}
+
+#[tokio::test]
+async fn compressed_answers_are_refused() {
+    let gzip = |canned: Canned| Canned {
+        headers: vec![("Content-Encoding".into(), "gzip".into())],
+        ..canned
+    };
+    let first = env(DavState::default()).await;
+    first.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        gzip(Canned::xml(207, "<D:multistatus xmlns:D=\"DAV:\"/>")),
+    );
+    let err = first
+        .handle
+        .discover_dav(first.account.id, DavKind::Calendar)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ServerRejected, "{err:?}");
+    assert!(
+        err.message.contains("calendar and contacts service (DAV)"),
+        "{err:?}"
+    );
+    // `identity` is no encoding.
+    first.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            headers: vec![("Content-Encoding".into(), "identity".into())],
+            ..Canned::status(404)
+        },
+    );
+    assert!(matches!(
+        first.discover(DavKind::Calendar).await,
+        DavDiscovery::NoneFound { .. } | DavDiscovery::Found { .. }
+    ));
+
+    // An item by GET, compressed: the sync fails and stores nothing.
+    let second = env(DavState {
+        multiget: false,
+        ..DavState::default()
+    })
+    .await;
+    let path = second.dav.add_collection(DavKind::Calendar, "work", "Work");
+    second.dav.put_item(&path, "a.ics", EVENT_A);
+    let id = second.calendar(&path).await;
+    second.dav.canned(
+        "GET",
+        &format!("{path}a.ics"),
+        gzip(Canned {
+            status: 200,
+            body: EVENT_A.to_vec(),
+            ..Canned::default()
+        }),
+    );
+    let err = second.handle.sync_dav_collection(id).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::ServerRejected, "{err:?}");
+    assert_eq!(second.items(id).await, Vec::new());
+}
+
+/// A change (`PUT`, `DELETE`) answered with a redirect is never followed,
+/// not even on the same host.
+#[tokio::test]
+async fn changes_are_never_redirected() {
+    let cert = TestCert::new(&["127.0.0.1"]);
+    let dav = FakeDav::start(Some(cert.server_config.clone()), DavState::default()).await;
+    let path = dav.add_collection(DavKind::Calendar, "work", "Work");
+    let item = format!("{path}a.ics");
+    dav.canned("PUT", &item, Canned::redirect("/elsewhere/a.ics"));
+    dav.canned("DELETE", &item, Canned::redirect("/elsewhere/a.ics"));
+    let connector = DavConnector::new(Dialer::new(ConnectPolicy::desktop()))
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![cert.cert.clone()]).unwrap(),
+        ))
+        .with_port(dav.port)
+        .with_times(quick());
+    let mut config = AccountConfig::mailcow("Ada", USER, "127.0.0.1");
+    config.imap = ServerEndpoint::new("127.0.0.1", 993, TransportSecurity::Tls);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut session = connector
+        .open(&config, USER, &Secret::from(PASSWORD), None, deadline)
+        .await
+        .unwrap();
+    let url = session.endpoint().url(&item).unwrap();
+    let err = session
+        .put(
+            url.clone(),
+            EVENT_A.to_vec(),
+            "text/calendar",
+            super::client::Condition::IfNoneMatchAny,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, crate::Error::Protocol(m) if m == super::client::WRITE_REDIRECTED),
+        "{err:?}"
+    );
+    let err = session.delete(url, "\"e1\"".into()).await.unwrap_err();
+    assert!(
+        matches!(&err, crate::Error::Protocol(m) if m == super::client::WRITE_REDIRECTED),
+        "{err:?}"
+    );
+    let asked: Vec<(String, String)> = dav.log().into_iter().map(|l| (l.method, l.path)).collect();
+    assert_eq!(
+        asked,
+        [
+            ("PUT".to_owned(), item.clone()),
+            ("DELETE".to_owned(), item)
+        ]
+    );
+}
+
+/// The lowered multiget cap: a batch over it is asked again in halves, and
+/// one item still over it (its XML escaping makes it larger) by `GET`.
+#[tokio::test]
+async fn large_multiget_answers_are_halved_then_fetched_alone() {
+    let env = env(DavState::default()).await;
+    let path = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let big = vec![b'x'; 1536 * 1024];
+    for name in ["a.ics", "b.ics", "c.ics"] {
+        env.dav.put_item(&path, name, &big);
+    }
+    let id = env.calendar(&path).await;
+    let report = env.sync(id).await;
+    assert_eq!((report.changed, report.too_large), (3, 0));
+    assert_eq!(env.dav.with(|s| s.multiget_sizes.clone()), [3, 1, 2]);
+
+    // Within the item limit, but over the multiget cap once escaped.
+    let escaped = vec![b'&'; MAX_ITEM_BYTES - 1024];
+    env.dav.put_item(&path, "d.ics", &escaped);
+    env.dav.clear_log();
+    let report = env.sync(id).await;
+    assert_eq!((report.changed, report.too_large), (1, 0));
+    assert_eq!(
+        env.dav.log().iter().filter(|l| l.method == "GET").count(),
+        1
+    );
+    assert!(env
+        .items(id)
+        .await
+        .iter()
+        .any(|(h, raw)| h.ends_with("d.ics") && *raw == escaped));
+}
+
+/// A full listing of the largest collection kept fits every limit of one
+/// answer.
+#[test]
+fn a_listing_of_the_largest_collection_is_read() {
+    use std::fmt::Write as _;
+    let mut doc = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">\
+         <D:response><D:href>/SOGo/dav/ada@example.org/Calendar/personal/</D:href>\
+         <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop>\
+         <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
+    );
+    for i in 0..super::MAX_ITEMS_PER_COLLECTION {
+        let _ = write!(
+            doc,
+            "<D:response><D:href>/SOGo/dav/ada@example.org/Calendar/personal/\
+             {i:08X}-1A2B-3C4D-5E6F-7A8B9C0D1E2F.ics</D:href><D:propstat><D:prop>\
+             <D:getetag>\"gcs{i:08}\"</D:getetag><D:resourcetype/></D:prop>\
+             <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>"
+        );
+    }
+    doc.push_str("</D:multistatus>");
+    assert!(doc.len() < super::MAX_LISTING_BYTES, "{}", doc.len());
+    let m = xml::multistatus(doc.as_bytes()).unwrap();
+    assert_eq!(m.responses.len(), super::MAX_ITEMS_PER_COLLECTION + 1);
+}
+
+/// Pointing the account at another mail host ends its running DAV sync
+/// (and waits for it) before the change is saved.
+#[tokio::test]
+async fn re_pointing_the_account_ends_a_running_dav_operation() {
+    use crate::net::{FixedDns, Resolver};
+    let dns = FixedDns::new();
+    let local = std::net::IpAddr::from([127, 0, 0, 1]);
+    dns.set("mail.example.org", &[local]);
+    dns.set("mail2.example.org", &[local]);
+    let dialer = Dialer::with_resolver(ConnectPolicy::desktop(), Resolver::Fixed(dns.clone()));
+    let cert = TestCert::new(&["mail.example.org"]);
+    let dav = FakeDav::start(Some(cert.server_config.clone()), DavState::default()).await;
+    let imap = FakeServer::start(FakeConfig {
+        user: USER.into(),
+        password: PASSWORD.into(),
+        ..FakeConfig::default()
+    })
+    .await;
+    let smtp = crate::smtp::fake::FakeSmtpServer::start(crate::smtp::fake::FakeSmtpConfig {
+        user: USER.into(),
+        password: PASSWORD.into(),
+        ..crate::smtp::fake::FakeSmtpConfig::default()
+    })
+    .await;
+    let connector = DavConnector::new(dialer.clone())
+        .with_tls(TlsSource::Fixed(
+            config_with_roots(vec![cert.cert.clone()]).unwrap(),
+        ))
+        .with_port(dav.port)
+        .with_times(quick());
+    let scope = Engine::with_dav_parts(
+        Connector::for_tests(TlsSource::Platform, true).with_dialer(dialer.clone()),
+        crate::smtp::client::SmtpConnector::for_tests(TlsSource::Platform, true)
+            .with_dialer(dialer),
+        connector,
+        crate::EngineLimits::default(),
+    );
+    let handle = scope.for_owner(OwnerId::local());
+    let mut config = AccountConfig::mailcow("Ada", USER, "mail.example.org");
+    config.imap = ServerEndpoint::new("mail.example.org", imap.port, TransportSecurity::None);
+    config.smtp = ServerEndpoint::new("mail.example.org", smtp.port, TransportSecurity::None);
+    let account = handle
+        .add_account(config, Secret::from(PASSWORD))
+        .await
+        .unwrap();
+    let path = dav.add_collection(DavKind::Calendar, "work", "Work");
+    dav.put_item(&path, "a.ics", EVENT_A);
+    let DavDiscovery::Found { collections, .. } = handle
+        .discover_dav(account.id, DavKind::Calendar)
+        .await
+        .unwrap()
+    else {
+        panic!("none");
+    };
+    let id = collections[0].id;
+    // The sync hangs on its first request.
+    dav.canned(
+        "REPORT",
+        &path,
+        Canned {
+            delay: Some(Duration::from_secs(8)),
+            ..Canned::status(404)
+        },
+    );
+    let syncing = {
+        let handle = handle.clone();
+        tokio::spawn(async move { handle.sync_dav_collection(id).await })
+    };
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let update = handle
+        .update_servers(
+            account.id,
+            ServerEndpoint::new("mail2.example.org", imap.port, TransportSecurity::None),
+            ServerEndpoint::new("mail2.example.org", smtp.port, TransportSecurity::None),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            update,
+            crate::ServerUpdate::Saved {
+                mail_removed: true,
+                ..
+            }
+        ),
+        "{update:?}"
+    );
+    // Ended, not waited out.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let err = syncing.await.unwrap().unwrap_err();
+    assert_eq!(err.code, ErrorCode::Busy, "{err:?}");
+    let rows = scope
+        .db_for_tests()
+        .call(move |s| s.dav_rows(account.id))
+        .await
+        .unwrap();
+    assert_eq!(rows, (0, 0));
+    // The claim is free again.
+    assert!(handle
+        .discover_dav(account.id, DavKind::Contacts)
+        .await
+        .is_ok());
+}

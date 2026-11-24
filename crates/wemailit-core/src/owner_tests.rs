@@ -12,8 +12,8 @@ use crate::error::{Error, ErrorCode, MailError};
 use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
-    Account, AccountId, ActionSelection, ConversationId, EmailAddress, FlagChange, FolderId,
-    FolderRole, MessageId, MoveTarget, Paging, SearchQuery, SentCopy,
+    Account, AccountId, ActionSelection, ConversationId, DavCollectionId, EmailAddress, FlagChange,
+    FolderId, FolderRole, MessageId, MoveTarget, Paging, SearchQuery, SentCopy,
 };
 use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
 use crate::owner::OwnerId;
@@ -110,6 +110,8 @@ struct Ids {
     cached: MessageId,
     /// A message whose body is not cached.
     message: MessageId,
+    /// A stored calendar.
+    dav_collection: DavCollectionId,
 }
 
 /// Runs `op` through `handle` with `ids`, returning every outcome that must be
@@ -282,6 +284,26 @@ async fn attempt(
                 .map(drop),
             handle.set_filter_server(ids.account, None).await.map(drop),
         ],
+        Operation::DiscoverDav => vec![handle
+            .discover_dav(ids.account, crate::dav::DavKind::Calendar)
+            .await
+            .map(drop)],
+        Operation::DavCollections => vec![handle
+            .dav_collections(ids.account, crate::dav::DavKind::Calendar)
+            .await
+            .map(drop)],
+        Operation::SetDavCollectionShown => vec![handle
+            .set_dav_collection_shown(ids.dav_collection, false)
+            .await
+            .map(drop)],
+        Operation::SyncDavCollection => vec![handle
+            .sync_dav_collection(ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::DavItems => vec![handle
+            .dav_items(ids.dav_collection, Paging::first(10))
+            .await
+            .map(drop)],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)
@@ -364,6 +386,31 @@ async fn attempt(
             .await
             .map(drop)],
     }
+}
+
+/// Stores one calendar for `account` of `owner` (as a discovery on the
+/// fakes' host would), returning its id.
+async fn seed_calendar(engine: &Engine, owner: &OwnerId, account: AccountId) -> DavCollectionId {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let found = crate::dav::discover::FoundCollection::for_tests(
+                "/dav/cal/home/",
+                "/dav/cal/home/work/",
+            );
+            s.replace_dav_collections(
+                &owner,
+                account,
+                crate::dav::DavKind::Calendar,
+                "127.0.0.1",
+                &[found],
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap()[0]
+        .id
 }
 
 fn read() -> FlagChange {
@@ -463,6 +510,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         conversation,
         cached: messages[0],
         message: messages[1],
+        dav_collection: seed_calendar(&engine, &alice_id(), alice.account.id).await,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -470,6 +518,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         conversation: ConversationId(9_000),
         cached: MessageId(9_000),
         message: MessageId(9_001),
+        dav_collection: DavCollectionId(9_000),
     };
 
     let snapshot = |u: &User| {
@@ -617,6 +666,7 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         conversation: page.items[0].id,
         cached: messages[0],
         message: messages[1],
+        dav_collection: seed_calendar(&engine, &alice_id(), other.account.id).await,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -624,6 +674,7 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         conversation: ConversationId(9_000),
         cached: MessageId(9_000),
         message: MessageId(9_001),
+        dav_collection: DavCollectionId(9_000),
     };
 
     let restricted = engine

@@ -40,6 +40,14 @@ id_type!(
     /// Local id of a conversation (thread).
     ConversationId
 );
+id_type!(
+    /// Local id of a stored calendar or address book ([`crate::dav`]).
+    DavCollectionId
+);
+id_type!(
+    /// Local id of a stored calendar or contacts item ([`crate::dav`]).
+    DavItemId
+);
 
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

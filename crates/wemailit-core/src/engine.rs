@@ -54,13 +54,14 @@ use crate::mime::{
     extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
 };
 mod actions;
+mod dav;
 
 use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
-    Conversation, ConversationId, ConversationPage, EmailAddress, FlagChange, Folder,
-    FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody,
-    MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage,
-    SearchQuery, SendReport, SentCopy, SyncOutcome,
+    Conversation, ConversationId, ConversationPage, DavCollectionId, EmailAddress, FlagChange,
+    Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus,
+    MessageBody, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome,
+    SearchPage, SearchQuery, SendReport, SentCopy, SyncOutcome,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -370,6 +371,22 @@ pub struct EngineLimits {
     /// and the call fails as busy. At most 1 hour. Default:
     /// [`crate::filter_apply::SCAN_TIME`] (10 s).
     pub apply_scan_time: Duration,
+    /// Most bytes of calendar and contacts items (DAV, [`crate::dav`]) stored
+    /// per account, all its calendars and address books together (each is
+    /// also capped at [`crate::dav::MAX_COLLECTION_BYTES`]). A sync that
+    /// reaches it stops with [`crate::dav::DavSync::TooLargeToKeep`] and
+    /// keeps what it has. Default: 1 GiB.
+    pub max_dav_bytes_per_account: u64,
+    /// Most calendar and contacts items stored per account (each collection
+    /// is also capped at [`crate::dav::MAX_ITEMS_PER_COLLECTION`]).
+    /// Default: 200 000.
+    pub max_dav_items_per_account: u64,
+    /// Most bytes of calendar and contacts items stored per owner, all
+    /// accounts together. Default: 4 GiB.
+    pub max_dav_bytes_per_owner: u64,
+    /// Most calendar and contacts items stored per owner, all accounts
+    /// together. Default: 800 000.
+    pub max_dav_items_per_owner: u64,
 }
 
 impl Default for EngineLimits {
@@ -421,6 +438,10 @@ impl Default for EngineLimits {
             action_timeout: Duration::from_mins(2),
             flag_action_timeout: Duration::from_secs(20),
             apply_scan_time: crate::filter_apply::SCAN_TIME,
+            max_dav_bytes_per_account: 1024 * 1024 * 1024,
+            max_dav_items_per_account: 200_000,
+            max_dav_bytes_per_owner: 4 * 1024 * 1024 * 1024,
+            max_dav_items_per_owner: 800_000,
         }
     }
 }
@@ -538,6 +559,7 @@ impl EngineLimits {
                 "must not be 0",
             ));
         }
+        self.validate_dav()?;
         for (field, value) in [
             ("limits.connection_wait", self.connection_wait),
             ("limits.account_check_interval", self.account_check_interval),
@@ -553,6 +575,33 @@ impl EngineLimits {
                 "limits.send_key_retention",
                 "must be at least one second",
             ));
+        }
+        Ok(())
+    }
+
+    /// The calendar and contacts storage caps.
+    fn validate_dav(&self) -> Result<()> {
+        for (field, value) in [
+            (
+                "limits.max_dav_bytes_per_account",
+                self.max_dav_bytes_per_account,
+            ),
+            (
+                "limits.max_dav_items_per_account",
+                self.max_dav_items_per_account,
+            ),
+            (
+                "limits.max_dav_bytes_per_owner",
+                self.max_dav_bytes_per_owner,
+            ),
+            (
+                "limits.max_dav_items_per_owner",
+                self.max_dav_items_per_owner,
+            ),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
         }
         Ok(())
     }
@@ -815,6 +864,10 @@ pub struct TestHooks {
     /// account's mail host instead of 4190 (a test's local listener).
     #[cfg(feature = "test-support")]
     sieve_port: Option<u16>,
+    /// The calendar and contacts service (DAV) is asked on this port of the
+    /// account's mail host instead of 443 (a test's local listener).
+    #[cfg(feature = "test-support")]
+    dav_port: Option<u16>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -861,6 +914,7 @@ impl TestHooks {
             tls: Some(crate::tls::config_with_roots(roots)?),
             picture_loopback_port: None,
             sieve_port: None,
+            dav_port: None,
         })
     }
 
@@ -879,6 +933,15 @@ impl TestHooks {
     #[must_use]
     pub fn with_sieve_port(mut self, port: u16) -> Self {
         self.sieve_port = Some(port);
+        self
+    }
+
+    /// Asks the calendar and contacts service (DAV) of an account's mail host
+    /// on `port` instead of 443 (a test's local listener). The host is still
+    /// the account's own and every other check still applies.
+    #[must_use]
+    pub fn with_dav_port(mut self, port: u16) -> Self {
+        self.dav_port = Some(port);
         self
     }
 }
@@ -1453,6 +1516,12 @@ struct Inner {
     /// The filter service (ManageSieve) of the accounts' mail hosts, over the
     /// same dialer as IMAP and SMTP ([`crate::filters`]).
     sieve: crate::managesieve::ManageSieveConnector,
+    /// The calendar and contacts service (DAV) of the accounts' mail hosts,
+    /// over the same dialer ([`crate::dav`]).
+    dav: crate::dav::client::DavConnector,
+    /// Accounts with a DAV discovery or sync running (one each), or whose
+    /// mail host is being changed; how to cancel it and see it end.
+    dav_busy: Mutex<HashMap<AccountId, dav::DavRun>>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -1902,6 +1971,8 @@ impl Engine {
             None => sieve,
         };
         #[cfg(feature = "test-support")]
+        let dav_hooks = (options.test_hooks.tls.clone(), options.test_hooks.dav_port);
+        #[cfg(feature = "test-support")]
         let (connector, smtp, sieve) = match options.test_hooks.tls {
             Some(tls) => (
                 connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
@@ -1915,7 +1986,8 @@ impl Engine {
         #[cfg(not(feature = "test-support"))]
         let pictures = crate::remote_images::Fetcher::default();
         let pictures = pictures.with_deny(options.picture_deny);
-        Ok(Self::build(
+        #[allow(unused_mut)] // changed only with `test-support`
+        let mut engine = Self::build(
             db,
             options.secrets,
             connector,
@@ -1924,7 +1996,20 @@ impl Engine {
             options.limits,
             options.html_worker,
             pictures,
-        ))
+        );
+        #[cfg(feature = "test-support")]
+        if let Some(inner) = Arc::get_mut(&mut engine.inner) {
+            let (tls, port) = dav_hooks;
+            let mut dav = inner.dav.clone();
+            if let Some(port) = port {
+                dav = dav.with_port(port);
+            }
+            if let Some(tls) = tls {
+                dav = dav.with_tls(crate::tls::TlsSource::Fixed(tls));
+            }
+            inner.dav = dav;
+        }
+        Ok(engine)
     }
 
     #[allow(clippy::too_many_arguments)] // the parts of an engine, each named
@@ -1975,10 +2060,13 @@ impl Engine {
         let sieve = sieve.unwrap_or_else(|| {
             crate::managesieve::ManageSieveConnector::with_dialer(connector.dialer().clone())
         });
+        let dav = crate::dav::client::DavConnector::new(connector.dialer().clone());
         Self {
             inner: Arc::new(Inner {
                 db,
                 secrets,
+                dav,
+                dav_busy: Mutex::new(HashMap::new()),
                 connector,
                 smtp,
                 sieve,
@@ -2451,6 +2539,41 @@ impl Engine {
             pictures,
         )
         .scope(OwnerId::local())
+    }
+
+    /// An ephemeral engine with a custom IMAP connector and DAV connector,
+    /// for the local owner.
+    pub(crate) fn with_dav(connector: Connector, dav: crate::dav::client::DavConnector) -> Scope {
+        Self::with_dav_parts(
+            connector,
+            SmtpConnector::for_tests(crate::tls::TlsSource::Platform, true),
+            dav,
+            EngineLimits::default(),
+        )
+    }
+
+    /// [`Engine::with_dav`] with an SMTP connector and limits of its own.
+    pub(crate) fn with_dav_parts(
+        connector: Connector,
+        smtp: SmtpConnector,
+        dav: crate::dav::client::DavConnector,
+        limits: EngineLimits,
+    ) -> Scope {
+        assert!(limits.validate().is_ok(), "invalid test limits");
+        let mut engine = Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            smtp,
+            None,
+            limits,
+            HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
+        );
+        if let Some(inner) = Arc::get_mut(&mut engine.inner) {
+            inner.dav = dav;
+        }
+        engine.scope(OwnerId::local())
     }
 
     pub(crate) fn db_for_tests(&self) -> &Db {
@@ -3423,6 +3546,15 @@ impl Scope {
             Err(failure) => return Ok(ServerUpdate::CheckFailed(failure)),
         };
 
+        // A new mail host ends the account's calendar and contacts (DAV)
+        // discovery or sync, and none starts until the change is saved: it
+        // talks to the old host, and its data is dropped with the change.
+        // Waited for at most `limit`, like the sync below.
+        let _dav = if same_host(&current.config.imap.host, &config.imap.host) {
+            None
+        } else {
+            Some(dav::DavClaim::take_over(&self.engine.inner, account, limit).await?)
+        };
         // Saved with no sync running: a sync of the old server must not store
         // its mail under the new one. A running sync is waited for at most
         // `limit` (the check's time limit, not the sync timeout): the host may
@@ -5014,17 +5146,21 @@ owner_operations! {
     /// of the account running: a running sync is waited for at most `limit`
     /// too, then the call fails as busy without changing anything. When the IMAP host name changes (ignoring case),
     /// the mail stored for the account is removed and the new server's folder
-    /// list stored; the next sync downloads the mail again. A changed port or
-    /// security, or a changed SMTP server, keeps the stored mail. Nothing is
-    /// changed on any mail server.
+    /// list stored; the next sync downloads the mail again. The calendars and
+    /// address books stored for it ([`crate::dav`]) are removed too, and a
+    /// running calendar and contacts discovery or sync of the account is
+    /// ended (it fails as busy) and waited for, at most `limit`, before the
+    /// change is saved. A changed port or security, or a changed SMTP server,
+    /// keeps the stored mail. Nothing is changed on any mail server.
     ///
     /// # Errors
     ///
     /// [`ServerUpdate::CheckFailed`] (not an error) when a check failed;
     /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::InvalidInput`]
     /// for invalid settings or an unencrypted transport, [`ErrorCode::Busy`] at
-    /// the credential-check rate or while a sync of the account still runs
-    /// `limit` after the checks, [`ErrorCode::Internal`] if the store fails.
+    /// the credential-check rate or while a sync (or, for a new host, a
+    /// calendar and contacts operation) of the account still runs `limit`
+    /// after the checks, [`ErrorCode::Internal`] if the store fails.
     UpdateServers => fn update_servers(account: AccountId, imap: ServerEndpoint, smtp: ServerEndpoint, limit: Duration) -> ServerUpdate;
 
     /// Records what the host found on the last sync or check of an account, with
@@ -5315,6 +5451,67 @@ owner_operations! {
     /// for an invalid host or port (fields `filters.host`, `filters.port`);
     /// a policy refusal; [`ErrorCode::Internal`] if the store fails.
     SetFilterServer => fn set_filter_server(account: AccountId, server: Option<crate::config::FilterServer>) -> Account;
+
+    /// Finds the calendars or address books of account `account` on its own
+    /// mail host (HTTPS, port 443; the well-known address, then SOGo's DAV
+    /// root) with the saved mail user name and password, and stores them
+    /// ([`crate::dav`]). Known collections keep their shown/hidden choice
+    /// and stored items; ones the server no longer lists are dropped. None
+    /// found, a refused sign-in and an unreachable service are outcomes, not
+    /// errors, and leave what was stored; a refused sign-in never marks the
+    /// account as needing its password. Reads only; changes nothing on the
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::AuthenticationFailed`] when no password is saved;
+    /// [`ErrorCode::Busy`] while another discovery or sync of the account
+    /// runs, or at the connection limits; the service's own time-out and
+    /// server errors (worded for the calendar and contacts service, never
+    /// with the server's text).
+    DiscoverDav => fn discover_dav(account: AccountId, kind: crate::dav::DavKind) -> crate::dav::DavDiscovery;
+
+    /// The stored calendars or address books of account `account`, as the
+    /// last discovery found them. Contacts no server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::Internal`] if the store fails.
+    DavCollections => fn dav_collections(account: AccountId, kind: crate::dav::DavKind) -> Vec<crate::dav::DavCollection>;
+
+    /// Shows or hides a stored calendar or address book in WeMailIt. Never
+    /// sent to the server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing collection;
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetDavCollectionShown => fn set_dav_collection_shown(collection: DavCollectionId, shown: bool) -> crate::dav::DavCollection;
+
+    /// Brings the stored copy of a calendar or address book up to date from
+    /// the account's mail host (`sync-collection`, or the ctag and `ETags`;
+    /// changed items fetched in batches). Items are kept exactly as the
+    /// server sent them. Reads only; changes nothing on the server. A
+    /// refused sign-in and an unreachable service are outcomes, not errors.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::discover_dav`]; [`ErrorCode::NotFound`] also for a
+    /// collection of an account that now points at another mail host.
+    SyncDavCollection => fn sync_dav_collection(collection: DavCollectionId) -> crate::dav::DavSync;
+
+    /// A page of the stored items of a calendar or address book (at most
+    /// 100, and fewer once the page holds 16 MiB: ask on from `offset` plus
+    /// the number returned until a page comes back empty). Contacts no
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing collection;
+    /// [`ErrorCode::Internal`] if the store fails.
+    DavItems => fn dav_items(collection: DavCollectionId, paging: Paging) -> Vec<crate::dav::DavItem>;
 
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
@@ -5683,7 +5880,7 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 51] = [
+        let bad: [fn(&mut EngineLimits); 55] = [
             |l| l.apply_scan_time = Duration::ZERO,
             |l| l.apply_scan_time = Duration::from_hours(2),
             |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
@@ -5723,6 +5920,10 @@ mod tests {
             |l| l.sync_timeout = l.sync_budget / 2,
             |l| l.max_accounts_per_owner = 0,
             |l| l.max_messages_per_account = 0,
+            |l| l.max_dav_bytes_per_account = 0,
+            |l| l.max_dav_items_per_account = 0,
+            |l| l.max_dav_bytes_per_owner = 0,
+            |l| l.max_dav_items_per_owner = 0,
             |l| l.max_connections = 0,
             |l| l.max_connections_per_owner = 0,
             |l| l.max_connections_per_owner = l.max_connections + 1,

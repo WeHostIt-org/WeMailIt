@@ -5365,6 +5365,7 @@ dependencies = [
  "hyper-util",
  "imap-proto",
  "mail-parser",
+ "quick-xml",
  "rcgen",
  "ring",
  "rlimit",

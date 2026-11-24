@@ -16,9 +16,13 @@
 //! lookup under the account's lock; they are never reached with a caller's id.
 
 mod actions;
+mod dav;
 mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
+#[cfg(test)]
+pub(crate) use dav::ItemsStored;
+pub(crate) use dav::{Cap, DavCaps, NewItem, StoredCollection, SyncEnd, SyncState};
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -553,6 +557,7 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM send_keys WHERE account_id = ?1", [id.0])?;
+        dav::delete_account_dav(&tx, id)?;
         let n = tx.execute(
             "DELETE FROM accounts WHERE id = ?1 AND owner = ?2",
             params![id.0, owner.as_str()],
@@ -616,12 +621,31 @@ impl Store {
             return Err(crate::imap::session::too_many_folders());
         }
         let tx = self.conn.transaction()?;
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2",
+                params![id.0, owner.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(old) = old else {
+            return Ok(false);
+        };
         let n = tx.execute(
             "UPDATE accounts SET config_json = ?3 WHERE id = ?1 AND owner = ?2",
             params![id.0, owner.as_str(), to_json(config)?],
         )?;
         if n == 0 {
             return Ok(false);
+        }
+        // Calendars and address books live on the mail host: pointing the
+        // account at another host drops them (an unreadable old config too),
+        // so nothing found on the old host is ever asked of the new one.
+        let old_host = from_json::<AccountConfig>(&old)
+            .ok()
+            .map(|c| crate::dav::host_key(&c.imap.host));
+        if old_host.as_deref() != Some(crate::dav::host_key(&config.imap.host).as_str()) {
+            dav::delete_account_dav(&tx, id)?;
         }
         if let Some(folders) = fresh_folders {
             tx.execute("DELETE FROM message_bodies WHERE account_id = ?1", [id.0])?;

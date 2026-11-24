@@ -703,6 +703,56 @@ impl ConnectPolicy {
         self.check_endpoint_port(mail_host, mail_port)
     }
 
+    /// Checks a DAV connection (calendars and contacts, [`crate::dav`])
+    /// before resolving: `port` must be exactly [`crate::dav::DAV_PORT`]
+    /// (443) and `host` exactly the account's own IMAP host `mail_host`,
+    /// whose own endpoint (`mail_host` on `mail_port`) must still be
+    /// allowed. The DAV port is this rule's own constant, never the
+    /// caller's; only a test build's dialer may name another one
+    /// ([`Dialer::check_dav`]).
+    ///
+    /// This is where DAV's port is decided. 443 is not one of the
+    /// [`STANDARD_MAIL_PORTS`] and is never added to them: it is allowed
+    /// here for the account's mail host only, and a DAV connection may go
+    /// nowhere else. The addresses are then vetted exactly as for the IMAP
+    /// endpoint ([`ConnectPolicy::check_endpoint_address`] with
+    /// `mail_port`), so an administrator's rules for the mail server (an
+    /// allowed host, network, or endpoint entry) cover its DAV service and
+    /// nothing else.
+    pub(crate) fn check_dav(
+        &self,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+    ) -> Result<()> {
+        self.dav_rule(host, port, mail_host, mail_port, crate::dav::DAV_PORT)
+    }
+
+    /// [`ConnectPolicy::check_dav`] with the DAV port `dav_port`: 443, or a
+    /// test listener's port held by a test build's dialer.
+    fn dav_rule(
+        &self,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+        dav_port: u16,
+    ) -> Result<()> {
+        if port == 0 || port != dav_port {
+            return Err(Error::PolicyDenied(format!(
+                "port {port} is not the DAV port"
+            )));
+        }
+        let host = endpoint_host(host);
+        if host.is_empty() || host != endpoint_host(mail_host) {
+            return Err(Error::PolicyDenied(
+                "DAV connects only to the account's own mail host".into(),
+            ));
+        }
+        self.check_endpoint_port(mail_host, mail_port)
+    }
+
     /// Checks the port. Done before resolving, so a refused port costs no lookup.
     pub(crate) fn check_port(&self, port: u16) -> Result<()> {
         if port == 0 {
@@ -875,6 +925,10 @@ impl Resolver {
 pub(crate) struct Dialer {
     policy: Arc<std::sync::RwLock<Arc<ConnectPolicy>>>,
     resolver: Resolver,
+    /// The DAV rule's port instead of 443 (a test's listener;
+    /// [`Dialer::with_dav_test_port`]).
+    #[cfg(any(test, feature = "test-support"))]
+    dav_test_port: Option<u16>,
 }
 
 impl Default for Dialer {
@@ -888,6 +942,8 @@ impl Dialer {
         Self {
             policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
             resolver: Resolver::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            dav_test_port: None,
         }
     }
 
@@ -896,6 +952,7 @@ impl Dialer {
         Self {
             policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
             resolver,
+            dav_test_port: None,
         }
     }
 
@@ -996,6 +1053,71 @@ impl Dialer {
         let address_port = if custom { port } else { mail_port };
         let addrs = self
             .resolve_and_vet(&policy, host, port, address_port, deadline)
+            .await?;
+        connect_vetted(addrs, deadline).await
+    }
+
+    /// The DAV rule ([`ConnectPolicy::check_dav`]) under the current policy:
+    /// `port` must be [`crate::dav::DAV_PORT`]. A test build's dialer may
+    /// hold a test listener's port instead ([`Dialer::with_dav_test_port`]).
+    pub(crate) fn check_dav(
+        &self,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+    ) -> Result<()> {
+        self.check_dav_with(&self.policy(), host, port, mail_host, mail_port)
+    }
+
+    // `self` holds the test port only in test builds.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(clippy::unused_self))]
+    fn check_dav_with(
+        &self,
+        policy: &ConnectPolicy,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+    ) -> Result<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(test_port) = self.dav_test_port {
+            return policy.dav_rule(host, port, mail_host, mail_port, test_port);
+        }
+        policy.check_dav(host, port, mail_host, mail_port)
+    }
+
+    /// The DAV rule allows `port` instead of 443 for this dialer (tests and
+    /// the `test-support` feature, refused in release builds: a local
+    /// listener). Clones made from it keep the port; the engine's other
+    /// dialers do not have it.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub(crate) fn with_dav_test_port(mut self, port: u16) -> Self {
+        self.dav_test_port = Some(port);
+        self
+    }
+
+    /// Connects to the DAV service (calendars and contacts) of an account's
+    /// mail server: only `host` equal to the account's IMAP host
+    /// `mail_host`, only on the DAV port ([`Dialer::check_dav`]), addresses
+    /// vetted as for the IMAP endpoint (`mail_host` on `mail_port`),
+    /// connected to a vetted address (no second lookup).
+    pub async fn connect_dav(
+        &self,
+        host: &str,
+        port: u16,
+        mail_host: &str,
+        mail_port: u16,
+        limit: Duration,
+    ) -> Result<TcpStream> {
+        let deadline = Instant::now() + limit;
+        let policy = self.policy();
+        let host = host.trim();
+        let mail_host = mail_host.trim();
+        self.check_dav_with(&policy, host, port, mail_host, mail_port)?;
+        let addrs = self
+            .resolve_and_vet(&policy, host, port, mail_port, deadline)
             .await?;
         connect_vetted(addrs, deadline).await
     }

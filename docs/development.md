@@ -2656,6 +2656,8 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_html_renders_per_owner` | 2 (at most half of `max_html_renders`; 1 when that is 1) | Sanitisations at once per person; one more is `busy` at once. |
 | `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
 | `html_worker_memory` | 256 MiB (at least `min_html_worker_memory()`: 128 MiB + 36 × `max_html_size` + 10 × `max_html_images_total`, 250 MiB at the defaults; at most 64 GiB) | Memory limit of one HTML worker process with `HtmlWorker::Process` (`RLIMIT_DATA` on Linux, a capped allocator elsewhere); a worker past it is stopped and the message is `too_complex`. See [HTML Mail](#html-mail), **Containment**. |
+| `max_dav_bytes_per_account` / `max_dav_items_per_account` | 1 GiB / 200 000 (not 0) | Calendar and contacts (DAV) items stored per account, all its collections together (each collection is also capped at 256 MiB / 50 000). Checked in the transaction that stores a batch; a sync that reaches it stops with `DavSync::TooLargeToKeep` (`limit: account`) and keeps what it has. See [DAV (Calendar And Contacts) Base](#dav-calendar-and-contacts-base). |
+| `max_dav_bytes_per_owner` / `max_dav_items_per_owner` | 4 GiB / 800 000 (not 0) | The same per owner, all accounts together (`limit: owner`). |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
 (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,
@@ -3293,6 +3295,172 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   other check applying. The server's shared mail fake points it at a closed port, so
   other tests see "no filter service". Not yet tried against a real Dovecot/Mailcow
   server, nor the attachment test (`mime`) on Pigeonhole.
+
+### DAV (Calendar And Contacts) Base
+
+The shared base of calendars (CalDAV) and contacts (CardDAV) is in the engine only
+(`crates/wemailit-core/src/dav/`, `engine/dav.rs`, `store/dav.rs`). There are no
+routes, desktop commands or pages yet, and nothing reads iCalendar or vCard: items are
+kept as the server sent them. **Round one only reads:** nothing is written to the
+server (the client's `PUT` and `DELETE` with `If-Match` / `If-None-Match` exist,
+crate-private and unused).
+
+- **Where it asks.** Only the account's own IMAP host, only HTTPS on port 443
+  (`dav::DAV_PORT`). The rule is `ConnectPolicy::check_dav`: the port must be exactly
+  443, the host exactly the account's IMAP host, and that IMAP endpoint itself allowed;
+  each resolved address is then vetted as for the IMAP endpoint (an administrator's
+  rule for the mail server covers its DAV service and nothing else) and the engine
+  connects to the checked address (`Dialer::connect_dav`, no second lookup). 443 is
+  never added to the mail ports. There is no address field: nothing a client sends
+  names a host, port or scheme. The certificate is verified as for mail (platform
+  store, host name); no proxy settings are read. The rule compares the port with its
+  own constant `DAV_PORT`, never with a port the caller passes. Tests move the port
+  with `TestHooks::with_dav_port(port)` (feature `test-support`, refused in release
+  builds) or `DavConnector::with_port` (`cfg(test)` / `test-support`); both give the
+  DAV connector's own dialer the test port (`Dialer::with_dav_test_port`, same
+  `cfg` gate), and nothing else ever moves it.
+- **Sign-in.** HTTP Basic with the saved mail user name (`login_name`) and password,
+  only over that TLS connection to that host; the header value is built in zeroized
+  buffers and marked sensitive. A user name with `:` or a control character, or a
+  password with NUL, CR or LF, is a refused sign-in without sending anything. A `401` /
+  `403` is an outcome (`SignInRefused`) and never marks the account as needing its
+  password (mail may work with it). Without a saved password nothing is asked
+  (`authentication_failed`, as for mail).
+- **Redirects.** At most `MAX_REDIRECTS` (3), only `301`/`302`/`303`/`307`/`308`, only
+  to the same host and port over HTTPS without a user name, and only for reads (`GET`,
+  `HEAD`, `OPTIONS`, `PROPFIND`, `REPORT`). Anything else is refused before any
+  connection, so it never receives the password; discovery notes it as
+  `RedirectRefused`. A redirect answering a change (`PUT`, `DELETE`) is never followed,
+  not even on the same host: it fails with a typed protocol error.
+- **Compression.** Requests ask for `Accept-Encoding: identity`; an answer whose
+  `Content-Encoding` is present and not `identity` is refused before its body is read
+  (a protocol error worded for DAV).
+- **Discovery** (`OwnerHandle::discover_dav(account, kind)`, `dav/discover.rs`). For
+  `/.well-known/caldav` (or `carddav`), then `/SOGo/dav/`: `PROPFIND` depth 0 for
+  `current-user-principal`, the principal for `calendar-home-set` /
+  `addressbook-home-set` (at most `MAX_HOMES`, 4), each home depth 1 for its calendars
+  (`C:calendar`) or address books (`CR:addressbook`) with display name, colour
+  (`calendar-color` as `#rrggbb`), ctag, sync-token, components and
+  `current-user-privilege-set` (read-only unless `all`, `write` or `write-content`;
+  not offered is not read-only). Every `href` is resolved against the address that
+  answered and must stay on the host and port (principal, homes) and inside the home
+  (collections), else it is skipped and counted. Outcomes (`DavDiscovery`, serialised
+  with `outcome`): `found` (collections as stored, `skipped`), `none_found` (`tried`:
+  each address with `not_found`, `redirect_refused`, `not_dav`, `no_principal`,
+  `no_home`), `sign_in_refused`, `unavailable` (`unreachable`, `no_answer`,
+  `not_https`, `tls`, `not_allowed`). A `401` / `403` at the well-known address still
+  tries `/SOGo/dav/`; `sign_in_refused` is the outcome only when no address found
+  anything and one refused the sign-in. Found replaces the stored collections of that
+  kind (known ones keep their id, `shown`, items and sync state; ones gone are dropped
+  with their items; new ones are shown); the other outcomes keep what was stored.
+- **Sync** (`OwnerHandle::sync_dav_collection(collection)`, `dav/sync.rs`).
+  `sync-collection` from the stored token when the collection offers it (a
+  `sync-token`, or the report in `supported-report-set`); `403`/`409` with
+  `DAV:valid-sync-token` starts again from an empty token (`token_refused`, a full
+  listing). The report is handled one answer ("round") at a time: a truncated answer
+  (`507` on the collection) is asked on from its token, at most `MAX_SYNC_ROUNDS` (50)
+  rounds per sync. Each round's changes are fetched and stored, then its token is
+  stored, so whatever ends a sync (the round limit, a cap, a left-out item, a broken
+  connection) the next sync continues from the last token whose changes are all
+  stored. A full listing (empty token) gets a new mark (`dav_collections.sync_gen`,
+  `full_pending`); every member it lists is marked (`dav_items.seen_gen`), across
+  rounds and syncs, and when its last round is stored the items it never listed are
+  removed. Otherwise the ctag (`PROPFIND` depth 0; unchanged: nothing more) and a
+  listing of every member's ETag (depth 1). Changed items are fetched with
+  `calendar-multiget` / `addressbook-multiget` in batches of `MULTIGET_BATCH` (50),
+  halved while an answer is over `MAX_MULTIGET_BYTES` (4 MiB); one item still over it
+  (escaping can make an item's XML five times its size), and every item when the
+  server has no multiget (`400`/`405`/`415`/`422`/`501`), by `GET`. Items are stored
+  batch by batch byte for byte; item data is moved out of the parsed answer, not
+  copied, and answers of listings and multigets are parsed on a blocking thread
+  (`spawn_blocking`) so the operation's deadline still ends the operation. Removed
+  members (`404` in the report, or missing from a full listing) are deleted. An item
+  over `MAX_ITEM_BYTES` is left out (`too_large`) and not retried until it changes.
+  `DavSync` is `Synced(report)`, `TooLargeToKeep { limit, report }` (see the storage
+  caps), `SignInRefused` or `Unavailable`; `report.complete` says whether everything
+  is stored and the token or ctag is the server's current one.
+- **Other operations.** `dav_collections(account, kind)`,
+  `set_dav_collection_shown(collection, shown)` (never sent to the server),
+  `dav_items(collection, paging)` (at most 100 a page and no more once a page holds
+  `MAX_PAGE_BYTES`, 16 MiB; ask on from `offset` plus the number returned). Every id is
+  looked up within the owner and the scope's visible accounts: another owner's is "not
+  found", like a missing one (`owner_tests.rs` covers all five operations).
+- **Concurrency.** Discovery and sync run under the account's gate (`Access::Shared`):
+  removing the account ends them with "not found". One per account at a time
+  (`DavClaim`, else `Error::Busy`); each holds one of the owner's connection permits.
+  Saving a new IMAP host (`update_servers`) ends the account's running discovery or
+  sync (it fails as busy), waits for it to end (at most the call's time limit, else
+  busy) and holds the claim until the change is saved, so none starts meanwhile.
+- **XML** (`dav/xml.rs`, `quick-xml` 0.42 without default features: pure Rust,
+  namespace-aware, already in the lockfile through Tauri). A document with a DTD is
+  refused; only the five predefined entities and character references are resolved
+  (any other entity is refused); UTF-8 only; at most `MAX_DEPTH` (32) levels,
+  `MAX_ELEMENTS` (800 256: 16 per response) elements, `MAX_ATTRIBUTES` (32) per
+  element and `MAX_RESPONSES` (50 016: a full listing of the largest collection
+  kept, plus a few) responses. Compile-time checks keep these, `MAX_LISTING_BYTES` and
+  `MAX_ITEMS_PER_COLLECTION` consistent. Elements are matched by namespace and local
+  name, whatever the prefixes (`DAV:`, CalDAV, CardDAV,
+  `http://calendarserver.org/ns/` for `getctag`, `http://apple.com/ns/ical/` for the
+  colour). Text is kept raw (no line-end normalisation). Request bodies are built
+  with fixed prefixes and escaped values.
+- **Limits** (`dav/mod.rs`). Answers: head at most `MAX_HEAD_BYTES` (64 KiB) and
+  `MAX_HEADERS` (100); discovery answers `MAX_SMALL_BYTES` (1 MiB), listings
+  `MAX_LISTING_BYTES` (32 MiB: 50 000 members at about 640 bytes each), a multiget
+  `MAX_MULTIGET_BYTES` (4 MiB), an item `MAX_ITEM_BYTES` (2 MiB); counted while
+  streaming (`Content-Length` over the cap
+  stops at once but is never trusted). Per operation `MAX_OPERATION_BYTES` (512 MiB)
+  and `MAX_OPERATION_REQUESTS` (3 000). Times (`DavTimes`): connect and TLS 10 s
+  each, head 30 s, a pause in a body 30 s, a request 120 s, a discovery 90 s, a sync
+  600 s. Stored: `MAX_COLLECTIONS` (200) per account and kind; hrefs
+  `MAX_HREF_BYTES` (4 096), ETags `MAX_ETAG_BYTES` (512), tokens `MAX_TOKEN_BYTES`
+  (4 096), names `MAX_NAME_CHARS` (256).
+- **Storage caps.** Per collection `MAX_ITEMS_PER_COLLECTION` (50 000) and
+  `MAX_COLLECTION_BYTES` (256 MiB); per account `EngineLimits::max_dav_items_per_account`
+  (200 000) and `max_dav_bytes_per_account` (1 GiB); per owner
+  `max_dav_items_per_owner` (800 000) and `max_dav_bytes_per_owner` (4 GiB), all
+  accounts together (none may be 0). They are checked in the transaction that stores
+  a batch (`Store::store_dav_items`), against running totals: an item that would take
+  the collection, account or owner over its cap is not stored. The sync then stops with
+  `DavSync::TooLargeToKeep { limit: collection | account | owner, report }`: what was
+  stored stays, the token does not move past what was not stored, and the next sync
+  checks the caps before each batch (`Store::dav_cap_full`) and stops without
+  fetching while the cap is still full, so it never loops over the same items.
+- **Storage** (migration 8: `dav_collections`, `dav_items`). Collections store the
+  mail host they were found on; every write checks, inside its own transaction, that
+  the account belongs to the owner and still points at that host (and that the
+  collection still belongs to it). Each collection keeps running totals of its items
+  (`item_count`, `item_bytes`), kept by triggers on `dav_items` in the same
+  transaction as every insert, change and delete; the account and owner use are sums
+  over their collections, so no cap check counts items. `dav_items.raw` is the last
+  column. Removing an account deletes its DAV rows
+  (`Store::delete_account`); saving a new IMAP host deletes them in the same
+  transaction (`Store::update_account_servers`), so nothing found on the old host is
+  shown or synced, and a sync of the old host still running stores nothing. The
+  password read for an operation is used only if the account still points at the host
+  it started with. Nothing DAV is kept in memory, so `forget_owner` has nothing to drop.
+- **Errors** (`Error::Dav`, `MailError::from_dav`): worded for "the mail server's
+  calendar and contacts service (DAV)", never IMAP, never the server's text (the
+  display and logs show the kind, method and status only). Logs carry the method,
+  status, owner, account, kind and outcome; never a path, header or body.
+- **Tests.** `cargo test -p wemailit-core dav` runs `dav/tests.rs` against the fake DAV
+  server (`dav/fake.rs`, HTTP/1.1 over TLS on `127.0.0.1`, shaped like SOGo):
+  discovery through the well-known redirect and the SOGo fallback, none found, `401` /
+  `403`, redirects to another host, port or scheme refused with nothing connecting
+  there, off-host and outside-home hrefs, DTD and entity XML, oversized and slow
+  answers, plain HTTP, an untrusted certificate, a refused address, the sync-token
+  flow, a refused token, the ctag and ETag fallback, multiget batches and the `GET`
+  fallback, an item too large, the clean-up on removal and on a new host, and the port
+  rule; and since the fix pass: the port refused without the test hook, a refused
+  sign-in at the well-known address falling back to SOGo, compressed answers refused,
+  changes never redirected, the multiget halving at the 4 MiB cap and the `GET` of a
+  single oversized answer, a full listing of 50 000 members within the limits, the
+  collection, account and owner caps (`too_large_to_keep`, and no fetch on the next
+  sync), running totals across every kind of write, truncated answers keeping their
+  progress across syncs (with the full listing's clean-up), and a new host ending a
+  running sync. Not yet tried against a real SOGo (Mailcow) server: the
+  well-known redirect, `current-user-principal` on `/SOGo/dav/`, `sync-collection`,
+  `getctag`, `calendar-color`, the multigets and where shared calendars appear are
+  assumptions from SOGo's documentation and other clients.
 
 ## API Contract
 

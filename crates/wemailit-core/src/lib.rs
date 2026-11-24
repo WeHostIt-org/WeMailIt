@@ -50,10 +50,14 @@
 //!   ([`OwnerHandle::render_html`]).
 //! - [`remote_images`]: Load Images, the fetcher of a message's remote
 //!   pictures ([`OwnerHandle::load_remote_images`]).
+//! - [`dav`]: the shared base of calendars and contacts: the HTTPS `WebDAV`
+//!   client, discovery on the account's own mail host, sync and the stored
+//!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
 
 pub mod background;
 pub mod compose;
 pub mod config;
+pub mod dav;
 pub mod engine;
 pub mod error;
 pub mod file_name;
@@ -82,6 +86,10 @@ mod tls;
 
 pub use compose::{Draft, DraftLink, OutgoingAttachment};
 pub use config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecurity};
+pub use dav::{
+    DavCollection, DavDiscovery, DavItem, DavKind, DavStorageLimit, DavSync, DavSyncMethod,
+    DavSyncReport, DavTried, DavTriedReason, DavUnavailable,
+};
 pub use engine::{
     same_host, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer,
     OwnerHandle, SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation,
@@ -127,10 +135,11 @@ pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
     ActionSelection, Attachment, AttachmentContent, Conversation, ConversationId, ConversationPage,
-    ConversationSummary, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
-    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
-    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
-    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
+    ConversationSummary, DavCollectionId, DavItemId, EmailAddress, FlagChange, Folder,
+    FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody,
+    MessageFlags, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome,
+    RejectedRecipient, SearchControl, SearchPage, SearchQuery, SearchResult, SendReport, SentCopy,
+    SyncOutcome, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

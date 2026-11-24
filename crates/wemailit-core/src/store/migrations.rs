@@ -401,6 +401,86 @@ CREATE TABLE meta (
 ALTER TABLE accounts ADD COLUMN sync_outcome TEXT;
 ALTER TABLE accounts ADD COLUMN sync_outcome_at INTEGER;
 ",
+    // 8: calendars and address books (DAV, `crate::dav`). `dav_collections`
+    //    holds what discovery found per account and kind, with the mail host
+    //    it was found on (`host`, compared with the account's IMAP host on
+    //    every use; the collection's data is dropped when the account is
+    //    pointed at another host), its path (`href`, as the server wrote it,
+    //    and `href_key`, the form that compares equal for equivalent
+    //    spellings), the person's shown/hidden choice and the sync state.
+    //    `dav_items` holds each item's raw bytes exactly as received, with
+    //    its ETag; `raw` is the last column, so reading the other columns
+    //    never reads past it. Each collection keeps running totals of its
+    //    items (`item_count`, `item_bytes`), kept by the triggers below in
+    //    the same transaction as every insert, change and delete, so the
+    //    storage caps (per collection, and per account and owner as sums
+    //    over their few collections) never count the items themselves.
+    //    `sync_gen` and `full_pending` carry a full listing over several
+    //    rounds and syncs: each member it lists gets `seen_gen = sync_gen`,
+    //    and at its end the items not seen are removed. Both tables go with
+    //    the account.
+    r"
+CREATE TABLE dav_collections (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind           TEXT    NOT NULL CHECK (kind IN ('calendar', 'contacts')),
+    host           TEXT    NOT NULL,
+    href           TEXT    NOT NULL,
+    href_key       TEXT    NOT NULL,
+    home           TEXT    NOT NULL,
+    display_name   TEXT,
+    color          TEXT,
+    ctag           TEXT,
+    sync_token     TEXT,
+    components     TEXT    NOT NULL DEFAULT '',
+    read_only      INTEGER NOT NULL DEFAULT 0,
+    shown          INTEGER NOT NULL DEFAULT 1,
+    sync_supported INTEGER NOT NULL DEFAULT 0,
+    discovered_at  INTEGER NOT NULL,
+    last_synced_at INTEGER,
+    item_count     INTEGER NOT NULL DEFAULT 0,
+    item_bytes     INTEGER NOT NULL DEFAULT 0,
+    sync_gen       INTEGER NOT NULL DEFAULT 0,
+    full_pending   INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, kind, href_key)
+);
+
+CREATE TABLE dav_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    collection_id INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    href          TEXT    NOT NULL,
+    href_key      TEXT    NOT NULL,
+    etag          TEXT,
+    size          INTEGER NOT NULL,
+    last_seen     INTEGER NOT NULL,
+    seen_gen      INTEGER NOT NULL DEFAULT 0,
+    raw           BLOB    NOT NULL,
+    UNIQUE (collection_id, href_key)
+);
+CREATE INDEX dav_items_account ON dav_items (account_id);
+
+CREATE TRIGGER dav_items_added AFTER INSERT ON dav_items BEGIN
+    UPDATE dav_collections
+       SET item_count = item_count + 1, item_bytes = item_bytes + NEW.size
+     WHERE id = NEW.collection_id;
+END;
+
+CREATE TRIGGER dav_items_removed AFTER DELETE ON dav_items BEGIN
+    UPDATE dav_collections
+       SET item_count = item_count - 1, item_bytes = item_bytes - OLD.size
+     WHERE id = OLD.collection_id;
+END;
+
+CREATE TRIGGER dav_items_resized AFTER UPDATE OF size, collection_id ON dav_items BEGIN
+    UPDATE dav_collections
+       SET item_count = item_count - 1, item_bytes = item_bytes - OLD.size
+     WHERE id = OLD.collection_id;
+    UPDATE dav_collections
+       SET item_count = item_count + 1, item_bytes = item_bytes + NEW.size
+     WHERE id = NEW.collection_id;
+END;
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

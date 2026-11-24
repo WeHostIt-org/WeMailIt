@@ -1,0 +1,675 @@
+//! The stored calendars and address books (DAV, [`crate::dav`]) and their
+//! items. Every lookup by a caller's id joins `accounts` on the owner. Every
+//! write checks, inside its own transaction (so nothing can change in
+//! between), that the account belongs to the owner, that its mail host is
+//! still the one the data came from, and (for a collection's items) that
+//! the collection still belongs to that account and host.
+//!
+//! Each collection keeps running totals of its items (`item_count`,
+//! `item_bytes`), kept by triggers in the same transaction as every write
+//! (migration 8). The storage caps are checked against them: per
+//! collection, and per account and per owner as sums over their
+//! collections (at most [`crate::dav::MAX_COLLECTIONS`] per account and
+//! kind), never by counting items.
+
+use std::collections::HashMap;
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+use super::{from_json, now, Store};
+use crate::config::AccountConfig;
+use crate::dav::discover::FoundCollection;
+use crate::dav::{
+    host_key, DavCollection, DavItem, DavKind, DavStorageLimit, MAX_COLLECTION_BYTES,
+    MAX_ITEMS_PER_COLLECTION, MAX_PAGE_BYTES,
+};
+use crate::error::Result;
+use crate::model::{AccountId, DavCollectionId, DavItemId, Paging};
+use crate::owner::OwnerId;
+
+/// A stored collection with its sync state (engine use).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredCollection {
+    pub public: DavCollection,
+    /// The mail host it was found on ([`host_key`]).
+    pub host: String,
+    pub home: String,
+    pub ctag: Option<String>,
+    pub sync_token: Option<String>,
+    pub sync_supported: bool,
+    /// The mark of the full listing in progress (or the last one).
+    pub sync_gen: i64,
+    /// A full listing spans syncs: continue it from `sync_token`, marking
+    /// members with `sync_gen`.
+    pub full_pending: bool,
+}
+
+/// One item to store.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NewItem<'a> {
+    pub href: &'a str,
+    pub key: &'a str,
+    pub etag: Option<&'a str>,
+    pub raw: &'a [u8],
+}
+
+/// One storage cap: most items and most bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cap {
+    pub items: u64,
+    pub bytes: u64,
+}
+
+/// The storage caps a batch is stored within.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DavCaps {
+    pub collection: Cap,
+    pub account: Cap,
+    pub owner: Cap,
+}
+
+impl DavCaps {
+    /// The per-collection constants and the engine's account and owner caps.
+    pub(crate) fn new(account: Cap, owner: Cap) -> Self {
+        Self {
+            collection: Cap {
+                items: u64::try_from(MAX_ITEMS_PER_COLLECTION).unwrap_or(u64::MAX),
+                bytes: MAX_COLLECTION_BYTES,
+            },
+            account,
+            owner,
+        }
+    }
+}
+
+/// Items and bytes in use (collection, account or owner).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Usage {
+    items: i64,
+    bytes: i64,
+}
+
+impl Usage {
+    /// Whether this use is over `cap`.
+    fn over(self, cap: Cap) -> bool {
+        u64::try_from(self.items).unwrap_or(0) > cap.items
+            || u64::try_from(self.bytes).unwrap_or(0) > cap.bytes
+    }
+
+    /// Whether `cap` is used up: not one more item, or no byte left.
+    fn full(self, cap: Cap) -> bool {
+        u64::try_from(self.items).unwrap_or(0) >= cap.items
+            || u64::try_from(self.bytes).unwrap_or(0) >= cap.bytes
+    }
+
+    fn plus(self, items: i64, bytes: i64) -> Self {
+        Self {
+            items: self.items + items,
+            bytes: self.bytes + bytes,
+        }
+    }
+}
+
+/// What [`Store::store_dav_items`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ItemsStored {
+    pub stored: u32,
+    /// The cap that left some out.
+    pub limit: Option<DavStorageLimit>,
+}
+
+/// What a round of a sync leaves as the collection's sync state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyncState<'a> {
+    /// Something of this round was not stored: the state stays.
+    Keep,
+    /// Every change up to this token is stored, but there is more: store
+    /// the token to continue from.
+    Resume(&'a str),
+    /// Every change is stored: the new token and ctag, the time, and the end
+    /// of a full listing (items it never listed are removed).
+    Complete {
+        token: Option<&'a str>,
+        ctag: Option<&'a str>,
+    },
+}
+
+/// How a round of a sync ends ([`Store::end_dav_round`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SyncEnd<'a> {
+    /// Keys of members gone from the server.
+    pub removed: &'a [String],
+    /// Keys of members a full listing listed in this round (marked seen).
+    pub seen: &'a [String],
+    /// The mark of the full listing in progress, if one is.
+    pub full_gen: Option<i64>,
+    pub state: SyncState<'a>,
+}
+
+const COLLECTION_COLUMNS: &str = "c.id, c.account_id, c.kind, c.href, c.display_name, c.color, \
+     c.components, c.read_only, c.shown, c.last_synced_at, c.host, c.home, c.ctag, \
+     c.sync_token, c.sync_supported, c.sync_gen, c.full_pending";
+
+fn collection_row(r: &Row<'_>) -> rusqlite::Result<StoredCollection> {
+    let kind: String = r.get(2)?;
+    let kind = DavKind::parse(&kind).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            2,
+            rusqlite::types::Type::Text,
+            "unknown DAV kind".into(),
+        )
+    })?;
+    let components: String = r.get(6)?;
+    Ok(StoredCollection {
+        public: DavCollection {
+            id: DavCollectionId(r.get(0)?),
+            account: AccountId(r.get(1)?),
+            kind,
+            href: r.get(3)?,
+            display_name: r.get(4)?,
+            color: r.get(5)?,
+            components: components
+                .split(',')
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            read_only: r.get(7)?,
+            shown: r.get(8)?,
+            last_synced_at: r.get(9)?,
+        },
+        host: r.get(10)?,
+        home: r.get(11)?,
+        ctag: r.get(12)?,
+        sync_token: r.get(13)?,
+        sync_supported: r.get(14)?,
+        sync_gen: r.get(15)?,
+        full_pending: r.get(16)?,
+    })
+}
+
+/// The current mail host ([`host_key`]) of account `id` if it belongs to
+/// `owner`, read on `conn` (inside the caller's transaction).
+fn account_host(conn: &Connection, owner: &OwnerId, id: AccountId) -> Result<Option<String>> {
+    let json: Option<String> = conn
+        .prepare_cached("SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2")?
+        .query_row(params![id.0, owner.as_str()], |r| r.get(0))
+        .optional()?;
+    let Some(json) = json else {
+        return Ok(None);
+    };
+    let config: AccountConfig = from_json(&json)?;
+    Ok(Some(host_key(&config.imap.host)))
+}
+
+/// Whether, on `conn` (inside the caller's transaction), collection `id`
+/// still belongs to account `account` of `owner` and was found on `host`,
+/// and the account still points at `host`.
+fn collection_current(
+    conn: &Connection,
+    owner: &OwnerId,
+    account: AccountId,
+    id: DavCollectionId,
+    host: &str,
+) -> Result<bool> {
+    if account_host(conn, owner, account)?.as_deref() != Some(host) {
+        return Ok(false);
+    }
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM dav_collections WHERE id = ?1 AND account_id = ?2 AND host = ?3",
+        )?
+        .query_row(params![id.0, account.0, host], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// The use of collection `id`, of account `account`, and of all of
+/// `owner`'s accounts, from the running totals.
+fn usage(
+    conn: &Connection,
+    owner: &OwnerId,
+    account: AccountId,
+    id: DavCollectionId,
+) -> Result<(Usage, Usage, Usage)> {
+    let row = |r: &Row<'_>| {
+        Ok(Usage {
+            items: r.get(0)?,
+            bytes: r.get(1)?,
+        })
+    };
+    let collection = conn
+        .prepare_cached("SELECT item_count, item_bytes FROM dav_collections WHERE id = ?1")?
+        .query_row([id.0], row)
+        .optional()?
+        .unwrap_or_default();
+    let account = conn
+        .prepare_cached(
+            "SELECT COALESCE(SUM(item_count), 0), COALESCE(SUM(item_bytes), 0) \
+             FROM dav_collections WHERE account_id = ?1",
+        )?
+        .query_row([account.0], row)?;
+    let owner = conn
+        .prepare_cached(
+            "SELECT COALESCE(SUM(c.item_count), 0), COALESCE(SUM(c.item_bytes), 0) \
+             FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+             WHERE a.owner = ?1",
+        )?
+        .query_row([owner.as_str()], row)?;
+    Ok((collection, account, owner))
+}
+
+impl Store {
+    /// The account's current mail host ([`host_key`]) if account `id`
+    /// belongs to `owner` (reads only).
+    fn dav_host(&self, owner: &OwnerId, id: AccountId) -> Result<Option<String>> {
+        account_host(&self.conn, owner, id)
+    }
+
+    /// Replaces the stored collections of `kind` of account `id` of `owner`
+    /// with `found` (discovered on `host`): known ones (by `href_key`) keep
+    /// their id, shown/hidden choice, items and sync state; new ones are
+    /// shown and start without a token; ones no longer found are removed
+    /// with their items. `None` when the account is gone or now points at
+    /// another host (checked in the transaction).
+    pub fn replace_dav_collections(
+        &mut self,
+        owner: &OwnerId,
+        id: AccountId,
+        kind: DavKind,
+        host: &str,
+        found: &[FoundCollection],
+    ) -> Result<Option<Vec<DavCollection>>> {
+        let tx = self.conn.transaction()?;
+        if account_host(&tx, owner, id)?.as_deref() != Some(host) {
+            return Ok(None);
+        }
+        let at = now();
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO dav_collections (account_id, kind, host, href, href_key, home, \
+                     display_name, color, components, read_only, sync_supported, discovered_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+                 ON CONFLICT (account_id, kind, href_key) DO UPDATE SET \
+                     host = excluded.host, href = excluded.href, home = excluded.home, \
+                     display_name = excluded.display_name, color = excluded.color, \
+                     components = excluded.components, read_only = excluded.read_only, \
+                     sync_supported = excluded.sync_supported, \
+                     discovered_at = excluded.discovered_at",
+            )?;
+            for c in found {
+                upsert.execute(params![
+                    id.0,
+                    kind.as_str(),
+                    host,
+                    c.href,
+                    c.key,
+                    c.home,
+                    c.display_name,
+                    c.color,
+                    c.components.join(","),
+                    c.read_only,
+                    c.sync_supported,
+                    at
+                ])?;
+            }
+        }
+        // Gone from the server: dropped with their items.
+        let keys: Vec<&str> = found.iter().map(|c| c.key.as_str()).collect();
+        let stale: Vec<i64> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, href_key FROM dav_collections WHERE account_id = ?1 AND kind = ?2",
+            )?;
+            let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.filter_map(std::result::Result::ok)
+                .filter(|(_, key)| !keys.contains(&key.as_str()))
+                .map(|(id, _)| id)
+                .collect()
+        };
+        for stale_id in stale {
+            tx.execute("DELETE FROM dav_items WHERE collection_id = ?1", [stale_id])?;
+            tx.execute("DELETE FROM dav_collections WHERE id = ?1", [stale_id])?;
+        }
+        tx.commit()?;
+        Ok(Some(self.dav_collections(owner, id, kind)?))
+    }
+
+    /// The stored collections of `kind` of account `id` of `owner` (on the
+    /// account's current host), in the order found.
+    pub fn dav_collections(
+        &self,
+        owner: &OwnerId,
+        id: AccountId,
+        kind: DavKind,
+    ) -> Result<Vec<DavCollection>> {
+        let Some(host) = self.dav_host(owner, id)? else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
+             JOIN accounts a ON a.id = c.account_id \
+             WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = ?3 AND c.host = ?4 \
+             ORDER BY c.id"
+        ))?;
+        let rows = stmt.query_map(
+            params![id.0, owner.as_str(), kind.as_str(), host],
+            collection_row,
+        )?;
+        Ok(rows
+            .map(|r| r.map(|c| c.public))
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Collection `id` if it belongs to an account of `owner`.
+    pub fn dav_collection(
+        &self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+    ) -> Result<Option<StoredCollection>> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {COLLECTION_COLUMNS} FROM dav_collections c \
+                 JOIN accounts a ON a.id = c.account_id \
+                 WHERE c.id = ?1 AND a.owner = ?2"
+            ))?
+            .query_row(params![id.0, owner.as_str()], collection_row)
+            .optional()?)
+    }
+
+    /// Shows or hides collection `id` of `owner`. Returns whether it exists.
+    pub fn set_dav_collection_shown(
+        &mut self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+        shown: bool,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE dav_collections SET shown = ?3 WHERE id = ?1 AND account_id IN \
+             (SELECT id FROM accounts WHERE owner = ?2)",
+            params![id.0, owner.as_str(), shown],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The stored members of collection `id` of `owner`: key → `ETag`.
+    pub fn dav_item_etags(
+        &self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+    ) -> Result<HashMap<String, Option<String>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT i.href_key, i.etag FROM dav_items i \
+             JOIN accounts a ON a.id = i.account_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2",
+        )?;
+        let rows = stmt.query_map(params![id.0, owner.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The cap already used up for collection `id` of account `account` of
+    /// `owner` (so a sync stops before fetching), if any: collection first,
+    /// then account, then owner.
+    pub fn dav_cap_full(
+        &self,
+        owner: &OwnerId,
+        account: AccountId,
+        id: DavCollectionId,
+        caps: DavCaps,
+    ) -> Result<Option<DavStorageLimit>> {
+        let (collection, account, owner) = usage(&self.conn, owner, account, id)?;
+        Ok(if collection.full(caps.collection) {
+            Some(DavStorageLimit::Collection)
+        } else if account.full(caps.account) {
+            Some(DavStorageLimit::Account)
+        } else if owner.full(caps.owner) {
+            Some(DavStorageLimit::Owner)
+        } else {
+            None
+        })
+    }
+
+    /// Stores (adds or replaces) `items` in collection `id` of account
+    /// `account` of `owner`, found on `host`, within `caps`: an item that
+    /// would take the collection, the account or the owner over its cap is
+    /// left out, and the cap reported. `None` when the collection is gone or
+    /// the account points elsewhere now (checked in the transaction).
+    pub fn store_dav_items(
+        &mut self,
+        owner: &OwnerId,
+        account: AccountId,
+        id: DavCollectionId,
+        host: &str,
+        items: &[NewItem<'_>],
+        caps: DavCaps,
+    ) -> Result<Option<ItemsStored>> {
+        let tx = self.conn.transaction()?;
+        if !collection_current(&tx, owner, account, id, host)? {
+            return Ok(None);
+        }
+        let (mut in_collection, mut in_account, mut in_owner) = usage(&tx, owner, account, id)?;
+        let mut done = ItemsStored::default();
+        let at = now();
+        for item in items {
+            let size = i64::try_from(item.raw.len()).unwrap_or(i64::MAX);
+            let old: Option<i64> = tx
+                .prepare_cached(
+                    "SELECT size FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
+                )?
+                .query_row(params![id.0, item.key], |r| r.get(0))
+                .optional()?;
+            let (items_delta, bytes_delta) = match old {
+                Some(old) => (0, size - old),
+                None => (1, size),
+            };
+            let next = (
+                in_collection.plus(items_delta, bytes_delta),
+                in_account.plus(items_delta, bytes_delta),
+                in_owner.plus(items_delta, bytes_delta),
+            );
+            let over = if next.0.over(caps.collection) {
+                Some(DavStorageLimit::Collection)
+            } else if next.1.over(caps.account) {
+                Some(DavStorageLimit::Account)
+            } else if next.2.over(caps.owner) {
+                Some(DavStorageLimit::Owner)
+            } else {
+                None
+            };
+            if let Some(limit) = over {
+                done.limit.get_or_insert(limit);
+                continue;
+            }
+            tx.prepare_cached(
+                "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, size, \
+                     last_seen, raw) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT (collection_id, href_key) DO UPDATE SET \
+                     href = excluded.href, etag = excluded.etag, size = excluded.size, \
+                     last_seen = excluded.last_seen, raw = excluded.raw",
+            )?
+            .execute(params![
+                id.0, account.0, item.href, item.key, item.etag, size, at, item.raw
+            ])?;
+            (in_collection, in_account, in_owner) = next;
+            done.stored += 1;
+        }
+        tx.commit()?;
+        Ok(Some(done))
+    }
+
+    /// Starts a full listing of collection `id`: a new mark, the stored token
+    /// dropped. Returns the mark; `None` when the collection is gone or the
+    /// account points elsewhere now.
+    pub fn begin_dav_full_sync(
+        &mut self,
+        owner: &OwnerId,
+        account: AccountId,
+        id: DavCollectionId,
+        host: &str,
+    ) -> Result<Option<i64>> {
+        let tx = self.conn.transaction()?;
+        if !collection_current(&tx, owner, account, id, host)? {
+            return Ok(None);
+        }
+        tx.execute(
+            "UPDATE dav_collections SET sync_gen = sync_gen + 1, full_pending = 1, \
+                 sync_token = NULL \
+             WHERE id = ?1",
+            [id.0],
+        )?;
+        let generation: i64 = tx.query_row(
+            "SELECT sync_gen FROM dav_collections WHERE id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?;
+        tx.commit()?;
+        Ok(Some(generation))
+    }
+
+    /// Ends a round of a sync of collection `id`: removes the gone members,
+    /// marks the members a full listing listed, and stores the sync state
+    /// ([`SyncState`]); a complete full listing also removes the stored
+    /// items it never listed. Returns how many items were removed; `None`
+    /// when the collection is gone or the account points elsewhere now
+    /// (checked in the transaction).
+    pub fn end_dav_round(
+        &mut self,
+        owner: &OwnerId,
+        account: AccountId,
+        id: DavCollectionId,
+        host: &str,
+        end: &SyncEnd<'_>,
+    ) -> Result<Option<u32>> {
+        let tx = self.conn.transaction()?;
+        if !collection_current(&tx, owner, account, id, host)? {
+            return Ok(None);
+        }
+        let mut removed = 0usize;
+        if let Some(generation) = end.full_gen {
+            let mut mark = tx.prepare_cached(
+                "UPDATE dav_items SET seen_gen = ?3 WHERE collection_id = ?1 AND href_key = ?2",
+            )?;
+            for key in end.seen {
+                mark.execute(params![id.0, key, generation])?;
+            }
+        }
+        {
+            let mut delete = tx.prepare_cached(
+                "DELETE FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
+            )?;
+            for key in end.removed {
+                removed += delete.execute(params![id.0, key])?;
+            }
+        }
+        match end.state {
+            SyncState::Keep => {}
+            SyncState::Resume(token) => {
+                tx.execute(
+                    "UPDATE dav_collections SET sync_token = ?2 WHERE id = ?1",
+                    params![id.0, token],
+                )?;
+            }
+            SyncState::Complete { token, ctag } => {
+                if let Some(generation) = end.full_gen {
+                    removed += tx.execute(
+                        "DELETE FROM dav_items WHERE collection_id = ?1 AND seen_gen < ?2",
+                        params![id.0, generation],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE dav_collections SET sync_token = ?2, ctag = ?3, last_synced_at = ?4, \
+                         full_pending = 0 \
+                     WHERE id = ?1",
+                    params![id.0, token, ctag, now()],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(Some(u32::try_from(removed).unwrap_or(u32::MAX)))
+    }
+
+    /// A page of the items of collection `id` of `owner`, in id order: at
+    /// most `paging.limit`, and no more once the page holds
+    /// [`MAX_PAGE_BYTES`] (always at least one item).
+    pub fn dav_items(
+        &self,
+        owner: &OwnerId,
+        id: DavCollectionId,
+        paging: Paging,
+    ) -> Result<Vec<DavItem>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT i.id, i.collection_id, i.href, i.etag, i.last_seen, i.raw FROM dav_items i \
+             JOIN accounts a ON a.id = i.account_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 \
+             ORDER BY i.id LIMIT ?3 OFFSET ?4",
+        )?;
+        let mut rows = stmt.query(params![id.0, owner.as_str(), paging.limit, paging.offset])?;
+        let mut items = Vec::new();
+        let mut bytes = 0usize;
+        while let Some(r) = rows.next()? {
+            if !items.is_empty() && bytes >= MAX_PAGE_BYTES {
+                break;
+            }
+            let item = DavItem {
+                id: DavItemId(r.get(0)?),
+                collection: DavCollectionId(r.get(1)?),
+                href: r.get(2)?,
+                etag: r.get(3)?,
+                last_seen: r.get(4)?,
+                raw: r.get(5)?,
+            };
+            bytes = bytes.saturating_add(item.raw.len());
+            items.push(item);
+        }
+        Ok(items)
+    }
+
+    /// Rows in the DAV tables for account `id` (tests check the clean-up).
+    #[cfg(test)]
+    pub fn dav_rows(&self, id: AccountId) -> Result<(i64, i64)> {
+        Ok((
+            self.conn.query_row(
+                "SELECT COUNT(*) FROM dav_collections WHERE account_id = ?1",
+                [id.0],
+                |r| r.get(0),
+            )?,
+            self.conn.query_row(
+                "SELECT COUNT(*) FROM dav_items WHERE account_id = ?1",
+                [id.0],
+                |r| r.get(0),
+            )?,
+        ))
+    }
+
+    /// Every collection's running totals next to its items counted (tests
+    /// check they agree): `(id, (item_count, item_bytes), (COUNT, SUM))`.
+    #[cfg(test)]
+    pub fn dav_totals(&self) -> Result<Vec<CollectionTotals>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.id, c.item_count, c.item_bytes, \
+                 (SELECT COUNT(*) FROM dav_items i WHERE i.collection_id = c.id), \
+                 (SELECT COALESCE(SUM(size), 0) FROM dav_items i WHERE i.collection_id = c.id) \
+             FROM dav_collections c ORDER BY c.id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, (r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// A row of [`Store::dav_totals`]: `(id, (item_count, item_bytes), (COUNT, SUM))`.
+#[cfg(test)]
+pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
+
+/// Deletes every DAV row of account `id` (inside the caller's transaction):
+/// the account is removed, or now points at another mail host.
+pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) -> Result<()> {
+    tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;
+    tx.execute("DELETE FROM dav_collections WHERE account_id = ?1", [id.0])?;
+    Ok(())
+}

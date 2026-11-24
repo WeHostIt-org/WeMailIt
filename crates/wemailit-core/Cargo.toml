@@ -38,6 +38,10 @@ url = "2"
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 http-body-util.workspace = true
+# DAV (src/dav/xml.rs): WebDAV multistatus answers. Pure Rust, no DTD or
+# entity expansion of its own, namespace-aware; already in the workspace
+# lockfile (through Tauri's plist). No default features (no encodings).
+quick-xml = { version = "0.42", default-features = false }
 
 # The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
 # Object that kills the worker with the server on Windows. `rustix` (Linux
