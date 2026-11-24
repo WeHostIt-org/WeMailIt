@@ -125,6 +125,17 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/accounts/{accountId}/filters/apply"),
     ("GET", "/mail/sync-settings"),
     ("PUT", "/mail/sync-settings"),
+    // Contacts (read-only address books, completion, the sender check):
+    // nothing writes to an address book; forgetting changes only Recently
+    // Written To, kept by WeMailIt.
+    ("GET", "/mail/address-books"),
+    ("POST", "/mail/accounts/{accountId}/contacts/sync"),
+    ("GET", "/mail/accounts/{accountId}/contacts/sync"),
+    ("POST", "/mail/contacts/query"),
+    ("GET", "/mail/contacts/{contactId}"),
+    ("POST", "/mail/contacts/complete"),
+    ("POST", "/mail/contacts/senders"),
+    ("POST", "/mail/contacts/recent/forget"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second
@@ -251,21 +262,27 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         )]
     );
 
-    // Passive when asked (`X-Passive-Request: 1` on a GET): exactly the mail
-    // reads the mail window makes again by itself after a sync by itself.
+    // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
+    // lookup): exactly the mail reads the mail window makes again by itself
+    // after a sync by itself, the Contacts window's reads while a contacts
+    // sync runs, and the sender check of a list loaded again.
     let when_asked: Vec<(String, String, Access)> = table
         .iter()
         .filter(|r| r.passive_when_asked)
         .map(|r| (r.method.to_string(), r.path.to_owned(), r.access))
         .collect();
     let expected: Vec<(String, String, Access)> = [
-        "/mail/accounts",
-        "/mail/accounts/{accountId}/folders",
-        "/mail/folders/{folderId}/conversations",
-        "/mail/conversations/{conversationId}",
+        ("GET", "/mail/accounts"),
+        ("GET", "/mail/accounts/{accountId}/folders"),
+        ("GET", "/mail/folders/{folderId}/conversations"),
+        ("GET", "/mail/conversations/{conversationId}"),
+        ("GET", "/mail/address-books"),
+        ("GET", "/mail/accounts/{accountId}/contacts/sync"),
+        ("GET", "/mail/contacts/{contactId}"),
+        ("POST", "/mail/contacts/senders"),
     ]
     .iter()
-    .map(|p| ("GET".to_owned(), (*p).to_owned(), Access::Mail))
+    .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), Access::Mail))
     .collect();
     assert_eq!(when_asked, expected);
     // No route is both, and none of the SSO routes is either.

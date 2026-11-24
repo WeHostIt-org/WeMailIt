@@ -441,3 +441,105 @@ impl FakeSmtp {
         self.hold.clone()
     }
 }
+
+/// A running fake contacts (CardDAV) server, shaped like `SOGo` as Mailcow
+/// serves it, over TLS on `127.0.0.1` with a fresh self-signed certificate.
+/// It accepts one user and password. Tell the engine its port with
+/// [`TestHooks::with_dav_port`] and trust its certificate with
+/// [`TestHooks::trust_roots`]; the account's mail host must be `127.0.0.1`
+/// (the DAV service is only ever looked for on the account's own host). It
+/// stops when dropped.
+pub struct FakeContacts {
+    dav: crate::dav::fake::FakeDav,
+    cert: Vec<u8>,
+}
+
+impl std::fmt::Debug for FakeContacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeContacts")
+            .field("port", &self.dav.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeContacts {
+    /// Starts a server that accepts `user` with `password` and has no
+    /// address books yet.
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(user: &str, password: &str) -> Self {
+        use crate::dav::fake::{DavState, FakeDav};
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+        let state = DavState {
+            user: user.to_owned(),
+            password: password.to_owned(),
+            ..DavState::default()
+        };
+        let dav = FakeDav::start(Some(cert.server_config.clone()), state).await;
+        Self {
+            dav,
+            cert: cert.cert.to_vec(),
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.dav.port
+    }
+
+    /// The server certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// Adds an address book named `name`; returns its path (pass it to
+    /// [`FakeContacts::put_card`]).
+    pub fn add_book(&self, slug: &str, name: &str) -> String {
+        self.dav
+            .add_collection(crate::dav::DavKind::Contacts, slug, name)
+    }
+
+    /// Makes the address book at `path` read-only for the user.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such address book.
+    pub fn set_read_only(&self, path: &str) {
+        self.dav.with(|s| {
+            let book = s.collections.iter_mut().find(|c| c.path == path).unwrap();
+            book.read_only = true;
+        });
+    }
+
+    /// Adds or changes the card `name` (for example `ada.vcf`) of the
+    /// address book at `path`.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such address book.
+    pub fn put_card(&self, path: &str, name: &str, vcard: &[u8]) {
+        self.dav.put_item(path, name, vcard);
+    }
+
+    /// From now on, no contacts service is found: the well-known address
+    /// and the `SOGo` root answer `404`.
+    pub fn hide_service(&self) {
+        self.dav.with(|s| {
+            s.well_known = crate::dav::fake::WellKnown::NotFound;
+            s.sogo = false;
+        });
+    }
+
+    /// Accepts `password` (only) from now on.
+    pub fn set_password(&self, password: &str) {
+        let password = password.to_owned();
+        self.dav.with(|s| s.password = password);
+    }
+
+    /// Requests received so far.
+    pub fn requests(&self) -> usize {
+        self.dav.log().len()
+    }
+}

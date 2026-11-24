@@ -11,7 +11,7 @@
 
 use axum::http::StatusCode;
 use serde_json::json;
-use wemailit_core::testing::{FakeImap, FakeSmtp, FakeSmtpOptions};
+use wemailit_core::testing::{FakeContacts, FakeImap, FakeSmtp, FakeSmtpOptions};
 use wemailit_core::{HtmlWorker, TestHooks, WorkerCommand};
 use wemailit_server::mail::MailOptions;
 
@@ -92,7 +92,11 @@ pub fn worker_start_up() -> std::time::Duration {
 pub fn options(fake: &FakeImap) -> MailOptions {
     MailOptions {
         // No ManageSieve: the Filters routes find the filter service unavailable.
-        test_hooks: fake.test_hooks().unwrap().with_sieve_port(closed_port()),
+        test_hooks: fake
+            .test_hooks()
+            .unwrap()
+            .with_sieve_port(closed_port())
+            .with_dav_port(closed_port()),
         ..MailOptions::default()
     }
 }
@@ -160,6 +164,23 @@ pub async fn start_with(
     mail: impl FnOnce(MailOptions) -> MailOptions,
     builder: impl FnOnce(super::Builder) -> super::Builder,
 ) -> (MailFakes, TestServer) {
+    start_full(smtp, None, mail, builder).await
+}
+
+/// [`start_sending`], with the contacts service of the mail host being
+/// `contacts` (trusted, on its own port; the connect policy is the
+/// production one: DAV only on the account's own mail host).
+pub async fn start_with_contacts(contacts: &FakeContacts) -> (MailFakes, TestServer) {
+    start_full(FakeSmtpOptions::default(), Some(contacts), |o| o, |b| b).await
+}
+
+/// [`start_with`], with an optional fake contacts service.
+pub async fn start_full(
+    smtp: FakeSmtpOptions,
+    contacts: Option<&FakeContacts>,
+    mail: impl FnOnce(MailOptions) -> MailOptions,
+    builder: impl FnOnce(super::Builder) -> super::Builder,
+) -> (MailFakes, TestServer) {
     let imap = FakeImap::start().await;
     imap.add_user(ADA, ADA_PASSWORD);
     imap.add_user(BEA, BEA_PASSWORD);
@@ -176,13 +197,18 @@ pub async fn start_with(
         smtp.users.push((BEA.to_owned(), BEA_PASSWORD.to_owned()));
     }
     let smtp = FakeSmtp::start(smtp).await;
+    let mut roots = vec![
+        imap.certificate_der().to_vec(),
+        smtp.certificate_der().to_vec(),
+    ];
+    if let Some(c) = contacts {
+        roots.push(c.certificate_der().to_vec());
+    }
     let options = MailOptions {
-        test_hooks: TestHooks::trust_roots(&[
-            imap.certificate_der().to_vec(),
-            smtp.certificate_der().to_vec(),
-        ])
-        .unwrap()
-        .with_sieve_port(closed_port()),
+        test_hooks: TestHooks::trust_roots(&roots)
+            .unwrap()
+            .with_sieve_port(closed_port())
+            .with_dav_port(contacts.map_or_else(closed_port, FakeContacts::port)),
         ..MailOptions::default()
     };
     let s = builder(TestServer::builder().mail(mail(options))).build();

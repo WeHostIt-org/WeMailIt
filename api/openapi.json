@@ -3282,6 +3282,159 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/contacts/sync": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Where the contacts sync of one account stands, and its contacts stored.",
+        "operationId": "contacts_sync_status",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where the sync stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactsSyncView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Starts a contacts sync of one account: finds its address books on the\naccount's own mail host and downloads them (read-only). Joins a sync of\nthe account that is running. Waits up to 2 seconds, then answers with\nwhere it stands; it goes on by itself (ask `GET` for its progress).\nHow it ended (none found, sign-in refused, …) is in the answer, not an\nerror.",
+        "operationId": "start_contacts_sync",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where the sync stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactsSyncView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (20 contacts syncs in 5 minutes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/accounts/{accountId}/filters": {
       "get": {
         "tags": [
@@ -4109,6 +4262,537 @@
         "security": [
           {
             "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/address-books": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The address books of every mail account this sign-in opens, with each\naccount's contacts sync. Nothing is asked of a mail server.",
+        "operationId": "address_books",
+        "responses": {
+          "200": {
+            "description": "The address books",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddressBooksView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/complete": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Address completion for To, Cc and Bcc: contacts and Recently Written To\nwhose words start with the words typed. A `POST` that changes nothing.",
+        "operationId": "complete_addresses",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `q` over 200 characters or 10 words (`too_long`), or a `limit` outside 1 to 10",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 completions a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/query": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "A page of contacts (lists left out) of every account this sign-in opens,\nof one account, or of one address book, matching the search words. The\nwords travel in the body, never in the URL. A `POST` that changes\nnothing.",
+        "operationId": "query_contacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The contacts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactPageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account or address book of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `q` over 200 characters or 10 words (`too_long`), or a `limit` outside 1 to 500",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/recent/forget": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Forgets one address, or every address, from Recently Written To (of the\naccounts this sign-in opens). Contacts are not changed.",
+        "operationId": "forget_recent",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForgetRecentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Forgotten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForgottenView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: neither or both of `address` and `all`, or an empty address or one over 320 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/senders": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The sender check of a message list: for each sender, the contact saved\nwith the address, or a contact whose name the sender gives from another\naddress. The addresses travel in the body. A `POST` that changes\nnothing; passive when it carries `X-Passive-Request: 1` (a list loaded\nagain after a sync by itself).",
+        "operationId": "check_senders",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One entry per sender",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendersView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: more than 200 senders (`senders`, `too_many`), or an address or name over 320 characters (`too_long`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/{contactId}": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "One contact, with its card as WeMailIt reads it (the photo embedded as a\n`data:` URL when there is a usable one).",
+        "operationId": "contact",
+        "parameters": [
+          {
+            "name": "contactId",
+            "in": "path",
+            "description": "Contact id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The contact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such contact of yours (or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
             "session": []
           }
         ]
@@ -6169,6 +6853,32 @@
   },
   "components": {
     "schemas": {
+      "AccountBooksView": {
+        "type": "object",
+        "description": "The address books of one account.",
+        "required": [
+          "accountId",
+          "books",
+          "sync"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "books": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressBookView"
+            },
+            "description": "Its address books, in the order found (empty before the first sync)."
+          },
+          "sync": {
+            "$ref": "#/components/schemas/ContactsSyncView",
+            "description": "Its contacts sync."
+          }
+        }
+      },
       "AccountConfirmSetupRequest": {
         "type": "object",
         "description": "The code that confirms the new app.",
@@ -6351,6 +7061,65 @@
           }
         },
         "additionalProperties": false
+      },
+      "AddressBookView": {
+        "type": "object",
+        "description": "An address book.",
+        "required": [
+          "id",
+          "accountId",
+          "name",
+          "readOnly",
+          "contacts"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "contacts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Contacts stored (lists left out).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Address book id."
+          },
+          "lastSyncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last brought up to date completely (Unix seconds)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name on the mail server (show as text only), or the last part of\nits address when it has none."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "The mail server does not let this account change it. Every address\nbook is read-only in WeMailIt for now; this says whether it is on the\nserver too."
+          }
+        }
+      },
+      "AddressBooksView": {
+        "type": "object",
+        "description": "The address books of every account the session sees.",
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountBooksView"
+            },
+            "description": "One entry per mail account, in the order of `GET /mail/accounts`."
+          }
+        }
       },
       "AddressInput": {
         "type": "object",
@@ -6584,6 +7353,243 @@
           }
         }
       },
+      "BirthdayView": {
+        "type": "object",
+        "description": "A birthday; the year is optional.",
+        "required": [
+          "month",
+          "day"
+        ],
+        "properties": {
+          "day": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Day, 1 to 31.",
+            "minimum": 0
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Month, 1 to 12.",
+            "minimum": 0
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Year, if the card gives one.",
+            "minimum": 0
+          }
+        }
+      },
+      "CardAddressView": {
+        "type": "object",
+        "description": "A postal address of a contact.",
+        "required": [
+          "label",
+          "street",
+          "locality",
+          "region",
+          "code",
+          "country"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Postal code."
+          },
+          "country": {
+            "type": "string",
+            "description": "Country."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelView",
+            "description": "Label."
+          },
+          "locality": {
+            "type": "string",
+            "description": "City."
+          },
+          "region": {
+            "type": "string",
+            "description": "Region or state."
+          },
+          "street": {
+            "type": "string",
+            "description": "Street lines."
+          }
+        }
+      },
+      "CardEmailView": {
+        "type": "object",
+        "description": "An email address of a contact.",
+        "required": [
+          "label",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address (it passed the same check as an address typed in a new\nmessage)."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelView",
+            "description": "Label."
+          }
+        }
+      },
+      "CardPhoneView": {
+        "type": "object",
+        "description": "A phone number of a contact.",
+        "required": [
+          "label",
+          "text"
+        ],
+        "properties": {
+          "dial": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The number for `tel:` and `sms:` links (`+` and 3 to 20 digits), only\nwhen the number is plain digits and `+ ( ) - . /` and spaces."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelView",
+            "description": "Label."
+          },
+          "text": {
+            "type": "string",
+            "description": "The number as written."
+          }
+        }
+      },
+      "CardView": {
+        "type": "object",
+        "description": "What WeMailIt reads of a contact's card. Every text is the server's: show\nit as text only.",
+        "required": [
+          "version",
+          "oldVersion",
+          "formattedName",
+          "name",
+          "nickname",
+          "company",
+          "title",
+          "emails",
+          "phones",
+          "addresses",
+          "websites",
+          "note",
+          "hasPhoto",
+          "unknownCount",
+          "unknown"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardAddressView"
+            },
+            "description": "Postal addresses (at most 50)."
+          },
+          "birthday": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BirthdayView",
+                "description": "Birthday."
+              }
+            ]
+          },
+          "company": {
+            "type": "string",
+            "description": "Company."
+          },
+          "emails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardEmailView"
+            },
+            "description": "Email addresses, the preferred first (at most 50)."
+          },
+          "formattedName": {
+            "type": "string",
+            "description": "The formatted name (`FN`)."
+          },
+          "hasPhoto": {
+            "type": "boolean",
+            "description": "The card has a photo (shown or not)."
+          },
+          "name": {
+            "$ref": "#/components/schemas/NamePartsView",
+            "description": "The name's parts (`N`)."
+          },
+          "nickname": {
+            "type": "string",
+            "description": "Nickname."
+          },
+          "note": {
+            "type": "string",
+            "description": "Notes."
+          },
+          "oldVersion": {
+            "type": "boolean",
+            "description": "A vCard 2.1 card: old encodings are not decoded, so some fields may\nbe left out (counted in `unknownCount`)."
+          },
+          "phones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CardPhoneView"
+            },
+            "description": "Phone numbers (at most 50)."
+          },
+          "photo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The photo, as a `data:` URL of a PNG, JPEG, GIF or WebP picture whose\ntype was read from its bytes (never SVG), at most 1 MiB and 16\nmillion pixels."
+          },
+          "photoProblem": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the photo is not shown: `remote` (a link, never fetched),\n`too_large`, `not_picture` or `unreadable`."
+          },
+          "title": {
+            "type": "string",
+            "description": "Job title."
+          },
+          "unknown": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What they are: their property names only (such as `X-SOCIALPROFILE`;\nnever values), each once, at most 50."
+          },
+          "unknownCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fields WeMailIt cannot show; they stay on the server unchanged.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string",
+            "description": "`2.1`, `3.0`, `4.0` or `other`."
+          },
+          "websites": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Websites: `http` and `https` URLs only."
+          }
+        }
+      },
       "ChangePasswordRequest": {
         "type": "object",
         "description": "Current and new password.",
@@ -6634,6 +7640,100 @@
           "set_up",
           "none_left"
         ]
+      },
+      "CompleteRequest": {
+        "type": "object",
+        "description": "Address completion for typed text.",
+        "required": [
+          "q"
+        ],
+        "properties": {
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Suggestions per group, 1 to 10 (default 8).",
+            "minimum": 0
+          },
+          "q": {
+            "type": "string",
+            "description": "What was typed (at most 200 characters and 10 words)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CompletionContactView": {
+        "type": "object",
+        "description": "A contact's address suggested by completion.",
+        "required": [
+          "contactId",
+          "name",
+          "address",
+          "bookName"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address (each address of a contact is its own suggestion)."
+          },
+          "bookName": {
+            "type": "string",
+            "description": "Its address book's name."
+          },
+          "contactId": {
+            "type": "string",
+            "description": "Contact id."
+          },
+          "label": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LabelView",
+                "description": "The address's label."
+              }
+            ]
+          },
+          "lastSentAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When a message was last sent to it (Unix seconds)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The contact's name."
+          }
+        }
+      },
+      "CompletionView": {
+        "type": "object",
+        "description": "Address completion.",
+        "required": [
+          "contacts",
+          "recent"
+        ],
+        "properties": {
+          "contacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompletionContactView"
+            },
+            "description": "Contacts, written to lately first."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecentAddressView"
+            },
+            "description": "Recently Written To."
+          }
+        }
       },
       "ConfirmKind": {
         "type": "string",
@@ -6717,6 +7817,332 @@
           "kind": {
             "$ref": "#/components/schemas/ConfirmKind",
             "description": "What confirms."
+          }
+        }
+      },
+      "ContactPageView": {
+        "type": "object",
+        "description": "A page of contacts.",
+        "required": [
+          "items",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContactSummaryView"
+            },
+            "description": "The contacts."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Page size.",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Skipped.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many match in all.",
+            "minimum": 0
+          }
+        }
+      },
+      "ContactQueryRequest": {
+        "type": "object",
+        "description": "A contacts list or search.",
+        "properties": {
+          "accountId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this mail account's address books."
+          },
+          "bookId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only this address book."
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Page size, 1 to 500 (default 200).",
+            "minimum": 0
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Contacts to skip (default 0).",
+            "minimum": 0
+          },
+          "q": {
+            "type": "string",
+            "description": "Words that must each start a word of the name, an email address or\nthe company (case and accents ignored); empty or missing lists\nevery contact. At most 200 characters and 10 words."
+          },
+          "sort": {
+            "$ref": "#/components/schemas/ContactSortName",
+            "description": "The order (default `first_name`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContactSortName": {
+        "type": "string",
+        "description": "The order of a contacts list.",
+        "enum": [
+          "first_name",
+          "last_name"
+        ]
+      },
+      "ContactSummaryView": {
+        "type": "object",
+        "description": "A contact in a list.",
+        "required": [
+          "id",
+          "bookId",
+          "accountId",
+          "name",
+          "listedName",
+          "letter",
+          "company",
+          "readOnly"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "bookId": {
+            "type": "string",
+            "description": "Address book id."
+          },
+          "company": {
+            "type": "string",
+            "description": "The company."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first email address."
+          },
+          "id": {
+            "type": "string",
+            "description": "Contact id."
+          },
+          "letter": {
+            "type": "string",
+            "description": "The letter heading it is under (`A` to `Z`, or `#`)."
+          },
+          "listedName": {
+            "type": "string",
+            "description": "The name as listed in the order asked for (\"Okafor, Mira\" by last\nname)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name to show (empty: none; show the email address or company)."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "Its address book is read-only on the server."
+          }
+        }
+      },
+      "ContactView": {
+        "type": "object",
+        "description": "One contact.",
+        "required": [
+          "summary",
+          "bookName"
+        ],
+        "properties": {
+          "bookName": {
+            "type": "string",
+            "description": "The name of its address book."
+          },
+          "card": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CardView",
+                "description": "The card as read, or `null` when it cannot be read (`unreadable`)."
+              }
+            ]
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ContactSummaryView",
+            "description": "As listed."
+          },
+          "unreadable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the card cannot be read: `not_vcard`, `encoding`, `nested` or\n`too_long`. It stays on the server unchanged."
+          }
+        }
+      },
+      "ContactsOutcomeName": {
+        "type": "string",
+        "description": "How a contacts sync ended.",
+        "enum": [
+          "synced",
+          "none_found",
+          "sign_in_refused",
+          "unavailable",
+          "too_large_to_keep",
+          "failed"
+        ]
+      },
+      "ContactsSyncStateName": {
+        "type": "string",
+        "description": "Where a contacts sync stands.",
+        "enum": [
+          "idle",
+          "running",
+          "finished"
+        ]
+      },
+      "ContactsSyncView": {
+        "type": "object",
+        "description": "The contacts sync of an account.",
+        "required": [
+          "state",
+          "contacts",
+          "finding",
+          "booksDone",
+          "booksTotal",
+          "complete",
+          "tried",
+          "running",
+          "background"
+        ],
+        "properties": {
+          "background": {
+            "type": "boolean",
+            "description": "The running sync was started by background sync."
+          },
+          "booksDone": {
+            "type": "integer",
+            "format": "int32",
+            "description": "While running: address books done so far.",
+            "minimum": 0
+          },
+          "booksTotal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "While running: address books found (0 while finding).",
+            "minimum": 0
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "`synced`: whether every address book is completely up to date."
+          },
+          "contacts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Contacts of the account stored now (lists left out).",
+            "minimum": 0
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`failed`: the error code (`mail_authentication_failed` when no\nmailbox password is saved, `busy`, `internal`, …)."
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`failed`: a fixed message to show."
+          },
+          "finding": {
+            "type": "boolean",
+            "description": "While running: still finding the address books."
+          },
+          "finishedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When finished: when it ended (Unix seconds)."
+          },
+          "lastSyncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the account's contacts were last brought up to date (Unix\nseconds; the latest of its address books), also after a restart."
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`too_large_to_keep`: `collection`, `account` or `owner`."
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContactsOutcomeName",
+                "description": "When finished: how."
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`unavailable`: `unreachable`, `no_answer`, `not_https`, `tls` or\n`not_allowed`."
+          },
+          "running": {
+            "type": "boolean",
+            "description": "A contacts sync of the account runs now (asked for or background\nsync's); the same as `state` being `running`."
+          },
+          "startedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "While running: when it started (Unix seconds)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ContactsSyncStateName",
+            "description": "Idle, running or finished."
+          },
+          "tried": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriedView"
+            },
+            "description": "`none_found`: the addresses asked, always on the account's own mail\nhost, and what each gave (`not_found`, `redirect_refused`, `not_dav`,\n`no_principal`, `no_home`)."
           }
         }
       },
@@ -7814,6 +9240,24 @@
         },
         "additionalProperties": false
       },
+      "ForgetRecentRequest": {
+        "type": "object",
+        "description": "What to forget from Recently Written To: one `address`, or `all`.",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address to forget."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Forget every address (of the accounts this sign-in opens)."
+          }
+        },
+        "additionalProperties": false
+      },
       "ForgottenResponse": {
         "type": "object",
         "description": "How many were forgotten.",
@@ -7824,6 +9268,21 @@
           "forgotten": {
             "type": "integer",
             "description": "Trusted browsers forgotten.",
+            "minimum": 0
+          }
+        }
+      },
+      "ForgottenView": {
+        "type": "object",
+        "description": "How many addresses were forgotten.",
+        "required": [
+          "forgotten"
+        ],
+        "properties": {
+          "forgotten": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Addresses removed from Recently Written To.",
             "minimum": 0
           }
         }
@@ -7896,6 +9355,26 @@
         "enum": [
           "ok"
         ]
+      },
+      "LabelView": {
+        "type": "object",
+        "description": "The label of an email address, phone number or postal address.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "custom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `custom`: the card's own label (show as text only)."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`work`, `home`, `mobile`, `fax`, `other` or `custom`."
+          }
+        }
       },
       "Language": {
         "type": "string",
@@ -8772,6 +10251,65 @@
           "junk"
         ]
       },
+      "NameClashView": {
+        "type": "object",
+        "description": "A contact whose name a sender gives from another address.",
+        "required": [
+          "contactId",
+          "name",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Its saved addresses (at most 5)."
+          },
+          "contactId": {
+            "type": "string",
+            "description": "Contact id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its saved name."
+          }
+        }
+      },
+      "NamePartsView": {
+        "type": "object",
+        "description": "The parts of a contact's name.",
+        "required": [
+          "family",
+          "given",
+          "additional",
+          "prefix",
+          "suffix"
+        ],
+        "properties": {
+          "additional": {
+            "type": "string",
+            "description": "Additional names."
+          },
+          "family": {
+            "type": "string",
+            "description": "Family name."
+          },
+          "given": {
+            "type": "string",
+            "description": "Given name."
+          },
+          "prefix": {
+            "type": "string",
+            "description": "Prefix."
+          },
+          "suffix": {
+            "type": "string",
+            "description": "Suffix."
+          }
+        }
+      },
       "NewPeoplePolicy": {
         "type": "string",
         "description": "What happens when someone signs in through SSO for the first time.",
@@ -9067,6 +10605,32 @@
         },
         "additionalProperties": false
       },
+      "RecentAddressView": {
+        "type": "object",
+        "description": "An address a message was sent to that is not a contact's.",
+        "required": [
+          "address",
+          "lastSentAt"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address."
+          },
+          "lastSentAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When (Unix seconds)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name it was written with."
+          }
+        }
+      },
       "RecoveryCodeRequest": {
         "type": "object",
         "description": "A recovery code.",
@@ -9279,6 +10843,34 @@
           "administrator",
           "user"
         ]
+      },
+      "SavedSenderView": {
+        "type": "object",
+        "description": "The contact saved with a sender's address.",
+        "required": [
+          "contactId",
+          "name",
+          "bookName",
+          "readOnly"
+        ],
+        "properties": {
+          "bookName": {
+            "type": "string",
+            "description": "Its address book's name."
+          },
+          "contactId": {
+            "type": "string",
+            "description": "Contact id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The saved name."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "Its address book is read-only for the account (shared): the name\nwas saved by someone else. Own writable books are preferred."
+          }
+        }
       },
       "SearchPageView": {
         "type": "object",
@@ -9626,6 +11218,95 @@
           "sentCopy": {
             "$ref": "#/components/schemas/SentCopyView",
             "description": "The copy in the Sent folder."
+          }
+        }
+      },
+      "SenderMatchView": {
+        "type": "object",
+        "description": "What the contacts say about one sender.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address checked, as sent."
+          },
+          "nameClash": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NameClashView",
+                "description": "When the address is not saved: a contact whose name equals the name\nthe sender gives (case, spaces and accents ignored). Show the real\naddress with a warning."
+              }
+            ]
+          },
+          "saved": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SavedSenderView",
+                "description": "The contact saved with this address (case ignored)."
+              }
+            ]
+          }
+        }
+      },
+      "SenderRequest": {
+        "type": "object",
+        "description": "One sender to check.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address the message came from (at most 320 characters)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the message gives (at most 320 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SendersRequest": {
+        "type": "object",
+        "description": "The senders of a message list.",
+        "required": [
+          "senders"
+        ],
+        "properties": {
+          "senders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SenderRequest"
+            },
+            "description": "At most 200."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SendersView": {
+        "type": "object",
+        "description": "The sender check.",
+        "required": [
+          "senders"
+        ],
+        "properties": {
+          "senders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SenderMatchView"
+            },
+            "description": "One entry per sender asked about, in the same order."
           }
         }
       },
@@ -10822,6 +12503,24 @@
           "tls",
           "starttls"
         ]
+      },
+      "TriedView": {
+        "type": "object",
+        "description": "One address tried while looking for address books.",
+        "required": [
+          "url",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "What it gave."
+          },
+          "url": {
+            "type": "string",
+            "description": "The address (`https://<mail host>/.well-known/carddav` and the like)."
+          }
+        }
       },
       "TrustedBrowserView": {
         "type": "object",

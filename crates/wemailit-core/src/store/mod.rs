@@ -16,10 +16,12 @@
 //! lookup under the account's lock; they are never reached with a caller's id.
 
 mod actions;
+mod contacts;
 mod dav;
 mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
+pub(crate) use contacts::Visible;
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
 pub(crate) use dav::{Cap, DavCaps, NewItem, StoredCollection, SyncEnd, SyncState};

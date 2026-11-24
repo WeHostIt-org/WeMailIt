@@ -24,9 +24,13 @@ describe("mail view with sample data", () => {
     expect(readerTitle()).toHaveTextContent("Mailcow Cutover Weekend — Final Checklist");
     // Three messages; the two newest start expanded.
     await within(reader()).findAllByRole("region");
-    const toggles = within(thread()).getAllByRole("button", { expanded: true });
-    expect(toggles).toHaveLength(2);
-    expect(within(thread()).getAllByRole("button", { expanded: false })).toHaveLength(1);
+    // (The sender's name buttons say whether their card is open too.)
+    const heads = (expanded: boolean) =>
+      within(thread())
+        .getAllByRole("button", { expanded })
+        .filter((b) => b.classList.contains("head-toggle"));
+    expect(heads(true)).toHaveLength(2);
+    expect(heads(false)).toHaveLength(1);
     expect(screen.getByText("3 Attachments · 1.4 MB")).toBeInTheDocument();
   });
 
@@ -56,7 +60,14 @@ describe("mail view with sample data", () => {
   it("expands and collapses messages in a thread", async () => {
     await renderApp();
     await within(reader()).findAllByRole("region");
-    const collapsed = within(thread()).getByRole("button", { expanded: false });
+    const [collapsed] = within(thread())
+      .getAllByRole("button", { expanded: false })
+      .filter((b) => b.classList.contains("head-toggle"));
+    if (!collapsed) throw new Error("no collapsed message");
+    // Collapsed, the name still comes with the address.
+    const head = collapsed.closest(".mail-head");
+    expect(head?.querySelector(".addr")?.textContent).toMatch(/^ <[^>]+@[^>]+>$/);
+    expect(collapsed.getAttribute("aria-label")).toMatch(/^[^,]+, [^,]+@[^,]+, /);
     expect(within(reader()).queryByText(/Freeze mailbox changes/)).not.toBeInTheDocument();
     fireEvent.click(collapsed);
     expect(collapsed).toHaveAttribute("aria-expanded", "true");
@@ -241,7 +252,7 @@ describe("mail view with another MailSource", () => {
     expect(await screen.findByText("Body from the stub source.")).toBeInTheDocument();
     expect(screen.queryByText("Sample Data")).not.toBeInTheDocument();
     expect(screen.getByText(/Connected · imap\.example\.com/)).toBeInTheDocument();
-    expect(await screen.findByText("Not in Your Contacts")).toBeInTheDocument();
+    expect(await screen.findByText("Not In Your Contacts")).toBeInTheDocument();
     // A source without search leaves the search box "Not Available Yet".
     const box = screen.getByRole("searchbox", { name: "Search All Mail" });
     expect(box).toHaveAttribute("aria-disabled", "true");

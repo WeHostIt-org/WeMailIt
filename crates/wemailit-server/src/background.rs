@@ -47,6 +47,16 @@
 //!   the engine's connections ([`EngineLimits::max_connections`]) for
 //!   background syncs in all, so Sync, sending, opening mail and mail actions
 //!   always have connections left.
+//! - **Contacts**: after a background mail sync of an account that worked,
+//!   its contacts sync runs in the person's slot taken again
+//!   ([`MailAccess::begin_background_contacts`]), never beside the mail
+//!   sync, under the same checks (it ends when the sync is no longer
+//!   allowed) and giving way to any Sync pressed, also of the same account.
+//!   The engine runs it only when due (15 minutes after one that synced,
+//!   an hour after one that did not: no contacts service, sign-in refused,
+//!   unavailable), so a mail host without CardDAV is asked at most hourly;
+//!   a refused contacts sign-in never parks the account, ends a session or
+//!   touches the stored password.
 //! - **When**: every `WEMAILIT_BACKGROUND_SYNC_MINUTES` (default 5, `0` turns
 //!   it off) per account, with the scheduler's jitter and backoff; a Sync the
 //!   person pressed that worked pushes the account's next background sync one
@@ -75,6 +85,7 @@ use wemailit_core::background::{
     gave_way_error, Attempt, BackgroundHost, BackgroundSync, BackgroundSyncConfig, Candidate,
     CandidatesUnavailable, ManualSyncs, StatusBoard, SyncChoice,
 };
+use wemailit_core::contacts::ContactsBackground;
 use wemailit_core::{AccountId, AuthDetail, ErrorCode as MailCode};
 
 use crate::api::mail::{MailAccess, MailScope, SharedSyncResult};
@@ -480,7 +491,47 @@ impl BackgroundHost for ServerHost {
         }
         // The slot is let go before a Sync that joined answers with this; it
         // handles a refusal for the password version this sync started with.
-        slot.finish(SharedSyncResult { version, result })
+        let attempt = slot.finish(SharedSyncResult { version, result });
+        // Then the account's contacts, when due: only after mail that
+        // synced, in the slot again (never beside the mail sync).
+        if attempt == Attempt::Synced {
+            self.sync_contacts_after(&mail, &started).await;
+        }
+        attempt
+    }
+}
+
+impl ServerHost {
+    /// The contacts sync of the account `started` synced the mail of, in the
+    /// person's sync slot taken again: skipped when a Sync was pressed
+    /// meanwhile (the slot is taken or a press waits), ended when one is
+    /// pressed now or the sync is no longer allowed. Its outcome never
+    /// touches the mail schedule or the stored password (the engine keeps
+    /// its own waits: [`wemailit_core::contacts::CONTACTS_BACKGROUND_RETRY`]).
+    async fn sync_contacts_after(&self, mail: &MailAccess, started: &Started) {
+        let account = started.key.account;
+        let Some(slot) = mail.begin_background_contacts(account) else {
+            return;
+        };
+        let work = async {
+            tokio::select! {
+                result = mail.mail().sync_contacts_in_background(account) => Some(result),
+                () = self.until_not_allowed(started) => None,
+            }
+        };
+        match slot.until_give_way(work).await.flatten() {
+            Some(Ok(ContactsBackground::Ran(_))) => {
+                tracing::debug!(account = account.0, "background contacts sync ran");
+            }
+            Some(Ok(_)) => {}
+            Some(Err(e)) => tracing::warn!(
+                account = account.0,
+                code = e.code.as_str(),
+                "background contacts sync failed"
+            ),
+            None => tracing::debug!(account = account.0, "background contacts sync gave way"),
+        }
+        drop(slot);
     }
 }
 

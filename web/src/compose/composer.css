@@ -413,8 +413,47 @@
 }
 
 .composer .suggest .opt {
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   padding-left: var(--space-4);
+}
+
+/* Suggestions from contacts: grouped (Contacts, Recently Written To), each with its book. */
+.composer .suggest [role="listbox"] {
+  max-height: var(--suggest-max-h);
+  overflow-y: auto;
+}
+
+.composer .suggest [role="group"] + [role="group"] {
+  margin-top: var(--space-2);
+}
+
+.composer .suggest .sg-main {
+  min-width: var(--space-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer .suggest .sg-src {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.composer .suggest .sg-empty {
+  margin: var(--space-0);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+@media (pointer: coarse) {
+  .composer .suggest .opt {
+    min-height: var(--touch-min);
+  }
 }
 
 .suggest .foot {

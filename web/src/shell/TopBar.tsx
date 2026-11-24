@@ -35,6 +35,8 @@ interface TopBarProps {
 export interface DrawerButton {
   open: boolean;
   onOpen: () => void;
+  /** What the drawer holds besides the modules ("Folders" in Mail). */
+  label?: string;
 }
 
 export interface SearchBox {
@@ -81,8 +83,8 @@ export function TopBar({
         <button
           type="button"
           className="icon-btn drawer-btn"
-          aria-label="Folders"
-          title="Folders"
+          aria-label={drawer.label ?? "Folders"}
+          title={drawer.label ?? "Folders"}
           aria-haspopup="dialog"
           aria-expanded={drawer.open}
           onClick={drawer.onOpen}

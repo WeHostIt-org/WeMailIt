@@ -147,6 +147,7 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 /// Panics if the Tauri runtime fails to start (for example, no webview available).
 /// A mail engine that cannot start does not panic: it becomes
 /// [`EngineState::Failed`], reported by `startup_status`.
+#[allow(clippy::too_many_lines)] // one line per command in the handler list
 pub fn run() -> ExitCode {
     if let Some(refusal) = build_guard::refusal() {
         eprintln!("{}", refusal.message());
@@ -230,6 +231,14 @@ pub fn run() -> ExitCode {
             commands::mail_filters,
             commands::mail_save_filters,
             commands::mail_apply_filter,
+            commands::mail_address_books,
+            commands::mail_contacts_sync,
+            commands::mail_contacts_sync_status,
+            commands::mail_contacts_query,
+            commands::mail_contact,
+            commands::mail_contacts_complete,
+            commands::mail_contacts_senders,
+            commands::mail_contacts_forget_recent,
             commands::account_list,
             commands::account_detect,
             commands::account_add,

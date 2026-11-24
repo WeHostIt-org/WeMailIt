@@ -75,6 +75,15 @@
 //!   background sync did not give way within [`GIVE_WAY_WAIT`] (giving way
 //!   only drops it, so not in practice), or after [`MAX_JOINS`] background
 //!   syncs of the account joined in a row ended without a result.
+//! - **Contacts after mail**: after a background mail sync of an account
+//!   that worked, the hosts run its contacts sync
+//!   ([`crate::OwnerHandle::sync_contacts_in_background`], only when due)
+//!   in the same group's slot, taken again with
+//!   [`SyncSlots::begin_background_after`] once the mail sync's result is
+//!   given to the presses that joined it: never beside the mail sync (both
+//!   use the person's connections), and every press, also of the same
+//!   account, makes it give way. Its outcome never changes the account's
+//!   schedule here (the engine keeps its own waits).
 //! - **The person's choice** ([`SyncChoice`], design/mockups/background-sync.html,
 //!   view 5): a candidate may carry its own interval
 //!   ([`Candidate::interval`]); it can only make syncing **less** frequent than
@@ -911,6 +920,10 @@ enum Running<R> {
         account: AccountId,
         result: Joinable<R>,
         give_way: watch::Sender<bool>,
+        /// A press of the same account joins it (a mail sync); otherwise
+        /// (work after the mail sync, such as contacts) it gives way to
+        /// every press.
+        joinable: bool,
     },
 }
 
@@ -1092,6 +1105,7 @@ impl<G: Clone + Eq + Hash, R: SharedResult> SyncSlots<G, R> {
                     Some(Running::Background {
                         account: syncing,
                         result,
+                        joinable: true,
                         ..
                     }) if Some(*syncing) == account => {
                         return Ok(Pressed::Join(result.join()));
@@ -1167,6 +1181,24 @@ impl<G: Clone + Eq + Hash, R: SharedResult> SyncSlots<G, R> {
     /// The slot of `group` for a background sync of `account`, if free and
     /// no press waits for it.
     pub fn begin_background(&self, group: &G, account: AccountId) -> Option<BackgroundSlot<G, R>> {
+        self.begin(group, account, true)
+    }
+
+    /// The slot of `group` for background work that follows a background
+    /// mail sync of `account` (its contacts sync), if free and no press
+    /// waits for it. Unlike [`Self::begin_background`], a press of the same
+    /// account does not join it: every press makes it give way, so a Sync
+    /// pressed never waits for anything but mail. Let the slot go by
+    /// dropping it (nothing is shared with presses).
+    pub fn begin_background_after(
+        &self,
+        group: &G,
+        account: AccountId,
+    ) -> Option<BackgroundSlot<G, R>> {
+        self.begin(group, account, false)
+    }
+
+    fn begin(&self, group: &G, account: AccountId, joinable: bool) -> Option<BackgroundSlot<G, R>> {
         let mut groups = self.lock();
         if groups.running.contains_key(group) || groups.waiting.contains_key(group) {
             return None;
@@ -1179,6 +1211,7 @@ impl<G: Clone + Eq + Hash, R: SharedResult> SyncSlots<G, R> {
                 account,
                 result: result.share(),
                 give_way,
+                joinable,
             },
         );
         drop(groups);

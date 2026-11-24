@@ -42,6 +42,11 @@ http-body-util.workspace = true
 # entity expansion of its own, namespace-aware; already in the workspace
 # lockfile (through Tauri's plist). No default features (no encodings).
 quick-xml = { version = "0.42", default-features = false }
+# Contacts (src/contacts/mod.rs, `fold`): NFKC/NFD and the general category
+# of a character, so look-alike names fold the same way. Both are already in
+# the workspace lockfile (through `url` → `idna_adapter`); compiled data only.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 
 # The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
 # Object that kills the worker with the server on Windows. `rustix` (Linux

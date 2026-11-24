@@ -1703,7 +1703,7 @@ fn colour_arguments(p: &mut Parser<'_>) -> Result<String, ParseError<()>> {
 }
 
 #[path = "html_image.rs"]
-mod image;
+pub(crate) mod image;
 
 #[path = "html_bound.rs"]
 mod bound;

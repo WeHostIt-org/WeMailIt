@@ -21,7 +21,7 @@
 //! - Every header value and address is checked for line breaks and other control
 //!   characters, so a draft cannot inject headers.
 
-mod encode;
+pub(crate) mod encode;
 
 use std::fmt::Write as _;
 

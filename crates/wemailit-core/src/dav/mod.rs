@@ -80,7 +80,11 @@ pub(crate) mod discover;
 pub(crate) mod sync;
 pub(crate) mod xml;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, clippy::unwrap_used, clippy::missing_panics_doc)
+)]
 pub(crate) mod fake;
 #[cfg(test)]
 mod tests;

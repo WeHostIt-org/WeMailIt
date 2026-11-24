@@ -639,8 +639,11 @@ describe("reads made by itself", () => {
 
   it("the reloads after a sync by itself carry X-Passive-Request; a pressed Sync's and a click's do not", async () => {
     const fake = await serverMail();
-    // The first load is ordinary.
-    expect(fake.exchanges.filter((e) => e.byItself)).toEqual([]);
+    // The first load is ordinary (the sender check of the list is always a read the
+    // window makes by itself).
+    expect(fake.exchanges.filter((e) => e.byItself && e.path !== "/mail/contacts/senders")).toEqual(
+      [],
+    );
     const opened = fake.exchanges.length;
     fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
     await screen.findByRole("heading", { level: 1, name: "Quarterly Numbers" });
@@ -659,10 +662,13 @@ describe("reads made by itself", () => {
     const background = readsSince(fake, synced);
     expect(kinds(background)).toEqual(new Set(["accounts", "folders", "list", "conversation"]));
     expect(background.filter((e) => !e.byItself)).toEqual([]);
-    // Only reads are marked; the status poll is passive by itself.
-    expect(fake.exchanges.slice(synced).filter((e) => e.byItself && e.method !== "GET")).toEqual(
-      [],
-    );
+    // Only reads are marked (the sender check of the list is a read sent as a POST, so
+    // its words travel in the body); the status poll is passive by itself.
+    expect(
+      fake.exchanges
+        .slice(synced)
+        .filter((e) => e.byItself && e.method !== "GET" && e.path !== "/mail/contacts/senders"),
+    ).toEqual([]);
 
     // A pressed Sync: everything it loads again is ordinary.
     const pressed = fake.exchanges.length;

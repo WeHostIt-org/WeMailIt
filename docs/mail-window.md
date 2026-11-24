@@ -159,7 +159,10 @@ your mailbox was added but has never been synced: press Sync.
   are whole files only: the server does not support ranges (`Accept-Ranges: none`), so
   an interrupted download starts again from the beginning. `HEAD` is not supported
   (`405`), so asking for the size never downloads the attachment from the mail server.
-- The contact sidebar shows the person's address only: there is no address book yet.
+- The contact sidebar names the person as the message list and the sender's card do
+  (your saved name, or the name they give unless it warns), always with their address,
+  and says whether they are in your contacts. Its New Message button writes to them;
+  Call and New Event are not available yet.
 - The status bar says "Mail Synced by WeMailIt Server (IMAP) · Read And Send", and the
   time of the last sync. Storage use is not shown, because it is not known yet.
 
@@ -273,7 +276,15 @@ of the composer. What happens when a message is sent, and the limits, are descri
   Mail Account sign-in, only those at the mail server that checked your password (see
   [Signing In](signing-in.md#when-the-mail-server-changes)).
 - **To, Cc, Bcc**: type addresses and end each with a comma, semicolon, Enter or Tab;
-  each becomes a chip. Suggestions come from people in your mail ("From Your Mail").
+  each becomes a chip. Suggestions come from your contacts (people you wrote to
+  lately first), then **Recently Written To**: addresses a message of yours was
+  actually sent to, at most 500 (the list shows five contacts and three recent
+  addresses). Arrow keys move through them, Enter or Tab adds one (pressed before the
+  suggestions have come, it waits for them), Escape closes the list, and
+  **Shift+Delete** forgets a Recently Written To address (contacts are not changed);
+  **Settings → Mail → Forget Recent Addresses** forgets all of them. Without contacts (sample data, single sign-on) the
+  suggestions come from people in the mail this window has loaded ("From Your Mail").
+  See [Contacts](contacts.md#contacts-in-mail).
   An incomplete address stays as a red chip and blocks sending; select it to edit it.
   **Cc** and **Bcc** add those rows. Reply goes to the sender; Reply All adds everyone
   else on the original except you; Forward starts empty.
@@ -456,6 +467,43 @@ In the desktop app's sample data, every action changes the sample mailbox in mem
 only, until the app is closed; the personal sample account has no Archive folder, and
 the Junk folders start empty.
 
+## The Sender's Card
+
+Click the sender's name in an open message. The card shows the name and the address
+together, with **New Message** (to that address, when you have an account to send
+from), **Open Contact** (when the address is in your contacts; it switches to the
+Contacts window and opens that contact there) and **Copy Address**. When the sender's
+name is not to be trusted (see below), the card's title is the address, not that name.
+A name saved in an address book shared with you is marked **From A Shared Address
+Book**: someone who shares the book chose it. Escape, a click outside or tabbing out
+closes the card. Adding a sender to your contacts is planned.
+
+### Saved Names And Look-Alike Senders
+
+The message list names each sender:
+
+- **In your contacts**: the name you saved, whatever name the message gives. The open
+  message adds "Calls themselves “…” in this message" when the two differ.
+- **Not in your contacts**: the name the message gives, unless that name
+  - matches the name of one of your contacts (upper and lower case, spaces and accents
+    are ignored, so "mira  OKAFOR" matches "Mira Okafor"),
+  - looks like a different email address ("support@example.com" sent from another
+    address), or
+  - mixes letters of different alphabets in one word (a Cyrillic "а" in a Latin name).
+
+  Then the list shows the **real address** with a warning mark, and the open message
+  says why in a warning under its header; when the name is one of your contacts', the
+  warning has **Open …** to open that contact. The open message always shows the name
+  and the address together, also on a collapsed message of a conversation: a display
+  name never hides the address. Characters that show nothing (zero-width and
+  direction marks) are removed from names before they are shown, and a right-to-left
+  name cannot move the address beside it.
+
+The check asks the server about the senders shown (one request for a list page or a
+conversation), as a read that does not count as you being active. If it fails, it is
+asked again about half a minute later; until then only the last two checks apply. The
+last two checks also work without contacts.
+
 ## Searching
 
 Type in the search box at the top (or press **Ctrl+K** to go there). The search runs
@@ -511,7 +559,7 @@ You can browse folders, filter and sort the list, search, open conversations, ex
 and collapse messages, sync (web client), write, reply to and forward messages (web
 client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
 junk, move, mark read or unread and flag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard), load a message's remote images, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
+toolbar, the right-click menu or the keyboard), load a message's remote images, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),

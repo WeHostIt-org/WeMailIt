@@ -57,6 +57,7 @@
 pub mod background;
 pub mod compose;
 pub mod config;
+pub mod contacts;
 pub mod dav;
 pub mod engine;
 pub mod error;

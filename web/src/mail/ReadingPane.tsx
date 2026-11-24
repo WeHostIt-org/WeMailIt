@@ -37,6 +37,10 @@ import type { ActionNotice } from "./actionNotice.ts";
 import { keyName } from "./floating.ts";
 import type { Attachment, Conversation, Message, MessageHtml, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
+import { LookAlikeNote, SenderLine } from "./SenderCard.tsx";
+import { givenName, useSenderFacts } from "./senderFacts.ts";
+import { useContactsNav } from "../contacts/contactsClient.ts";
+import { senderLabel } from "../contacts/names.ts";
 
 /**
  * Mail actions of the chosen conversations (the open one, or every chosen one while
@@ -761,7 +765,7 @@ function Thread({
       `[data-message-id="${CSS.escape(firstNew.id)}"]`,
     );
     card?.scrollIntoView({ block: "start" });
-    card?.querySelector<HTMLElement>(".mail-head")?.focus();
+    card?.querySelector<HTMLElement>(".mail-head .head-toggle")?.focus();
   };
   const below = arrived.length - pointed;
   const toggle = (id: string) => {
@@ -984,25 +988,51 @@ function MessageCard({
   ]
     .filter(Boolean)
     .join(" · ");
+  // Saved names and the look-alike check: the name never hides the address.
+  const given = givenName(m.from);
+  const asked = useMemo(() => [{ address: m.from.address, name: given }], [m.from.address, given]);
+  const facts = useSenderFacts(asked)(m.from.address, given);
+  const label = senderLabel(m.from.address, given, facts);
+  const nav = useContactsNav();
+  const clash = facts?.nameClash ?? null;
+  const clashId = clash?.contactId ?? null;
+  const when = messageTime(m.date, now);
 
   return (
     <section
       className={expanded ? "card mail" : "card mail collapsed"}
       data-message-id={m.id}
-      aria-label={`${isNew ? "New message" : "Message"} from ${m.from.name}, ${spokenDay(m.date, now)}`}
+      aria-label={`${isNew ? "New message" : "Message"} from ${label.text}, ${spokenDay(m.date, now)}`}
     >
-      <button
-        type="button"
-        className="mail-head toggle"
-        aria-expanded={expanded}
-        aria-controls={expanded ? bodyId : undefined}
-        onClick={onToggle}
-      >
-        <Avatar name={m.from.name} color={m.from.avatarColor} />
+      {/* The whole header expands and collapses (its button stretches over it); the
+          sender's name inside is a button of its own, above it. */}
+      <div className="mail-head toggle">
+        <button
+          type="button"
+          className="head-toggle"
+          aria-expanded={expanded}
+          aria-controls={expanded ? bodyId : undefined}
+          aria-label={`${label.text}${label.text === m.from.address ? "" : `, ${m.from.address}`}, ${when}${expanded ? "" : `, ${firstLine}`}`}
+          onClick={onToggle}
+        />
+        <Avatar name={label.text} color={m.from.avatarColor} />
         <span className="who">
           <span className="name">
-            {m.from.name}
-            {expanded && <span className="addr"> &lt;{m.from.address}&gt;</span>}
+            {expanded ? (
+              <SenderLine address={m.from.address} given={given} facts={facts} label={label} />
+            ) : (
+              // Collapsed too: a display name never hides the real address.
+              <>
+                {label.warning && <Icon name="alert" size="sm" className="warn-i" />}
+                <bdi>{label.text}</bdi>
+                {label.text !== m.from.address && (
+                  <span className="addr">
+                    {" "}
+                    &lt;<bdi>{m.from.address}</bdi>&gt;
+                  </span>
+                )}
+              </>
+            )}
             {isNew && <span className="msg-new-badge">New</span>}
           </span>
           {expanded ? (
@@ -1011,8 +1041,23 @@ function MessageCard({
             <span className="preview">{firstLine}</span>
           )}
         </span>
-        <span className="when">{messageTime(m.date, now)}</span>
-      </button>
+        <span className="when">{when}</span>
+      </div>
+      {expanded && label.warning && (
+        <LookAlikeNote
+          warning={label.warning}
+          given={given}
+          address={m.from.address}
+          clashAddresses={clash?.addresses ?? []}
+          onOpenContact={
+            clashId !== null && nav
+              ? () => {
+                  nav.openContact(clashId);
+                }
+              : null
+          }
+        />
+      )}
 
       {expanded &&
         (m.bodyText === null ? (

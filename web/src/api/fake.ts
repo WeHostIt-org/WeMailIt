@@ -16,6 +16,7 @@
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
+import { FakeContacts } from "./fakeContacts.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
@@ -683,6 +684,12 @@ export class FakeServer implements ApiClients {
   readonly mailChanges = new Map<string, number>();
   /** Tests: accounts background sync cannot sync now (`GET /mail/sync-status`). */
   syncProblems: SyncProblemWire[] = [];
+  /**
+   * Contacts (round one): every person's address books, contacts sync, Recently
+   * Written To and the sender check, with test knobs (`nextOutcomes`, `runningPolls`,
+   * `forbidden`, `empty`, `throttleNext`).
+   */
+  readonly contacts = new FakeContacts(() => this.now);
   /** Tests: `PUT /mail/sync-settings` answers `403 partial_mail_access`. */
   partialMailAccess = false;
   /** Filters: `ready`, or the filter service is missing or refuses the sign-in. */
@@ -2603,6 +2610,7 @@ export class FakeServer implements ApiClients {
       add("from.address", "not_allowed", "You can only send from this account's own address.");
     const lists = { to: body.to, cc: body.cc, bcc: body.bcc };
     const recipients: { field: string; address: string }[] = [];
+    const recipientNames = new Map<string, string>();
     for (const [name, list] of Object.entries(lists)) {
       if (list === undefined) continue;
       if (!Array.isArray(list)) return err(400, "invalid_body", "The request body is not valid.");
@@ -2611,6 +2619,8 @@ export class FakeServer implements ApiClients {
         if (!/^[^@\s"(),:;<>[\]\\]+@[A-Za-z0-9.-]+$/.test(address))
           add(`${name}[${String(i)}].address`, "invalid", "Enter a complete email address.");
         recipients.push({ field: `${name}[${String(i)}]`, address: address.toLowerCase() });
+        if (isObject(r) && typeof r.name === "string" && r.name.trim() !== "")
+          recipientNames.set(address.toLowerCase(), r.name.trim());
       });
     }
     if (recipients.length === 0) add("to", "required", "Add at least one recipient.");
@@ -2670,6 +2680,11 @@ export class FakeServer implements ApiClients {
         fields: refused.map((r) => ({ field: r.field, code: "550", message: "No such user here" })),
       });
     const accepted = recipients.filter((r) => !r.address.startsWith(FAKE_REFUSED_PREFIX));
+    if (!accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME))
+      this.contacts.recordSent(
+        box.account.email,
+        accepted.map((r) => ({ address: r.address, name: recipientNames.get(r.address) ?? null })),
+      );
     this.transmitted.push({
       from: box.account.email,
       recipients: accepted.map((r) => r.address),
@@ -3548,6 +3563,19 @@ export class FakeServer implements ApiClients {
     const parts = path.split("/").slice(2); // ["accounts", "a1", "folders"]
     const route = `${method} ${parts[0] ?? ""}/${parts.length > 1 ? "{id}" : ""}${parts.length > 2 ? `/${parts[2] ?? ""}` : ""}`;
     const id = parts[1] ?? "";
+    if (
+      session.method === "single_sign_on" &&
+      (parts[0] === "contacts" || parts[0] === "address-books" || parts[2] === "contacts")
+    )
+      return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+    const contacts = this.contacts.route(
+      method,
+      parts,
+      body,
+      session.email,
+      box ? box.account.id : null,
+    );
+    if (contacts) return contacts;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);

@@ -44,6 +44,7 @@
 pub mod account;
 pub mod admin;
 pub mod auth;
+pub mod contacts;
 pub mod download;
 pub mod error;
 pub mod extract;
@@ -117,9 +118,11 @@ pub struct RouteInfo {
     /// open mail window asks about by itself; `tests/routes.rs` pins it.
     pub passive: bool,
     /// Passive when asked: a `GET` mail read that the mail window also makes by
-    /// itself (loading the lists again after a sync by itself). A `GET` request
-    /// that carries [`extract::PASSIVE_HEADER`] is checked as a [`passive`]
-    /// one; without the header, and on every other method, it is ordinary. The
+    /// itself (loading the lists again after a sync by itself), or the one
+    /// `POST` lookup that changes nothing (`POST /mail/contacts/senders`). A
+    /// request of the route's method that carries [`extract::PASSIVE_HEADER`]
+    /// is checked as a [`passive`] one; without the header, and on every other
+    /// method, it is ordinary. The
     /// passive check enforces everything the ordinary one does and differs only
     /// in not refreshing the idle time. `tests/routes.rs` pins the list.
     ///
@@ -138,6 +141,10 @@ enum Idle {
     /// Passive for a `GET` that carries [`extract::PASSIVE_HEADER`]; ordinary
     /// otherwise.
     PassiveWhenAsked,
+    /// Passive for a `POST` lookup that changes nothing (its words travel in
+    /// the body, not the URL) and carries [`extract::PASSIVE_HEADER`];
+    /// ordinary otherwise. The CSRF check is the same as on every `POST`.
+    LookupWhenAsked,
 }
 
 impl Idle {
@@ -150,6 +157,9 @@ impl Idle {
             Self::Passive => true,
             Self::PassiveWhenAsked => {
                 *req.method() == Method::GET && extract::asks_passive(req.headers())
+            }
+            Self::LookupWhenAsked => {
+                *req.method() == Method::POST && extract::asks_passive(req.headers())
             }
         }
     }
@@ -241,6 +251,20 @@ impl Routes {
         self.insert(Method::GET, path, Access::Mail, Idle::PassiveWhenAsked, mr)
     }
 
+    /// [`Routes::mail`] for a `POST` lookup that changes nothing and that the
+    /// mail window also makes by itself (the sender check of a message list
+    /// loaded again after a sync by itself): passive when the request asks
+    /// with [`extract::PASSIVE_HEADER`], ordinary otherwise. A `POST` keeps
+    /// the addresses looked up out of the URL.
+    fn mail_lookup<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        let mr: MethodRouter<AppState> = on(MethodFilter::POST, handler).with_state(());
+        self.insert(Method::POST, path, Access::Mail, Idle::LookupWhenAsked, mr)
+    }
+
     #[allow(clippy::panic)]
     fn insert(
         mut self,
@@ -273,7 +297,7 @@ impl Routes {
             path,
             access,
             passive: idle == Idle::Passive,
-            passive_when_asked: idle == Idle::PassiveWhenAsked,
+            passive_when_asked: matches!(idle, Idle::PassiveWhenAsked | Idle::LookupWhenAsked),
         });
         self
     }
@@ -650,6 +674,27 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/accounts/{accountId}/filters/apply",
             filters::apply_filter,
+        )
+        // Contacts (see `contacts`): read-only address books found and synced
+        // through the DAV base, completion and the sender check.
+        .mail_read("/mail/address-books", contacts::address_books)
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/contacts/sync",
+            contacts::start_sync,
+        )
+        .mail_read(
+            "/mail/accounts/{accountId}/contacts/sync",
+            contacts::sync_status,
+        )
+        .mail(Method::POST, "/mail/contacts/query", contacts::query)
+        .mail_read("/mail/contacts/{contactId}", contacts::contact)
+        .mail(Method::POST, "/mail/contacts/complete", contacts::complete)
+        .mail_lookup("/mail/contacts/senders", contacts::senders)
+        .mail(
+            Method::POST,
+            "/mail/contacts/recent/forget",
+            contacts::forget_recent,
         )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
@@ -1035,6 +1080,14 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         filters::get_filters,
         filters::put_filters,
         filters::apply_filter,
+        contacts::address_books,
+        contacts::start_sync,
+        contacts::sync_status,
+        contacts::query,
+        contacts::contact,
+        contacts::complete,
+        contacts::senders,
+        contacts::forget_recent,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

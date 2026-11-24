@@ -206,8 +206,12 @@ Security rules for this code, which reviews should check:
   keeps the person in background sync (`recent_mail_sessions`). Routes registered with
   `Routes::mail_read` (`RouteInfo::passive_when_asked`: `GET /mail/accounts`,
   `/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations`,
-  `/mail/conversations/{conversationId}`; `tests/routes.rs` holds that reviewed list
-  too) are passive only for a `GET` carrying `X-Passive-Request: 1`
+  `/mail/conversations/{conversationId}`, and for contacts `/mail/address-books`,
+  `/mail/accounts/{accountId}/contacts/sync` and `/mail/contacts/{contactId}`;
+  `tests/routes.rs` holds that reviewed list too) are passive only for a `GET` carrying
+  `X-Passive-Request: 1`; the one `POST` that may be passive is
+  `/mail/contacts/senders`, registered with `Routes::mail_lookup` (`Idle::LookupWhenAsked`:
+  it changes nothing; CSRF is still checked)
   (`extract::PASSIVE_HEADER`), which the web client sends on the loads it makes by
   itself after a sync by itself (`ReadOptions.byItself`: AppShell's overview,
   MailView's list and the reader's `Thread`, each only when nothing but the
@@ -1930,6 +1934,14 @@ for one route of the server and returns that route's result shape:
 | `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
 | `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
 | `mail_apply_filter` | `{accountId, request: {mode, rule}}` | `FilterApplyResult` (Apply To Mail Already Here) | `POST /mail/accounts/{id}/filters/apply` |
+| `mail_address_books` | `{}` | `AddressBooksView` | `GET /mail/address-books` |
+| `mail_contacts_sync` | `{accountId}` | `ContactsSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/contacts/sync` |
+| `mail_contacts_sync_status` | `{accountId}` | `ContactsSyncView` | `GET /mail/accounts/{id}/contacts/sync` |
+| `mail_contacts_query` | `{request: ContactQueryRequest}` | `ContactPageView` | `POST /mail/contacts/query` |
+| `mail_contact` | `{contactId}` | `ContactView` | `GET /mail/contacts/{id}` |
+| `mail_contacts_complete` | `{request: CompleteRequest}` | `CompletionView` | `POST /mail/contacts/complete` |
+| `mail_contacts_senders` | `{request: SendersRequest}` | `SendersView` | `POST /mail/contacts/senders` |
+| `mail_contacts_forget_recent` | `{request: ForgetRecentRequest}` | `ForgottenView` | `POST /mail/contacts/recent/forget` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
@@ -3299,9 +3311,10 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
 ### DAV (Calendar And Contacts) Base
 
 The shared base of calendars (CalDAV) and contacts (CardDAV) is in the engine only
-(`crates/wemailit-core/src/dav/`, `engine/dav.rs`, `store/dav.rs`). There are no
-routes, desktop commands or pages yet, and nothing reads iCalendar or vCard: items are
-kept as the server sent them. **Round one only reads:** nothing is written to the
+(`crates/wemailit-core/src/dav/`, `engine/dav.rs`, `store/dav.rs`). Contacts are
+built on it (see [Contacts (Round One)](#contacts-round-one)); calendars have no
+routes, commands or pages yet, and nothing reads iCalendar. Items are kept as the
+server sent them. **Round one only reads:** nothing is written to the
 server (the client's `PUT` and `DELETE` with `If-Match` / `If-None-Match` exist,
 crate-private and unused).
 
@@ -3461,6 +3474,135 @@ crate-private and unused).
   well-known redirect, `current-user-principal` on `/SOGo/dav/`, `sync-collection`,
   `getctag`, `calendar-color`, the multigets and where shared calendars appear are
   assumptions from SOGo's documentation and other clients.
+
+### Contacts (Round One)
+
+"Read And Complete" (`design/mockups/contacts.html`, round one): read-only address
+books, completion, the sender check. Nothing is written to any address book.
+
+- **Engine** (`crates/wemailit-core/src/contacts/`, `engine/contacts.rs`,
+  `store/contacts.rs`, migration in `store/migrations.rs`).
+  - `contacts/vcard.rs` reads vCard 2.1/3.0/4.0 (2.1 marked `oldVersion`): folded
+    lines, escapes, labels (`TYPE`, Apple `X-ABLabel`), several emails, phones and
+    addresses, birthday with or without a year, websites (`http`/`https` only, no
+    user info; anything else is counted as a field not shown), `dial` (digits only, for
+    `tel:`/`sms:`), the inline photo (decoded, sniffed as PNG/JPEG/GIF/WebP, never
+    SVG; at most `MAX_PHOTO_BYTES` = 1 MiB and `MAX_PHOTO_PIXELS` = 16 M), fields
+    not shown counted (`unknownCount`, also a second `FN`, `N`, `NICKNAME`, `ORG`,
+    `TITLE`, `NOTE` or `BDAY` and lines that could not be read) and listed by
+    property name only (`unknown`, each name once, at most 50, 300 characters each).
+    The per-card caps (emails, phones, addresses, websites) are checked before a
+    line's label or components are read; `X-ABLabel` labels are kept in a map of
+    at most 300 (200 characters each).
+    Hostile cards (no `BEGIN`, nesting, over `MAX_LINES` = 20 000, bad encoding) are
+    `Unreadable`, never a panic; text is cleaned of control and hidden characters
+    (`is_hidden_char`: controls, format characters, variation selectors, tag
+    characters, Hangul fillers, blank braille and the like) and capped. The raw card
+    is kept byte for byte in `dav_items.raw`.
+  - **Folding** (`contacts::fold`, the same in `web/src/contacts/names.ts`): NFKC,
+    lower case, NFD, every combining mark (`Mn`, `Me`), format character (`Cf`) and
+    hidden character dropped, a few Latin letters without a decomposition mapped
+    (æ→ae, ø→o, ß→ss, ł→l, đ→d, œ→oe, þ→th, ...), white space made single spaces.
+    `nameKey` also drops the spaces. The shared cases are
+    `crates/wemailit-core/src/contacts/fold_vectors.json` (`input`, `nameKey`,
+    `letter`), read by the core tests and the web tests. Addresses are compared by
+    `address_key`: trimmed, ASCII lower case only (never Unicode folding), so an
+    address with a hidden or look-alike character never matches a saved one.
+  - The index (`contact_index`, `contact_emails`, `recent_recipients`, migration 9)
+    is written with each stored item: names, sort keys, the folded name words and a
+    folded search text of whole words, each once (`MAX_NAME_TEXT_BYTES` 2 KiB,
+    `MAX_SEARCH_TEXT_BYTES` 4 KiB), and up to `MAX_INDEXED_ADDRESSES` = 20 addresses
+    with their address key, label (`label_kind`, `label_custom`), position and own
+    search words. A query is split into words on spaces and on `@ . _ - +` too, and
+    every word must start a word of the text, so "berg" finds "berg.example" without
+    storing every suffix. The index's bytes count toward the DAV storage caps
+    (`dav_items.size` is the raw bytes plus `IndexRow::stored_bytes`). Completion
+    and the sender check read only the index, never a stored card: completion joins
+    Recently Written To in SQL and ranks (recently written first, then sort order)
+    before the cut, de-duplicating an address over books with `ROW_NUMBER`, books
+    you can write to first. Lists (`KIND:group`, `X-ADDRESSBOOKSERVER-KIND:group`)
+    and hidden books are left out. Every query joins `accounts` on the owner and the
+    handle's visible accounts.
+  - Owner operations: `address_books`, `sync_contacts(account, wait)`,
+    `contacts_sync`, `contacts(ContactQuery)`, `contact`, `complete_addresses`,
+    `check_senders`, `forget_recent`, `sync_contacts_in_background`. A contacts
+    sync runs in a task of its own (state in memory, `Idle` / `Running` /
+    `Finished`, with `running`, `background` and `lastSyncedAt`, the latest
+    `last_synced_at` of the account's books on its current host); a second request
+    joins the running one. Removing an account forgets its run.
+  - **Recently Written To** is recorded in a task of its own after the SMTP server
+    accepted recipients (only the accepted ones; nothing for a failed send), per
+    account and tied to the account's mail host (`recent_recipients.host`; deleted
+    with the account's DAV data when the host changes), at most `MAX_RECENT` = 500
+    per account, the oldest dropped.
+  - **The saved sender** (`savedSender`) prefers a contact in a book you can write
+    to; `readOnly` says the one shown is in a read-only book.
+  - **Background.** Background sync (server and desktop) runs an account's contacts
+    sync after the account's mail sync succeeded, in the same slot and one account
+    after another (`SyncSlots::begin_background_after`: a press never joins it, and
+    it gives way to every press like the mail sync), when due:
+    `CONTACTS_BACKGROUND_INTERVAL` (15 minutes) after the last run,
+    `CONTACTS_BACKGROUND_RETRY` (1 hour) after one that found nothing or failed. It
+    never removes a password or changes the account's outcome. A contacts Sync
+    pressed while it runs joins it, and the run then carries on in a task of its
+    own if the background sync gives way; otherwise a run that gave way is put back
+    as it was. `ContactsBackground` is `Ran(outcome)`, `NotDue` or `Busy` (another
+    run of the account holds its turn).
+  - Limits: `MAX_CONTACTS_PAGE` 500, `MAX_QUERY_CHARS` 200, `MAX_QUERY_WORDS` 10,
+    `MAX_COMPLETIONS` 10, `MAX_SENDERS` 200, `MAX_SENDER_CHARS` 320,
+    `MAX_CLASH_ADDRESSES` 5.
+- **Server routes** (`crates/wemailit-server/src/api/contacts.rs`), all
+  `Access::Mail` through `MailAccess` (a Mailbox Login session sees only its account;
+  single sign-on and recovery sessions get `403 forbidden`; another person's id is the
+  same `404 not_found` as a missing one; each request is counted, then the id is
+  checked, before the body is read):
+
+  | Route | Body / result | Rate window |
+  |---|---|---|
+  | `GET /mail/address-books` | `AddressBooksView` (passive when asked) | contacts |
+  | `POST /mail/accounts/{id}/contacts/sync` | waits up to 2 s, then `ContactsSyncView` | contacts sync |
+  | `GET /mail/accounts/{id}/contacts/sync` | `ContactsSyncView` (passive when asked) | contacts |
+  | `POST /mail/contacts/query` | `ContactQueryRequest` → `ContactPageView` (default 200) | contacts |
+  | `GET /mail/contacts/{id}` | `ContactView`, the photo as a `data:` URL (passive when asked) | contacts |
+  | `POST /mail/contacts/complete` | `CompleteRequest` → `CompletionView` (default 8) | completion |
+  | `POST /mail/contacts/senders` | `SendersRequest` → `SendersView` (passive when asked) | contacts |
+  | `POST /mail/contacts/recent/forget` | `{address}` or `{all: true}` → `ForgottenView` | contacts |
+
+  Rate windows per person (`throttle.rs`): contacts 300 a minute
+  (`mail_contacts`), completion 300 a minute (`mail_contacts_complete`), contacts
+  sync 20 in 5 minutes (`mail_contacts_sync`). Bodies are `deny_unknown_fields`;
+  validation gives `422` with `too_long`, `invalid`, `too_many` or `required`.
+  `POST /mail/contacts/senders` changes nothing, so it is the one POST that may carry
+  `X-Passive-Request: 1` (`Idle::LookupWhenAsked`, `Routes::mail_lookup`); CSRF is
+  still checked. There is no photo route: the photo is embedded in `ContactView`
+  (CSP `img-src data:` already allows it).
+- **Desktop commands** (`commands/contacts.rs`): `mail_address_books`,
+  `mail_contacts_sync`, `mail_contacts_sync_status`, `mail_contacts_query`,
+  `mail_contact`, `mail_contacts_complete`, `mail_contacts_senders`,
+  `mail_contacts_forget_recent`, with the server's shapes and checks and the same rate
+  windows (`limits.rs`); main window only (`capabilities/default.json`).
+- **Web** (`web/src/contacts/`): `ContactsView.tsx` / `ContactCard.tsx` /
+  `ContactsWindow.tsx` (the window), `contactsModel.ts` (labels, safe links, map
+  address, sync wording), `names.ts` (`fold`, `nameKey`, `mixesAlphabets`,
+  `looksLikeAddress`, `senderLabel`), `contactsClient.ts` (`ContactsClientContext`,
+  provided in `App` like the filters client; `ContactsNavContext`, provided in
+  `AppShell`). In mail: `compose/RecipientField.tsx` (the combobox),
+  `mail/senderFacts.ts` (the sender check, cached 5 minutes, forgotten after a
+  contacts sync), `mail/SenderCard.tsx`. `http.ts` keeps a photo only when it is a
+  `data:image/(png|jpeg|gif|webp);base64,` URL and websites only when `http`/`https`.
+- **Fakes and tests.** `wemailit_core::testing::FakeContacts` (feature
+  `test-support`) is the DAV fake with a test certificate for other crates' tests
+  (`start`, `add_book`, `put_card`, `set_read_only`, `hide_service`,
+  `set_password`). Engine: `cargo test -p wemailit-core contacts` and the contacts
+  sync tests in `dav/tests.rs`; `owner_tests.rs` covers every new operation. Server:
+  `tests/contacts.rs` (sync, listing, search, card, sync states, isolation,
+  completion and Recently Written To, refused recipients and failed sends not
+  recorded, the sender check, background sync of contacts after mail, validation and
+  CSRF, rate limits) and the id sweeps in `tests/mail.rs` and `tests/mail_security.rs`. Web:
+  `web/src/api/fakeContacts.ts` (`FakeServer.contacts`: `nextOutcomes`,
+  `runningPolls`, `forbidden`, `empty`, `throttleNext`) and the tests next to each
+  file.
+- **Not tried against a real SOGo server** (see the DAV base above).
 
 ## API Contract
 

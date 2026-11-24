@@ -2012,3 +2012,426 @@ async fn re_pointing_the_account_ends_a_running_dav_operation() {
         .await
         .is_ok());
 }
+
+// ------------------------------------------------------------- contacts
+
+const MIRA_CARD: &[u8] =
+    b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Mira Okafor\r\nEMAIL:mira@okafor.example\r\nEND:VCARD\r\n";
+const JONAS_CARD: &[u8] =
+    b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Jonas Berg\r\nEMAIL:jonas@berg.example\r\nEND:VCARD\r\n";
+const LIST_CARD: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Team\r\nKIND:group\r\nEND:VCARD\r\n";
+
+/// Waits for the contacts sync of the account to end, and returns how.
+async fn contacts_outcome(env: &Env) -> crate::contacts::ContactsOutcome {
+    for _ in 0..500 {
+        let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
+        if let crate::contacts::ContactsSyncState::Finished { outcome, .. } = sync.state {
+            return outcome;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the contacts sync did not end");
+}
+
+/// Syncs the account's contacts, waiting for the end, and returns how.
+async fn sync_contacts_now(env: &Env) -> crate::contacts::ContactsOutcome {
+    let sync = env
+        .handle
+        .sync_contacts(env.account.id, Duration::from_secs(20))
+        .await
+        .unwrap();
+    match sync.state {
+        crate::contacts::ContactsSyncState::Finished { outcome, .. } => outcome,
+        other => panic!("not finished: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_contacts_sync_finds_and_stores_the_address_books() {
+    use crate::contacts::{ContactsOutcome, ContactsSyncState};
+    let env = env(DavState::default()).await;
+    // Nothing before the first sync.
+    let before = env.handle.contacts_sync(env.account.id).await.unwrap();
+    assert_eq!(
+        (before.state, before.contacts),
+        (ContactsSyncState::Idle, 0)
+    );
+    let personal = env
+        .dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    let team = env.dav.add_collection(DavKind::Contacts, "team", "Team");
+    env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.with(|s| {
+        s.collections
+            .iter_mut()
+            .find(|c| c.path == team)
+            .unwrap()
+            .read_only = true;
+    });
+    env.dav.put_item(&personal, "mira.vcf", MIRA_CARD);
+    env.dav.put_item(&personal, "list.vcf", LIST_CARD);
+    env.dav.put_item(&team, "jonas.vcf", JONAS_CARD);
+
+    assert_eq!(
+        sync_contacts_now(&env).await,
+        ContactsOutcome::Synced {
+            books: 2,
+            complete: true
+        }
+    );
+    // Lists are stored but not counted as contacts.
+    let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
+    assert_eq!(sync.contacts, 2);
+    let books = env.handle.address_books().await.unwrap();
+    let listed: Vec<(&str, bool, u32)> = books[0]
+        .books
+        .iter()
+        .map(|b| (b.name.as_str(), b.read_only, b.contacts))
+        .collect();
+    assert_eq!(listed, [("Personal", false, 1), ("Team", true, 1)]);
+    assert!(books[0].books.iter().all(|b| b.last_synced_at.is_some()));
+    // Nothing was written to the server: only reads.
+    assert!(env
+        .dav
+        .log()
+        .iter()
+        .all(|l| matches!(l.method.as_str(), "PROPFIND" | "REPORT" | "GET")));
+    // The raw cards are kept byte for byte.
+    let page = env
+        .handle
+        .contacts(crate::contacts::ContactQuery {
+            text: "mira".into(),
+            limit: 10,
+            ..crate::contacts::ContactQuery::default()
+        })
+        .await
+        .unwrap();
+    let item = page.items[0].id;
+    let raw: Vec<Vec<u8>> = env
+        .handle
+        .dav_items(page.items[0].book, Paging::first(10))
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.id == item)
+        .map(|i| i.raw)
+        .collect();
+    assert_eq!(raw, [MIRA_CARD.to_vec()]);
+
+    // A change on the server arrives with the next sync.
+    env.dav.delete_item(&team, "jonas.vcf");
+    sync_contacts_now(&env).await;
+    let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
+    assert_eq!(sync.contacts, 1);
+}
+
+#[tokio::test]
+async fn a_second_contacts_sync_joins_the_running_one() {
+    use crate::contacts::{ContactsOutcome, ContactsSyncState};
+    let env = env(DavState::default()).await;
+    let personal = env
+        .dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    env.dav.put_item(&personal, "mira.vcf", MIRA_CARD);
+    // A slow answer at the start keeps the first sync running.
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/carddav",
+        Canned {
+            delay: Some(Duration::from_millis(500)),
+            ..Canned::redirect("/SOGo/dav/")
+        },
+    );
+    let first = env
+        .handle
+        .sync_contacts(env.account.id, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            first.state,
+            ContactsSyncState::Running { finding: true, .. }
+        ),
+        "{first:?}"
+    );
+    let second = env
+        .handle
+        .sync_contacts(env.account.id, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(matches!(second.state, ContactsSyncState::Running { .. }));
+    assert!(matches!(
+        contacts_outcome(&env).await,
+        ContactsOutcome::Synced { books: 1, .. }
+    ));
+    let asked = env
+        .dav
+        .log()
+        .iter()
+        .filter(|l| l.path == "/.well-known/carddav")
+        .count();
+    assert_eq!(asked, 1, "one discovery for both requests");
+}
+
+#[tokio::test]
+async fn contacts_sync_outcomes_are_states() {
+    use crate::contacts::ContactsOutcome;
+    // No contacts service.
+    let none = env(DavState {
+        well_known: WellKnown::NotFound,
+        sogo: false,
+        ..DavState::default()
+    })
+    .await;
+    let ContactsOutcome::NoneFound { tried } = sync_contacts_now(&none).await else {
+        panic!("found");
+    };
+    let urls: Vec<String> = tried.iter().map(|t| t.url.clone()).collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{}/.well-known/carddav", none.base()),
+            format!("{}/SOGo/dav/", none.base()),
+        ]
+    );
+    // The password refused.
+    let refused = env(DavState {
+        password: "another password".into(),
+        ..DavState::default()
+    })
+    .await;
+    assert_eq!(
+        sync_contacts_now(&refused).await,
+        ContactsOutcome::SignInRefused
+    );
+    // Nothing listening.
+    let gone = env(DavState::default()).await;
+    let port = gone.dav.port;
+    let Env {
+        dav,
+        handle,
+        account,
+        scope,
+        _imap: imap,
+    } = gone;
+    drop(dav);
+    let gone = Env {
+        dav: FakeDav::start(None, DavState::default()).await,
+        handle,
+        account,
+        scope,
+        _imap: imap,
+    };
+    assert_ne!(gone.dav.port, port);
+    assert_eq!(
+        sync_contacts_now(&gone).await,
+        ContactsOutcome::Unavailable {
+            reason: DavUnavailable::Unreachable
+        }
+    );
+    // A missing account: not found.
+    let err = gone
+        .handle
+        .sync_contacts(crate::model::AccountId(9_999), Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let err = gone
+        .handle
+        .contacts_sync(crate::model::AccountId(9_999))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+// ------------------------------------------------- background contacts sync
+
+/// How many times discovery asked the well-known address.
+fn discoveries(env: &Env) -> usize {
+    env.dav
+        .log()
+        .iter()
+        .filter(|l| l.path == "/.well-known/carddav")
+        .count()
+}
+
+#[tokio::test]
+async fn a_background_contacts_sync_runs_when_due_and_says_when_it_synced() {
+    use crate::contacts::{ContactsBackground, ContactsOutcome};
+    let env = env(DavState::default()).await;
+    let personal = env
+        .dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    env.dav.put_item(&personal, "mira.vcf", MIRA_CARD);
+    let before = env.handle.contacts_sync(env.account.id).await.unwrap();
+    assert_eq!((before.last_synced_at, before.running()), (None, false));
+    let ran = env
+        .handle
+        .sync_contacts_in_background(env.account.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        ran,
+        ContactsBackground::Ran(ContactsOutcome::Synced {
+            books: 1,
+            complete: true
+        })
+    );
+    let after = env.handle.contacts_sync(env.account.id).await.unwrap();
+    assert_eq!(after.contacts, 1);
+    assert!(after.last_synced_at.is_some());
+    assert!(!after.running() && !after.background);
+    // Not again within its interval.
+    assert_eq!(
+        env.handle
+            .sync_contacts_in_background(env.account.id)
+            .await
+            .unwrap(),
+        ContactsBackground::NotDue
+    );
+    assert_eq!(discoveries(&env), 1);
+    // A sync the person asks for always runs.
+    assert!(matches!(
+        sync_contacts_now(&env).await,
+        ContactsOutcome::Synced { .. }
+    ));
+    assert_eq!(discoveries(&env), 2);
+}
+
+#[tokio::test]
+async fn a_host_without_contacts_or_refusing_the_password_is_asked_at_most_hourly() {
+    use crate::contacts::{ContactsBackground, ContactsOutcome};
+    let none = env(DavState {
+        well_known: WellKnown::NotFound,
+        sogo: false,
+        ..DavState::default()
+    })
+    .await;
+    let ran = none
+        .handle
+        .sync_contacts_in_background(none.account.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ran,
+        ContactsBackground::Ran(ContactsOutcome::NoneFound { .. })
+    ));
+    let asked = none.dav.log().len();
+    for _ in 0..3 {
+        assert_eq!(
+            none.handle
+                .sync_contacts_in_background(none.account.id)
+                .await
+                .unwrap(),
+            ContactsBackground::NotDue
+        );
+    }
+    assert_eq!(none.dav.log().len(), asked, "not asked again");
+
+    // A refused sign-in: an outcome, the saved password kept and unmarked.
+    let refused = env(DavState {
+        password: "another password".into(),
+        ..DavState::default()
+    })
+    .await;
+    assert_eq!(
+        refused
+            .handle
+            .sync_contacts_in_background(refused.account.id)
+            .await
+            .unwrap(),
+        ContactsBackground::Ran(ContactsOutcome::SignInRefused)
+    );
+    assert_eq!(
+        refused
+            .handle
+            .sync_contacts_in_background(refused.account.id)
+            .await
+            .unwrap(),
+        ContactsBackground::NotDue
+    );
+    assert_eq!(
+        refused
+            .handle
+            .sync_outcome(refused.account.id)
+            .await
+            .unwrap(),
+        None,
+        "nothing recorded against the mail account"
+    );
+    // The saved password is still there: discovery signs in with it again.
+    assert_eq!(
+        refused.discover(DavKind::Contacts).await,
+        DavDiscovery::SignInRefused
+    );
+}
+
+#[tokio::test]
+async fn a_background_contacts_sync_gives_way_and_a_request_carries_it_on() {
+    use crate::contacts::{ContactsBackground, ContactsOutcome, ContactsSyncState};
+    let env = env(DavState::default()).await;
+    let personal = env
+        .dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    env.dav.put_item(&personal, "mira.vcf", MIRA_CARD);
+    let slow = || Canned {
+        delay: Some(Duration::from_millis(400)),
+        ..Canned::redirect("/SOGo/dav/")
+    };
+    env.dav.canned("PROPFIND", "/.well-known/carddav", slow());
+
+    // Dropped while it runs (it gave way), nobody asked: back as it was.
+    let handle = env.handle.clone();
+    let id = env.account.id;
+    let background = tokio::spawn(async move { handle.sync_contacts_in_background(id).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let running = env.handle.contacts_sync(id).await.unwrap();
+    assert!(running.running() && running.background, "{running:?}");
+    // Background sync never waits for another contacts sync to end.
+    assert_eq!(
+        env.handle.sync_contacts_in_background(id).await.unwrap(),
+        ContactsBackground::Busy
+    );
+    background.abort();
+    let _ = background.await;
+    let back = env.handle.contacts_sync(id).await.unwrap();
+    assert_eq!(back.state, ContactsSyncState::Idle);
+    assert!(!back.background);
+
+    // Asked for meanwhile: the request joins it, and when it gives way the
+    // sync goes on by itself to its end.
+    env.dav.canned("PROPFIND", "/.well-known/carddav", slow());
+    let handle = env.handle.clone();
+    let background = tokio::spawn(async move { handle.sync_contacts_in_background(id).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let joined = env.handle.sync_contacts(id, Duration::ZERO).await.unwrap();
+    assert!(joined.running(), "{joined:?}");
+    background.abort();
+    let _ = background.await;
+    assert!(matches!(
+        contacts_outcome(&env).await,
+        ContactsOutcome::Synced { books: 1, .. }
+    ));
+    assert_eq!(env.handle.contacts_sync(id).await.unwrap().contacts, 1);
+
+    // A sync asked for holds the owner's turn: background sync stays out.
+    env.dav.canned("PROPFIND", "/.well-known/carddav", slow());
+    let asked = env.handle.sync_contacts(id, Duration::ZERO).await.unwrap();
+    assert!(asked.running() && !asked.background);
+    assert_eq!(
+        env.handle.sync_contacts_in_background(id).await.unwrap(),
+        ContactsBackground::Busy
+    );
+    contacts_outcome(&env).await;
+}
+
+#[tokio::test]
+async fn removing_an_account_forgets_its_contacts_sync() {
+    let env = env(DavState::default()).await;
+    env.dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    sync_contacts_now(&env).await;
+    assert!(env.scope.has_contacts_run(env.account.id));
+    env.handle.remove_account(env.account.id).await.unwrap();
+    assert!(!env.scope.has_contacts_run(env.account.id));
+}

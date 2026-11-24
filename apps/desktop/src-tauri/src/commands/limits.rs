@@ -81,6 +81,17 @@ pub struct Policy {
     /// applying), counted before anything is looked at. Server: 20 per minute
     /// (`mail_filter_apply`).
     pub filter_apply: WindowLimit,
+    /// Contacts reads (`mail_address_books`, `mail_contacts_query`,
+    /// `mail_contact`, `mail_contacts_sync_status`, `mail_contacts_senders`,
+    /// `mail_contacts_forget_recent`), counted before anything is looked at.
+    /// Server: 300 per minute (`mail_contacts`).
+    pub contacts: WindowLimit,
+    /// Address completions (`mail_contacts_complete`). Server: 300 per
+    /// minute (`mail_contacts_complete`).
+    pub contacts_complete: WindowLimit,
+    /// Contacts syncs started (`mail_contacts_sync`). Server: 20 in 5
+    /// minutes (`mail_contacts_sync`).
+    pub contacts_sync: WindowLimit,
 }
 
 impl Policy {
@@ -136,6 +147,18 @@ impl Policy {
             filter_apply: WindowLimit {
                 max: 20,
                 window: Duration::from_secs(60),
+            },
+            contacts: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
+            contacts_complete: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
+            contacts_sync: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
             },
         }
     }

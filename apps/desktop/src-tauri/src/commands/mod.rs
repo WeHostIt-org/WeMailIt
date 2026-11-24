@@ -10,7 +10,8 @@
 //!   are refused, and every error has the server's `{code, message, fields?}`
 //!   shape ([`error::CommandError`]). The Filters commands among them
 //!   (`mail_filters`, `mail_save_filters`, `mail_apply_filter`) are in
-//!   [`filters`].
+//!   [`filters`]; the Contacts commands (`mail_address_books`,
+//!   `mail_contacts_*`, `mail_contact`) in [`contacts`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -21,6 +22,7 @@
 
 pub mod accounts;
 pub mod attachments;
+pub mod contacts;
 pub mod error;
 pub mod filters;
 pub mod limits;
@@ -64,6 +66,14 @@ pub const COMMANDS: &[&str] = &[
     "mail_filters",
     "mail_save_filters",
     "mail_apply_filter",
+    "mail_address_books",
+    "mail_contacts_sync",
+    "mail_contacts_sync_status",
+    "mail_contacts_query",
+    "mail_contact",
+    "mail_contacts_complete",
+    "mail_contacts_senders",
+    "mail_contacts_forget_recent",
     "account_list",
     "account_detect",
     "account_add",
@@ -158,6 +168,14 @@ mail_commands!(
     mail_filters,
     mail_save_filters,
     mail_apply_filter,
+    mail_address_books,
+    mail_contacts_sync,
+    mail_contacts_sync_status,
+    mail_contacts_query,
+    mail_contact,
+    mail_contacts_complete,
+    mail_contacts_senders,
+    mail_contacts_forget_recent,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

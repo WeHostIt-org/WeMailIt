@@ -6,7 +6,8 @@
 //! the collection still belongs to that account and host.
 //!
 //! Each collection keeps running totals of its items (`item_count`,
-//! `item_bytes`), kept by triggers in the same transaction as every write
+//! `item_bytes`: the raw bytes plus the bytes of its search index), kept
+//! by triggers in the same transaction as every write
 //! (migration 8). The storage caps are checked against them: per
 //! collection, and per account and per owner as sums over their
 //! collections (at most [`crate::dav::MAX_COLLECTIONS`] per account and
@@ -189,7 +190,11 @@ fn collection_row(r: &Row<'_>) -> rusqlite::Result<StoredCollection> {
 
 /// The current mail host ([`host_key`]) of account `id` if it belongs to
 /// `owner`, read on `conn` (inside the caller's transaction).
-fn account_host(conn: &Connection, owner: &OwnerId, id: AccountId) -> Result<Option<String>> {
+pub(super) fn account_host(
+    conn: &Connection,
+    owner: &OwnerId,
+    id: AccountId,
+) -> Result<Option<String>> {
     let json: Option<String> = conn
         .prepare_cached("SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2")?
         .query_row(params![id.0, owner.as_str()], |r| r.get(0))
@@ -453,8 +458,21 @@ impl Store {
         let (mut in_collection, mut in_account, mut in_owner) = usage(&tx, owner, account, id)?;
         let mut done = ItemsStored::default();
         let at = now();
+        // Address books keep their contacts index with the items.
+        let contacts = tx
+            .prepare_cached("SELECT kind FROM dav_collections WHERE id = ?1")?
+            .query_row([id.0], |r| r.get::<_, String>(0))?
+            == DavKind::Contacts.as_str();
         for item in items {
-            let size = i64::try_from(item.raw.len()).unwrap_or(i64::MAX);
+            // An address book's card is counted with its index rows
+            // ([`crate::contacts::IndexRow::stored_bytes`]), so the index
+            // never takes the store past the caps.
+            let row = contacts.then(|| crate::contacts::index_row(item.raw));
+            let accounted = item.raw.len()
+                + row
+                    .as_ref()
+                    .map_or(0, crate::contacts::IndexRow::stored_bytes);
+            let size = i64::try_from(accounted).unwrap_or(i64::MAX);
             let old: Option<i64> = tx
                 .prepare_cached(
                     "SELECT size FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
@@ -494,6 +512,14 @@ impl Store {
             .execute(params![
                 id.0, account.0, item.href, item.key, item.etag, size, at, item.raw
             ])?;
+            if let Some(row) = &row {
+                let item_id: i64 = tx
+                    .prepare_cached(
+                        "SELECT id FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
+                    )?
+                    .query_row(params![id.0, item.key], |r| r.get(0))?;
+                super::contacts::index_item(&tx, item_id, id.0, account.0, row)?;
+            }
             (in_collection, in_account, in_owner) = next;
             done.stored += 1;
         }
@@ -666,10 +692,18 @@ impl Store {
 #[cfg(test)]
 pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
 
-/// Deletes every DAV row of account `id` (inside the caller's transaction):
-/// the account is removed, or now points at another mail host.
+/// Deletes every DAV row of account `id` (inside the caller's transaction),
+/// with its contacts index and its Recently Written To (which belong to the
+/// mail host too): the account is removed, or now points at another mail
+/// host.
 pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) -> Result<()> {
+    tx.execute("DELETE FROM contact_emails WHERE account_id = ?1", [id.0])?;
+    tx.execute("DELETE FROM contact_index WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM dav_collections WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        "DELETE FROM recent_recipients WHERE account_id = ?1",
+        [id.0],
+    )?;
     Ok(())
 }

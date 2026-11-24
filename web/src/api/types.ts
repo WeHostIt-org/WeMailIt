@@ -1227,7 +1227,8 @@ export type SaveOutcome = "saved" | "cancelled";
  * itself, not because the person did something. The server then checks the session without
  * counting the read as activity (`X-Passive-Request: 1`), so an unattended window lets the
  * session idle out. Only the accounts, folders, conversation list and conversation reads
- * take it; the desktop app has no sessions and ignores it.
+ * take it (and the sender check, `checkSenders`); the desktop app has no sessions and
+ * ignores it.
  */
 export interface ReadOptions {
   byItself?: boolean;
@@ -1237,7 +1238,7 @@ export interface ReadOptions {
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
  * above throw an `ApiError` whose message can be shown as it is.
  */
-export interface MailClient {
+export interface MailClient extends ContactsMethods {
   limits(): Promise<MailLimits>;
   /** Never throws: a network failure is `{ kind: "ambiguous" }`. */
   send(accountId: string, request: SendRequestWire): Promise<SendResult>;
@@ -1324,6 +1325,237 @@ export interface MailClient {
    * (paths `rule.conditions[0]` …).
    */
   applyFilter?(accountId: string, request: FilterApplyRequestWire): Promise<FilterApplyResultWire>;
+}
+
+// ---------------------------------------------------------------------------
+// Contacts (round one: read-only address books, completion, the sender check)
+// ---------------------------------------------------------------------------
+// Every text below comes from the mail server (the address books are SOGo's):
+// show it as text only, never as HTML, and build links only from the
+// validated fields (`dial`, `websites`, email addresses).
+
+/** Wire: `AddressBookView`. */
+export interface AddressBookWire {
+  id: string;
+  accountId: string;
+  /** Its name on the mail server. */
+  name: string;
+  /** Read-only on the server too (every book is read-only in WeMailIt for now). */
+  readOnly: boolean;
+  /** Contacts stored (lists left out). */
+  contacts: number;
+  lastSyncedAt?: number | null;
+}
+
+/** Wire: `ContactsSyncStateName`. */
+export type ContactsSyncState = "idle" | "running" | "finished";
+
+/** Wire: `ContactsOutcomeName`. */
+export type ContactsOutcome =
+  "synced" | "none_found" | "sign_in_refused" | "unavailable" | "too_large_to_keep" | "failed";
+
+/** Wire: `TriedView`: one address asked while looking for address books. */
+export interface ContactsTriedWire {
+  url: string;
+  /** `not_found`, `redirect_refused`, `not_dav`, `no_principal` or `no_home`. */
+  reason: string;
+}
+
+/** Wire: `ContactsSyncView`: the contacts sync of one account. */
+export interface ContactsSyncWire {
+  state: ContactsSyncState;
+  /** A contacts sync of the account runs now (pressed, or with background sync). */
+  running: boolean;
+  /** The running sync was started by background sync (false when none runs). */
+  background: boolean;
+  /** When the account’s contacts were last brought up to date (Unix seconds); null: never. */
+  lastSyncedAt?: number | null;
+  /** Contacts of the account stored now. */
+  contacts: number;
+  startedAt?: number | null;
+  /** Running: still finding the address books. */
+  finding: boolean;
+  booksDone: number;
+  booksTotal: number;
+  finishedAt?: number | null;
+  outcome?: ContactsOutcome | null;
+  /** `synced`: every address book completely up to date. */
+  complete: boolean;
+  tried: ContactsTriedWire[];
+  /** `unavailable`: `unreachable`, `no_answer`, `not_https`, `tls` or `not_allowed`. */
+  reason?: string | null;
+  /** `too_large_to_keep`: `collection`, `account` or `owner`. */
+  limit?: string | null;
+  errorCode?: string | null;
+  /** `failed`: WeMailIt's fixed text. */
+  errorMessage?: string | null;
+}
+
+/** Wire: `AccountBooksView`. */
+export interface AccountBooksWire {
+  accountId: string;
+  books: AddressBookWire[];
+  sync: ContactsSyncWire;
+}
+
+/** Wire: `AddressBooksView`. */
+export interface AddressBooksWire {
+  accounts: AccountBooksWire[];
+}
+
+/** Wire: `ContactSortName`. */
+export type ContactSort = "first_name" | "last_name";
+
+/** Wire: `ContactQueryRequest`. The words travel in the body. */
+export interface ContactQueryWire {
+  q?: string;
+  accountId?: string;
+  bookId?: string;
+  sort?: ContactSort;
+  offset?: number;
+  limit?: number;
+}
+
+/** Wire: `ContactSummaryView`. */
+export interface ContactSummaryWire {
+  id: string;
+  bookId: string;
+  accountId: string;
+  /** Empty: none (show the email address or the company). */
+  name: string;
+  /** "Okafor, Mira" when sorted by last name. */
+  listedName: string;
+  /** `A` to `Z`, or `#`. */
+  letter: string;
+  email?: string | null;
+  company: string;
+  readOnly: boolean;
+}
+
+/** Wire: `ContactPageView`. */
+export interface ContactPageWire {
+  items: ContactSummaryWire[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** Wire: `LabelView`. */
+export interface ContactLabelWire {
+  /** `work`, `home`, `mobile`, `fax`, `other` or `custom`. */
+  kind: string;
+  /** `custom`: the card's own label. */
+  custom?: string | null;
+}
+
+/** Wire: `CardView`: what WeMailIt reads of a card. */
+export interface ContactCardWire {
+  /** `2.1`, `3.0`, `4.0` or `other`. */
+  version: string;
+  oldVersion: boolean;
+  formattedName: string;
+  name: { family: string; given: string; additional: string; prefix: string; suffix: string };
+  nickname: string;
+  company: string;
+  title: string;
+  emails: { label: ContactLabelWire; address: string }[];
+  /** `dial`: digits for `tel:`/`sms:`, only when the number is plain. */
+  phones: { label: ContactLabelWire; text: string; dial?: string | null }[];
+  addresses: {
+    label: ContactLabelWire;
+    street: string;
+    locality: string;
+    region: string;
+    code: string;
+    country: string;
+  }[];
+  birthday?: { year?: number | null; month: number; day: number } | null;
+  /** `http` and `https` URLs only. */
+  websites: string[];
+  note: string;
+  hasPhoto: boolean;
+  /** A `data:` URL of a PNG, JPEG, GIF or WebP picture (never SVG). */
+  photo?: string | null;
+  /** `remote`, `too_large`, `not_picture` or `unreadable`. */
+  photoProblem?: string | null;
+  /** Fields WeMailIt cannot show; they stay on the server unchanged. */
+  unknownCount: number;
+  /** Their field names only (`X-SOCIALPROFILE`, `IMPP`), each once, never values. */
+  unknown: string[];
+}
+
+/** Wire: `ContactView`. */
+export interface ContactWire {
+  summary: ContactSummaryWire;
+  bookName: string;
+  /** null: the card cannot be read (`unreadable`). */
+  card?: ContactCardWire | null;
+  /** `not_vcard`, `encoding`, `nested` or `too_long`. */
+  unreadable?: string | null;
+}
+
+/** Wire: `CompletionContactView`. */
+export interface CompletionContactWire {
+  contactId: string;
+  name: string;
+  address: string;
+  label?: ContactLabelWire | null;
+  bookName: string;
+  lastSentAt?: number | null;
+}
+
+/** Wire: `RecentAddressView`: Recently Written To. */
+export interface RecentAddressWire {
+  address: string;
+  name?: string | null;
+  lastSentAt: number;
+}
+
+/** Wire: `CompletionView`. */
+export interface CompletionWire {
+  contacts: CompletionContactWire[];
+  recent: RecentAddressWire[];
+}
+
+/** Wire: `SenderRequest`. */
+export interface SenderQueryWire {
+  address: string;
+  name?: string | null;
+}
+
+/** Wire: `SenderMatchView`. */
+export interface SenderMatchWire {
+  address: string;
+  /** The contact saved with this address. */
+  saved?: {
+    contactId: string;
+    name: string;
+    bookName: string;
+    /** The name comes from an address book this account cannot change (shared with you). */
+    readOnly: boolean;
+  } | null;
+  /** Not saved, but a contact has the name the sender gives: show the real address with a warning. */
+  nameClash?: { contactId: string; name: string; addresses: string[] } | null;
+}
+
+/** Contacts, round one. Optional on `MailClient`: clients without them have no Contacts. */
+export interface ContactsMethods {
+  /** Every account's address books and contacts sync (nothing is asked of a server). */
+  addressBooks?(options?: ReadOptions): Promise<AddressBooksWire>;
+  /** Starts (or joins) a contacts sync of the account; answers with where it stands. */
+  syncContacts?(accountId: string): Promise<ContactsSyncWire>;
+  /** Where the contacts sync of the account stands. */
+  contactsSyncStatus?(accountId: string, options?: ReadOptions): Promise<ContactsSyncWire>;
+  /** A page of contacts, searched and sorted. */
+  queryContacts?(query: ContactQueryWire): Promise<ContactPageWire>;
+  /** One contact with its card. */
+  contact?(contactId: string): Promise<ContactWire>;
+  /** Address completion: contacts and Recently Written To. */
+  completeAddresses?(q: string, limit?: number): Promise<CompletionWire>;
+  /** The sender check of a message list (saved names, look-alikes). */
+  checkSenders?(senders: SenderQueryWire[], options?: ReadOptions): Promise<SenderMatchWire[]>;
+  /** Forgets one address, or all (`null`), from Recently Written To. */
+  forgetRecent?(address: string | null): Promise<number>;
 }
 
 export interface ApiClients {

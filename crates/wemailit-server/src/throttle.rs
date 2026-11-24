@@ -136,6 +136,17 @@ pub struct Policies {
     /// counting and applying) per signed-in user. Each request may look at
     /// up to 50 000 stored messages and change up to 1000.
     pub mail_filter_apply: WindowLimit,
+    /// Contacts reads (`/mail/address-books`, `/mail/contacts/query`, one
+    /// contact, the sync status, the sender check and forgetting a recent
+    /// address) per signed-in user. Nothing here asks a server: it bounds
+    /// the store work.
+    pub mail_contacts: WindowLimit,
+    /// Address completion (`POST /mail/contacts/complete`) per signed-in
+    /// user: one request per pause in typing.
+    pub mail_contacts_complete: WindowLimit,
+    /// Contacts syncs started (`POST /mail/accounts/{accountId}/contacts/sync`)
+    /// per signed-in user; each finds and downloads address books.
+    pub mail_contacts_sync: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -236,6 +247,12 @@ impl Default for Policies {
             mail_images: WindowLimit::per_minute(30),
             mail_filters: WindowLimit::per_minute(30),
             mail_filter_apply: WindowLimit::per_minute(20),
+            mail_contacts: WindowLimit::per_minute(300),
+            mail_contacts_complete: WindowLimit::per_minute(300),
+            mail_contacts_sync: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -298,6 +315,12 @@ pub enum Scope {
     MailFilters,
     /// Apply To Mail Already Here requests per signed-in user.
     MailFilterApply,
+    /// Contacts reads per signed-in user.
+    MailContacts,
+    /// Address completions per signed-in user.
+    MailContactsComplete,
+    /// Contacts syncs started per signed-in user.
+    MailContactsSync,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

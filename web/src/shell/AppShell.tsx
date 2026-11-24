@@ -13,6 +13,12 @@ import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts
 import type { ComposeServices } from "../compose/composeApi.ts";
 import { ComposeProvider } from "../compose/ComposeContext.tsx";
 import { PopOut } from "../compose/PopOut.tsx";
+import {
+  ContactsNavContext,
+  useContactsClient,
+  type ContactsNav,
+} from "../contacts/contactsClient.ts";
+import { ContactsWindow } from "../contacts/ContactsWindow.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
 import { BY_ITSELF } from "../mail/source.ts";
@@ -153,6 +159,28 @@ export function AppShell({
       }
     : undefined;
   const [module, setModule] = useState<ModuleId>("mail");
+  // Contacts (round one): the window, and Open Contact from a message.
+  const contactsClient = useContactsClient();
+  const [contactShow, setContactShow] = useState<{ contactId: string; n: number } | null>(null);
+  const contactsNav = useMemo<ContactsNav | null>(
+    () =>
+      contactsClient
+        ? {
+            openContact: (contactId: string) => {
+              setContactShow((s) => ({ contactId, n: (s?.n ?? 0) + 1 }));
+              setModule("contacts");
+            },
+          }
+        : null,
+    [contactsClient, setModule],
+  );
+  const showMail = useCallback(() => {
+    setModule("mail");
+  }, [setModule]);
+  // Once opened, the Contacts window stays in the page while another module is shown, so
+  // its address book, search, sort, choice and scroll are there when it is shown again.
+  const [contactsOpened, setContactsOpened] = useState(false);
+  if (module === "contacts" && contactsClient && !contactsOpened) setContactsOpened(true);
   const runSync = useCallback(() => {
     if (!onSync) return;
     setSyncState({ kind: "syncing" });
@@ -170,6 +198,7 @@ export function AppShell({
   }, [onSync, refreshBackground]);
   // When the person last used the window (pointer, keys or focus); opening it counts.
   const lastUse = useLastUse();
+  const recentlyUsed = () => Date.now() - lastUse.current <= RECENT_USE_MS;
   // Back online (design/mockups/background-sync.html, view 4): the status is asked again
   // (a passive request). A sync starts at once only when the person used the window within
   // RECENT_USE_MS, so an unattended window sends nothing in their name; otherwise the
@@ -350,137 +379,162 @@ export function AppShell({
 
   return (
     <LayoutContext value={layout}>
-      <AccountMarksContext value={marks}>
-        <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
-          <PopOut>
-            {module === "settings" && settings ? (
-              <div className="app app--settings" data-layout={layout.mode}>
-                {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
-                {!narrow && (
-                  <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-                )}
-                {settings({
-                  onBack: () => {
-                    setModule("mail");
-                  },
-                  owner: overview?.owner,
-                  onSyncSaved: refreshBackground,
-                })}
-              </div>
-            ) : (
-              <div
-                className="app"
-                data-layout={layout.mode}
-                data-keyboard={layout.keyboard ? "open" : undefined}
-              >
-                {!narrow && (
-                  <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-                )}
-                {!phone && (
-                  <TopBar
-                    overview={overview}
-                    prefs={prefs}
-                    searchRef={searchRef}
-                    search={searchBox}
-                    account={account}
-                    sync={sync}
-                    password={password}
-                    drawer={narrow ? drawerButton : undefined}
-                  />
-                )}
-
-                {module === "mail" ? (
-                  overview ? (
-                    <MailView
+      <ContactsNavContext value={contactsNav}>
+        <AccountMarksContext value={marks}>
+          <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
+            <PopOut>
+              {module === "settings" && settings ? (
+                <div className="app app--settings" data-layout={layout.mode}>
+                  {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
+                  {!narrow && (
+                    <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+                  )}
+                  {settings({
+                    onBack: () => {
+                      setModule("mail");
+                    },
+                    owner: overview?.owner,
+                    onSyncSaved: refreshBackground,
+                  })}
+                </div>
+              ) : (
+                <div
+                  className="app"
+                  data-layout={layout.mode}
+                  data-keyboard={layout.keyboard ? "open" : undefined}
+                >
+                  {!narrow && (
+                    <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+                  )}
+                  {!phone && (
+                    <TopBar
                       overview={overview}
-                      listReload={backgroundReload}
-                      onListInfo={setListInfo}
-                      search={searchBox ? searchQuery : ""}
-                      onClearSearch={clearSearch}
-                      {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                      folderSlot={narrow ? folderSlot : null}
-                      onFolderChosen={closeDrawer}
-                      phone={phoneChrome}
+                      prefs={prefs}
+                      searchRef={searchRef}
+                      search={searchBox}
+                      account={account}
+                      sync={sync}
+                      password={password}
+                      drawer={
+                        narrow
+                          ? module === "contacts"
+                            ? { ...drawerButton, label: "Address Books" }
+                            : module === "mail"
+                              ? drawerButton
+                              : { ...drawerButton, label: "Menu" }
+                          : undefined
+                      }
                     />
-                  ) : (
+                  )}
+
+                  {module === "mail" ? (
+                    overview ? (
+                      <MailView
+                        overview={overview}
+                        listReload={backgroundReload}
+                        onListInfo={setListInfo}
+                        search={searchBox ? searchQuery : ""}
+                        onClearSearch={clearSearch}
+                        {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                        folderSlot={narrow ? folderSlot : null}
+                        onFolderChosen={closeDrawer}
+                        phone={phoneChrome}
+                      />
+                    ) : (
+                      <main className="workspace-message" id="main">
+                        {kept.error !== null ? (
+                          <p role="alert">Cannot load mail: {kept.error}</p>
+                        ) : (
+                          <p role="status">Loading Mail…</p>
+                        )}
+                      </main>
+                    )
+                  ) : module === "contacts" && contactsClient ? null : (
                     <main className="workspace-message" id="main">
-                      {kept.error !== null ? (
-                        <p role="alert">Cannot load mail: {kept.error}</p>
-                      ) : (
-                        <p role="status">Loading Mail…</p>
+                      {phone && (
+                        <header className="appbar module-appbar">
+                          <button
+                            type="button"
+                            className="icon-btn tap"
+                            aria-label="Folders"
+                            aria-haspopup="dialog"
+                            aria-expanded={drawerOpen}
+                            onClick={drawerButton.onOpen}
+                          >
+                            <Icon name="menu" size="lg" />
+                          </button>
+                          <div className="appbar-title">
+                            <span className="appbar-name">{activeModule?.label}</span>
+                          </div>
+                        </header>
+                      )}
+                      {activeModule && (
+                        <ModuleEmptyState
+                          module={activeModule}
+                          {...(module === "settings" ? { engine, onRetryEngine } : {})}
+                        />
                       )}
                     </main>
-                  )
-                ) : (
-                  <main className="workspace-message" id="main">
-                    {phone && (
-                      <header className="appbar module-appbar">
-                        <button
-                          type="button"
-                          className="icon-btn tap"
-                          aria-label="Folders"
-                          aria-haspopup="dialog"
-                          aria-expanded={drawerOpen}
-                          onClick={drawerButton.onOpen}
-                        >
-                          <Icon name="menu" size="lg" />
-                        </button>
-                        <div className="appbar-title">
-                          <span className="appbar-name">{activeModule?.label}</span>
-                        </div>
-                      </header>
-                    )}
-                    {activeModule && (
-                      <ModuleEmptyState
-                        module={activeModule}
-                        {...(module === "settings" ? { engine, onRetryEngine } : {})}
-                      />
-                    )}
-                  </main>
-                )}
+                  )}
 
-                {!narrow && (
-                  <StatusBar
-                    overview={overview}
-                    listInfo={module === "mail" ? listInfo : null}
-                    engine={engine}
-                    nextSync={sync ? background.status?.next : null}
-                  />
-                )}
-                {narrow && (
-                  <Drawer
-                    open={drawerOpen}
-                    onClose={closeDrawer}
-                    overview={overview}
-                    prefs={prefs}
-                    account={account}
-                    module={module}
-                    onModule={setModule}
-                    engine={engine}
-                    folderSlot={setFolderSlot}
-                  />
-                )}
-              </div>
-            )}
-            {changingPassword && desktopAccounts && (
-              <ChangePasswordDialog
-                client={desktopAccounts.client}
-                account={changingPassword}
-                onClose={() => {
-                  setChangingPassword(null);
-                }}
-                onSaved={(saved) => {
-                  setChangingPassword(null);
-                  setAccountsRevision((n) => n + 1);
-                  desktopAccounts.toast(
-                    `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
-                  );
-                }}
-              />
-            )}
-          </PopOut>
-        </ComposeProvider>
-      </AccountMarksContext>
+                  {contactsClient && contactsOpened && (
+                    <ContactsWindow
+                      client={contactsClient}
+                      phone={phone}
+                      drawer={phone ? drawerButton : undefined}
+                      folderSlot={narrow ? folderSlot : null}
+                      onBookChosen={closeDrawer}
+                      show={contactShow}
+                      online={online}
+                      visible={module === "contacts"}
+                      recentlyUsed={recentlyUsed}
+                      onShowMail={showMail}
+                    />
+                  )}
+
+                  {!narrow && (
+                    <StatusBar
+                      overview={overview}
+                      listInfo={module === "mail" ? listInfo : null}
+                      engine={engine}
+                      nextSync={sync ? background.status?.next : null}
+                    />
+                  )}
+                  {narrow && (
+                    <Drawer
+                      open={drawerOpen}
+                      onClose={closeDrawer}
+                      overview={overview}
+                      prefs={prefs}
+                      account={account}
+                      module={module}
+                      onModule={setModule}
+                      engine={engine}
+                      folderSlot={setFolderSlot}
+                    />
+                  )}
+                </div>
+              )}
+              {changingPassword && desktopAccounts && (
+                <ChangePasswordDialog
+                  client={desktopAccounts.client}
+                  account={changingPassword}
+                  onClose={() => {
+                    setChangingPassword(null);
+                  }}
+                  onSaved={(saved) => {
+                    setChangingPassword(null);
+                    setAccountsRevision((n) => n + 1);
+                    desktopAccounts.toast(
+                      `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+                    );
+                  }}
+                />
+              )}
+            </PopOut>
+          </ComposeProvider>
+        </AccountMarksContext>
+      </ContactsNavContext>
     </LayoutContext>
   );
 }

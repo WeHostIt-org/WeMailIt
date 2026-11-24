@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use super::contacts as ct;
 use super::error::{CommandError, FieldError};
 use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
@@ -106,6 +107,39 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_apply_filter",
         "post",
         "/mail/accounts/{accountId}/filters/apply",
+        200,
+    ),
+    ("mail_address_books", "get", "/mail/address-books", 200),
+    (
+        "mail_contacts_sync",
+        "post",
+        "/mail/accounts/{accountId}/contacts/sync",
+        200,
+    ),
+    (
+        "mail_contacts_sync_status",
+        "get",
+        "/mail/accounts/{accountId}/contacts/sync",
+        200,
+    ),
+    ("mail_contacts_query", "post", "/mail/contacts/query", 200),
+    ("mail_contact", "get", "/mail/contacts/{contactId}", 200),
+    (
+        "mail_contacts_complete",
+        "post",
+        "/mail/contacts/complete",
+        200,
+    ),
+    (
+        "mail_contacts_senders",
+        "post",
+        "/mail/contacts/senders",
+        200,
+    ),
+    (
+        "mail_contacts_forget_recent",
+        "post",
+        "/mail/contacts/recent/forget",
         200,
     ),
 ];
@@ -647,6 +681,289 @@ fn filters_save_result(full: bool) -> flt::FiltersSaveResult {
     }
 }
 
+fn label(kind: &str, custom: bool) -> ct::LabelView {
+    ct::LabelView {
+        kind: kind.into(),
+        custom: custom.then(|| "Studio".into()),
+    }
+}
+
+/// A contacts sync: every optional field filled (`full`), or idle.
+fn contacts_sync(full: bool, outcome: ct::ContactsOutcomeName) -> ct::ContactsSyncView {
+    ct::ContactsSyncView {
+        state: if full {
+            ct::ContactsSyncStateName::Finished
+        } else {
+            ct::ContactsSyncStateName::Idle
+        },
+        contacts: 3,
+        started_at: full.then_some(1_700_000_000),
+        finding: false,
+        books_done: 1,
+        books_total: 2,
+        finished_at: full.then_some(1_700_000_010),
+        outcome: full.then_some(outcome),
+        complete: full,
+        tried: if full {
+            vec![ct::TriedView {
+                url: "https://mail.example.com/.well-known/carddav".into(),
+                reason: "not_found".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        reason: full.then(|| "unreachable".into()),
+        limit: full.then(|| "account".into()),
+        error_code: full.then(|| "busy".into()),
+        error_message: full.then(|| "Busy.".into()),
+        running: full,
+        background: full,
+        last_synced_at: full.then_some(1_700_000_010),
+    }
+}
+
+fn contact_summary(full: bool) -> ct::ContactSummaryView {
+    ct::ContactSummaryView {
+        id: "21".into(),
+        book_id: "4".into(),
+        account_id: "1".into(),
+        name: "Mira Okafor".into(),
+        listed_name: "Okafor, Mira".into(),
+        letter: "O".into(),
+        email: full.then(|| "mira@example.com".into()),
+        company: String::new(),
+        read_only: full,
+    }
+}
+
+fn contact_view(full: bool) -> ct::ContactView {
+    ct::ContactView {
+        summary: contact_summary(full),
+        book_name: "Personal".into(),
+        card: full.then(|| ct::CardView {
+            version: "4.0".into(),
+            old_version: false,
+            formatted_name: "Mira Okafor".into(),
+            name: ct::NamePartsView {
+                family: "Okafor".into(),
+                given: "Mira".into(),
+                additional: String::new(),
+                prefix: String::new(),
+                suffix: String::new(),
+            },
+            nickname: String::new(),
+            company: "Okafor Design".into(),
+            title: "Designer".into(),
+            emails: vec![ct::CardEmailView {
+                label: label("work", false),
+                address: "mira@example.com".into(),
+            }],
+            phones: vec![ct::CardPhoneView {
+                label: label("custom", true),
+                text: "+44 20 7946 0958".into(),
+                dial: Some("+442079460958".into()),
+            }],
+            addresses: vec![ct::CardAddressView {
+                label: label("home", false),
+                street: "1 High Street".into(),
+                locality: "London".into(),
+                region: String::new(),
+                code: "N1".into(),
+                country: "United Kingdom".into(),
+            }],
+            birthday: Some(ct::BirthdayView {
+                year: Some(1990),
+                month: 4,
+                day: 2,
+            }),
+            websites: vec!["https://example.com/".into()],
+            note: "Met at the fair.".into(),
+            has_photo: true,
+            photo: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+            photo_problem: Some("too_large".into()),
+            unknown_count: 1,
+            unknown: vec!["X-SOMETHING".into()],
+        }),
+        unreadable: full.then(|| "encoding".into()),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one result per contacts command
+fn contacts_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_address_books",
+                200,
+                to_value(ct::AddressBooksView {
+                    accounts: vec![ct::AccountBooksView {
+                        account_id: "1".into(),
+                        books: vec![ct::AddressBookView {
+                            id: "4".into(),
+                            account_id: "1".into(),
+                            name: "Personal".into(),
+                            read_only: full,
+                            contacts: 3,
+                            last_synced_at: full.then_some(1_700_000_000),
+                        }],
+                        sync: contacts_sync(full, ct::ContactsOutcomeName::Synced),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_sync",
+                200,
+                to_value(contacts_sync(full, ct::ContactsOutcomeName::NoneFound)),
+                full,
+            ),
+            (
+                "mail_contacts_sync_status",
+                200,
+                to_value(contacts_sync(full, ct::ContactsOutcomeName::Failed)),
+                full,
+            ),
+            (
+                "mail_contacts_query",
+                200,
+                to_value(ct::ContactPageView {
+                    items: vec![contact_summary(full)],
+                    total: 1,
+                    offset: 0,
+                    limit: 200,
+                }),
+                full,
+            ),
+            ("mail_contact", 200, to_value(contact_view(full)), full),
+            (
+                "mail_contacts_complete",
+                200,
+                to_value(ct::CompletionView {
+                    contacts: vec![ct::CompletionContactView {
+                        contact_id: "21".into(),
+                        name: "Mira Okafor".into(),
+                        address: "mira@example.com".into(),
+                        label: full.then(|| label("work", false)),
+                        book_name: "Personal".into(),
+                        last_sent_at: full.then_some(1_700_000_000),
+                    }],
+                    recent: vec![ct::RecentAddressView {
+                        address: "quinn@example.org".into(),
+                        name: full.then(|| "Quinn".into()),
+                        last_sent_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_senders",
+                200,
+                to_value(ct::SendersView {
+                    senders: vec![ct::SenderMatchView {
+                        address: "mira@example.com".into(),
+                        saved: full.then(|| ct::SavedSenderView {
+                            contact_id: "21".into(),
+                            name: "Mira Okafor".into(),
+                            book_name: "Personal".into(),
+                            read_only: full,
+                        }),
+                        name_clash: full.then(|| ct::NameClashView {
+                            contact_id: "21".into(),
+                            name: "Mira Okafor".into(),
+                            addresses: vec!["mira@example.com".into()],
+                        }),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_forget_recent",
+                200,
+                to_value(ct::ForgottenView { forgotten: 1 }),
+                full,
+            ),
+        ]);
+    }
+    // Every state and outcome is one the contract knows.
+    for outcome in [
+        ct::ContactsOutcomeName::Synced,
+        ct::ContactsOutcomeName::NoneFound,
+        ct::ContactsOutcomeName::SignInRefused,
+        ct::ContactsOutcomeName::Unavailable,
+        ct::ContactsOutcomeName::TooLargeToKeep,
+        ct::ContactsOutcomeName::Failed,
+    ] {
+        all.push((
+            "mail_contacts_sync_status",
+            200,
+            to_value(contacts_sync(true, outcome)),
+            true,
+        ));
+    }
+    let mut running = contacts_sync(false, ct::ContactsOutcomeName::Synced);
+    running.state = ct::ContactsSyncStateName::Running;
+    all.push(("mail_contacts_sync", 200, to_value(running), false));
+    all
+}
+
+fn contacts_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        ("mail_address_books", to_value(NoArgs {})),
+        (
+            "mail_contacts_sync",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_contacts_sync_status",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_contacts_query",
+            to_value(ct::QueryArgs {
+                request: ct::ContactQueryRequest {
+                    q: "mira".into(),
+                    account_id: Some(1),
+                    book_id: Some(4),
+                    sort: ct::ContactSortName::LastName,
+                    offset: 0,
+                    limit: Some(50),
+                },
+            }),
+        ),
+        ("mail_contact", to_value(ct::ContactArgs { contact_id: 21 })),
+        (
+            "mail_contacts_complete",
+            to_value(ct::CompleteArgs {
+                request: ct::CompleteRequest {
+                    q: "mi".into(),
+                    limit: Some(8),
+                },
+            }),
+        ),
+        (
+            "mail_contacts_senders",
+            to_value(ct::SendersArgs {
+                request: ct::SendersRequest {
+                    senders: vec![ct::SenderRequest {
+                        address: "mira@example.com".into(),
+                        name: Some("Mira".into()),
+                    }],
+                },
+            }),
+        ),
+        (
+            "mail_contacts_forget_recent",
+            to_value(ct::ForgetArgs {
+                request: ct::ForgetRecentRequest {
+                    address: Some("quinn@example.org".into()),
+                    all: false,
+                },
+            }),
+        ),
+    ]
+}
+
 /// Results of each command: (command, status, value, every optional field
 /// filled).
 #[allow(clippy::too_many_lines)] // One entry per command.
@@ -849,13 +1166,14 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
         to_value(SyncResultView::running()),
         true,
     ));
+    all.extend(contacts_results());
     all
 }
 
 /// Arguments of each command with every field given.
 #[allow(clippy::too_many_lines)] // One entry per command.
 fn full_arguments() -> Vec<(&'static str, Value)> {
-    vec![
+    let mut all = vec![
         ("mail_accounts", to_value(NoArgs {})),
         ("mail_folders", to_value(AccountArgs { account_id: 1 })),
         (
@@ -979,7 +1297,9 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                 },
             }),
         ),
-    ]
+    ];
+    all.extend(contacts_arguments());
+    all
 }
 
 /// Every error the commands build (the engine's mapped ones included).
@@ -1150,6 +1470,16 @@ fn the_smallest_arguments_match_too() {
             "mail_apply_filter",
             json!({ "accountId": 1, "request": { "mode": "count", "rule": to_value(filter_rule()) } }),
         ),
+        ("mail_contacts_query", json!({ "request": {} })),
+        ("mail_contacts_complete", json!({ "request": { "q": "m" } })),
+        (
+            "mail_contacts_senders",
+            json!({ "request": { "senders": [] } }),
+        ),
+        (
+            "mail_contacts_forget_recent",
+            json!({ "request": { "all": true } }),
+        ),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...
@@ -1166,6 +1496,18 @@ fn the_smallest_arguments_match_too() {
             }
             "mail_apply_filter" => {
                 serde_json::from_value::<flt::ApplyFilterArgs>(args.clone()).map(drop)
+            }
+            "mail_contacts_query" => {
+                serde_json::from_value::<ct::QueryArgs>(args.clone()).map(drop)
+            }
+            "mail_contacts_complete" => {
+                serde_json::from_value::<ct::CompleteArgs>(args.clone()).map(drop)
+            }
+            "mail_contacts_senders" => {
+                serde_json::from_value::<ct::SendersArgs>(args.clone()).map(drop)
+            }
+            "mail_contacts_forget_recent" => {
+                serde_json::from_value::<ct::ForgetArgs>(args.clone()).map(drop)
             }
             _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
         };

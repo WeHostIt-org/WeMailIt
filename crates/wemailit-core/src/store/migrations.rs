@@ -481,6 +481,71 @@ CREATE TRIGGER dav_items_resized AFTER UPDATE OF size, collection_id ON dav_item
      WHERE id = NEW.collection_id;
 END;
 ",
+    // 9: contacts (`crate::contacts`). `contact_index` holds, per stored
+    //    card of an address book, what listing, search and completion need
+    //    (written in the same transaction as the card, removed with it by
+    //    the foreign key); `contact_emails` the addresses of a card (at
+    //    most 20) with their label, order and words, for completion and the
+    //    sender check (neither reads a card); `recent_recipients` the
+    //    addresses messages were sent to (Recently Written To), per account
+    //    and the mail host it pointed at (removed when the host changes;
+    //    at most 500 per account). Address book items
+    //    stored before the index existed are dropped with their sync
+    //    state, so the next sync fetches and indexes them (no release ever
+    //    stored any).
+    r"
+CREATE TABLE contact_index (
+    item_id         INTEGER PRIMARY KEY REFERENCES dav_items(id) ON DELETE CASCADE,
+    collection_id   INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    is_group        INTEGER NOT NULL DEFAULT 0,
+    name            TEXT    NOT NULL,
+    name_last_first TEXT    NOT NULL,
+    first_email     TEXT,
+    company         TEXT    NOT NULL,
+    sort_first      TEXT    NOT NULL,
+    sort_last       TEXT    NOT NULL,
+    letter_first    TEXT    NOT NULL,
+    letter_last     TEXT    NOT NULL,
+    name_key        TEXT    NOT NULL,
+    name_text       TEXT    NOT NULL,
+    search_text     TEXT    NOT NULL,
+    email_count     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX contact_index_collection ON contact_index (collection_id);
+CREATE INDEX contact_index_account ON contact_index (account_id);
+CREATE INDEX contact_index_name_key ON contact_index (name_key);
+
+CREATE TABLE contact_emails (
+    item_id      INTEGER NOT NULL REFERENCES contact_index(item_id) ON DELETE CASCADE,
+    account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address_key  TEXT    NOT NULL,
+    address      TEXT    NOT NULL,
+    position     INTEGER NOT NULL,
+    label_kind   TEXT    NOT NULL,
+    label_custom TEXT,
+    search       TEXT    NOT NULL,
+    PRIMARY KEY (item_id, address_key)
+);
+CREATE INDEX contact_emails_address ON contact_emails (address_key);
+
+CREATE TABLE recent_recipients (
+    account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host         TEXT    NOT NULL,
+    address_key  TEXT    NOT NULL,
+    address      TEXT    NOT NULL,
+    name         TEXT,
+    last_sent_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, address_key)
+);
+CREATE INDEX recent_recipients_account ON recent_recipients (account_id, last_sent_at);
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'contacts');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'contacts';
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

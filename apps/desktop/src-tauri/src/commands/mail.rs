@@ -86,6 +86,14 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_filters",
     "mail_save_filters",
     "mail_apply_filter",
+    "mail_address_books",
+    "mail_contacts_sync",
+    "mail_contacts_sync_status",
+    "mail_contacts_query",
+    "mail_contact",
+    "mail_contacts_complete",
+    "mail_contacts_senders",
+    "mail_contacts_forget_recent",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -147,6 +155,9 @@ struct State {
     image_loads: Window,
     filters: Window,
     filter_apply: Window,
+    contacts: Window,
+    contacts_complete: Window,
+    contacts_sync: Window,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -378,6 +389,22 @@ impl MailHost {
     /// Counts one Apply To Mail Already Here request.
     pub(super) fn hit_filter_apply(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.filter_apply, |p| p.filter_apply)
+    }
+
+    /// Counts one contacts read (every contacts command but completion and
+    /// starting a sync), before anything is looked at.
+    pub(super) fn hit_contacts(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts, |p| p.contacts)
+    }
+
+    /// Counts one address completion, before anything is looked at.
+    pub(super) fn hit_contacts_complete(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_complete, |p| p.contacts_complete)
+    }
+
+    /// Counts one contacts sync started, before anything is looked at.
+    pub(super) fn hit_contacts_sync(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_sync, |p| p.contacts_sync)
     }
 
     /// One of the mail action slots (as `mail_set_flags` and `mail_move`).
@@ -612,6 +639,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_filters" => to_json(super::filters::filters(host, parse(args)?).await),
         "mail_save_filters" => to_json(super::filters::save_filters(host, args).await),
         "mail_apply_filter" => to_json(super::filters::apply_filter(host, args).await),
+        name if super::contacts::CONTACTS_COMMANDS.contains(&name) => {
+            super::contacts::dispatch(host, name, args).await
+        }
         _ => Err(CommandError::not_found()),
     }
 }
@@ -1011,7 +1041,11 @@ pub fn background_sync_config() -> BackgroundSyncConfig {
 /// epoch is the credential token. A sync takes the one sync slot (see
 /// [`SyncSlots`]: a Sync of the same account pressed meanwhile joins it, one
 /// of another account makes it give way) and records what it found with
-/// [`MailHost::after_sync`] in [`SyncMode::Background`].
+/// [`MailHost::after_sync`] in [`SyncMode::Background`]. After a mail sync
+/// that worked, the account's contacts sync runs (when the engine finds it
+/// due) in the slot taken again with
+/// [`SyncSlots::begin_background_after`]: any Sync pressed makes it give
+/// way.
 ///
 /// Holds the host weakly: the loop it drives is owned by the host.
 #[derive(Debug)]
@@ -1113,7 +1147,30 @@ impl BackgroundHost for DesktopSync {
         });
         let _ = slot.until_give_way(recording).await;
         // The slot is let go before a Sync that joined answers with this.
-        slot.finish(Shared { epoch, result })
+        let attempt = slot.finish(Shared { epoch, result });
+        // Then the account's contacts (when due), in the slot taken again:
+        // never beside the mail sync, and any Sync pressed meanwhile (also
+        // of this account) makes it give way. Its outcome never changes the
+        // mail schedule or the saved password.
+        if attempt == Attempt::Synced {
+            if let Some(after) = host.inner.sync_slots.begin_background_after(&(), account) {
+                match after
+                    .until_give_way(mail.sync_contacts_in_background(account))
+                    .await
+                {
+                    Some(Err(e)) => tracing::warn!(
+                        account = account.0,
+                        code = e.code.as_str(),
+                        "background contacts sync failed"
+                    ),
+                    None => {
+                        tracing::debug!(account = account.0, "background contacts sync gave way");
+                    }
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+        attempt
     }
 }
 

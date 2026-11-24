@@ -54,14 +54,15 @@ use crate::mime::{
     extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
 };
 mod actions;
+mod contacts;
 mod dav;
 
 use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
-    Conversation, ConversationId, ConversationPage, DavCollectionId, EmailAddress, FlagChange,
-    Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus,
-    MessageBody, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome,
-    SearchPage, SearchQuery, SendReport, SentCopy, SyncOutcome,
+    Conversation, ConversationId, ConversationPage, DavCollectionId, DavItemId, EmailAddress,
+    FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome,
+    HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging,
+    RecordedSyncOutcome, SearchPage, SearchQuery, SendReport, SentCopy, SyncOutcome,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -1522,6 +1523,12 @@ struct Inner {
     /// Accounts with a DAV discovery or sync running (one each), or whose
     /// mail host is being changed; how to cancel it and see it end.
     dav_busy: Mutex<HashMap<AccountId, dav::DavRun>>,
+    /// Contacts syncs, running or ended, per owner and account
+    /// ([`crate::contacts`]).
+    contacts_runs: Mutex<HashMap<(OwnerId, AccountId), contacts::ContactsRun>>,
+    /// One contacts sync per owner at a time: several accounts sync one
+    /// after another, never at once ([`crate::contacts`]).
+    contacts_turns: Mutex<HashMap<OwnerId, Arc<tokio::sync::Mutex<()>>>>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -2067,6 +2074,8 @@ impl Engine {
                 secrets,
                 dav,
                 dav_busy: Mutex::new(HashMap::new()),
+                contacts_runs: Mutex::new(HashMap::new()),
+                contacts_turns: Mutex::new(HashMap::new()),
                 connector,
                 smtp,
                 sieve,
@@ -3651,6 +3660,7 @@ impl Scope {
         }
         self.inner().html_cache.forget_owner(&self.owner);
         self.inner().kept_loads.forget_owner(&self.owner);
+        self.forget_contacts_run(id);
         tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
     }
@@ -4541,6 +4551,22 @@ impl Scope {
             },
             None => None,
         };
+        // Recently Written To ([`crate::contacts`]): the recipients the
+        // server accepts, with the names they were written with.
+        let recipients: Vec<(String, Option<String>)> = draft
+            .to
+            .iter()
+            .chain(&draft.cc)
+            .chain(&draft.bcc)
+            .map(|a| {
+                let name = a
+                    .name
+                    .as_deref()
+                    .map(|n| crate::contacts::vcard::clean_line(n, 256))
+                    .filter(|n| !n.is_empty());
+                (a.address.clone(), name)
+            })
+            .collect();
         let result = Box::pin(self.submit(access, draft)).await;
         if let Some(key) = &key {
             self.record_send(account_id, key, &result).await;
@@ -4548,6 +4574,21 @@ impl Scope {
         // A retry with the key now finds the recorded outcome.
         drop(claim);
         let (report, composed) = result?;
+        let accepted: Vec<(String, Option<String>)> = recipients
+            .into_iter()
+            .filter(|(address, _)| {
+                report
+                    .accepted
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(address))
+            })
+            .collect();
+        // Recorded in a task of its own (it waits for the store), so the
+        // send answers at once, like the Sent copy below.
+        if !accepted.is_empty() {
+            let scope = self.clone();
+            tokio::spawn(async move { scope.record_recent(account_id, accepted).await });
+        }
 
         // The Sent copy waits for the sync lock: do it in the background, so the
         // caller learns at once that the message went out.
@@ -5512,6 +5553,109 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] for another owner's or a missing collection;
     /// [`ErrorCode::Internal`] if the store fails.
     DavItems => fn dav_items(collection: DavCollectionId, paging: Paging) -> Vec<crate::dav::DavItem>;
+
+    /// The address books of every account the handle sees (on each
+    /// account's current mail host), with each account's contacts sync and
+    /// how many contacts are stored ([`crate::contacts`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    AddressBooks => fn address_books() -> Vec<crate::contacts::AccountBooks>;
+
+    /// Starts a contacts sync of `account` (finding its address books on
+    /// its mail host, then syncing each; read-only), or joins the one
+    /// running, and waits for it at most `wait`. The sync goes on in a task
+    /// of its own; [`OwnerHandle::contacts_sync`] tells how it stands.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails. How the sync ended is in
+    /// the state, not an error.
+    SyncContacts => fn sync_contacts(account: AccountId, wait: Duration) -> crate::contacts::ContactsSync;
+
+    /// The contacts sync of `account`: running, ended (how), or none since
+    /// the engine started, and the contacts stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    ContactsSyncOf => fn contacts_sync(account: AccountId) -> crate::contacts::ContactsSync;
+
+    /// A page of contacts (lists left out) of every account the handle sees,
+    /// of one account, or of one address book, matching the search words,
+    /// in the order asked for. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account or address book,
+    /// [`ErrorCode::InvalidInput`] for text over
+    /// [`crate::contacts::MAX_QUERY_CHARS`] characters or
+    /// [`crate::contacts::MAX_QUERY_WORDS`] words, or a page size outside 1
+    /// to [`crate::contacts::MAX_CONTACTS_PAGE`], [`ErrorCode::Internal`] if
+    /// the store fails.
+    Contacts => fn contacts(query: crate::contacts::ContactQuery) -> crate::contacts::ContactPage;
+
+    /// One contact with its card read (photo checked), or why the card
+    /// cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact (or a list),
+    /// [`ErrorCode::Internal`] if the store fails.
+    Contact => fn contact(contact: DavItemId) -> crate::contacts::ContactCard;
+
+    /// Address completion: contacts and Recently Written To whose words
+    /// start with the words typed, at most `limit` of each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for text over the search limits,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CompleteAddresses => fn complete_addresses(text: String, limit: u32) -> crate::contacts::Completion;
+
+    /// What the contacts say about each sender: the contact saved with the
+    /// address, or a contact whose name the sender gives from another
+    /// address.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for more than
+    /// [`crate::contacts::MAX_SENDERS`] senders or over-long ones,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CheckSenders => fn check_senders(senders: Vec<crate::contacts::SenderQuery>) -> Vec<crate::contacts::SenderMatch>;
+
+    /// Forgets one address (or, with `None`, every address) from Recently
+    /// Written To of the accounts the handle sees. Contacts are not changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for an empty or over-long address,
+    /// [`ErrorCode::Internal`] if the store fails.
+    ForgetRecent => fn forget_recent(address: Option<String>) -> u32;
+
+    /// The contacts sync of `account` for background sync
+    /// ([`crate::background`]): the hosts run it after a background mail
+    /// sync of the account, in the same sync slot, so it never runs beside
+    /// that sync, and drop it (it gives way) when the person presses Sync.
+    /// It runs only when due: [`crate::contacts::CONTACTS_BACKGROUND_INTERVAL`]
+    /// after the account's last contacts sync that synced,
+    /// [`crate::contacts::CONTACTS_BACKGROUND_RETRY`] after one that did
+    /// not (no contacts service found, sign-in refused, unavailable, a
+    /// storage limit, another error), so a mail host without CardDAV is
+    /// asked at most hourly. Never while another contacts sync of the
+    /// account or of the owner runs. A [`OwnerHandle::sync_contacts`] asked
+    /// meanwhile joins it; if it then gives way, the sync goes on by itself.
+    /// A refused sign-in never marks or deletes the saved password.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails. How the sync ended is in
+    /// the answer, not an error.
+    SyncContactsInBackground => fn sync_contacts_in_background(account: AccountId) -> crate::contacts::ContactsBackground;
 
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///

@@ -107,6 +107,27 @@ export function ComposeProvider({
     setNotice(null);
   }, [accounts]);
 
+  const openNewTo = useCallback(
+    (to: { name?: string; address: string }) => {
+      if (accounts.length === 0) return;
+      const address = to.address.trim();
+      if (address === "") return;
+      const name = to.name?.trim();
+      const recipient = name ? { name, address } : { address };
+      setDrafts((current) => {
+        const draft = current.get(NEW_DRAFT) ?? emptyDraft(NEW_DRAFT, accounts[0]?.id ?? "");
+        if (draft.to.some((r) => r.address.toLowerCase() === address.toLowerCase()))
+          return current.has(NEW_DRAFT) ? current : new Map(current).set(NEW_DRAFT, draft);
+        const next = new Map(current);
+        next.set(NEW_DRAFT, { ...draft, to: [...draft.to, recipient] });
+        return next;
+      });
+      setNewOpen(true);
+      setNotice(null);
+    },
+    [accounts],
+  );
+
   const openReply = useCallback(
     (conversation: Conversation, mode: ReplyMode) => {
       if (accounts.length === 0) return;
@@ -225,6 +246,7 @@ export function ComposeProvider({
             sentFolder,
             mine,
             openNew,
+            openNewTo,
             openReply,
             update,
             close,
@@ -248,6 +270,7 @@ export function ComposeProvider({
       sentFolder,
       mine,
       openNew,
+      openNewTo,
       openReply,
       update,
       close,

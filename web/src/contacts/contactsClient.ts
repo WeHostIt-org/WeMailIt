@@ -1,0 +1,55 @@
+import { createContext, useContext } from "react";
+
+import type { ContactsMethods, MailClient } from "../api/types.ts";
+
+/** What the Contacts window, address completion and the sender check need of the client. */
+export type ContactsClient = Required<ContactsMethods> & Pick<MailClient, "accounts">;
+
+/** A mail client with contacts, or null (sample data, single sign-on…: no Contacts). */
+export function contactsClient(client: MailClient | null | undefined): ContactsClient | null {
+  if (
+    !client?.addressBooks ||
+    !client.syncContacts ||
+    !client.contactsSyncStatus ||
+    !client.queryContacts ||
+    !client.contact ||
+    !client.completeAddresses ||
+    !client.checkSenders ||
+    !client.forgetRecent
+  )
+    return null;
+  return {
+    accounts: client.accounts.bind(client),
+    addressBooks: client.addressBooks.bind(client),
+    syncContacts: client.syncContacts.bind(client),
+    contactsSyncStatus: client.contactsSyncStatus.bind(client),
+    queryContacts: client.queryContacts.bind(client),
+    contact: client.contact.bind(client),
+    completeAddresses: client.completeAddresses.bind(client),
+    checkSenders: client.checkSenders.bind(client),
+    forgetRecent: client.forgetRecent.bind(client),
+  };
+}
+
+/**
+ * The contacts of the mail shown in the window, or null when it has none (sample data,
+ * a single sign-on session…). Provided once in `App`.
+ */
+export const ContactsClientContext = createContext<ContactsClient | null>(null);
+
+export function useContactsClient(): ContactsClient | null {
+  return useContext(ContactsClientContext);
+}
+
+/** Going to the Contacts window from elsewhere (the sender card's Open Contact). */
+export interface ContactsNav {
+  /** Opens the Contacts window with this contact shown. */
+  openContact(contactId: string): void;
+}
+
+/** Provided by `AppShell`; null outside it (then there is no Open Contact). */
+export const ContactsNavContext = createContext<ContactsNav | null>(null);
+
+export function useContactsNav(): ContactsNav | null {
+  return useContext(ContactsNavContext);
+}

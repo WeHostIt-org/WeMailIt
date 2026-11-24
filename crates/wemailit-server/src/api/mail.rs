@@ -722,6 +722,19 @@ mod access {
                 .begin_background(&self.sync_group(), account)
         }
 
+        /// The person's sync slot for the contacts sync that follows a
+        /// background mail sync of `account`, if free: any Sync pressed
+        /// meanwhile (also of this account) makes it give way.
+        pub(crate) fn begin_background_contacts(
+            &self,
+            account: AccountId,
+        ) -> Option<BackgroundSlot<String, SharedSyncResult>> {
+            self.ctx
+                .state
+                .sync_slots()
+                .begin_background_after(&self.sync_group(), account)
+        }
+
         /// Whether a mailbox password was stored for `account` when the request
         /// started. There is none after the administrator changed the server it
         /// was checked against (`mail.trust_withdrawn`) or after the mail server
@@ -1066,6 +1079,33 @@ mod access {
                     limit,
                     now,
                 )
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a contacts request from the person's rate limit of its kind
+        /// (`mail_contacts`, `mail_contacts_complete` or `mail_contacts_sync`).
+        /// Called first thing, before any id or the body is looked at, so
+        /// every request counts, also one that only probes ids.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_contacts(
+            &self,
+            kind: super::super::contacts::Counted,
+        ) -> Result<(), AppError> {
+            use super::super::contacts::Counted;
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let policies = &state.throttle().policies;
+            let (scope, limit) = match kind {
+                Counted::Read => (Scope::MailContacts, policies.mail_contacts),
+                Counted::Complete => (Scope::MailContactsComplete, policies.mail_contacts_complete),
+                Counted::Sync => (Scope::MailContactsSync, policies.mail_contacts_sync),
+            };
+            state
+                .throttle()
+                .hit(scope, &self.ctx.user_id.to_string(), limit, now)
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 

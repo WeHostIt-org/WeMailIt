@@ -32,12 +32,14 @@ import {
 } from "./http.ts";
 import {
   ApiError,
+  type ContactQueryWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
   type FlagsRequestWire,
   type MoveRequestWire,
   type SaveOutcome,
   type SearchParamsWire,
+  type SenderQueryWire,
   type SendRequestWire,
   type SyncChoice,
 } from "./types.ts";
@@ -276,6 +278,44 @@ export class TauriMailExchange implements MailExchange {
       accountId: id(accountId),
       request: { mode: request.mode, rule: request.rule },
     }));
+  }
+
+  addressBooks(): Promise<Reply> {
+    return this.call("mail_address_books", () => ({}));
+  }
+
+  syncContacts(accountId: string): Promise<Reply> {
+    return this.call("mail_contacts_sync", () => ({ accountId: id(accountId) }));
+  }
+
+  contactsSyncStatus(accountId: string): Promise<Reply> {
+    return this.call("mail_contacts_sync_status", () => ({ accountId: id(accountId) }));
+  }
+
+  queryContacts(request: ContactQueryWire): Promise<Reply> {
+    return this.call("mail_contacts_query", () => ({
+      request: {
+        ...request,
+        accountId: request.accountId === undefined ? undefined : id(request.accountId),
+        bookId: request.bookId === undefined ? undefined : id(request.bookId),
+      },
+    }));
+  }
+
+  contact(contactId: string): Promise<Reply> {
+    return this.call("mail_contact", () => ({ contactId: id(contactId) }));
+  }
+
+  completeAddresses(request: { q: string; limit?: number }): Promise<Reply> {
+    return this.call("mail_contacts_complete", () => ({ request }));
+  }
+
+  checkSenders(request: { senders: SenderQueryWire[] }): Promise<Reply> {
+    return this.call("mail_contacts_senders", () => ({ request }));
+  }
+
+  forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
+    return this.call("mail_contacts_forget_recent", () => ({ request }));
   }
 }
 

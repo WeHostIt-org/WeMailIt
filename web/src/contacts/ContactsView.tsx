@@ -1,0 +1,1643 @@
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+
+import {
+  ApiError,
+  type AccountBooksWire,
+  type ContactPageWire,
+  type ContactsSyncWire,
+  type ContactSort,
+  type ContactSummaryWire,
+  type ContactWire,
+} from "../api/types.ts";
+import { isTauri } from "../engine.ts";
+import { useBackStep } from "../layout/hooks.ts";
+import { forgetSenderFacts } from "../mail/senderFacts.ts";
+import type { DrawerButton } from "../shell/TopBar.tsx";
+import { Icon } from "../ui/Icon.tsx";
+import { Sheet } from "../ui/Sheet.tsx";
+import { ContactCard, ContactPicture, type Recipient } from "./ContactCard.tsx";
+import type { ContactsClient } from "./contactsClient.ts";
+import { plural, syncedAt, syncProblem, triedText } from "./contactsModel.ts";
+import "./contacts.css";
+
+/** Contacts shown per page of the list (more with Show More). */
+export const CONTACTS_PAGE = 200;
+/** Opening Contacts starts a sync by itself only when the last one is older than this. */
+export const SYNC_AFTER_MS = 15 * 60_000;
+/** A running sync is asked about this often… */
+const POLL_MS = 1000;
+/** …for at most this long; then the window stops asking and says so. */
+export const GIVE_UP_MS = 5 * 60_000;
+const SEARCH_DELAY_MS = 250;
+/** Press and hold on a phone: chooses the row. */
+const HOLD_MS = 500;
+/** Where the sort choice is remembered (a convenience of this browser only). */
+export const SORT_KEY = "wemailit.contacts.sort";
+
+export interface ContactsViewProps {
+  client: ContactsClient;
+  /** The phone layout: one screen at a time. */
+  phone: boolean;
+  /** The drawer's button (phone and two-pane layouts). */
+  drawer?: DrawerButton | undefined;
+  /** The drawer's slot for the address books (phone and two-pane layouts). */
+  folderSlot?: HTMLElement | null | undefined;
+  /** An address book was chosen in the drawer (it closes). */
+  onBookChosen?: (() => void) | undefined;
+  /** Show this contact (Open Contact from a message); `n` changes for each request. */
+  show?: { contactId: string; n: number } | null | undefined;
+  /** New Message is possible (a mail account to send from). */
+  canMail: boolean;
+  onNewMessage: (to: Recipient[]) => void;
+  online: boolean;
+  /** Shown (false: kept in the page while another module is shown). */
+  visible?: boolean;
+  /**
+   * The person used the window lately (a pointer, keys or focus): only then does coming
+   * back online start a sync, so an unattended window sends nothing in their name.
+   */
+  recentlyUsed?: () => boolean;
+  /** Tests: how often a running sync is asked about, how long, and the search pause. */
+  pollMs?: number;
+  giveUpMs?: number;
+  searchDelayMs?: number;
+  syncAfterMs?: number;
+}
+
+interface AccountRow {
+  accountId: string;
+  email: string;
+  books: AccountBooksWire["books"];
+  sync: ContactsSyncWire;
+}
+
+type Load =
+  | { kind: "loading" }
+  | { kind: "ready"; accounts: AccountRow[] }
+  | { kind: "failed"; error: ApiError | Error };
+
+/** A page of the list with the search it answers (Show More continues only that one). */
+interface Listed {
+  key: string;
+  q: string;
+  book: string;
+  sort: ContactSort;
+  page: ContactPageWire;
+}
+
+/** What survives the window being closed and opened again (Settings and back). */
+interface Remembered {
+  book: string;
+  text: string;
+  openId: string | null;
+  shownN: number;
+  scrollTop: number;
+}
+
+const remembered = new WeakMap<ContactsClient, Remembered>();
+
+/** What the window of `client` keeps between openings (one object per client). */
+function rememberedOf(client: ContactsClient): Remembered {
+  let m = remembered.get(client);
+  if (!m) {
+    m = { book: "all", text: "", openId: null, shownN: 0, scrollTop: 0 };
+    remembered.set(client, m);
+  }
+  return m;
+}
+
+const errorOf = (e: unknown): ApiError | Error => (e instanceof Error ? e : new Error(String(e)));
+
+function storedSort(): ContactSort {
+  try {
+    return localStorage.getItem(SORT_KEY) === "last_name" ? "last_name" : "first_name";
+  } catch {
+    return "first_name";
+  }
+}
+
+function storeSort(sort: ContactSort) {
+  try {
+    localStorage.setItem(SORT_KEY, sort);
+  } catch {
+    // Private windows and blocked storage: the sort is simply not remembered.
+  }
+}
+
+/** When the account's contacts were last brought up to date (Unix seconds), or null. */
+function lastSyncOf(a: AccountRow): number | null {
+  const times = [a.sync.lastSyncedAt ?? 0, ...a.books.map((b) => b.lastSyncedAt ?? 0)];
+  const at = Math.max(...times);
+  return at > 0 ? at : null;
+}
+
+/** The last time anything was tried for the account (a failed sync counts too). */
+function lastTryOf(a: AccountRow): number | null {
+  const at = Math.max(lastSyncOf(a) ?? 0, a.sync.finishedAt ?? 0);
+  return at > 0 ? at : null;
+}
+
+/** The name a row shows, and its second line without repeating it. */
+function rowText(c: ContactSummaryWire): { name: string; sub: string } {
+  const name = c.listedName || c.name || c.email || c.company || "No Name";
+  const company = c.company.trim();
+  const showCompany = company !== "" && company !== name.trim() && company !== c.name.trim();
+  const sub = [c.email && c.email !== name ? c.email : "", showCompany ? company : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return { name, sub };
+}
+
+/**
+ * The Contacts window, round one (design/mockups/contacts.html, views 1, 6 and 7): the
+ * address books of every account, read-only. Contacts sync together with mail's
+ * background sync; opening the window only reads where that stands and starts a sync by
+ * itself when the contacts were never synced or not for `syncAfterMs` (one account after
+ * another). Sync is the manual way. All text comes from the mail server and is shown as
+ * text only.
+ */
+export function ContactsView({
+  client,
+  phone,
+  drawer,
+  folderSlot,
+  onBookChosen,
+  show,
+  canMail,
+  onNewMessage,
+  online,
+  visible = true,
+  recentlyUsed,
+  pollMs = POLL_MS,
+  giveUpMs = GIVE_UP_MS,
+  searchDelayMs = SEARCH_DELAY_MS,
+  syncAfterMs = SYNC_AFTER_MS,
+}: ContactsViewProps) {
+  const memory = rememberedOf(client);
+  const [load, setLoad] = useState<Load>({ kind: "loading" });
+  const [syncs, setSyncs] = useState<Record<string, ContactsSyncWire>>({});
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [book, setBook] = useState<string>(memory.book);
+  const [text, setText] = useState(memory.text);
+  const [q, setQ] = useState(memory.text);
+  const [sort, setSortState] = useState<ContactSort>(storedSort);
+  const [listRev, setListRev] = useState(0);
+  const [listed, setListed] = useState<Listed | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState<string | null>(null);
+  // Chosen rows (several: the card pane says how many), the contact shown, the row with
+  // the list's Tab stop, and where Shift+click and Shift+arrows start.
+  const [sel, setSel] = useState<ContactSummaryWire[]>([]);
+  const [openId, setOpenId] = useState<string | null>(memory.openId);
+  const [focusId, setFocusId] = useState<string | null>(memory.openId);
+  const anchor = useRef<string | null>(null);
+  // Phone: the card is shown as a page of its own.
+  const [phoneCard, setPhoneCard] = useState(false);
+  const [contact, setContact] = useState<ContactWire | null>(null);
+  const [contactError, setContactError] = useState<{ id: string; message: string } | null>(null);
+  const [live, setLive] = useState("");
+  const [booksSheet, setBooksSheet] = useState(false);
+  // A row to focus after the next render (keys, Back on a phone).
+  const [focusAsk, setFocusAsk] = useState<{ id: string; n: number } | null>(null);
+  const alive = useRef(true);
+  const timers = useRef(new Set<number>());
+  const searchRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const restoreScroll = useRef(memory.scrollTop > 0);
+  const listHeadingId = useId();
+  const syncing = useRef(false);
+
+  useEffect(() => {
+    alive.current = true;
+    const pending = timers.current;
+    return () => {
+      alive.current = false;
+      for (const t of pending) window.clearTimeout(t);
+      pending.clear();
+    };
+  }, []);
+
+  /** Resolves after `ms` (never, once the window is closed). */
+  const pause = useCallback(
+    (ms: number) =>
+      new Promise<void>((resolve) => {
+        const t = window.setTimeout(() => {
+          timers.current.delete(t);
+          if (alive.current) resolve();
+        }, ms);
+        timers.current.add(t);
+      }),
+    [],
+  );
+
+  // ---------------------------------------------------------------- books and sync
+
+  // Accounts whose sync this window is following now (their state is not taken from a
+  // reload of the books meanwhile).
+  const following = useRef(new Set<string>());
+
+  const loadBooks = useCallback(
+    async (byItself: boolean): Promise<AccountRow[] | null> => {
+      try {
+        const [view, accounts] = await Promise.all([
+          client.addressBooks(byItself ? { byItself: true } : undefined),
+          client.accounts(byItself ? { byItself: true } : undefined).catch(() => []),
+        ]);
+        if (!alive.current) return null;
+        const rows = view.accounts.map((a) => ({
+          accountId: a.accountId,
+          email: accounts.find((m) => m.id === a.accountId)?.email ?? "",
+          books: a.books,
+          sync: a.sync,
+        }));
+        setLoad({ kind: "ready", accounts: rows });
+        setSyncs((s) => {
+          const next = { ...s };
+          for (const a of view.accounts)
+            if (!following.current.has(a.accountId)) next[a.accountId] = a.sync;
+          return next;
+        });
+        return rows;
+      } catch (e) {
+        if (alive.current) setLoad({ kind: "failed", error: errorOf(e) });
+        return null;
+      }
+    },
+    [client],
+  );
+
+  const reloadAll = useCallback(() => {
+    // New saved names show in the message list at once, not after the facts expire.
+    forgetSenderFacts(client);
+    void loadBooks(true).then(() => {
+      if (alive.current) setListRev((n) => n + 1);
+    });
+  }, [client, loadBooks]);
+
+  /**
+   * Follows the sync of one account until it ends: started now (`start`), or one that
+   * already runs (background sync). Gives up after `giveUpMs` and says so.
+   */
+  const followSync = useCallback(
+    async (a: AccountRow, start: boolean) => {
+      following.current.add(a.accountId);
+      try {
+        let sync = start
+          ? await client.syncContacts(a.accountId)
+          : await client.contactsSyncStatus(a.accountId, { byItself: true });
+        let polls = Math.max(1, Math.ceil(giveUpMs / Math.max(1, pollMs)));
+        let seen = sync.contacts;
+        for (;;) {
+          if (!alive.current) return;
+          const now = sync;
+          setSyncs((s) => ({ ...s, [a.accountId]: now }));
+          if (now.state !== "running") break;
+          if (polls <= 0) {
+            setSyncError(
+              `The contacts sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The contacts here are as of the last sync; press Sync to ask again.`,
+            );
+            setSyncs((s) => ({ ...s, [a.accountId]: { ...now, state: "idle", running: false } }));
+            return;
+          }
+          polls -= 1;
+          await pause(pollMs);
+          sync = await client.contactsSyncStatus(a.accountId, { byItself: true });
+          // The first sync: contacts show as they arrive.
+          if (sync.contacts !== seen) {
+            seen = sync.contacts;
+            void loadBooks(true).then(() => {
+              if (alive.current) setListRev((n) => n + 1);
+            });
+          }
+        }
+        reloadAll();
+      } catch (e) {
+        if (!alive.current) return;
+        setSyncError(errorOf(e).message);
+        setSyncs((s) => {
+          const was = s[a.accountId];
+          return was?.state === "running"
+            ? { ...s, [a.accountId]: { ...was, state: "idle", running: false } }
+            : s;
+        });
+      } finally {
+        following.current.delete(a.accountId);
+      }
+    },
+    [client, pause, pollMs, giveUpMs, loadBooks, reloadAll],
+  );
+
+  /**
+   * Syncs accounts one after another: every one (`force`, the Sync button), or only
+   * those never synced or not tried for `syncAfterMs`. A sync that already runs (with
+   * mail's background sync) is followed, not started again.
+   */
+  const syncAccounts = useCallback(
+    async (rows: AccountRow[], force: boolean) => {
+      if (syncing.current) return;
+      syncing.current = true;
+      setSyncBusy(true);
+      if (force) setSyncError(null);
+      try {
+        const nowSec = Date.now() / 1000;
+        for (const a of rows) {
+          if (!alive.current) return;
+          const tried = lastTryOf(a);
+          const due = tried === null || nowSec - tried > syncAfterMs / 1000;
+          if (force) await followSync(a, true);
+          else if (a.sync.running || a.sync.state === "running") await followSync(a, false);
+          else if (due) await followSync(a, true);
+        }
+      } finally {
+        syncing.current = false;
+        if (alive.current) setSyncBusy(false);
+      }
+    },
+    [followSync, syncAfterMs],
+  );
+
+  // Opening the window (and showing it again): the books as stored, then a sync only
+  // where one is due. Offline: when the connection is back.
+  const waitingOnline = useRef(false);
+  const onShown = useEffectEvent((rows: AccountRow[] | null) => {
+    if (!rows) return;
+    if (!online) {
+      waitingOnline.current = true;
+      return;
+    }
+    void syncAccounts(rows, false);
+  });
+  useEffect(() => {
+    if (!visible) return;
+    // Right after this render (an effect only starts the reads).
+    const t = window.setTimeout(() => {
+      void loadBooks(false).then((rows) => {
+        onShown(rows);
+      });
+    }, 0);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [visible, loadBooks]);
+
+  // Back online: a sync that waited starts, only when the window is shown and the person
+  // used it lately; otherwise only the stored books are read again (by itself).
+  const onBackOnline = useEffectEvent(() => {
+    const used = recentlyUsed ? recentlyUsed() : true;
+    const waited = waitingOnline.current;
+    void loadBooks(!(visible && used)).then((rows) => {
+      if (!rows || !visible || !used) return;
+      waitingOnline.current = false;
+      if (waited || load.kind !== "ready") void syncAccounts(rows, false);
+    });
+  });
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    const was = wasOnline.current;
+    wasOnline.current = online;
+    if (online && !was) onBackOnline();
+  }, [online]);
+
+  const accounts = useMemo(() => (load.kind === "ready" ? load.accounts : []), [load]);
+  const running = syncBusy || accounts.some((a) => syncs[a.accountId]?.state === "running");
+  const syncNow = () => {
+    if (load.kind === "ready") void syncAccounts(load.accounts, true);
+    else
+      void loadBooks(false).then((rows) => {
+        if (rows && online) void syncAccounts(rows, true);
+      });
+  };
+
+  // ---------------------------------------------------------------- the list
+
+  useEffect(() => {
+    if (text.trim() === q.trim()) return;
+    const t = window.setTimeout(() => {
+      setQ(text);
+    }, searchDelayMs);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [text, q, searchDelayMs]);
+
+  const anyBooks = accounts.some((a) => a.books.length > 0);
+  const listKey = `${q.trim()}\n${book}\n${sort}\n${String(listRev)}`;
+  useEffect(() => {
+    if (!anyBooks) return;
+    let live = true;
+    const query = { q: q.trim(), book, sort };
+    client
+      .queryContacts({
+        ...(query.q === "" ? {} : { q: query.q }),
+        ...(query.book === "all" ? {} : { bookId: query.book }),
+        sort: query.sort,
+        offset: 0,
+        limit: CONTACTS_PAGE,
+      })
+      .then(
+        (p) => {
+          if (!live) return;
+          setListed({ key: listKey, ...query, page: p });
+          setListError(null);
+        },
+        (e: unknown) => {
+          if (live) setListError(errorOf(e).message);
+        },
+      );
+    return () => {
+      live = false;
+    };
+  }, [client, q, book, sort, listKey, anyBooks]);
+
+  // The list the window opened with goes back to where it was scrolled.
+  useLayoutEffect(() => {
+    if (!listed || !restoreScroll.current || !scrollRef.current) return;
+    restoreScroll.current = false;
+    scrollRef.current.scrollTop = rememberedOf(client).scrollTop;
+  }, [listed, client]);
+
+  const showMore = () => {
+    const from = listed;
+    if (!from || moreBusy === from.key) return;
+    const offset = from.page.items.length;
+    setMoreBusy(from.key);
+    client
+      .queryContacts({
+        ...(from.q === "" ? {} : { q: from.q }),
+        ...(from.book === "all" ? {} : { bookId: from.book }),
+        sort: from.sort,
+        offset,
+        limit: CONTACTS_PAGE,
+      })
+      .then(
+        (more) => {
+          if (!alive.current) return;
+          // Only onto the list it was asked for, and only where that list ended.
+          setListed((l) =>
+            l?.key === from.key && l.page.items.length === offset
+              ? { ...l, page: { ...more, items: [...l.page.items, ...more.items], offset: 0 } }
+              : l,
+          );
+        },
+        (e: unknown) => {
+          if (alive.current) setListError(errorOf(e).message);
+        },
+      )
+      .finally(() => {
+        if (alive.current) setMoreBusy((k) => (k === from.key ? null : k));
+      });
+  };
+
+  const items = useMemo(() => listed?.page.items ?? [], [listed]);
+  const setSort = (next: ContactSort) => {
+    setSortState(next);
+    storeSort(next);
+  };
+
+  // ---------------------------------------------------------------- one contact
+
+  // Open Contact from a message: shown once per request (also when the window opens
+  // with it).
+  const [shownN, setShownN] = useState(memory.shownN);
+  if (show && show.n !== shownN) {
+    setShownN(show.n);
+    setOpenId(show.contactId);
+    setFocusId(show.contactId);
+    setSel([]);
+    if (phone) setPhoneCard(true);
+  }
+
+  // Kept for the next time the window opens (it closes for Settings).
+  useEffect(() => {
+    const m = rememberedOf(client);
+    m.book = book;
+    m.text = text;
+    m.openId = openId;
+    m.shownN = shownN;
+  });
+
+  useEffect(() => {
+    if (openId === null) return;
+    let live = true;
+    client.contact(openId).then(
+      (c) => {
+        if (live) setContact(c);
+      },
+      (e: unknown) => {
+        if (live) setContactError({ id: openId, message: errorOf(e).message });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, openId, listRev]);
+
+  const closePhoneCard = () => {
+    setPhoneCard(false);
+    if (openId !== null) setFocusAsk((f) => ({ id: openId, n: (f?.n ?? 0) + 1 }));
+  };
+  useBackStep(visible && phone && phoneCard, closePhoneCard);
+
+  // A row asked to have the focus gets it (and is scrolled into view).
+  useLayoutEffect(() => {
+    if (!focusAsk) return;
+    const row = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-contact-id="${CSS.escape(focusAsk.id)}"]`,
+    );
+    row?.focus();
+    // (Not every environment has it: the tests' document does not.)
+    (row as { scrollIntoView?: (o: ScrollIntoViewOptions) => void } | null)?.scrollIntoView?.({
+      block: "nearest",
+    });
+  }, [focusAsk]);
+
+  // "Copied" is said again each time (a live region repeats only changed text).
+  const copy = useCallback((value: string, what: string) => {
+    const say = (s: string) => {
+      setLive((was) => (was === s ? `${s}\u00a0` : s));
+    };
+    try {
+      if (!("clipboard" in navigator)) {
+        say(`Cannot copy here. Select the ${what.toLowerCase()} instead.`);
+        return;
+      }
+      navigator.clipboard.writeText(value).then(
+        () => {
+          say(`${what} copied.`);
+        },
+        () => {
+          say(`Cannot copy here. Select the ${what.toLowerCase()} instead.`);
+        },
+      );
+    } catch {
+      say(`Cannot copy here. Select the ${what.toLowerCase()} instead.`);
+    }
+  }, []);
+
+  // ---------------------------------------------------------------- choosing rows
+
+  const choosing = sel.length > 1;
+  const indexOf = (id: string | null) => (id === null ? -1 : items.findIndex((c) => c.id === id));
+  const focusRow = (id: string) => {
+    setFocusId(id);
+    setFocusAsk((f) => ({ id, n: (f?.n ?? 0) + 1 }));
+  };
+  /** Shows one contact (the card follows the focus). */
+  const openOne = (c: ContactSummaryWire, focus: boolean) => {
+    setSel([c]);
+    setOpenId(c.id);
+    anchor.current = c.id;
+    if (focus) focusRow(c.id);
+    else setFocusId(c.id);
+  };
+  const toggle = (c: ContactSummaryWire) => {
+    const base = sel.length > 0 ? sel : items.filter((x) => x.id === openId);
+    const next = base.some((x) => x.id === c.id) ? base.filter((x) => x.id !== c.id) : [...base, c];
+    setSel(next);
+    anchor.current = c.id;
+    setFocusId(c.id);
+    if (next.length === 1 && next[0]) setOpenId(next[0].id);
+  };
+  const range = (c: ContactSummaryWire) => {
+    const from = Math.max(0, indexOf(anchor.current ?? openId ?? c.id));
+    const to = indexOf(c.id);
+    if (to < 0) return;
+    const next = items.slice(Math.min(from, to), Math.max(from, to) + 1);
+    setSel(next);
+    if (next.length === 1 && next[0]) setOpenId(next[0].id);
+    focusRow(c.id);
+  };
+  const endChoosing = () => {
+    const keep = items.find((c) => c.id === focusId) ?? items.find((c) => c.id === openId);
+    if (keep) openOne(keep, true);
+    else setSel([]);
+  };
+
+  const rowClick = (e: MouseEvent, c: ContactSummaryWire) => {
+    const onBox = e.target instanceof Element && e.target.closest(".c-check") !== null;
+    if (onBox || e.ctrlKey || e.metaKey || (phone && choosing)) toggle(c);
+    else if (e.shiftKey) range(c);
+    else {
+      openOne(c, false);
+      if (phone) setPhoneCard(true);
+    }
+  };
+
+  const rowKey = (e: KeyboardEvent, c: ContactSummaryWire) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    const i = indexOf(c.id);
+    const key = e.key;
+    if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
+      e.preventDefault();
+      const j =
+        key === "Home"
+          ? 0
+          : key === "End"
+            ? items.length - 1
+            : Math.max(0, Math.min(items.length - 1, i + (key === "ArrowDown" ? 1 : -1)));
+      const to = items[j];
+      if (!to) return;
+      if (e.shiftKey) range(to);
+      else if (choosing) focusRow(to.id);
+      else openOne(to, true);
+      return;
+    }
+    if ((key === " " || key.toLowerCase() === "x") && !ctrl && !e.altKey) {
+      e.preventDefault();
+      toggle(c);
+      return;
+    }
+    if (ctrl && key.toLowerCase() === "a") {
+      e.preventDefault();
+      setSel(items);
+      setLive(`${plural(items.length, "contact", "contacts")} chosen.`);
+      return;
+    }
+    if (key === "Escape" && choosing) {
+      e.preventDefault();
+      e.stopPropagation();
+      endChoosing();
+      return;
+    }
+    if (key === "Enter" && phone) {
+      e.preventDefault();
+      openOne(c, false);
+      setPhoneCard(true);
+    }
+  };
+
+  const mailChosen = () => {
+    const to = sel
+      .filter((c) => c.email)
+      .map((c) => ({ ...(c.name ? { name: c.name } : {}), address: c.email ?? "" }));
+    if (to.length > 0) onNewMessage(to);
+  };
+
+  // ---------------------------------------------------------------- what to show
+
+  const bookInfo = useMemo(() => {
+    for (const a of accounts) {
+      const b = a.books.find((x) => x.id === book);
+      if (b) return { book: b, email: a.email };
+    }
+    return null;
+  }, [accounts, book]);
+  const total = accounts.reduce((n, a) => n + a.books.reduce((m, b) => m + b.contacts, 0), 0);
+  const title = bookInfo ? bookInfo.book.name : "All Contacts";
+  const lastSynced = Math.max(0, ...accounts.map((a) => lastSyncOf(a) ?? 0));
+  // The quiet sync line of the mockup ("Synced · 10:32", offline: "Contacts From 10:20").
+  const syncLine = running
+    ? "Syncing Contacts…"
+    : !online
+      ? lastSynced > 0
+        ? `Offline · Contacts From ${syncedAt(lastSynced)}`
+        : "Offline"
+      : lastSynced > 0
+        ? `Synced · ${syncedAt(lastSynced)}`
+        : "";
+  const page = listed?.page ?? null;
+  const meta = [page ? plural(page.total, "Contact", "Contacts") : "", syncLine]
+    .filter(Boolean)
+    .join(" · ");
+
+  const syncButton = (
+    <button
+      type="button"
+      className={phone ? "icon-btn tap" : "btn btn-secondary"}
+      onClick={syncNow}
+      disabled={running || !online}
+      aria-label={phone ? (running ? "Syncing Contacts" : "Sync Contacts") : undefined}
+      title={!online ? "Needs A Connection" : "Contacts sync together with your mail"}
+    >
+      <Icon name={running ? "loader" : "refresh"} size={phone ? "lg" : "sm"} />
+      {!phone && (running ? "Syncing…" : "Sync")}
+    </button>
+  );
+
+  const liveRegion = (
+    <div className="visually-hidden" role="status" aria-live="polite">
+      {live}
+    </div>
+  );
+
+  const whole = load.kind !== "ready" || !accounts.some((a) => a.books.length > 0);
+
+  const booksNav = (
+    <BooksPane
+      accounts={accounts}
+      syncs={syncs}
+      book={book}
+      total={total}
+      onBook={(id) => {
+        setBook(id);
+        setSel([]);
+        setBooksSheet(false);
+        onBookChosen?.();
+      }}
+    />
+  );
+  // Phone and two-pane layouts: the address books are in the drawer, as the mail folders.
+  const inDrawer = !!folderSlot;
+  const drawerBooks =
+    folderSlot && visible && accounts.length > 0 ? createPortal(booksNav, folderSlot) : null;
+  const handOff = phone && !isTauri();
+  const mainId = visible ? "main" : undefined;
+  const phoneDrawer = drawer
+    ? { ...drawer, label: inDrawer ? "Address Books" : "Menu" }
+    : undefined;
+
+  if (whole) {
+    return (
+      <main
+        className={phone ? "contacts contacts--phone" : "contacts"}
+        id={mainId}
+        hidden={!visible}
+      >
+        {phone && (
+          <PhoneBar
+            drawer={phoneDrawer}
+            title="Contacts"
+            sub={syncLine}
+            right={load.kind === "ready" ? syncButton : null}
+          />
+        )}
+        {!phone && !inDrawer && accounts.length > 0 && booksNav}
+        {drawerBooks}
+        <section className="c-wide" aria-label="Contacts">
+          {syncError && !running && (
+            <div className="c-banners">
+              <div className="c-banner bad" role="alert">
+                <Icon name="alert" size="sm" />
+                <div>{syncError}</div>
+              </div>
+            </div>
+          )}
+          <WholeWindow
+            load={load}
+            accounts={accounts}
+            syncs={syncs}
+            online={online}
+            onAgain={syncNow}
+            running={running}
+          />
+        </section>
+        {liveRegion}
+      </main>
+    );
+  }
+
+  const banners = (
+    <SyncBanners accounts={accounts} syncs={syncs} online={online} error={syncError} />
+  );
+
+  const withMail = sel.filter((c) => c.email).length;
+  const chooseBar = choosing && (
+    <div className="c-choose" role="region" aria-label="Chosen Contacts">
+      <span className="c-choose-count">{sel.length} Chosen</span>
+      {canMail && withMail > 0 && (
+        <button type="button" className="btn btn-ghost" onClick={mailChosen}>
+          <Icon name="mail" size="sm" />
+          New Message
+        </button>
+      )}
+      <span className="spacer" />
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="End Choosing"
+        title="End Choosing (Escape)"
+        onClick={endChoosing}
+      >
+        <Icon name="x" />
+      </button>
+    </div>
+  );
+
+  const tabStop =
+    indexOf(focusId) >= 0
+      ? focusId
+      : indexOf(openId) >= 0
+        ? openId
+        : (sel.find((c) => indexOf(c.id) >= 0)?.id ?? items[0]?.id ?? null);
+
+  const list = (
+    <section className="c-list" aria-labelledby={listHeadingId} hidden={phone && phoneCard}>
+      {phone ? (
+        <PhoneBar
+          drawer={phoneDrawer}
+          title={title}
+          titleId={listHeadingId}
+          sub={meta}
+          left={
+            inDrawer ? null : (
+              <button
+                type="button"
+                className="icon-btn tap"
+                aria-label="Address Books"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setBooksSheet(true);
+                }}
+              >
+                <Icon name="contacts" size="lg" />
+              </button>
+            )
+          }
+          right={syncButton}
+        />
+      ) : (
+        <div className="c-list-head">
+          <h2 id={listHeadingId} tabIndex={-1}>
+            {title}
+          </h2>
+          <span className="c-meta" title="Contacts sync together with your mail">
+            {meta}
+            {bookInfo && bookInfo.email ? ` · ${bookInfo.email}` : ""}
+          </span>
+        </div>
+      )}
+      <div className="c-tools">
+        <label className="visually-hidden" htmlFor={`${listHeadingId}-q`}>
+          Search Contacts
+        </label>
+        <span className="c-search">
+          <Icon name="search" size="sm" />
+          <input
+            ref={searchRef}
+            id={`${listHeadingId}-q`}
+            type="search"
+            className="c-search-input"
+            placeholder="Search Contacts"
+            autoComplete="off"
+            maxLength={200}
+            value={text}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (e.target.value.trim() === "") setQ("");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") setQ(text);
+              if (e.key === "ArrowDown" && tabStop !== null) {
+                e.preventDefault();
+                focusRow(tabStop);
+              }
+              if (e.key === "Escape" && text !== "") {
+                e.stopPropagation();
+                setText("");
+                setQ("");
+              }
+            }}
+          />
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          title="Change The Sort"
+          onClick={() => {
+            setSort(sort === "first_name" ? "last_name" : "first_name");
+          }}
+        >
+          <Icon name="sort" size="sm" />
+          Sort: {sort === "first_name" ? "First Name" : "Last Name"}
+        </button>
+        {!phone && syncButton}
+      </div>
+      {banners}
+      {chooseBar}
+      <ContactList
+        page={page}
+        error={listError}
+        q={listed?.q ?? q.trim()}
+        title={title}
+        inBook={bookInfo !== null}
+        openId={openId}
+        sel={sel}
+        tabStop={tabStop}
+        phone={phone}
+        moreBusy={listed !== null && moreBusy === listed.key}
+        labelledBy={listHeadingId}
+        scrollRef={scrollRef}
+        onScroll={(top) => {
+          rememberedOf(client).scrollTop = top;
+        }}
+        onRowClick={rowClick}
+        onRowKey={rowKey}
+        onHold={toggle}
+        onFocusRow={setFocusId}
+        onMore={showMore}
+        onClear={() => {
+          setText("");
+          setQ("");
+          searchRef.current?.focus();
+        }}
+        onSearchAll={() => {
+          setBook("all");
+        }}
+      />
+    </section>
+  );
+
+  const openBook = contact
+    ? accounts
+        .flatMap((a) => a.books.map((b) => ({ b, email: a.email })))
+        .find((x) => x.b.id === contact.summary.bookId)
+    : undefined;
+
+  const cardPane = (() => {
+    if (!phone && choosing)
+      return (
+        <article className="c-card" aria-labelledby={`${listHeadingId}-several`}>
+          <div className="c-card-scroll">
+            <header className="c-card-head">
+              <span className="c-stack" aria-hidden="true">
+                {sel.slice(0, 4).map((c) => (
+                  <ContactPicture key={c.id} name={c.name || c.email || ""} size="md" />
+                ))}
+              </span>
+              <div className="c-card-id">
+                <h2 className="c-card-name" id={`${listHeadingId}-several`} tabIndex={-1}>
+                  {sel.length} Contacts Chosen
+                </h2>
+                <p className="c-card-sub">
+                  {sel
+                    .slice(0, 5)
+                    .map((c) => c.name || c.email || c.company)
+                    .join(", ")}
+                  {sel.length > 5 ? ` and ${String(sel.length - 5)} more` : ""}
+                </p>
+              </div>
+            </header>
+            {canMail && withMail > 0 && (
+              <div className="c-card-acts">
+                <button type="button" className="btn btn-primary" onClick={mailChosen}>
+                  <Icon name="mail" size="sm" />
+                  New Message To All {withMail}
+                </button>
+              </div>
+            )}
+            {withMail < sel.length && (
+              <p className="c-help">
+                {plural(sel.length - withMail, "contact has", "contacts have")} no email address and{" "}
+                {sel.length - withMail === 1 ? "is" : "are"} left out.
+              </p>
+            )}
+          </div>
+        </article>
+      );
+    if (openId !== null && contact && contact.summary.id === openId)
+      return (
+        <ContactCard
+          contact={contact}
+          phone={phone}
+          handOff={handOff}
+          accountEmail={openBook?.email ?? ""}
+          sharedBook={openBook?.b.readOnly ?? false}
+          canMail={canMail}
+          onNewMessage={onNewMessage}
+          onCopy={copy}
+          onBack={closePhoneCard}
+        />
+      );
+    if (openId !== null && contactError?.id === openId)
+      return (
+        <div className="c-card c-card-empty">
+          {phone && (
+            <header className="appbar">
+              <button
+                type="button"
+                className="icon-btn tap"
+                aria-label="Back"
+                onClick={closePhoneCard}
+              >
+                <Icon name="chevronLeft" size="lg" />
+              </button>
+            </header>
+          )}
+          <p role="alert">{contactError.message}</p>
+        </div>
+      );
+    if (openId !== null)
+      return (
+        <div className="c-card c-card-empty">
+          <p role="status">Loading The Contact…</p>
+        </div>
+      );
+    if (phone) return null;
+    return (
+      <div className="c-card c-card-empty">
+        <p>Choose a contact to see their details.</p>
+      </div>
+    );
+  })();
+
+  if (phone)
+    return (
+      <main className="contacts contacts--phone" id={mainId} hidden={!visible}>
+        {list}
+        {phoneCard && cardPane}
+        {drawerBooks}
+        {booksSheet && !inDrawer && (
+          <Sheet
+            title="Address Books"
+            onClose={() => {
+              setBooksSheet(false);
+            }}
+          >
+            {booksNav}
+          </Sheet>
+        )}
+        {liveRegion}
+      </main>
+    );
+
+  return (
+    <main className="contacts" id={mainId} hidden={!visible}>
+      {!inDrawer && booksNav}
+      {drawerBooks}
+      {list}
+      {cardPane}
+      {liveRegion}
+    </main>
+  );
+}
+
+// -------------------------------------------------------------------- pieces
+
+function PhoneBar({
+  drawer,
+  title,
+  titleId,
+  sub,
+  left,
+  right,
+}: {
+  drawer?: (DrawerButton & { label: string }) | undefined;
+  title: string;
+  titleId?: string;
+  sub: string;
+  left?: ReactNode;
+  right?: ReactNode;
+}) {
+  return (
+    <header className="appbar module-appbar">
+      {drawer && (
+        <button
+          type="button"
+          className="icon-btn tap"
+          aria-label={drawer.label}
+          aria-haspopup="dialog"
+          aria-expanded={drawer.open}
+          onClick={drawer.onOpen}
+        >
+          <Icon name="menu" size="lg" />
+        </button>
+      )}
+      <div className="appbar-title">
+        <h2 className="appbar-name" id={titleId} tabIndex={-1}>
+          {title}
+        </h2>
+        {sub && <span className="appbar-sub">{sub}</span>}
+      </div>
+      <span className="spacer" />
+      {left}
+      {right}
+    </header>
+  );
+}
+
+/** The quiet line under an account that has no address book to list. */
+function bookMessage(sync: ContactsSyncWire | undefined): { text: string; bad: boolean } {
+  if (sync?.state === "running") return { text: "Looking for address books…", bad: false };
+  if (sync?.state === "finished")
+    switch (sync.outcome) {
+      case "sign_in_refused":
+        return { text: "Sign-in refused", bad: true };
+      case "unavailable":
+        return { text: "Contacts service not reachable", bad: false };
+      case "failed":
+        return { text: "Could not be synced", bad: true };
+      case "too_large_to_keep":
+        return { text: "Too many contacts to keep", bad: false };
+      default:
+        return { text: "No address book found", bad: false };
+    }
+  return { text: "Not synced yet", bad: false };
+}
+
+function BooksPane({
+  accounts,
+  syncs,
+  book,
+  total,
+  onBook,
+}: {
+  accounts: AccountRow[];
+  syncs: Record<string, ContactsSyncWire>;
+  book: string;
+  total: number;
+  onBook: (id: string) => void;
+}) {
+  const item = (id: string, name: string, count: string, readOnly: boolean) => (
+    <li key={id}>
+      <button
+        type="button"
+        className="c-book"
+        aria-current={book === id ? "true" : undefined}
+        onClick={() => {
+          onBook(id);
+        }}
+      >
+        <Icon name="contacts" size="sm" />
+        <span className="c-book-name">{name}</span>
+        {readOnly && (
+          <span className="c-ro" title="Read Only">
+            <Icon name="lock" size="sm" />
+            <span className="visually-hidden">, Read Only</span>
+          </span>
+        )}
+        <span className="c-count">{count}</span>
+      </button>
+    </li>
+  );
+  return (
+    <nav className="c-books" aria-label="Address Books">
+      <ul className="c-book-list">{item("all", "All Contacts", String(total), false)}</ul>
+      {accounts.map((a) => {
+        const msg = bookMessage(syncs[a.accountId] ?? a.sync);
+        return (
+          <div key={a.accountId} className="c-book-acct">
+            <h3 className="c-acct">{a.email || "Mail Account"}</h3>
+            {a.books.length === 0 ? (
+              <p className={msg.bad ? "c-book-msg bad" : "c-book-msg"}>
+                <Icon name={msg.bad ? "key" : "info"} size="sm" />
+                {msg.text}
+              </p>
+            ) : (
+              <ul className="c-book-list">
+                {a.books.map((b) => item(b.id, b.name, String(b.contacts), b.readOnly))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
+function SyncBanners({
+  accounts,
+  syncs,
+  online,
+  error,
+}: {
+  accounts: AccountRow[];
+  syncs: Record<string, ContactsSyncWire>;
+  online: boolean;
+  error: string | null;
+}) {
+  const out: ReactNode[] = [];
+  if (!online)
+    out.push(
+      <div key="offline" className="c-banner warn" role="note">
+        <Icon name="cloudOff" size="sm" />
+        <div>
+          <b>Offline.</b> These are your contacts as of the last sync. Search and address completion
+          work; Sync waits for the connection.
+        </div>
+      </div>,
+    );
+  for (const a of accounts) {
+    const sync = syncs[a.accountId];
+    if (!sync) continue;
+    // Only the first sync of an account has a banner; later ones show in the sync line.
+    if (sync.state === "running" && lastSyncOf(a) === null && a.books.length > 0)
+      out.push(
+        <div key={`run-${a.accountId}`} className="c-banner" role="status">
+          <Icon name="loader" size="sm" />
+          <div>
+            <b>Loading contacts: {plural(sync.contacts, "contact", "contacts")} so far.</b> The
+            first sync{a.email ? ` of ${a.email}` : ""}; the rest follow in a moment. You can search
+            and open what is here.
+          </div>
+        </div>,
+      );
+    // An account without address books has its quiet line in the books pane instead.
+    if (a.books.length === 0) continue;
+    const problem = syncProblem(sync, a.email || "this account");
+    if (problem)
+      out.push(
+        <div key={`p-${a.accountId}`} className={`c-banner ${problem.tone}`} role="note">
+          <Icon name="alert" size="sm" />
+          <div>
+            <b>{problem.title}.</b> {problem.text}
+          </div>
+        </div>,
+      );
+  }
+  if (error)
+    out.push(
+      <div key="err" className="c-banner bad" role="alert">
+        <Icon name="alert" size="sm" />
+        <div>{error}</div>
+      </div>,
+    );
+  return out.length > 0 ? <div className="c-banners">{out}</div> : null;
+}
+
+function ContactList({
+  page,
+  error,
+  q,
+  title,
+  inBook,
+  openId,
+  sel,
+  tabStop,
+  phone,
+  moreBusy,
+  labelledBy,
+  scrollRef,
+  onScroll,
+  onRowClick,
+  onRowKey,
+  onHold,
+  onFocusRow,
+  onMore,
+  onClear,
+  onSearchAll,
+}: {
+  page: ContactPageWire | null;
+  error: string | null;
+  q: string;
+  title: string;
+  inBook: boolean;
+  openId: string | null;
+  sel: ContactSummaryWire[];
+  tabStop: string | null;
+  phone: boolean;
+  moreBusy: boolean;
+  labelledBy: string;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  onScroll: (top: number) => void;
+  onRowClick: (e: MouseEvent, c: ContactSummaryWire) => void;
+  onRowKey: (e: KeyboardEvent, c: ContactSummaryWire) => void;
+  onHold: (c: ContactSummaryWire) => void;
+  onFocusRow: (id: string) => void;
+  onMore: () => void;
+  onClear: () => void;
+  onSearchAll: () => void;
+}) {
+  // Press and hold (touch) chooses the row; the click that follows it does nothing more.
+  const hold = useRef<{ timer: number; x: number; y: number; held: boolean } | null>(null);
+  const endHold = () => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+  };
+  const startHold = (e: PointerEvent, c: ContactSummaryWire) => {
+    if (e.pointerType !== "touch") return;
+    endHold();
+    const h = { timer: 0, x: e.clientX, y: e.clientY, held: false };
+    h.timer = window.setTimeout(() => {
+      h.held = true;
+      onHold(c);
+    }, HOLD_MS);
+    hold.current = h;
+  };
+
+  if (error && !page)
+    return (
+      <div className="c-scroll" ref={scrollRef}>
+        <p className="c-empty" role="alert">
+          {error}
+        </p>
+      </div>
+    );
+  if (!page)
+    return (
+      <div className="c-scroll" ref={scrollRef}>
+        <p className="c-empty" role="status">
+          Loading Contacts…
+        </p>
+      </div>
+    );
+  if (page.items.length === 0)
+    return (
+      <div className="c-scroll" ref={scrollRef}>
+        {q !== "" ? (
+          <EmptyBox
+            icon="search"
+            title={`No Contacts Match “${q}”`}
+            text={`Searched names, email addresses and companies in ${title}.`}
+          >
+            <button type="button" className="btn btn-secondary" onClick={onClear}>
+              Clear Search
+            </button>
+            {inBook && (
+              <button type="button" className="btn btn-ghost" onClick={onSearchAll}>
+                Search All Contacts
+              </button>
+            )}
+          </EmptyBox>
+        ) : (
+          <EmptyBox
+            icon="contacts"
+            title={`No Contacts In ${inBook ? title : "Your Address Books"}`}
+            text="Contacts are added in SOGo for now. WeMailIt shows them here after the next sync."
+          />
+        )}
+      </div>
+    );
+  const groups: { letter: string; items: ContactSummaryWire[] }[] = [];
+  for (const c of page.items) {
+    const last = groups[groups.length - 1];
+    if (last && last.letter === c.letter) last.items.push(c);
+    else groups.push({ letter: c.letter, items: [c] });
+  }
+  const choosing = sel.length > 1;
+  return (
+    <div
+      className={choosing ? "c-scroll choosing" : "c-scroll"}
+      ref={scrollRef}
+      onScroll={(e) => {
+        onScroll(e.currentTarget.scrollTop);
+      }}
+    >
+      <div
+        role="listbox"
+        className="c-rows"
+        aria-labelledby={labelledBy}
+        aria-multiselectable="true"
+      >
+        {groups.map((g, gi) => {
+          const letterId = `${labelledBy}-l${String(gi)}`;
+          return (
+            <div key={`${g.letter}-${String(gi)}`} role="group" aria-labelledby={letterId}>
+              <div className="c-letter" id={letterId} role="presentation">
+                {g.letter}
+              </div>
+              {g.items.map((c) => {
+                const { name, sub } = rowText(c);
+                const chosen = sel.some((x) => x.id === c.id);
+                const current = openId === c.id && !choosing;
+                return (
+                  <div
+                    key={c.id}
+                    role="option"
+                    className="c-row"
+                    data-contact-id={c.id}
+                    aria-selected={chosen || (sel.length === 0 && current)}
+                    aria-current={current ? "true" : undefined}
+                    tabIndex={c.id === tabStop ? 0 : -1}
+                    onClick={(e) => {
+                      if (hold.current?.held) {
+                        hold.current = null;
+                        return;
+                      }
+                      onRowClick(e, c);
+                    }}
+                    onKeyDown={(e) => {
+                      onRowKey(e, c);
+                    }}
+                    onFocus={() => {
+                      onFocusRow(c.id);
+                    }}
+                    onPointerDown={(e) => {
+                      startHold(e, c);
+                    }}
+                    onPointerMove={(e) => {
+                      const h = hold.current;
+                      if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) > 10) endHold();
+                    }}
+                    onPointerUp={endHold}
+                    onPointerCancel={endHold}
+                    onContextMenu={(e) => {
+                      if (hold.current?.held) e.preventDefault();
+                    }}
+                  >
+                    <span className="c-check" aria-hidden="true">
+                      <Icon name="check" size="sm" />
+                    </span>
+                    <ContactPicture name={c.name || c.email || c.company} size="md" />
+                    <span className="c-row-main">
+                      <span className="c-row-name">{name}</span>
+                      {sub && <span className="c-row-sub">{sub}</span>}
+                    </span>
+                    {c.readOnly && !phone && (
+                      <span className="c-ro" title="Read Only">
+                        <Icon name="lock" size="sm" />
+                        <span className="visually-hidden">, Read Only</span>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+      {page.items.length < page.total && (
+        <div className="c-more">
+          <button type="button" className="btn btn-secondary" onClick={onMore} disabled={moreBusy}>
+            {moreBusy ? "Loading…" : `Show More (${String(page.total - page.items.length)} Left)`}
+          </button>
+        </div>
+      )}
+      {error && (
+        <p className="c-empty" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function EmptyBox({
+  icon,
+  title,
+  text,
+  tone,
+  children,
+}: {
+  icon: Parameters<typeof Icon>[0]["name"];
+  title: string;
+  text: string;
+  tone?: "warn" | "bad" | undefined;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="c-emptybox">
+      <span className={tone ? `c-empty-icon ${tone}` : "c-empty-icon"}>
+        <Icon name={icon} size="lg" />
+      </span>
+      <h2>{title}</h2>
+      <p>{text}</p>
+      {children && <div className="c-acts-row">{children}</div>}
+    </div>
+  );
+}
+
+/** States that take the whole window instead of the list and the card. */
+function WholeWindow({
+  load,
+  accounts,
+  syncs,
+  online,
+  onAgain,
+  running,
+}: {
+  load: Load;
+  accounts: AccountRow[];
+  syncs: Record<string, ContactsSyncWire>;
+  online: boolean;
+  onAgain: () => void;
+  running: boolean;
+}): ReactNode {
+  if (load.kind === "loading")
+    return (
+      <p className="c-empty" role="status">
+        Loading Contacts…
+      </p>
+    );
+  if (load.kind === "failed") {
+    const e = load.error;
+    if (e instanceof ApiError && e.status === 403 && e.code === "forbidden")
+      return (
+        <EmptyBox icon="key" tone="warn" title="Contacts Need Your Mail Account" text={e.message} />
+      );
+    if (!online || (e instanceof ApiError && e.status === 0))
+      return (
+        <EmptyBox
+          icon="cloudOff"
+          tone="warn"
+          title="You Are Offline"
+          text="WeMailIt cannot reach the server, so your contacts cannot be shown now. They come back when the connection does."
+        >
+          <button type="button" className="btn btn-secondary" onClick={onAgain}>
+            <Icon name="refresh" size="sm" />
+            Try Again
+          </button>
+        </EmptyBox>
+      );
+    return (
+      <EmptyBox icon="alert" tone="bad" title="Cannot Load Contacts" text={e.message}>
+        <button type="button" className="btn btn-secondary" onClick={onAgain}>
+          <Icon name="refresh" size="sm" />
+          Try Again
+        </button>
+      </EmptyBox>
+    );
+  }
+  if (accounts.some((a) => a.books.length > 0)) return null;
+  if (accounts.length === 0)
+    return (
+      <EmptyBox
+        icon="contacts"
+        title="No Mail Account"
+        text="Contacts come from the mail server of a mail account. Add one to see its address books."
+      />
+    );
+  if (running) {
+    const finding = accounts.some((a) => {
+      const s = syncs[a.accountId];
+      return s?.state === "running" && (s.finding || s.booksTotal === 0);
+    });
+    return (
+      <EmptyBox
+        icon="loader"
+        title={finding ? "Finding Your Address Books" : "Loading Your Contacts"}
+        text="Contacts come from the same mail server as your mail, with the same password. WeMailIt only connects to the mail host of the account itself. The first sync can take a moment."
+      />
+    );
+  }
+  const problems = accounts
+    .map((a) => {
+      const sync = syncs[a.accountId];
+      return sync ? { a, sync, problem: syncProblem(sync, a.email || "this account") } : null;
+    })
+    .filter((p) => p !== null && p.problem !== null);
+  if (problems.length > 0)
+    return (
+      <div className="c-problems">
+        {problems.map((p) =>
+          p?.problem ? (
+            <EmptyBox
+              key={p.a.accountId}
+              icon={
+                p.sync.outcome === "sign_in_refused"
+                  ? "key"
+                  : p.sync.outcome === "none_found"
+                    ? "contacts"
+                    : "alert"
+              }
+              tone={p.problem.tone}
+              title={p.problem.title}
+              text={p.problem.text}
+            >
+              {p.sync.tried.length > 0 && (
+                <div className="c-tried">
+                  <h3>What Was Tried</h3>
+                  <ul>
+                    {p.sync.tried.map((t, i) => (
+                      <li key={i}>
+                        <span className="c-mono">{t.url}</span>
+                        <span className="c-why">{triedText(t)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </EmptyBox>
+          ) : null,
+        )}
+        <div className="c-acts-row">
+          <button type="button" className="btn btn-secondary" onClick={onAgain} disabled={!online}>
+            <Icon name="refresh" size="sm" />
+            Look Again
+          </button>
+        </div>
+      </div>
+    );
+  if (!online)
+    return (
+      <EmptyBox
+        icon="cloudOff"
+        tone="warn"
+        title="You Are Offline"
+        text="Contacts sync together with your mail once the connection is back, or when you press Sync."
+      />
+    );
+  const neverSynced = accounts.every(
+    (a) => lastTryOf(a) === null && syncs[a.accountId]?.state !== "finished",
+  );
+  return (
+    <EmptyBox
+      icon="contacts"
+      title={neverSynced ? "Contacts Not Synced Yet" : "No Address Books Found"}
+      text={
+        neverSynced
+          ? "Contacts sync together with your mail. Sync Contacts brings them now."
+          : "The mail server has no address books for your accounts. Your mail is not affected."
+      }
+    >
+      <button type="button" className="btn btn-secondary" onClick={onAgain}>
+        <Icon name="refresh" size="sm" />
+        {neverSynced ? "Sync Contacts" : "Look Again"}
+      </button>
+    </EmptyBox>
+  );
+}

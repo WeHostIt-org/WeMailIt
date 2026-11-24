@@ -60,6 +60,15 @@ import {
   type TwoStepSettings,
   type TwoStepSetup,
   type CompleteSetupResult,
+  type AddressBooksWire,
+  type CompletionWire,
+  type ContactCardWire,
+  type ContactPageWire,
+  type ContactQueryWire,
+  type ContactWire,
+  type ContactsSyncWire,
+  type SenderMatchWire,
+  type SenderQueryWire,
   FieldsError,
   type FieldProblem,
   type FilterApplyRequestWire,
@@ -289,8 +298,10 @@ class Transport {
     options?: ReadOptions,
   ): Promise<Reply> {
     const headers: Record<string, string> = { Accept: "application/json" };
-    // Only on reads: the server ignores it everywhere but its marked GET routes.
-    if (options?.byItself === true && method === "GET") headers[PASSIVE_HEADER] = "1";
+    // Only on reads: the server ignores it everywhere but its marked routes (GET reads,
+    // and the POST sender check, which changes nothing but carries addresses in its body).
+    if (options?.byItself === true && (method === "GET" || method === "POST"))
+      headers[PASSIVE_HEADER] = "1";
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (csrf !== "none") {
       const token = this.tokens[csrf];
@@ -1428,6 +1439,14 @@ export interface MailExchange {
   filters(accountId: string): Promise<Reply>;
   saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply>;
   applyFilter(accountId: string, request: FilterApplyRequestWire): Promise<Reply>;
+  addressBooks(options?: ReadOptions): Promise<Reply>;
+  syncContacts(accountId: string): Promise<Reply>;
+  contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
+  queryContacts(request: ContactQueryWire): Promise<Reply>;
+  contact(contactId: string): Promise<Reply>;
+  completeAddresses(request: { q: string; limit?: number }): Promise<Reply>;
+  checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply>;
+  forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply>;
 }
 
 class HttpMailExchange implements MailExchange {
@@ -1577,6 +1596,48 @@ class HttpMailExchange implements MailExchange {
       "session",
       request,
     );
+  }
+
+  addressBooks(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/address-books", "none", undefined, options);
+  }
+
+  syncContacts(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/contacts/sync`,
+      "session",
+    );
+  }
+
+  contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/contacts/sync`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  queryContacts(request: ContactQueryWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/query", "session", request);
+  }
+
+  contact(contactId: string): Promise<Reply> {
+    return this.http.request("GET", `/mail/contacts/${encodeURIComponent(contactId)}`, "none");
+  }
+
+  completeAddresses(request: { q: string; limit?: number }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/complete", "session", request);
+  }
+
+  checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/senders", "session", request, options);
+  }
+
+  forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/recent/forget", "session", request);
   }
 }
 
@@ -2033,6 +2094,287 @@ export class ReplyMailClient implements MailClient {
       );
     throw filtersFailure(reply, "Applying the rule", this.texts, true);
   }
+
+  /** GET /mail/address-books → 200 `AddressBooksView`. */
+  async addressBooks(options?: ReadOptions): Promise<AddressBooksWire> {
+    const reply = await this.exchange.addressBooks(options);
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading the address books", this.texts);
+    const body = reply.body;
+    const accounts = objects(isObject(body) ? body.accounts : null);
+    if (
+      !accounts?.every(
+        (a) =>
+          typeof a.accountId === "string" &&
+          (objects(a.books)?.every(isAddressBook) ?? false) &&
+          isContactsSync(a.sync),
+      )
+    )
+      throw new ApiError("Unexpected address books from the server", 200);
+    return {
+      accounts: (body as AddressBooksWire).accounts.map((a) => ({
+        ...a,
+        sync: contactsSyncOf(a.sync),
+      })),
+    };
+  }
+
+  /** POST /mail/accounts/{id}/contacts/sync → 200 `ContactsSyncView`. */
+  async syncContacts(accountId: string): Promise<ContactsSyncWire> {
+    const reply = await this.exchange.syncContacts(accountId);
+    if (reply.status === 429 && errorCode(reply.body) === "rate_limited")
+      throw new ApiError(
+        "Contacts were synced many times in a short while. Wait a few minutes and try again.",
+        429,
+        "rate_limited",
+      );
+    if (reply.status !== 200) throw contactsFailure(reply, "Syncing contacts", this.texts);
+    return contactsSyncOf(reply.body);
+  }
+
+  /** GET /mail/accounts/{id}/contacts/sync → 200 `ContactsSyncView`. */
+  async contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<ContactsSyncWire> {
+    const reply = await this.exchange.contactsSyncStatus(accountId, options);
+    if (reply.status !== 200)
+      throw contactsFailure(reply, "Checking the contacts sync", this.texts);
+    return contactsSyncOf(reply.body);
+  }
+
+  /** POST /mail/contacts/query `ContactQueryRequest` → 200 `ContactPageView`. */
+  async queryContacts(query: ContactQueryWire): Promise<ContactPageWire> {
+    const request: ContactQueryWire = {};
+    if (query.q !== undefined) request.q = query.q;
+    if (query.accountId !== undefined) request.accountId = query.accountId;
+    if (query.bookId !== undefined) request.bookId = query.bookId;
+    if (query.sort !== undefined) request.sort = query.sort;
+    if (query.offset !== undefined) request.offset = query.offset;
+    if (query.limit !== undefined) request.limit = query.limit;
+    const reply = await this.exchange.queryContacts(request);
+    if (reply.status === 422)
+      throw new ApiError("Use at most 200 characters and 10 words.", 422, errorCode(reply.body));
+    if (reply.status === 404)
+      throw new ApiError(
+        "This address book is no longer available. Sync contacts to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading contacts", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !(objects(body.items)?.every(isContactSummary) ?? false) ||
+      typeof body.total !== "number" ||
+      typeof body.offset !== "number"
+    )
+      throw new ApiError("Unexpected contacts from the server", 200);
+    return body as unknown as ContactPageWire;
+  }
+
+  /** GET /mail/contacts/{id} → 200 `ContactView`. */
+  async contact(contactId: string): Promise<ContactWire> {
+    const reply = await this.exchange.contact(contactId);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This contact is no longer available. Sync contacts to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading the contact", this.texts);
+    return contactOf(reply.body);
+  }
+
+  /** POST /mail/contacts/complete `CompleteRequest` → 200 `CompletionView`. */
+  async completeAddresses(q: string, limit?: number): Promise<CompletionWire> {
+    const request: { q: string; limit?: number } = { q };
+    if (limit !== undefined) request.limit = limit;
+    const reply = await this.exchange.completeAddresses(request);
+    if (reply.status !== 200) throw contactsFailure(reply, "Suggesting addresses", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !(
+        objects(body.contacts)?.every(
+          (c) =>
+            typeof c.contactId === "string" &&
+            typeof c.name === "string" &&
+            typeof c.address === "string" &&
+            typeof c.bookName === "string",
+        ) ?? false
+      ) ||
+      !(
+        objects(body.recent)?.every(
+          (r) => typeof r.address === "string" && typeof r.lastSentAt === "number",
+        ) ?? false
+      )
+    )
+      throw new ApiError("Unexpected suggestions from the server", 200);
+    return body as unknown as CompletionWire;
+  }
+
+  /** POST /mail/contacts/senders `SendersRequest` → 200 `SendersView`. */
+  async checkSenders(
+    senders: SenderQueryWire[],
+    options?: ReadOptions,
+  ): Promise<SenderMatchWire[]> {
+    const reply = await this.exchange.checkSenders(
+      {
+        senders: senders.map((s) =>
+          s.name ? { address: s.address, name: s.name } : { address: s.address },
+        ),
+      },
+      options,
+    );
+    if (reply.status !== 200) throw contactsFailure(reply, "Checking senders", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.senders : null);
+    if (!list?.every((m) => typeof m.address === "string"))
+      throw new ApiError("Unexpected sender check from the server", 200);
+    return list as unknown as SenderMatchWire[];
+  }
+
+  /** POST /mail/contacts/recent/forget → 200 `ForgottenView`. */
+  async forgetRecent(address: string | null): Promise<number> {
+    const reply = await this.exchange.forgetRecent(address === null ? { all: true } : { address });
+    if (reply.status !== 200) throw contactsFailure(reply, "Forgetting the address", this.texts);
+    const body = reply.body;
+    if (!isObject(body) || typeof body.forgotten !== "number")
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body.forgotten;
+  }
+}
+
+/** `403 forbidden` on the contacts: a recovery or single sign-on session cannot open mail. */
+export const CONTACTS_FORBIDDEN =
+  "This sign-in cannot open your mail, so it cannot show your contacts either. Sign in with your WeMailIt password or your mailbox password.";
+
+/** A failed contacts reply as an `ApiError` whose message can be shown as it is. */
+function contactsFailure(reply: Reply, what: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(CONTACTS_FORBIDDEN, 403, code);
+  if (reply.status === 403 && code === "csrf_rejected")
+    return new ApiError(
+      "The server refused the request. Reload the page and try again.",
+      403,
+      code,
+    );
+  if (reply.status === 404) return new ApiError("This account is no longer available.", 404, code);
+  if (reply.status === 429)
+    return new ApiError("Too many contacts requests. Wait a moment and try again.", 429, code);
+  return mailFailure(reply, what, texts);
+}
+
+const CONTACTS_STATES = ["idle", "running", "finished"];
+const CONTACTS_OUTCOMES = [
+  "synced",
+  "none_found",
+  "sign_in_refused",
+  "unavailable",
+  "too_large_to_keep",
+  "failed",
+];
+
+const isTime = (v: unknown): boolean =>
+  v === undefined || v === null || (typeof v === "number" && Number.isFinite(v));
+
+function isAddressBook(b: Json): boolean {
+  return (
+    typeof b.id === "string" &&
+    typeof b.accountId === "string" &&
+    typeof b.name === "string" &&
+    typeof b.readOnly === "boolean" &&
+    typeof b.contacts === "number" &&
+    isTime(b.lastSyncedAt)
+  );
+}
+
+function isContactsSync(s: unknown): boolean {
+  return (
+    isObject(s) &&
+    CONTACTS_STATES.includes(s.state as string) &&
+    typeof s.contacts === "number" &&
+    typeof s.finding === "boolean" &&
+    typeof s.booksDone === "number" &&
+    typeof s.booksTotal === "number" &&
+    isTime(s.lastSyncedAt) &&
+    (s.outcome === undefined ||
+      s.outcome === null ||
+      CONTACTS_OUTCOMES.includes(s.outcome as string)) &&
+    objects(s.tried) !== null
+  );
+}
+
+/** A `ContactsSyncView`, checked on its shape; throws on anything else. */
+function contactsSyncOf(body: unknown): ContactsSyncWire {
+  if (!isContactsSync(body)) throw new ApiError("Unexpected contacts sync from the server", 200);
+  const sync = body as ContactsSyncWire;
+  // `running` and `background` are always there on a current server; an older one
+  // has only `state`.
+  return {
+    ...sync,
+    running: typeof sync.running === "boolean" ? sync.running : sync.state === "running",
+    background: (sync as { background?: unknown }).background === true,
+  };
+}
+
+function isContactSummary(c: Json): boolean {
+  return (
+    typeof c.id === "string" &&
+    typeof c.bookId === "string" &&
+    typeof c.accountId === "string" &&
+    typeof c.name === "string" &&
+    typeof c.listedName === "string" &&
+    typeof c.letter === "string" &&
+    typeof c.company === "string" &&
+    typeof c.readOnly === "boolean"
+  );
+}
+
+/** Only a `data:` URL of a raster picture is kept as the photo; anything else is dropped. */
+const PHOTO_URL = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+/** Only http and https websites are kept. */
+function safeWebsite(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A `ContactView`, checked on its shape; unsafe photos and websites are dropped. */
+function contactOf(body: unknown): ContactWire {
+  if (!isObject(body) || !isObject(body.summary) || !isContactSummary(body.summary))
+    throw new ApiError("Unexpected contact from the server", 200);
+  const card = body.card;
+  if (card !== null && card !== undefined) {
+    if (
+      !isObject(card) ||
+      objects(card.emails) === null ||
+      objects(card.phones) === null ||
+      objects(card.addresses) === null ||
+      !Array.isArray(card.websites) ||
+      typeof card.unknownCount !== "number"
+    )
+      throw new ApiError("Unexpected contact from the server", 200);
+    const photo = typeof card.photo === "string" && PHOTO_URL.test(card.photo) ? card.photo : null;
+    return {
+      ...(body as unknown as ContactWire),
+      card: {
+        ...(card as unknown as ContactCardWire),
+        photo,
+        websites: card.websites.filter(safeWebsite),
+        unknown: Array.isArray(card.unknown)
+          ? card.unknown.filter((u): u is string => typeof u === "string")
+          : [],
+      },
+    };
+  }
+  return { ...(body as unknown as ContactWire), card: null };
 }
 
 const APPLY_OUTCOMES: readonly FilterApplyResultWire["outcome"][] = [

@@ -215,6 +215,7 @@
   --chip-x: 20px; /* chip remove button */
   --chip-input-min: 140px;
   --suggest-w: 380px;
+  --suggest-max-h: 320px; /* address suggestions scroll beyond this */
   --editor-min-h: 200px;
   --editor-inline-min-h: 110px;
   --dialog-w: 420px;

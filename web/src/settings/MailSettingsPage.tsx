@@ -8,7 +8,9 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import type { SyncChoice, SyncSettingsWire } from "../api/types.ts";
+import { useContactsClient } from "../contacts/contactsClient.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { ForgetRecentCard } from "./ForgetRecentCard.tsx";
 import { choiceLabel, type SyncSettingsClient } from "./syncSettings.ts";
 
 export interface MailSettingsPageProps {
@@ -30,6 +32,8 @@ export function MailSettingsPage({ client, app, onSaved }: MailSettingsPageProps
   const [saveError, setSaveError] = useState<string | null>(null);
   const id = useId();
   const headingId = `${id}-sync`;
+  // Recently Written To (address completion): only where there are contacts.
+  const contacts = useContactsClient();
 
   useEffect(() => {
     let live = true;
@@ -217,6 +221,7 @@ export function MailSettingsPage({ client, app, onSaved }: MailSettingsPageProps
             )}
           </div>
         </section>
+        {contacts && <ForgetRecentCard client={contacts} app={app} />}
       </div>
     </>
   );

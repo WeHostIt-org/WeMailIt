@@ -1,4 +1,13 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+
+import { type LookAlike, lookAlikeText, senderLabel } from "../contacts/names.ts";
 
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -7,6 +16,7 @@ import { groupByDate, listTime, newMessagesLabel } from "./format.ts";
 import { anchorRow } from "./listAnchor.ts";
 import type { Account, Conversation, Tag } from "./model.ts";
 import { highlight as split, type SearchTerms } from "./searchText.ts";
+import { givenName, useSenderFacts } from "./senderFacts.ts";
 
 /** Choosing several conversations in the list (design/mockups/mail-actions.html, view 2). */
 export interface ListChoice {
@@ -94,9 +104,18 @@ function Marked({ text, terms }: { text: string; terms: SearchTerms | undefined 
   );
 }
 
+/** How a row names its people: saved names, or the real address with a warning. */
+interface RowSenders {
+  text: string;
+  /** The first person's label alone (the row's picture is theirs). */
+  first: string;
+  warning: LookAlike | null;
+}
+
 /** Spoken summary of a row, used as the option's accessible name. */
-function rowLabel(c: Conversation, time: string): string {
-  const parts = [c.participants.map((p) => p.name).join(", "), c.subject, time];
+function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
+  const parts = [senders.text, c.subject, time];
+  if (senders.warning) parts.unshift(`Warning, ${lookAlikeText(senders.warning)}`);
   if (c.messageCount > 1) parts.push(`${String(c.messageCount)} Messages`);
   if (c.unread) parts.push("Unread");
   if (c.flagged) parts.push("Flagged");
@@ -137,6 +156,25 @@ export function MessageList({
   });
   // Conversations that arrived above the rows in view, not seen yet.
   const [fresh, setFresh] = useState(0);
+  // Saved names and the look-alike check: a sender's own name never hides the address.
+  const senders = useMemo(
+    () =>
+      conversations.flatMap((c) =>
+        c.participants.map((p) => ({ address: p.address, name: givenName(p) })),
+      ),
+    [conversations],
+  );
+  const factsOf = useSenderFacts(senders);
+  const sendersOf = (c: Conversation): RowSenders => {
+    let warning: LookAlike | null = null;
+    const labels = c.participants.map((p) => {
+      const name = givenName(p);
+      const label = senderLabel(p.address, name, factsOf(p.address, name));
+      warning ??= label.warning;
+      return label.text;
+    });
+    return { text: labels.join(", "), first: labels[0] ?? "", warning };
+  };
   // Press and hold: the timer, where the finger went down, and whether the press was
   // long (the click that follows it is then not a tap).
   const press = useRef<{ id: string; x: number; y: number; timer: number } | null>(null);
@@ -420,6 +458,7 @@ export function MessageList({
               {group.items.map((c) => {
                 const time = listTime(c.lastDate, now);
                 const first = c.participants[0];
+                const named = sendersOf(c);
                 const chosen = isChosen(c.id);
                 const classes = [
                   "msg",
@@ -442,7 +481,7 @@ export function MessageList({
                     data-conversation-id={c.id}
                     className={classes}
                     aria-selected={chosen}
-                    aria-label={rowLabel(c, time)}
+                    aria-label={rowLabel(c, time, named)}
                     tabIndex={c.id === tabStop ? 0 : -1}
                     onMouseDown={(e) => {
                       // Shift+click chooses rows; it does not select their text.
@@ -519,14 +558,15 @@ export function MessageList({
                         </span>
                       </span>
                     )}
-                    {first && <Avatar name={first.name} color={first.avatarColor} />}
+                    {first && <Avatar name={named.first} color={first.avatarColor} />}
                     <span className="msg-line">
                       <span className="unread-dot" aria-hidden="true" />
-                      <span className="sender">
-                        <Marked
-                          text={c.participants.map((p) => p.name).join(", ")}
-                          terms={highlight}
-                        />
+                      <span
+                        className={named.warning ? "sender warn" : "sender"}
+                        {...(named.warning ? { title: lookAlikeText(named.warning) } : {})}
+                      >
+                        {named.warning && <Icon name="alert" size="sm" className="warn-i" />}
+                        <Marked text={named.text} terms={highlight} />
                       </span>
                       {c.messageCount > 1 && (
                         <span className="thread-count" aria-hidden="true">

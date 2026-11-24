@@ -1,7 +1,16 @@
-import { forwardRef, useImperativeHandle, useRef, useState, type ReactNode } from "react";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
+import type { CompletionWire } from "../api/types.ts";
+import { initialsOf, labelText, wordsStart } from "../contacts/names.ts";
+import { dayMonth } from "../mail/format.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { initials } from "../mail/format.ts";
 import { parseRecipient, type Recipient, sameAddress, splitRecipients } from "./addresses.ts";
 import type { KnownPerson } from "./peopleBook.ts";
 
@@ -12,6 +21,23 @@ export interface RecipientFieldHandle {
   /** Focuses the first incomplete chip. */
   focusBad: () => void;
 }
+
+/** Address completion from contacts and Recently Written To (the server's). */
+export interface Completion {
+  completeAddresses: (q: string, limit?: number) => Promise<CompletionWire>;
+  forgetRecent: (address: string | null) => Promise<number>;
+}
+
+/** Suggestions are asked for after typing pauses this long. */
+export const COMPLETION_DELAY_MS = 150;
+/** The server takes at most 200 characters. */
+const MAX_QUERY_CHARS = 200;
+/** At most this many of each group are shown (design/mockups/contacts.html, view 3). */
+export const MAX_CONTACT_SUGGESTIONS = 5;
+export const MAX_RECENT_SUGGESTIONS = 3;
+
+/** The server's answer for the words it was asked about, or that it could not answer. */
+type Answer = { query: string; result: CompletionWire } | { query: string; failed: true };
 
 interface RecipientFieldProps {
   id: string;
@@ -24,15 +50,73 @@ interface RecipientFieldProps {
   onTooMany: () => void;
   error: string | null;
   placeholder?: string;
+  /** Suggestions from the person's own loaded mail (used when there is no `completion`). */
   suggest: (query: string, exclude: (address: string) => boolean) => KnownPerson[];
-  /** Everyone already on the message, to leave out of suggestions. */
+  /** Everyone already on the message (and the person's own addresses), left out of suggestions. */
   present: (address: string) => boolean;
+  /** Contacts and Recently Written To; null: suggestions from the person's own mail. */
+  completion?: Completion | null;
   tools?: ReactNode;
   help?: ReactNode;
   hidden?: boolean;
 }
 
-/** One recipient row: chips, a text field, suggestions from the person's own mail. */
+/** One suggestion. Every text in it comes from the server or the mail: shown as text only. */
+interface Option {
+  kind: "contact" | "recent" | "mail";
+  name: string;
+  address: string;
+  /** The address's label, when the contact has several. */
+  detail: string | null;
+  /** Its address book. */
+  source: string | null;
+}
+
+interface Group {
+  key: string;
+  label: string;
+  options: Option[];
+}
+
+/**
+ * The suggestion groups of an answer. `narrow`: the words typed since it was asked for;
+ * the older answer is shown filtered by them until the new one arrives.
+ */
+function groupsOf(
+  answer: CompletionWire,
+  exclude: (address: string) => boolean,
+  narrow: string | null,
+): Group[] {
+  const groups: Group[] = [];
+  const fits = (name: string, address: string) =>
+    narrow === null || wordsStart(`${name} ${address}`, narrow);
+  const now = new Date();
+  const contacts = answer.contacts
+    .filter((c) => !exclude(c.address) && fits(c.name, c.address))
+    .slice(0, MAX_CONTACT_SUGGESTIONS)
+    .map((c): Option => ({
+      kind: "contact",
+      name: c.name,
+      address: c.address,
+      detail: labelText(c.label),
+      source: c.bookName || null,
+    }));
+  if (contacts.length > 0) groups.push({ key: "c", label: "Contacts", options: contacts });
+  const recent = answer.recent
+    .filter((r) => !exclude(r.address) && fits(r.name ?? "", r.address))
+    .slice(0, MAX_RECENT_SUGGESTIONS)
+    .map((r): Option => ({
+      kind: "recent",
+      name: r.name?.trim() ?? "",
+      address: r.address,
+      detail: null,
+      source: `Last Written ${dayMonth(new Date(r.lastSentAt * 1000), now)}`,
+    }));
+  if (recent.length > 0) groups.push({ key: "r", label: "Recently Written To", options: recent });
+  return groups;
+}
+
+/** One recipient row: chips, a text field, suggestions from contacts or the person's mail. */
 export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldProps>(
   function RecipientField(
     {
@@ -47,6 +131,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
       placeholder,
       suggest,
       present,
+      completion,
       tools,
       help,
       hidden,
@@ -56,13 +141,102 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
     const [text, setText] = useState("");
     const [active, setActive] = useState(0);
     const [dismissed, setDismissed] = useState(false);
+    // The last answer of the server, for the words it was asked about.
+    const [answer, setAnswer] = useState<Answer | null>(null);
+    const [status, setStatus] = useState("");
+    const asked = useRef(0);
+    // Enter or Tab pressed on words that are not a whole address while their suggestions
+    // were still coming: the first suggestion is added once they come.
+    const waiting = useRef<string | null>(null);
     const input = useRef<HTMLInputElement>(null);
     const row = useRef<HTMLDivElement>(null);
     const listId = `${id}-suggest`;
     const errorId = `${id}-err`;
 
-    const hits = disabled || dismissed ? [] : suggest(text, present);
-    const open = hits.length > 0;
+    const query = text.trim();
+    const askable =
+      !!completion &&
+      !disabled &&
+      !dismissed &&
+      query !== "" &&
+      Array.from(query).length <= MAX_QUERY_CHARS;
+
+    useEffect(() => {
+      if (!askable) return;
+      const n = ++asked.current;
+      const timer = window.setTimeout(() => {
+        completion.completeAddresses(query).then(
+          (result) => {
+            // Only the answer to the latest words is shown.
+            if (n !== asked.current) return;
+            setAnswer({ query, result });
+            if (waiting.current === query) {
+              waiting.current = null;
+              settle.current(result);
+            }
+          },
+          () => {
+            // Not "nothing found": the suggestions could not be loaded.
+            if (n !== asked.current) return;
+            setAnswer({ query, failed: true });
+            if (waiting.current === query) {
+              waiting.current = null;
+              settle.current(null);
+            }
+          },
+        );
+      }, COMPLETION_DELAY_MS);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }, [askable, completion, query]);
+
+    let groups: Group[] = [];
+    let answered = false;
+    let failed = false;
+    // Asked (or about to be) and not answered yet.
+    const pending = askable && answer?.query !== query;
+    if (completion) {
+      if (askable && answer?.query === query) {
+        if ("failed" in answer) failed = true;
+        else {
+          answered = true;
+          groups = groupsOf(answer.result, present, null);
+        }
+      } else if (askable && answer && !("failed" in answer)) {
+        // The last answer, narrowed to what is typed now, until the new one comes.
+        groups = groupsOf(answer.result, present, query);
+      }
+    } else if (!disabled && !dismissed) {
+      const hits = suggest(text, present);
+      if (hits.length > 0)
+        groups = [
+          {
+            key: "m",
+            label: "From Your Mail",
+            options: hits.map((p) => ({
+              kind: "mail",
+              name: p.name,
+              address: p.address,
+              detail: null,
+              source: null,
+            })),
+          },
+        ];
+    }
+    const options = groups.flatMap((g) => g.options);
+    const open = options.length > 0;
+    const current = open ? Math.min(active, options.length - 1) : 0;
+    const noneFound = answered && !open;
+    // The highlighted suggestion stays in view.
+    useEffect(() => {
+      if (!open) return;
+      // (Not every environment has it: the tests' document does not.)
+      const el = document.getElementById(`${listId}-${String(current)}`) as {
+        scrollIntoView?: (options: ScrollIntoViewOptions) => void;
+      } | null;
+      el?.scrollIntoView?.({ block: "nearest" });
+    }, [open, current, listId]);
 
     const add = (list: Recipient[], more: Recipient[]): Recipient[] => {
       const next = [...list];
@@ -92,14 +266,58 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
       return next;
     };
 
-    const pick = (person: KnownPerson) => {
-      const r: Recipient = person.name
-        ? { name: person.name, address: person.address }
-        : { address: person.address };
+    /**
+     * Enter or Tab on words that are not a whole address: the highlighted suggestion; while
+     * its suggestions are still coming, waits for them.
+     */
+    const settle = useRef<(result: CompletionWire | null) => void>(() => undefined);
+    useEffect(() => {
+      settle.current = (result) => {
+        const first = result ? groupsOf(result, present, null).flatMap((g) => g.options)[0] : null;
+        if (first) pick(first);
+        else if (result) commitText(text);
+        else setStatus("Suggestions cannot be loaded now. Type the whole address.");
+      };
+    });
+
+    const pick = (option: Option) => {
+      const r: Recipient = option.name
+        ? { name: option.name, address: option.address }
+        : { address: option.address };
       onChange(add(recipients, [r]));
       setText("");
       setActive(0);
+      setStatus(
+        option.name ? `${option.name}, ${option.address}, added.` : `${option.address} added.`,
+      );
       input.current?.focus();
+    };
+
+    const forget = (option: Option) => {
+      if (!completion || option.kind !== "recent") return;
+      const shown = option.name || option.address;
+      completion.forgetRecent(option.address).then(
+        () => {
+          setAnswer((a) =>
+            a && !("failed" in a)
+              ? {
+                  query: a.query,
+                  result: {
+                    ...a.result,
+                    recent: a.result.recent.filter((r) => !sameAddress(r.address, option.address)),
+                  },
+                }
+              : a,
+          );
+          setActive(0);
+          setStatus(`${shown} forgotten. It is no longer suggested.`);
+        },
+        (e: unknown) => {
+          setStatus(
+            `${shown} could not be forgotten: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        },
+      );
     };
 
     useImperativeHandle(ref, () => ({
@@ -120,6 +338,9 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
       setText(chip.name ? `${chip.name} <${chip.address}>` : chip.address);
       input.current?.focus();
     };
+
+    const hasRecent = groups.some((g) => g.key === "r");
+    let index = 0;
 
     return (
       <div className={error ? "frow err" : "frow"} ref={row} hidden={hidden}>
@@ -193,7 +414,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
               {...(open
                 ? {
                     "aria-controls": listId,
-                    "aria-activedescendant": `${listId}-${String(Math.min(active, hits.length - 1))}`,
+                    "aria-activedescendant": `${listId}-${String(current)}`,
                   }
                 : {})}
               {...(error ? { "aria-invalid": true, "aria-describedby": errorId } : {})}
@@ -202,6 +423,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
               placeholder={recipients.length === 0 ? placeholder : undefined}
               value={text}
               onChange={(e) => {
+                waiting.current = null;
                 const value = e.target.value;
                 if (/[,;\n]$/.test(value)) commitText(value);
                 else {
@@ -218,14 +440,32 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                 }
               }}
               onKeyDown={(e) => {
+                // Typing with an input method (Japanese, Chinese…): its keys are its own.
+                if (e.nativeEvent.isComposing || e.key === "Process") return;
+                const hit = open ? options[current] : undefined;
+                const whole = parseRecipient(text)?.bad === false;
+                // Words that are not a whole address, their suggestions still coming: wait.
+                if (
+                  (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) &&
+                  !e.ctrlKey &&
+                  !e.metaKey &&
+                  pending &&
+                  !whole
+                ) {
+                  e.preventDefault();
+                  waiting.current = query;
+                  return;
+                }
                 if (e.key === "ArrowDown" && open) {
                   e.preventDefault();
-                  setActive((a) => (a + 1) % hits.length);
+                  setActive((current + 1) % options.length);
                 } else if (e.key === "ArrowUp" && open) {
                   e.preventDefault();
-                  setActive((a) => (a - 1 + hits.length) % hits.length);
+                  setActive((current - 1 + options.length) % options.length);
+                } else if (e.key === "Delete" && e.shiftKey && hit?.kind === "recent") {
+                  e.preventDefault();
+                  forget(hit);
                 } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
-                  const hit = open ? hits[Math.min(active, hits.length - 1)] : undefined;
                   if (hit) {
                     e.preventDefault();
                     pick(hit);
@@ -233,9 +473,12 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                     e.preventDefault();
                     commitText(text);
                   }
+                } else if (e.key === "Tab" && !e.shiftKey && hit) {
+                  e.preventDefault();
+                  pick(hit);
                 } else if (e.key === "Tab" && text.trim()) {
                   commitText(text);
-                } else if (e.key === "Escape" && open) {
+                } else if (e.key === "Escape" && (open || noneFound || failed)) {
                   e.stopPropagation();
                   setDismissed(true);
                 } else if (e.key === "Backspace" && text === "" && recipients.length > 0) {
@@ -249,35 +492,69 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
           )}
           {open && (
             <div className="menu suggest">
-              <div className="menu-cap" aria-hidden="true">
-                From Your Mail
+              <div role="listbox" id={listId} aria-label="Suggested Recipients">
+                {groups.map((g) => {
+                  const headingId = `${listId}-g${g.key}`;
+                  return (
+                    <div key={g.key} role="group" aria-labelledby={headingId}>
+                      <div className="menu-cap" id={headingId} role="presentation">
+                        {g.label}
+                      </div>
+                      {g.options.map((o) => {
+                        const i = index++;
+                        const who = o.name || o.address;
+                        const sub =
+                          o.kind === "recent" && !o.name
+                            ? "Not in your contacts"
+                            : o.name
+                              ? o.address + (o.detail ? ` (${o.detail})` : "")
+                              : o.detail;
+                        return (
+                          <div
+                            key={`${g.key}-${o.address}`}
+                            id={`${listId}-${String(i)}`}
+                            className={i === current ? "opt active" : "opt"}
+                            role="option"
+                            aria-selected={i === current}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              pick(o);
+                            }}
+                          >
+                            <span className="avatar sm" aria-hidden="true">
+                              {initialsOf(who)}
+                            </span>
+                            <span className="sg-main">
+                              {who}
+                              {sub && <span className="sub2">{sub}</span>}
+                            </span>
+                            {o.source && <span className="sg-src">{o.source}</span>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
               </div>
-              <ul role="listbox" id={listId} aria-label="Suggested Recipients">
-                {hits.map((p, i) => (
-                  <li
-                    key={p.address}
-                    id={`${listId}-${String(i)}`}
-                    className={i === active ? "opt active" : "opt"}
-                    role="option"
-                    aria-selected={i === active}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      pick(p);
-                    }}
-                  >
-                    <span className="avatar sm" aria-hidden="true">
-                      {initials(p.name || p.address)}
-                    </span>
-                    <span>
-                      {p.name || p.address}
-                      {p.name && <span className="sub2">{p.address}</span>}
-                    </span>
-                  </li>
-                ))}
-              </ul>
               <div className="foot" aria-hidden="true">
-                ↑ ↓ to choose · Enter to add · Esc to close
+                ↑ ↓ Choose · Enter Add · Esc Close
+                {hasRecent && " · Shift+Delete Forget A Recent Address"}
               </div>
+            </div>
+          )}
+          {noneFound && (
+            <div className="menu suggest">
+              <p className="sg-empty">
+                No contact or recent address starts with “{query}”. Type the whole address and press
+                Enter.
+              </p>
+            </div>
+          )}
+          {failed && !dismissed && (
+            <div className="menu suggest">
+              <p className="sg-empty">
+                Suggestions cannot be loaded now. Type the whole address and press Enter.
+              </p>
             </div>
           )}
         </div>
@@ -289,6 +566,9 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
             <span>{error}</span>
           </p>
         )}
+        <span className="visually-hidden" aria-live="polite">
+          {status}
+        </span>
       </div>
     );
   },

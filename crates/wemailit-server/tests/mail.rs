@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
 use serde_json::json;
-use wemailit_core::testing::FakeSmtpOptions;
+use wemailit_core::testing::{FakeContacts, FakeSmtpOptions};
 use wemailit_server::api::{routes, Access};
 
 /// The search route (`POST`, the words in the JSON body).
@@ -76,6 +76,33 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         // The message's first attachment (every test mailbox's message has one).
         ("index", "0".to_owned()),
     ])
+}
+
+/// Syncs the contacts of `account` and returns the id of the first one.
+async fn contact_of(c: &mut Client<'_>, account: &str) -> String {
+    let r = c
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/accounts/{account}/contacts/sync"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for _ in 0..100 {
+        let sync = c
+            .get(&format!("/api/v1/mail/accounts/{account}/contacts/sync"))
+            .await
+            .json();
+        if sync["state"] == "finished" {
+            assert_eq!(sync["outcome"], "synced", "{sync}");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let page = c.post("/api/v1/mail/contacts/query", &json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.json()["items"][0]["id"].as_str().unwrap().to_owned()
 }
 
 /// The route-table path with each `{param}` replaced by `ids[param]`.
@@ -145,12 +172,27 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
 /// id, for each of user B's ids. Driven by the route table: a new mail route is
 /// covered automatically, and a new kind of id fails until the test knows it.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one sweep over every route, read top to bottom
 async fn other_peoples_ids_are_not_found_on_every_mail_route() {
-    let (_fakes, s) = mailfake::start_sending().await;
+    // Bea has one contact (the contacts service accepts her only).
+    let contacts = FakeContacts::start(BEA, BEA_PASSWORD).await;
+    let book = contacts.add_book("personal", "Personal");
+    contacts.put_card(
+        &book,
+        "cy.vcf",
+        b"BEGIN:VCARD
+VERSION:3.0
+FN:Cy Park
+EMAIL:cy@example.net
+END:VCARD
+",
+    );
+    let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
-    let b_ids = ids_of(&mut b).await;
+    let mut b_ids = ids_of(&mut b).await;
+    b_ids.insert("contactId", contact_of(&mut b, &b_ids["accountId"]).await);
     // The body each route needs for the owner's own request to succeed. B's send
     // below makes B's idempotency key known (the send route comes before the
     // sent-copy route in the table). The flag and move routes come last, so B's
@@ -181,9 +223,9 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");
     }
     let missing: HashMap<&'static str, String> =
-        a_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
+        b_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
     let malformed: HashMap<&'static str, String> =
-        a_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
+        b_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
 
     let (_, table) = routes(&s.state);
     let mail_routes: Vec<_> = table.iter().filter(|r| r.access == Access::Mail).collect();
@@ -239,10 +281,11 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 6,
+        without_ids, 11,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
-         /mail/sync-settings and GET /mail/sync-status (each person's own; see \
-         tests/background_sync.rs)"
+         /mail/sync-settings, GET /mail/sync-status (each person's own; see \
+         tests/background_sync.rs), GET /mail/address-books and the contacts \
+         query, completion, sender check and forgetting (see tests/contacts.rs)"
     );
     assert_eq!(
         checked,
@@ -441,7 +484,9 @@ async fn searches_are_rate_limited_per_person() {
 async fn administrators_cannot_read_other_peoples_mail() {
     let (fake, s) = mailfake::start().await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
-    let b_ids = ids_of(&mut b).await;
+    let mut b_ids = ids_of(&mut b).await;
+    // No contacts service here: the first id a contact would get.
+    b_ids.insert("contactId", "1".to_owned());
 
     let mut admin = s.client();
     assert_eq!(

@@ -30,6 +30,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
   it does not.
 - [Sending mail](sending.md): what happens when you send (SMTP, attachments, Bcc, the
   Sent folder, limits, results), and what is not supported yet.
+- [Contacts](contacts.md): the Contacts window (your address books on the mail
+  server, read only), syncing, suggestions in To/Cc/Bcc and Recently Written To, the
+  sender's card, saved names and look-alike senders, and what is not supported yet.
 - [Filters](filters.md): rules that sort new mail on your mail server, Settings →
   Filters, conditions and actions, order and Stop, forwarding, rules made elsewhere
   (read only), and when the mail server has no filter service.
@@ -72,5 +75,6 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Writing and sending in the desktop app | Available |
 | Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
 | Vacation replies | Planned |
-| Calendars and contacts (SOGo CalDAV/CardDAV) | Planned |
+| Contacts (SOGo CardDAV): the Contacts window, suggestions from contacts and Recently Written To, the sender's card, saved names and the look-alike check (see [Contacts](contacts.md)) | Available read only, synced when you open Contacts or press Sync; adding and editing contacts, lists and the directory planned |
+| Calendars (SOGo CalDAV) | Planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

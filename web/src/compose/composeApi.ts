@@ -42,6 +42,11 @@ export interface ComposeApi {
   sentFolder: { accountId: string; n: number } | null;
   mine: (address: string) => boolean;
   openNew: () => void;
+  /**
+   * New Message to this address (the sender card, the Contacts window). An open New
+   * Message keeps its draft and gets the address added to To.
+   */
+  openNewTo: (to: { name?: string; address: string }) => void;
   openReply: (conversation: Conversation, mode: ReplyMode) => void;
   update: (key: DraftKey, change: (draft: Draft) => Draft) => void;
   /** Removes the draft (after Discard, Close or a send). */
@@ -71,6 +76,7 @@ export const UNAVAILABLE: ComposeApi = {
   sentFolder: null,
   mine: () => false,
   openNew: noop,
+  openNewTo: noop,
   openReply: noop,
   update: noop,
   close: noop,

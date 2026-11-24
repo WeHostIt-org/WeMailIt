@@ -237,6 +237,13 @@ describe("contract with api/openapi.json", () => {
       "/mail/sync-status",
       "/mail/accounts/{accountId}/filters",
       "/mail/accounts/{accountId}/filters/apply",
+      "/mail/address-books",
+      "/mail/accounts/{accountId}/contacts/sync",
+      "/mail/contacts/query",
+      "/mail/contacts/{contactId}",
+      "/mail/contacts/complete",
+      "/mail/contacts/senders",
+      "/mail/contacts/recent/forget",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -281,10 +288,18 @@ describe("contract with api/openapi.json", () => {
     // changes nothing. Nothing deletes mail permanently: Delete is a move to Trash. The
     // sync choice changes only how often the person's own mail syncs by itself.
     // Load Images changes no mail: the server fetches one stored message's pictures.
+    // Contacts: query, complete and senders are POSTs only so their words travel in the
+    // body; the contacts sync changes only WeMailIt's own copy, and forgetting changes
+    // only the person's own Recently Written To. No address book is ever written.
     expect(mail.sort()).toEqual([
+      "POST /mail/accounts/{accountId}/contacts/sync",
       "POST /mail/accounts/{accountId}/filters/apply",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
+      "POST /mail/contacts/complete",
+      "POST /mail/contacts/query",
+      "POST /mail/contacts/recent/forget",
+      "POST /mail/contacts/senders",
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
@@ -1129,6 +1144,110 @@ describe("contract with api/openapi.json", () => {
     expect((await mail.syncSettings?.())?.serverMinutes).toBeNull();
     expect(await mail.syncStatus?.()).toMatchObject({ nextSyncAt: null, intervalMinutes: null });
     expectContract(fake);
+  });
+
+  it("contacts: every request and answer matches, in every sync state", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    // Nothing before the first sync.
+    const before = await mail.addressBooks?.();
+    expect(before?.accounts[0]).toMatchObject({
+      accountId: "a1",
+      books: [],
+      sync: { state: "idle" },
+    });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(false);
+    await mail.addressBooks?.({ byItself: true });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    // A sync that runs for a while, then finishes.
+    fake.contacts.runningPolls = 1;
+    expect(await mail.syncContacts?.("a1")).toMatchObject({ state: "running", finding: true });
+    expect(await mail.contactsSyncStatus?.("a1", { byItself: true })).toMatchObject({
+      state: "running",
+      booksTotal: 2,
+    });
+    const done = await mail.contactsSyncStatus?.("a1");
+    expect(done).toMatchObject({ state: "finished", outcome: "synced", complete: true });
+    expect(done?.contacts).toBeGreaterThan(0);
+    fake.contacts.runningPolls = 0;
+    // The list, searched and sorted, and one contact.
+    const page = await mail.queryContacts?.({ sort: "last_name", limit: 3 });
+    expect(page?.items).toHaveLength(3);
+    expect(page?.total).toBe(done?.contacts);
+    const found = await mail.queryContacts?.({ q: "zoe" });
+    expect(found?.items.map((c) => c.name)).toEqual(["Zoë Müller"]);
+    const mira = (await mail.queryContacts?.({ q: "mira" }))?.items[0];
+    const contact = await mail.contact?.(mira?.id ?? "");
+    expect(contact?.card?.photo).toMatch(/^data:image\/png;base64,/);
+    expect(contact?.card?.websites).toEqual(["https://okafor.example.test/"]);
+    await expect(mail.contact?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    await expect(mail.queryContacts?.({ q: "a ".repeat(11) })).rejects.toMatchObject({
+      status: 422,
+    });
+    // Completion: contacts, then Recently Written To (only addresses sent to).
+    await mail.send("a1", {
+      idempotencyKey: "k-contacts-1",
+      to: [
+        { address: "mira@okafor.example.test" },
+        { name: "Sam Writer", address: "sam@writer.example.test" },
+      ],
+      cc: [],
+      bcc: [],
+      subject: "Hello",
+      text: "Hi",
+      attachments: [],
+    });
+    const suggested = await mail.completeAddresses?.("mi");
+    expect(suggested?.contacts[0]).toMatchObject({
+      address: "mira@okafor.example.test",
+      label: { kind: "work" },
+    });
+    expect(suggested?.contacts[0]?.lastSentAt).not.toBeNull();
+    const recent = await mail.completeAddresses?.("sam", 5);
+    expect(recent).toMatchObject({
+      contacts: [],
+      recent: [{ address: "sam@writer.example.test", name: "Sam Writer" }],
+    });
+    expect(await mail.forgetRecent?.("SAM@writer.example.test")).toBe(1);
+    expect((await mail.completeAddresses?.("sam"))?.recent).toEqual([]);
+    expect(await mail.forgetRecent?.(null)).toBe(1);
+    // The sender check: saved names and a look-alike.
+    const senders = await mail.checkSenders?.(
+      [
+        { address: "MIRA@okafor.example.test", name: "M." },
+        { address: "mira@lookalike.example.test", name: "mira  OKAFOR" },
+        { address: "nobody@example.test" },
+      ],
+      { byItself: true },
+    );
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    expect(senders?.[0]?.saved).toMatchObject({ name: "Mira Okafor", bookName: "Personal" });
+    expect(senders?.[1]).toMatchObject({ saved: null, nameClash: { name: "Mira Okafor" } });
+    expect(senders?.[2]).toMatchObject({ saved: null, nameClash: null });
+    // The other outcomes.
+    for (const outcome of ["none_found", "sign_in_refused", "unavailable", "failed"] as const) {
+      fake.contacts.nextOutcomes.push(outcome);
+      expect(await mail.syncContacts?.("a1")).toMatchObject({ state: "finished", outcome });
+    }
+    await expect(mail.syncContacts?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    fake.contacts.throttleNext = 1;
+    await expect(mail.syncContacts?.("a1")).rejects.toMatchObject({ status: 429 });
+    fake.contacts.forbidden = true;
+    await expect(mail.addressBooks?.()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+  });
+
+  it("contacts: one person never sees another's contacts or recents", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncContacts?.("a1");
+    fake.contacts.recordSent(FAKE_MAILBOX.email, [{ address: "x@example.test", name: null }]);
+    await auth.logout();
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    expect(fake.contacts.recentOf(FAKE_ADMIN.email)).toEqual([]);
+    expect(fake.contacts.recentOf(FAKE_MAILBOX.email)).toHaveLength(1);
   });
 
   it("filters: every request and answer matches, in every state", async () => {

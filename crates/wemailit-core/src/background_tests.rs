@@ -731,6 +731,37 @@ async fn a_press_of_the_same_account_joins_the_background_sync() {
     assert!(!slots.is_running(&ada));
 }
 
+/// The contacts sync after a background mail sync takes the slot again: a
+/// press, even of the same account, makes it give way instead of joining
+/// it, so a pressed Sync never waits for contacts.
+#[tokio::test]
+async fn work_after_the_mail_sync_gives_way_to_every_press() {
+    let slots = SyncSlots::<String>::new();
+    let ada = "ada".to_owned();
+    for target in [Some(AccountId(1)), Some(AccountId(2)), None] {
+        let after = slots.begin_background_after(&ada, AccountId(1)).unwrap();
+        assert!(slots.begin_background(&ada, AccountId(1)).is_none());
+        let press = tokio::spawn({
+            let slots = slots.clone();
+            let ada = ada.clone();
+            async move {
+                slots
+                    .sync_pressed(&ada, target, |_slot| async { "ran" })
+                    .await
+            }
+        });
+        let out = after.until_give_way(std::future::pending::<()>()).await;
+        assert_eq!(out, None, "{target:?}");
+        assert_eq!(slots.joined(&ada), 0);
+        drop(after);
+        match press.await.unwrap().unwrap() {
+            PressedSync::Ran(r) => assert_eq!(r, "ran"),
+            PressedSync::Joined(_) => panic!("joined contacts work"),
+        }
+        assert!(!slots.is_running(&ada));
+    }
+}
+
 #[tokio::test]
 async fn a_press_of_another_account_or_a_folder_makes_the_background_sync_give_way() {
     let slots = SyncSlots::<String>::new();

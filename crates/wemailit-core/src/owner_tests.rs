@@ -112,6 +112,10 @@ struct Ids {
     message: MessageId,
     /// A stored calendar.
     dav_collection: DavCollectionId,
+    /// A stored address book.
+    address_book: DavCollectionId,
+    /// A stored contact (in `address_book`).
+    contact: crate::model::DavItemId,
 }
 
 /// Runs `op` through `handle` with `ids`, returning every outcome that must be
@@ -128,8 +132,13 @@ async fn attempt(
 ) -> Vec<Result<(), MailError>> {
     let key = || Some(IdempotencyKey::new("cross-owner-key").unwrap());
     match op {
-        // No id: covered by checking the listing below.
-        Operation::Accounts | Operation::AddAccount => Vec::new(),
+        // No id: covered by checking the listings below.
+        Operation::Accounts
+        | Operation::AddAccount
+        | Operation::AddressBooks
+        | Operation::CompleteAddresses
+        | Operation::CheckSenders
+        | Operation::ForgetRecent => Vec::new(),
         Operation::RemoveAccount => vec![handle.remove_account(ids.account).await],
         Operation::SetPassword => vec![
             handle
@@ -304,6 +313,40 @@ async fn attempt(
             .dav_items(ids.dav_collection, Paging::first(10))
             .await
             .map(drop)],
+        Operation::SyncContacts => vec![handle
+            .sync_contacts(ids.account, Duration::from_millis(10))
+            .await
+            .map(drop)],
+        Operation::ContactsSyncOf => vec![handle.contacts_sync(ids.account).await.map(drop)],
+        Operation::SyncContactsInBackground => vec![handle
+            .sync_contacts_in_background(ids.account)
+            .await
+            .map(drop)],
+        Operation::Contacts => vec![
+            handle
+                .contacts(crate::contacts::ContactQuery {
+                    account: Some(ids.account),
+                    book: None,
+                    text: String::new(),
+                    sort: crate::contacts::ContactSort::FirstName,
+                    offset: 0,
+                    limit: 10,
+                })
+                .await
+                .map(drop),
+            handle
+                .contacts(crate::contacts::ContactQuery {
+                    account: None,
+                    book: Some(ids.address_book),
+                    text: String::new(),
+                    sort: crate::contacts::ContactSort::FirstName,
+                    offset: 0,
+                    limit: 10,
+                })
+                .await
+                .map(drop),
+        ],
+        Operation::Contact => vec![handle.contact(ids.contact).await.map(drop)],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)
@@ -413,6 +456,60 @@ async fn seed_calendar(engine: &Engine, owner: &OwnerId, account: AccountId) -> 
         .id
 }
 
+/// Stores one address book for `account` of `owner` with one contact
+/// (Carol, carol@example.net), returning their ids.
+async fn seed_contact(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+) -> (DavCollectionId, crate::model::DavItemId) {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let found = crate::dav::discover::FoundCollection::for_tests(
+                "/dav/card/home/",
+                "/dav/card/home/personal/",
+            );
+            let book = s.replace_dav_collections(
+                &owner,
+                account,
+                crate::dav::DavKind::Contacts,
+                "127.0.0.1",
+                &[found],
+            )?.unwrap()[0]
+                .id;
+            let limits = EngineLimits::default();
+            let caps = crate::store::DavCaps::new(
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_account,
+                    bytes: limits.max_dav_bytes_per_account,
+                },
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_owner,
+                    bytes: limits.max_dav_bytes_per_owner,
+                },
+            );
+            s.store_dav_items(
+                &owner,
+                account,
+                book,
+                "127.0.0.1",
+                &[crate::store::NewItem {
+                    href: "/dav/card/home/personal/carol.vcf",
+                    key: "/dav/card/home/personal/carol.vcf",
+                    etag: None,
+                    raw: b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Carol Secret\r\nEMAIL:carol@example.net\r\nEND:VCARD\r\n",
+                }],
+                caps,
+            )?;
+            let item = s.dav_items(&owner, book, Paging::first(1))?[0].id;
+            Ok((book, item))
+        })
+        .await
+        .unwrap()
+}
+
 fn read() -> FlagChange {
     FlagChange {
         seen: Some(true),
@@ -504,6 +601,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     };
     // One body is cached.
     alice.handle.fetch_body(messages[0]).await.unwrap();
+    let (address_book, contact) = seed_contact(&engine, &alice_id(), alice.account.id).await;
     let foreign = Ids {
         account: alice.account.id,
         folder: inbox.id,
@@ -511,6 +609,8 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         cached: messages[0],
         message: messages[1],
         dav_collection: seed_calendar(&engine, &alice_id(), alice.account.id).await,
+        address_book,
+        contact,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -519,6 +619,8 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         cached: MessageId(9_000),
         message: MessageId(9_001),
         dav_collection: DavCollectionId(9_000),
+        address_book: DavCollectionId(9_001),
+        contact: crate::model::DavItemId(9_000),
     };
 
     let snapshot = |u: &User| {
@@ -571,6 +673,52 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     assert_eq!(
         found(bob.handle.search(SearchQuery::new("a1")).await.unwrap()),
         0
+    );
+
+    // Nothing of Alice's contacts reaches Bob: no book, no completion, no
+    // saved name, no search hit; and Alice sees her own.
+    let bob_books = bob.handle.address_books().await.unwrap();
+    assert!(
+        bob_books.iter().all(|a| a.books.is_empty()),
+        "{bob_books:?}"
+    );
+    let all = |text: &str| crate::contacts::ContactQuery {
+        account: None,
+        book: None,
+        text: text.to_owned(),
+        sort: crate::contacts::ContactSort::FirstName,
+        offset: 0,
+        limit: 10,
+    };
+    assert_eq!(bob.handle.contacts(all("")).await.unwrap().total, 0);
+    assert_eq!(alice.handle.contacts(all("carol")).await.unwrap().total, 1);
+    let completion = bob
+        .handle
+        .complete_addresses("carol".to_owned(), 5)
+        .await
+        .unwrap();
+    assert!(completion.contacts.is_empty() && completion.recent.is_empty());
+    let senders = bob
+        .handle
+        .check_senders(vec![crate::contacts::SenderQuery {
+            address: "carol@example.net".to_owned(),
+            name: Some("Carol Secret".to_owned()),
+        }])
+        .await
+        .unwrap();
+    assert!(senders[0].saved.is_none() && senders[0].name_clash.is_none());
+    assert_eq!(bob.handle.forget_recent(None).await.unwrap(), 0);
+    let alice_senders = alice
+        .handle
+        .check_senders(vec![crate::contacts::SenderQuery {
+            address: "CAROL@example.net".to_owned(),
+            name: None,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(
+        alice_senders[0].saved.as_ref().map(|s| s.contact),
+        Some(contact)
     );
 
     // Nothing of Alice's was touched: data, secrets, servers, locks.
@@ -660,6 +808,7 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         messages.extend(conversation.messages.iter().map(|m| m.id));
     }
     other.handle.fetch_body(messages[0]).await.unwrap();
+    let (address_book, contact) = seed_contact(&engine, &alice_id(), other.account.id).await;
     let hidden = Ids {
         account: other.account.id,
         folder: inbox.id,
@@ -667,6 +816,8 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         cached: messages[0],
         message: messages[1],
         dav_collection: seed_calendar(&engine, &alice_id(), other.account.id).await,
+        address_book,
+        contact,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -675,6 +826,8 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         cached: MessageId(9_000),
         message: MessageId(9_001),
         dav_collection: DavCollectionId(9_000),
+        address_book: DavCollectionId(9_001),
+        contact: crate::model::DavItemId(9_000),
     };
 
     let restricted = engine

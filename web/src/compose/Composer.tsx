@@ -10,6 +10,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } f
 
 import type { SendRequestWire } from "../api/types.ts";
 import { clock, fileBadge } from "../mail/format.ts";
+import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
 import { safeFileName } from "../mail/saveFile.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -101,6 +102,8 @@ export function Composer({
   onBack?: () => void;
 }) {
   const compose = useCompose();
+  // Contacts and Recently Written To replace the suggestions from loaded mail.
+  const completion = useContactsClient();
   const source = useMailSource();
   const draft = compose.drafts.get(draftKey);
   const { update, mine } = compose;
@@ -243,6 +246,7 @@ export function Composer({
     );
   const suggest = (q: string, exclude: (a: string) => boolean) =>
     compose.people?.search(q, (a) => exclude(a) || mine(a)) ?? [];
+  const leaveOut = (address: string) => present(address) || mine(address);
   const tooManyText = `A message can go to at most ${String(limits?.maxRecipients ?? 0)} recipients.`;
   const errorFor = (field: Field): string | null =>
     rowError(draft[field]) ??
@@ -870,7 +874,8 @@ export function Composer({
           error={errorFor("to")}
           placeholder="Add Recipients"
           suggest={suggest}
-          present={present}
+          present={leaveOut}
+          completion={completion}
           tools={
             <span className="row-tools">
               {!draft.showCc && (
@@ -916,7 +921,8 @@ export function Composer({
             }}
             error={errorFor("cc")}
             suggest={suggest}
-            present={present}
+            present={leaveOut}
+            completion={completion}
             help={
               draft.kind === "reply" && draft.mode === "replyAll" && account ? (
                 <p className="help">Everyone on the original except you ({account.address}).</p>
@@ -938,7 +944,8 @@ export function Composer({
             }}
             error={errorFor("bcc")}
             suggest={suggest}
-            present={present}
+            present={leaveOut}
+            completion={completion}
             help={
               <p className="help">
                 Bcc recipients get the message without the other recipients seeing them.
