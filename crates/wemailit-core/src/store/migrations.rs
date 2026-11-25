@@ -600,6 +600,29 @@ UPDATE dav_collections
    SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
  WHERE kind = 'calendar';
 ",
+    // 12: Recently Deleted (`crate::contacts`, round two): a copy of each
+    //    contact WeMailIt deleted on the mail server, with where it was
+    //    (`collection_id`, `href`, the host and book it was on) for Restore.
+    //    Kept 30 days, at most 1000 copies and 64 MiB per account (the
+    //    oldest dropped), removed with the account and when the account
+    //    points at another mail host. Not a foreign key to the book: a copy
+    //    outlives a book dropped by discovery (Restore then says so).
+    r"
+CREATE TABLE contact_deleted (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    book_name     TEXT    NOT NULL,
+    href          TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    email         TEXT,
+    raw           BLOB    NOT NULL,
+    size          INTEGER NOT NULL,
+    deleted_at    INTEGER NOT NULL
+);
+CREATE INDEX contact_deleted_account ON contact_deleted (account_id, deleted_at);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

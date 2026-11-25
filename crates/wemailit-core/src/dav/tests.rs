@@ -3105,3 +3105,6 @@ async fn removing_the_last_account_forgets_the_calendar_consent() {
         "asked again with the next account"
     );
 }
+
+#[path = "contacts_write_tests.rs"]
+mod contacts_write;

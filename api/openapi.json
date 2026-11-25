@@ -4476,6 +4476,154 @@
         ]
       }
     },
+    "/mail/address-books/{bookId}/contacts": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Adds a contact to one of your address books on its mail server, as a\nvCard 3.0 card, only where nothing is yet. Field problems are\n`422 validation_failed` with the field's path (`emails.2.value`) and\nnothing is written.",
+        "operationId": "create_contact",
+        "parameters": [
+          {
+            "name": "bookId",
+            "in": "path",
+            "description": "Address book id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved (`saved`), or the address book is gone (`gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactSaveView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such address book of yours (or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 256 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: field problems (`required`, `email`, `phone`, `day_month`, `days_in_month`, `year`, `leap_day`, `website`, `too_long`, `too_many`, `control_characters`, `custom_label`, `card_too_large`); or `mail_action_refused`: the address book is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy` (the account's contacts are being synced)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`: the contacts service could not be reached, refused the sign-in or answered unexpectedly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars": {
       "get": {
         "tags": [
@@ -4911,6 +5059,413 @@
         ]
       }
     },
+    "/mail/contacts/delete": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Deletes contacts (1 to 100) on their mail servers, each only if it was\nnot changed there since it was read, keeping a copy of each under\nRecently Deleted for 30 days. When any contact is unknown or in a\nread-only address book, nothing is deleted.",
+        "operationId": "delete_contacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactIdsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One entry per contact",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResultsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: a contact is not yours (nothing was deleted)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: no ids or more than 100 (`ids`); or `mail_action_refused`: a contact is in a read-only address book (nothing was deleted)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/deleted": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Recently Deleted: the contacts deleted in the last 30 days in the\naccounts this sign-in opens, newest first. Nothing is asked of a mail\nserver.",
+        "operationId": "deleted_contacts",
+        "responses": {
+          "200": {
+            "description": "Recently Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedContactsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/deleted/restore": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts contacts from Recently Deleted (1 to 100) back in their address\nbooks, each only where nothing is at its place on the mail server.",
+        "operationId": "restore_contacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactIdsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One entry per copy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreResultsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: a copy is not yours or no longer kept (nothing was restored)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: no ids or more than 100 (`ids`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/export": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Exports some contacts (1 to 500) or a whole address book as one vCard\nfile: the cards as stored, one after another. Nothing is asked of a mail\nserver and nothing is changed.",
+        "operationId": "export_contacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactsExportView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: a contact or the address book is not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: the cards are over 8 MiB together",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: neither or both of `ids` and `bookId`, or more than 500 ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes and exports a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/contacts/query": {
       "post": {
         "tags": [
@@ -5284,6 +5839,300 @@
         },
         "security": [
           {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Saves the changes to one contact on its mail server: only the lines of\nthe fields that differ between `base` and `fields` are rewritten, and\nonly over the version `revision` (else `changed`, and nothing is\nwritten).",
+        "operationId": "update_contact",
+        "parameters": [
+          {
+            "name": "contactId",
+            "in": "path",
+            "description": "Contact id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved (`saved`), changed on the server first (`changed`, nothing written) or gone (`gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactSaveView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such contact of yours (or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 256 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: field problems (as for a new contact, and `not_editable`: a locked field changed; `company_units`: clearing a company with departments not shown), or `base` too large (`base.<path>`: `too_many`, `too_long`); or `mail_action_refused`: the address book is read-only, or the card is one WeMailIt does not change (see `notEditable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy` (the account's contacts are being synced)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/{contactId}/copy": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Copies a contact (from any address book, read-only ones too) into one\nof your writable address books, as a new contact.",
+        "operationId": "copy_contact",
+        "parameters": [
+          {
+            "name": "contactId",
+            "in": "path",
+            "description": "Contact id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved (`saved`), or the address book is gone (`gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactSaveView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such contact or address book of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_action_refused`: the address book is read-only, or the card cannot be read safely; or `validation_failed` (`card`, `card_too_large`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "session": []
           }
         ]
@@ -7587,6 +8436,7 @@
           "accountId",
           "name",
           "readOnly",
+          "personal",
           "contacts"
         ],
         "properties": {
@@ -7616,9 +8466,13 @@
             "type": "string",
             "description": "Its name on the mail server (show as text only), or the last part of\nits address when it has none."
           },
+          "personal": {
+            "type": "boolean",
+            "description": "The account's own default address book (`SOGo`'s `personal` book,\ntold from its address on the mail server, never from its name). At\nmost one per account; `false` for every book when it cannot be told."
+          },
           "readOnly": {
             "type": "boolean",
-            "description": "The mail server does not let this account change it. Every address\nbook is read-only in WeMailIt for now; this says whether it is on the\nserver too."
+            "description": "The mail server does not let this account change it: WeMailIt\nrefuses every change to it."
           }
         }
       },
@@ -7635,6 +8489,44 @@
               "$ref": "#/components/schemas/AccountBooksView"
             },
             "description": "One entry per mail account, in the order of `GET /mail/accounts`."
+          }
+        }
+      },
+      "AddressEntryView": {
+        "type": "object",
+        "description": "A postal address of the editor's fields.",
+        "required": [
+          "label",
+          "street",
+          "locality",
+          "region",
+          "code",
+          "country"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Postal code."
+          },
+          "country": {
+            "type": "string",
+            "description": "Country."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelView",
+            "description": "Its label."
+          },
+          "locality": {
+            "type": "string",
+            "description": "City."
+          },
+          "region": {
+            "type": "string",
+            "description": "Region or state."
+          },
+          "street": {
+            "type": "string",
+            "description": "Street lines (`\\n` between them)."
           }
         }
       },
@@ -7655,6 +8547,40 @@
               "null"
             ],
             "description": "Display name (at most 256 characters, no line breaks or other control\ncharacters except tab)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AddressRequest": {
+        "type": "object",
+        "description": "A postal address.",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Postal code."
+          },
+          "country": {
+            "type": "string",
+            "description": "Country."
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelRequest",
+            "description": "Its label."
+          },
+          "locality": {
+            "type": "string",
+            "description": "City."
+          },
+          "region": {
+            "type": "string",
+            "description": "Region or state."
+          },
+          "street": {
+            "type": "string",
+            "description": "Street lines."
           }
         },
         "additionalProperties": false
@@ -7869,6 +8795,38 @@
             "description": "Single Sign-On."
           }
         }
+      },
+      "BirthdayRequest": {
+        "type": "object",
+        "description": "A birthday; the year is optional.",
+        "required": [
+          "month",
+          "day"
+        ],
+        "properties": {
+          "day": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Day, 1 to 31 (and a day the month has).",
+            "minimum": 0
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Month, 1 to 12.",
+            "minimum": 0
+          },
+          "year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Year (1900 to this year), or none.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "BirthdayView": {
         "type": "object",
@@ -8574,6 +9532,177 @@
           }
         }
       },
+      "ContactFieldsRequest": {
+        "type": "object",
+        "description": "The fields of the contact editor. A field left out is empty.",
+        "properties": {
+          "additional": {
+            "type": "string",
+            "description": "Middle names."
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressRequest"
+            },
+            "description": "Postal addresses (at most 50)."
+          },
+          "birthday": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BirthdayRequest",
+                "description": "Birthday."
+              }
+            ]
+          },
+          "company": {
+            "type": "string",
+            "description": "Company."
+          },
+          "emails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntryRequest"
+            },
+            "description": "Email addresses (at most 50)."
+          },
+          "family": {
+            "type": "string",
+            "description": "Family name."
+          },
+          "given": {
+            "type": "string",
+            "description": "Given name (a contact needs a name, a company or an email address)."
+          },
+          "nickname": {
+            "type": "string",
+            "description": "Nickname."
+          },
+          "note": {
+            "type": "string",
+            "description": "Notes."
+          },
+          "phones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EntryRequest"
+            },
+            "description": "Phone numbers (at most 50)."
+          },
+          "title": {
+            "type": "string",
+            "description": "Job title."
+          },
+          "website": {
+            "type": "string",
+            "description": "Website (`http` or `https`), or empty."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContactFieldsView": {
+        "type": "object",
+        "description": "The contact editor's fields, in the shape of a change's `fields` and\n`base`. Every text is the server's: show it as text only.",
+        "required": [
+          "given",
+          "family",
+          "additional",
+          "nickname",
+          "company",
+          "title",
+          "emails",
+          "phones",
+          "addresses",
+          "website",
+          "note"
+        ],
+        "properties": {
+          "additional": {
+            "type": "string",
+            "description": "Middle names."
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressEntryView"
+            },
+            "description": "Postal addresses."
+          },
+          "birthday": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BirthdayView",
+                "description": "Birthday."
+              }
+            ]
+          },
+          "company": {
+            "type": "string",
+            "description": "Company."
+          },
+          "emails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldEntryView"
+            },
+            "description": "Email addresses."
+          },
+          "family": {
+            "type": "string",
+            "description": "Family name."
+          },
+          "given": {
+            "type": "string",
+            "description": "Given name."
+          },
+          "nickname": {
+            "type": "string",
+            "description": "Nickname."
+          },
+          "note": {
+            "type": "string",
+            "description": "Notes."
+          },
+          "phones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldEntryView"
+            },
+            "description": "Phone numbers."
+          },
+          "title": {
+            "type": "string",
+            "description": "Job title."
+          },
+          "website": {
+            "type": "string",
+            "description": "Website, or empty."
+          }
+        }
+      },
+      "ContactIdsRequest": {
+        "type": "object",
+        "description": "Contacts, or copies under Recently Deleted, by id.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "1 to 100 ids."
+          }
+        },
+        "additionalProperties": false
+      },
       "ContactPageView": {
         "type": "object",
         "description": "A page of contacts.",
@@ -8655,6 +9784,46 @@
         },
         "additionalProperties": false
       },
+      "ContactSaveView": {
+        "type": "object",
+        "description": "What saving a contact (new, changed or copied) ended with.",
+        "required": [
+          "outcome",
+          "kept"
+        ],
+        "properties": {
+          "contact": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContactView",
+                "description": "`saved`: the contact (never `null`): as stored now, or, when not\n`kept`, as written on the mail server (`editable` false,\n`notEditable` `not_kept`, `revision` and `fields` `null`;\n`summary.id` empty for a new or copied contact). `changed`: the\nnewer version (`null` when it could not be read). `gone`: `null`."
+              }
+            ]
+          },
+          "kept": {
+            "type": "boolean",
+            "description": "`saved`: false when it could not be stored here (storage limits):\nthe next sync shows it. Never save it again: it is on the server."
+          },
+          "merged": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContactFieldsView",
+                "description": "`changed` of a change: the change asked (`base` to `fields`) applied\nonto the newer version's `fields`, the way the server writes it. To\napply it, send `{revision: contact.revision, base: contact.fields,\nfields: merged}`. `null` otherwise."
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/SaveOutcomeName",
+            "description": "Saved, changed elsewhere or gone."
+          }
+        }
+      },
       "ContactSortName": {
         "type": "string",
         "description": "The order of a contacts list.",
@@ -8723,7 +9892,9 @@
         "description": "One contact.",
         "required": [
           "summary",
-          "bookName"
+          "bookName",
+          "editable",
+          "lockedFields"
         ],
         "properties": {
           "bookName": {
@@ -8741,6 +9912,42 @@
               }
             ]
           },
+          "editable": {
+            "type": "boolean",
+            "description": "WeMailIt can change this card: its address book is writable and the\ncard is safe to change line by line."
+          },
+          "fields": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContactFieldsView",
+                "description": "What the editor starts from, read from the stored card (`null` when\nnot editable). Send it unchanged as `base` with a change. Its note is\nthe note as stored (not shortened), unless the note is locked."
+              }
+            ]
+          },
+          "lockedFields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields the editor shows but must send back unchanged: `note` (longer\nthan 10,000 characters, or with characters WeMailIt does not write),\n`given`, `family`, `additional`, `nickname`, `company`, `title`\n(longer than 1,000 characters)."
+          },
+          "notEditable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not: `read_only_book`, `unreadable`, `old_version`,\n`undecodable`, `no_version`, `too_large` (more lines than WeMailIt\nchanges safely) or `not_kept` (saved on the mail server but not\nstored here yet: it shows after the next sync)."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version read (the server's `ETag`): send it back with a change\n(`PUT /mail/contacts/{contactId}`). `null` when the server gave none."
+          },
           "summary": {
             "$ref": "#/components/schemas/ContactSummaryView",
             "description": "As listed."
@@ -8751,6 +9958,38 @@
               "null"
             ],
             "description": "Why the card cannot be read: `not_vcard`, `encoding`, `nested` or\n`too_long`. It stays on the server unchanged."
+          }
+        }
+      },
+      "ContactsExportView": {
+        "type": "object",
+        "description": "A vCard file of contacts.",
+        "required": [
+          "fileName",
+          "vcard",
+          "count",
+          "skipped"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Cards in it.",
+            "minimum": 0
+          },
+          "fileName": {
+            "type": "string",
+            "description": "A file name WITHOUT `.vcf` (add it): the contact's or address book's\nname, or `contacts`, already cleaned with the app's rule for names\noffered for saving (the desktop app uses the same)."
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Stored cards left out because they are not UTF-8 text.",
+            "minimum": 0
+          },
+          "vcard": {
+            "type": "string",
+            "description": "The cards as stored, one after another, byte for byte."
           }
         }
       },
@@ -9030,6 +10269,149 @@
           }
         }
       },
+      "CopyContactRequest": {
+        "type": "object",
+        "description": "The address book to copy a contact into.",
+        "required": [
+          "bookId"
+        ],
+        "properties": {
+          "bookId": {
+            "type": "string",
+            "description": "Address book id (a writable one)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateContactRequest": {
+        "type": "object",
+        "description": "A new contact.",
+        "required": [
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/ContactFieldsRequest",
+            "description": "Its fields."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeleteOutcomeName": {
+        "type": "string",
+        "description": "How deleting one contact ended.",
+        "enum": [
+          "deleted",
+          "changed",
+          "gone",
+          "unavailable",
+          "not_tried",
+          "copy_not_kept"
+        ]
+      },
+      "DeleteResultView": {
+        "type": "object",
+        "description": "One contact of a delete.",
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "properties": {
+          "deletedId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its copy under Recently Deleted (for Restore), whenever one is kept:\n`deleted`, and `gone` or `unavailable` when a copy was taken."
+          },
+          "id": {
+            "type": "string",
+            "description": "Contact id."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DeleteOutcomeName",
+            "description": "How it ended."
+          }
+        }
+      },
+      "DeleteResultsView": {
+        "type": "object",
+        "description": "A delete, one entry per contact.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeleteResultView"
+            },
+            "description": "In the order asked (each contact once)."
+          }
+        }
+      },
+      "DeletedContactView": {
+        "type": "object",
+        "description": "A contact under Recently Deleted. Its text is the mail server's: show it\nas text only.",
+        "required": [
+          "id",
+          "name",
+          "bookId",
+          "bookName",
+          "account",
+          "deletedAt"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "bookId": {
+            "type": "string",
+            "description": "The address book it was in."
+          },
+          "bookName": {
+            "type": "string",
+            "description": "That book's name."
+          },
+          "deletedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was deleted (Unix seconds); kept 30 days."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its first email address."
+          },
+          "id": {
+            "type": "string",
+            "description": "The copy's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name it was listed with."
+          }
+        }
+      },
+      "DeletedContactsView": {
+        "type": "object",
+        "description": "Recently Deleted.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeletedContactView"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
       "DetectMailServerRequest": {
         "type": "object",
         "description": "A Mailcow host name to detect settings for.",
@@ -9095,6 +10477,25 @@
           "security": {
             "$ref": "#/components/schemas/TransportSecurity",
             "description": "`tls` or `starttls`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EntryRequest": {
+        "type": "object",
+        "description": "An email address or phone number.",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/LabelRequest",
+            "description": "Its label."
+          },
+          "value": {
+            "type": "string",
+            "description": "The address or number (an empty one is left out)."
           }
         },
         "additionalProperties": false
@@ -9357,6 +10758,48 @@
               "null"
             ],
             "description": "The event's own IANA zone, when it was made in one."
+          }
+        }
+      },
+      "ExportRequest": {
+        "type": "object",
+        "description": "What to export: some contacts (`ids`, 1 to 500) or a whole address book\n(`bookId`), not both.",
+        "properties": {
+          "bookId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address book id."
+          },
+          "ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Contact ids."
+          }
+        },
+        "additionalProperties": false
+      },
+      "FieldEntryView": {
+        "type": "object",
+        "description": "An email address or phone number of the editor's fields.",
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "$ref": "#/components/schemas/LabelView",
+            "description": "Its label (`custom` is `null` unless the kind is `custom`)."
+          },
+          "value": {
+            "type": "string",
+            "description": "The address or number."
           }
         }
       },
@@ -10338,6 +11781,27 @@
         "enum": [
           "ok"
         ]
+      },
+      "LabelRequest": {
+        "type": "object",
+        "description": "The label of an email address, phone number or postal address.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "custom": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `custom`: the card's own label, unchanged."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`work`, `home`, `other` (email addresses and postal addresses);\n`mobile`, `work`, `home`, `fax`, `other` (phone numbers); or\n`custom` to keep the card's own label as it is."
+          }
+        },
+        "additionalProperties": false
       },
       "LabelView": {
         "type": "object",
@@ -11985,6 +13449,58 @@
         },
         "additionalProperties": false
       },
+      "RestoreOutcomeName": {
+        "type": "string",
+        "description": "How restoring one copy ended.",
+        "enum": [
+          "restored",
+          "exists",
+          "book_gone",
+          "unavailable",
+          "not_tried"
+        ]
+      },
+      "RestoreResultView": {
+        "type": "object",
+        "description": "One copy of a restore.",
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "properties": {
+          "contactId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`restored`: the contact's id (when it is kept here)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The copy's id."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RestoreOutcomeName",
+            "description": "How it ended."
+          }
+        }
+      },
+      "RestoreResultsView": {
+        "type": "object",
+        "description": "A restore, one entry per copy.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RestoreResultView"
+            },
+            "description": "In the order asked (each copy once)."
+          }
+        }
+      },
       "Role": {
         "type": "string",
         "description": "A role.",
@@ -12082,6 +13598,15 @@
             "description": "Ends on this day (`YYYY-MM-DD`)."
           }
         }
+      },
+      "SaveOutcomeName": {
+        "type": "string",
+        "description": "How saving a contact ended.",
+        "enum": [
+          "saved",
+          "changed",
+          "gone"
+        ]
       },
       "SavedSenderView": {
         "type": "object",
@@ -14077,6 +15602,30 @@
           }
         }
       },
+      "UpdateContactRequest": {
+        "type": "object",
+        "description": "A change to a contact: the fields as they were read (`base`) and as\nedited (`fields`); only what differs is written.",
+        "required": [
+          "revision",
+          "base",
+          "fields"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/ContactFieldsRequest",
+            "description": "The fields as read."
+          },
+          "fields": {
+            "$ref": "#/components/schemas/ContactFieldsRequest",
+            "description": "The fields as edited."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The `revision` of the contact as read."
+          }
+        },
+        "additionalProperties": false
+      },
       "UserView": {
         "type": "object",
         "description": "The signed-in person.",
@@ -14161,7 +15710,7 @@
     },
     {
       "name": "mail",
-      "description": "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; nothing is deleted permanently). Not available to recovery sessions; administrators see only their own."
+      "description": "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), and contacts (a deleted contact is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."
     }
   ]
 }

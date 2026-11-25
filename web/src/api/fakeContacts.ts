@@ -5,11 +5,23 @@
 //
 // The people below are fictional (example.test).
 
+import {
+  birthdayProblem,
+  isEmail,
+  isPhone,
+  isWebsite,
+  pairEntries,
+  sameAddress,
+  sameEmail,
+  samePlace,
+} from "../contacts/contactEdit.ts";
 import { addressKey, fold, letterOf, nameKey, wordsStart } from "../contacts/names.ts";
+import { safeFileName } from "../mail/saveFile.ts";
 import type {
   AddressBookWire,
   CompletionContactWire,
   ContactCardWire,
+  ContactFieldsWire,
   ContactLabelWire,
   ContactsOutcome,
   ContactsSyncWire,
@@ -66,7 +78,19 @@ interface FakeCard {
   id: string;
   bookId: string;
   card: ContactCardWire;
+  /** Its version on the server (the etag is `"e{version}"`). */
+  version?: number;
 }
+
+/** A deleted card's copy under Recently Deleted. */
+interface DeletedCopy {
+  id: string;
+  card: FakeCard;
+  deletedAt: number;
+}
+
+/** Recently Deleted keeps copies this long (seconds). */
+export const DELETED_KEPT_S = 30 * 24 * 3600;
 
 function card(parts: Partial<ContactCardWire> & { formattedName: string }): ContactCardWire {
   return {
@@ -102,8 +126,22 @@ const named = (given: string, family: string) => ({
 /** The fictional address books every mailbox finds on its first contacts sync. */
 export function fakeAddressCards(): { books: AddressBookWire[]; cards: FakeCard[] } {
   const books: AddressBookWire[] = [
-    { id: "b1", accountId: "a1", name: "Personal", readOnly: false, contacts: 0 },
-    { id: "b2", accountId: "a1", name: "Team (Shared With You)", readOnly: true, contacts: 0 },
+    {
+      id: "b1",
+      accountId: "a1",
+      name: "Personal",
+      readOnly: false,
+      personal: true,
+      contacts: 0,
+    },
+    {
+      id: "b2",
+      accountId: "a1",
+      name: "Team (Shared With You)",
+      readOnly: true,
+      personal: false,
+      contacts: 0,
+    },
   ];
   const cards: FakeCard[] = [
     {
@@ -212,6 +250,10 @@ interface ContactsOf {
   pollsLeft: number;
   /** Recently Written To, newest first, one entry per address. */
   recent: RecentAddressWire[];
+  /** Recently Deleted, newest first. */
+  deleted: DeletedCopy[];
+  /** Saved on the mail server but not kept here (`kept: false`): the next sync brings them. */
+  pending: FakeCard[];
 }
 
 const idleSync = (): ContactsSyncWire => ({
@@ -261,6 +303,34 @@ export class FakeContacts {
   empty = false;
   /** Tests: requests that were throttled (`429 rate_limited`) next, one per request. */
   throttleNext = 0;
+  /**
+   * Tests: before the next change of a card is written, someone changes it on the server
+   * (its job title becomes "Creative Director"), so the change finds a newer version.
+   */
+  changeOnServerNext = false;
+  /** Tests: these contacts changed on the server, so deleting them finds a newer version. */
+  readonly changedOnServer = new Set<string>();
+  /** Tests: the next change (save, delete, restore, copy) cannot reach the mail server. */
+  unreachableNext = false;
+  /**
+   * Tests: the next save (new, changed or copied) is written on the mail server but not kept
+   * here (`kept: false`); a new card shows after the next sync.
+   */
+  notKeptNext = false;
+  /** Tests: the next change of a card finds it deleted on the server (`gone`). */
+  goneNext = false;
+  /**
+   * Tests: what `changeOnServerNext` does to the card's fields (default: the job title
+   * becomes "Creative Director").
+   */
+  serverEdit: ((f: ContactFieldsWire) => ContactFieldsWire) | null = null;
+  /** Tests: deleting these contacts finds no room for the copy (`copy_not_kept`). */
+  readonly copyNotKept = new Set<string>();
+  /**
+   * Tests: deleting these contacts gets no answer from the mail server (`unavailable`):
+   * the copy is kept, the card stays (so Restore finds it there: `exists`).
+   */
+  readonly noAnswerOnDelete = new Set<string>();
   private readonly people = new Map<string, ContactsOf>();
   private readonly clock: () => number;
 
@@ -271,7 +341,15 @@ export class FakeContacts {
   private of(owner: string): ContactsOf {
     let found = this.people.get(owner);
     if (!found) {
-      found = { books: [], cards: [], sync: idleSync(), pollsLeft: 0, recent: [] };
+      found = {
+        books: [],
+        cards: [],
+        sync: idleSync(),
+        pollsLeft: 0,
+        recent: [],
+        deleted: [],
+        pending: [],
+      };
       this.people.set(owner, found);
     }
     return found;
@@ -367,6 +445,10 @@ export class FakeContacts {
       finishedAt: now,
       outcome,
     };
+    if (outcome === "synced") {
+      of.cards.push(...of.pending);
+      of.pending = [];
+    }
     if (outcome === "synced" && !this.empty) {
       if (of.books.length === 0) {
         const seed = fakeAddressCards();
@@ -407,6 +489,7 @@ export class FakeContacts {
   ): Answer | null {
     const isContacts =
       (parts[0] === "address-books" && parts.length === 1) ||
+      (parts[0] === "address-books" && parts.length === 3 && parts[2] === "contacts") ||
       (parts[0] === "accounts" && parts[2] === "contacts" && parts[3] === "sync") ||
       parts[0] === "contacts";
     if (!isContacts) return null;
@@ -463,18 +546,316 @@ export class FakeContacts {
     if (path === "POST contacts/complete") return this.complete(of, body);
     if (path === "POST contacts/senders") return this.senders(of, body);
     if (path === "POST contacts/recent/forget") return this.forget(of, body);
+    if (path === "GET contacts/deleted") return this.deletedList(of);
+    if (path === "POST contacts/delete") return this.remove(of, body);
+    if (path === "POST contacts/deleted/restore") return this.restore(of, body);
+    if (path === "POST contacts/export") return this.exportCards(of, body);
+    if (method === "POST" && parts[0] === "address-books" && parts.length === 3)
+      return this.create(of, parts[1] ?? "", body);
+    if (method === "POST" && parts[0] === "contacts" && parts.length === 3 && parts[2] === "copy")
+      return this.copy(of, parts[1] ?? "", body);
+    if (method === "PUT" && parts.length === 2 && parts[0] === "contacts")
+      return this.update(of, parts[1] ?? "", body);
     if (method === "GET" && parts.length === 2 && parts[0] === "contacts") {
       const found = of.cards.find((c) => c.id === parts[1]);
       if (!found) return notFound;
-      const book = of.books.find((b) => b.id === found.bookId);
-      return ok({
-        summary: this.summary(of, found, "first_name"),
-        bookName: book?.name ?? "",
-        card: found.card,
-        unreadable: null,
-      });
+      return ok(this.contactView(of, found));
     }
     return null;
+  }
+
+  /** `ContactView` with the version and whether WeMailIt may change the card. */
+  private contactView(of: ContactsOf, c: FakeCard) {
+    const book = of.books.find((b) => b.id === c.bookId);
+    const notEditable = book?.readOnly
+      ? "read_only_book"
+      : c.card.version !== "3.0" && c.card.version !== "4.0"
+        ? "old_version"
+        : null;
+    return {
+      summary: this.summary(of, c, "first_name"),
+      bookName: book?.name ?? "",
+      card: c.card,
+      unreadable: null,
+      revision: FakeContacts.etag(c),
+      editable: notEditable === null,
+      notEditable,
+      // The editor's values as the server reads them from the stored card.
+      fields: notEditable === null ? fieldsOfFakeCard(c.card) : null,
+      lockedFields: notEditable === null ? lockedOf(c.card) : [],
+    };
+  }
+
+  private static etag(c: FakeCard): string {
+    return `"e${String(c.version ?? 1)}"`;
+  }
+
+  /** The answer of a change that cannot reach the mail server (a test asked for it). */
+  private unreachable(): Answer | null {
+    if (!this.unreachableNext) return null;
+    this.unreachableNext = false;
+    return err(502, "mail_connection_failed", "The mail server could not be reached.");
+  }
+
+  private nextId(of: ContactsOf): string {
+    const used = new Set([...of.cards.map((c) => c.id), ...of.deleted.map((d) => d.card.id)]);
+    let n = 100 + of.cards.length;
+    while (used.has(`c${String(n)}`)) n += 1;
+    return `c${String(n)}`;
+  }
+
+  private create(of: ContactsOf, bookId: string, body: unknown): Answer {
+    const book = of.books.find((b) => b.id === bookId);
+    if (!book) return err(404, "not_found", "Not found.");
+    if (!isObject(body) || Object.keys(body).some((k) => k !== "fields"))
+      return err(400, "invalid_body", "The request body is not valid.");
+    const fieldsIn = readFields(body.fields);
+    if (!fieldsIn) return err(400, "invalid_body", "The request body is not valid.");
+    if (book.readOnly) return refused();
+    const problems = checkFields(fieldsIn, null);
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const down = this.unreachable();
+    if (down) return down;
+    const c: FakeCard = {
+      id: this.nextId(of),
+      bookId,
+      card: cardOf(fieldsIn, card({ formattedName: "" })),
+      version: 1,
+    };
+    of.cards.push(c);
+    this.recount(of);
+    return this.savedAnswer(of, c, false);
+  }
+
+  private update(of: ContactsOf, id: string, body: unknown): Answer {
+    const c = of.cards.find((x) => x.id === id);
+    if (!c) return err(404, "not_found", "Not found.");
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !["revision", "base", "fields"].includes(k)) ||
+      typeof body.revision !== "string"
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const base = readFields(body.base);
+    const next = readFields(body.fields);
+    if (!base || !next) return err(400, "invalid_body", "The request body is not valid.");
+    // Read-only first; then the checks (against the stored card, never `base`); then the
+    // other reasons a card is not changed.
+    const book = of.books.find((b) => b.id === c.bookId);
+    if (book?.readOnly ?? true) return refused();
+    const stored = fieldsOfFakeCard(c.card);
+    const problems = checkFields(next, stored, lockedOf(c.card));
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    if (this.contactView(of, c).notEditable !== null) return refused();
+    const down = this.unreachable();
+    if (down) return down;
+    if (this.goneNext) {
+      this.goneNext = false;
+      of.cards = of.cards.filter((x) => x.id !== c.id);
+      this.recount(of);
+      return ok({ outcome: "gone", contact: null, kept: false, merged: null });
+    }
+    if (this.changeOnServerNext) {
+      this.changeOnServerNext = false;
+      this.changeOnServer(c);
+    }
+    const now = fieldsOfFakeCard(c.card);
+    // A stale revision, or a `base` that is not the stored card: nothing is written; the
+    // answer carries the person's change put on the stored version.
+    if (body.revision !== FakeContacts.etag(c) || !sameClean(base, now))
+      return ok({
+        outcome: "changed",
+        contact: this.contactView(of, c),
+        kept: false,
+        merged: mergeFields(now, base, next),
+      });
+    // Only what changed from `base` is put on the card, entry by entry; the rest stays.
+    c.card = cardOf(mergeFields(now, base, next), c.card);
+    c.version = (c.version ?? 1) + 1;
+    return this.savedAnswer(of, c, true);
+  }
+
+  /** Tests: someone changes the card on the server (as `changeOnServerNext` does). */
+  private changeOnServer(c: FakeCard): void {
+    const edit = this.serverEdit;
+    c.card = edit
+      ? cardOf(edit(fieldsOfFakeCard(c.card)), c.card)
+      : { ...c.card, title: "Creative Director" };
+    c.version = (c.version ?? 1) + 1;
+  }
+
+  /**
+   * A `saved` answer. Not kept (the `notKeptNext` knob): saved on the mail server, but not
+   * kept here until the next sync; the view is the card as written, not editable, and a
+   * new card has no id yet.
+   */
+  private savedAnswer(of: ContactsOf, c: FakeCard, existing: boolean): Answer {
+    if (!this.notKeptNext)
+      return ok({ outcome: "saved", contact: this.contactView(of, c), kept: true, merged: null });
+    this.notKeptNext = false;
+    const view = this.contactView(of, c);
+    if (!existing) {
+      // Not stored here: the next sync brings it in.
+      of.cards = of.cards.filter((x) => x.id !== c.id);
+      of.pending.push(c);
+      this.recount(of);
+    }
+    return ok({
+      outcome: "saved",
+      kept: false,
+      merged: null,
+      contact: {
+        ...view,
+        summary: { ...view.summary, id: existing ? c.id : "" },
+        revision: null,
+        editable: false,
+        notEditable: "not_kept",
+        fields: null,
+        lockedFields: [],
+      },
+    });
+  }
+
+  private copy(of: ContactsOf, id: string, body: unknown): Answer {
+    const c = of.cards.find((x) => x.id === id);
+    if (!c) return err(404, "not_found", "Not found.");
+    if (!isObject(body) || typeof body.bookId !== "string" || Object.keys(body).length !== 1)
+      return err(400, "invalid_body", "The request body is not valid.");
+    const book = of.books.find((b) => b.id === body.bookId);
+    if (!book) return err(404, "not_found", "Not found.");
+    if (book.readOnly) return refused();
+    const down = this.unreachable();
+    if (down) return down;
+    const copy: FakeCard = {
+      id: this.nextId(of),
+      bookId: book.id,
+      card: { ...c.card },
+      version: 1,
+    };
+    of.cards.push(copy);
+    this.recount(of);
+    return this.savedAnswer(of, copy, false);
+  }
+
+  private ids(body: unknown, max: number): string[] | Answer {
+    if (
+      !isObject(body) ||
+      !Array.isArray(body.ids) ||
+      Object.keys(body).length !== 1 ||
+      !body.ids.every((i) => typeof i === "string")
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const ids = body.ids;
+    if (ids.length === 0 || ids.length > max)
+      return fields("ids", "too_many", `Give 1 to ${String(max)} contacts.`);
+    return ids;
+  }
+
+  private remove(of: ContactsOf, body: unknown): Answer {
+    const ids = this.ids(body, 100);
+    if (!Array.isArray(ids)) return ids;
+    const found = ids.map((id) => of.cards.find((c) => c.id === id));
+    if (found.some((c) => c === undefined)) return err(404, "not_found", "Not found.");
+    const cards = found as FakeCard[];
+    if (cards.some((c) => of.books.find((b) => b.id === c.bookId)?.readOnly ?? true))
+      return refused();
+    const down = this.unreachable();
+    if (down) return down;
+    const results = cards.map((c) => {
+      if (this.changedOnServer.has(c.id)) return { id: c.id, outcome: "changed", deletedId: null };
+      // The copy is kept before the card is deleted; no room for it: not deleted.
+      if (this.copyNotKept.has(c.id))
+        return { id: c.id, outcome: "copy_not_kept", deletedId: null };
+      if (this.noAnswerOnDelete.has(c.id)) {
+        const kept: DeletedCopy = {
+          id: `d${c.id}-${String(this.clock())}`,
+          card: c,
+          deletedAt: this.clock(),
+        };
+        of.deleted.unshift(kept);
+        return { id: c.id, outcome: "unavailable", deletedId: kept.id };
+      }
+      of.cards = of.cards.filter((x) => x.id !== c.id);
+      const copy: DeletedCopy = {
+        id: `d${c.id}-${String(this.clock())}`,
+        card: c,
+        deletedAt: this.clock(),
+      };
+      of.deleted.unshift(copy);
+      return { id: c.id, outcome: "deleted", deletedId: copy.id };
+    });
+    this.recount(of);
+    return ok({ results });
+  }
+
+  private kept(of: ContactsOf): DeletedCopy[] {
+    const since = this.clock() - DELETED_KEPT_S;
+    of.deleted = of.deleted.filter((d) => d.deletedAt >= since);
+    return of.deleted;
+  }
+
+  private deletedList(of: ContactsOf): Answer {
+    return ok({
+      items: this.kept(of).map((d) => {
+        const book = of.books.find((b) => b.id === d.card.bookId);
+        return {
+          id: d.id,
+          name: d.card.card.formattedName,
+          email: d.card.card.emails[0]?.address ?? null,
+          bookId: d.card.bookId,
+          bookName: book?.name ?? "",
+          account: book?.accountId ?? "",
+          deletedAt: d.deletedAt,
+        };
+      }),
+    });
+  }
+
+  private restore(of: ContactsOf, body: unknown): Answer {
+    const ids = this.ids(body, 100);
+    if (!Array.isArray(ids)) return ids;
+    const copies = ids.map((id) => this.kept(of).find((d) => d.id === id));
+    if (copies.some((d) => d === undefined)) return err(404, "not_found", "Not found.");
+    const down = this.unreachable();
+    if (down) return down;
+    const results = (copies as DeletedCopy[]).map((d) => {
+      if (!of.books.some((b) => b.id === d.card.bookId))
+        return { id: d.id, outcome: "book_gone", contactId: null };
+      if (of.cards.some((c) => c.id === d.card.id))
+        return { id: d.id, outcome: "exists", contactId: null };
+      of.cards.push({ ...d.card, version: (d.card.version ?? 1) + 1 });
+      of.deleted = of.deleted.filter((x) => x.id !== d.id);
+      return { id: d.id, outcome: "restored", contactId: d.card.id };
+    });
+    this.recount(of);
+    return ok({ results });
+  }
+
+  private exportCards(of: ContactsOf, body: unknown): Answer {
+    let cards: FakeCard[];
+    let fileName = "contacts";
+    if (isObject(body) && typeof body.bookId === "string" && Object.keys(body).length === 1) {
+      const book = of.books.find((b) => b.id === body.bookId);
+      if (!book) return err(404, "not_found", "Not found.");
+      cards = of.cards.filter((c) => c.bookId === book.id);
+      fileName = book.name;
+    } else {
+      const ids = this.ids(body, 500);
+      if (!Array.isArray(ids)) return ids;
+      const found = ids.map((id) => of.cards.find((c) => c.id === id));
+      if (found.some((c) => c === undefined)) return err(404, "not_found", "Not found.");
+      cards = found as FakeCard[];
+      if (cards.length === 1 && cards[0]) fileName = cards[0].card.formattedName;
+    }
+    // The server's one rule for the name (`export_file_stem`), without `.vcf`.
+    return ok({
+      fileName: exportFileStem(fileName),
+      vcard: cards.map((c) => vcardOf(c.card)).join(""),
+      count: cards.length,
+      skipped: 0,
+    });
   }
 
   private summary(of: ContactsOf, c: FakeCard, sort: string): ContactSummaryWire {
@@ -489,7 +870,7 @@ export class FakeContacts {
       letter: letterOf(n.key),
       email: c.card.emails[0]?.address ?? null,
       company: c.card.company,
-      readOnly: true,
+      readOnly: book?.readOnly ?? true,
     };
   }
 
@@ -655,6 +1036,317 @@ export class FakeContacts {
     of.recent = of.recent.filter((r) => addressKey(r.address) !== key);
     return ok({ forgotten: before - of.recent.length });
   }
+}
+
+const refused = (): Answer =>
+  err(422, "mail_action_refused", "This address book or card cannot be changed.");
+
+const LABEL_KINDS = ["work", "home", "mobile", "fax", "other", "custom"];
+
+function readLabel(v: unknown): ContactLabelWire | null {
+  if (!isObject(v) || typeof v.kind !== "string" || !LABEL_KINDS.includes(v.kind)) return null;
+  if (v.kind === "custom") return typeof v.custom === "string" ? label("custom", v.custom) : null;
+  return label(v.kind);
+}
+
+/** `ContactFields` checked on its shape (400 otherwise), as the server reads it. */
+function readFields(v: unknown): ContactFieldsWire | null {
+  if (!isObject(v)) return null;
+  const texts = [
+    "given",
+    "family",
+    "additional",
+    "nickname",
+    "company",
+    "title",
+    "website",
+    "note",
+  ];
+  if (!texts.every((k) => typeof v[k] === "string")) return null;
+  const rows = (list: unknown, keys: string[]) =>
+    Array.isArray(list) &&
+    list.every(
+      (r) =>
+        isObject(r) && readLabel(r.label) !== null && keys.every((k) => typeof r[k] === "string"),
+    );
+  if (
+    !rows(v.emails, ["value"]) ||
+    !rows(v.phones, ["value"]) ||
+    !rows(v.addresses, ["street", "locality", "region", "code", "country"])
+  )
+    return null;
+  const b = v.birthday;
+  if (
+    b !== null &&
+    !(
+      isObject(b) &&
+      Number.isInteger(b.month) &&
+      Number.isInteger(b.day) &&
+      (b.year === null || Number.isInteger(b.year))
+    )
+  )
+    return null;
+  return v as unknown as ContactFieldsWire;
+}
+
+/**
+ * The server's checks (a subset), with its field paths and codes. `stored`: the stored
+ * card's fields ("already on the card" is decided from them, never from the client's
+ * `base`); `locked`: fields that must come back unchanged.
+ */
+function checkFields(
+  f: ContactFieldsWire,
+  stored: ContactFieldsWire | null,
+  locked: readonly string[] = [],
+) {
+  const base = stored;
+  const out: { field: string; code: string; message: string }[] = [];
+  const add = (field: string, code: string) => {
+    out.push({ field, code, message: "This value cannot be saved." });
+  };
+  const had = (list: { value: string }[] | undefined, v: string) =>
+    (list ?? []).some((x) => x.value === v);
+  // eslint-disable-next-line no-control-regex
+  const control = /[\u0000-\u0008\u000b-\u001f\u007f]/;
+  for (const k of ["given", "family", "additional", "nickname", "company", "title"] as const) {
+    if (/[\r\n]/.test(f[k]) || control.test(f[k])) add(k, "control_characters");
+    else if (f[k].length > 1000) add(k, "too_long");
+  }
+  if (!f.given && !f.family && !f.company && f.emails.length === 0) add("name", "required");
+  for (const [list, name] of [
+    [f.emails, "emails"],
+    [f.phones, "phones"],
+    [f.addresses, "addresses"],
+  ] as const)
+    if (list.length > 50) add(name, "too_many");
+  const labelOk = (l: ContactLabelWire, list: { label: ContactLabelWire }[] | undefined) =>
+    l.kind !== "custom" ||
+    (list ?? []).some((x) => x.label.kind === "custom" && x.label.custom === l.custom);
+  f.emails.forEach((e, i) => {
+    if (!labelOk(e.label, base?.emails)) add(`emails.${String(i)}.label`, "custom_label");
+    else if (!isEmail(e.value) && !had(base?.emails, e.value))
+      add(`emails.${String(i)}.value`, "email");
+  });
+  f.phones.forEach((p, i) => {
+    if (!labelOk(p.label, base?.phones)) add(`phones.${String(i)}.label`, "custom_label");
+    else if (!isPhone(p.value) && !had(base?.phones, p.value))
+      add(`phones.${String(i)}.value`, "phone");
+  });
+  if (f.birthday) {
+    const y = f.birthday.year;
+    const problem = birthdayProblem({
+      d: String(f.birthday.day),
+      m: String(f.birthday.month),
+      y: y === null ? "" : String(y),
+    });
+    if (problem) add("birthday", birthdayCode(problem));
+  }
+  if (f.website && !isWebsite(f.website) && f.website !== base?.website) add("website", "website");
+  if (f.note.length > 10000) add("note", "too_long");
+  for (const k of locked) {
+    const key = k as keyof ContactFieldsWire;
+    if (stored && JSON.stringify(f[key]) !== JSON.stringify(stored[key])) add(k, "not_editable");
+  }
+  return out;
+}
+
+/** The server's code for a birthday problem the editor's check names. */
+function birthdayCode(problem: string): string {
+  if (problem.startsWith("Choose both")) return "day_month";
+  if (problem.startsWith("Choose the day")) return "year_alone";
+  if (problem.startsWith("Enter the year")) return "year";
+  if (problem.endsWith("has no 29 February.")) return "leap_day";
+  return "days_in_month";
+}
+
+function dialOf(text: string): string | null {
+  if (!/^\+?[0-9 ()\-./]+$/.test(text)) return null;
+  const digits = text.replace(/[^0-9+]/g, "");
+  return digits.replace(/\D/g, "").length >= 3 ? digits : null;
+}
+
+/** The fields of a stored card (the server's `fieldsOfCard`). */
+function fieldsOfFakeCard(c: ContactCardWire): ContactFieldsWire {
+  return {
+    given: c.name.given,
+    family: c.name.family,
+    additional: c.name.additional,
+    nickname: c.nickname,
+    company: c.company,
+    title: c.title,
+    emails: c.emails.map((e) => ({ label: cleanLabel(e.label), value: e.address })),
+    phones: c.phones.map((p) => ({ label: cleanLabel(p.label), value: p.text })),
+    addresses: c.addresses.map((a) => ({ ...a, label: cleanLabel(a.label) })),
+    birthday: c.birthday
+      ? { year: c.birthday.year ?? null, month: c.birthday.month, day: c.birthday.day }
+      : null,
+    website: c.websites[0] ?? "",
+    note: c.note,
+  };
+}
+
+/** The card after writing `f` onto `was` (what WeMailIt cannot show is kept). */
+function cardOf(f: ContactFieldsWire, was: ContactCardWire): ContactCardWire {
+  const full = [f.given, f.additional, f.family].filter(Boolean).join(" ");
+  return {
+    ...was,
+    formattedName: full || f.company || (f.emails[0]?.value ?? ""),
+    name: { ...was.name, given: f.given, family: f.family, additional: f.additional },
+    nickname: f.nickname,
+    company: f.company,
+    title: f.title,
+    emails: f.emails.map((e) => ({ label: e.label, address: e.value })),
+    phones: f.phones.map((p) => ({ label: p.label, text: p.value, dial: dialOf(p.value) })),
+    addresses: f.addresses.map((a) => ({ ...a })),
+    birthday: f.birthday
+      ? { year: f.birthday.year, month: f.birthday.month, day: f.birthday.day }
+      : null,
+    websites: f.website ? [f.website, ...was.websites.slice(1)] : was.websites.slice(1),
+    note: f.note,
+  };
+}
+
+/** A card's text for Export (the fake keeps no card text, so one is written). */
+function vcardOf(c: ContactCardWire): string {
+  const esc = (s: string) =>
+    s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
+  const lines = [
+    "BEGIN:VCARD",
+    `VERSION:${c.version === "4.0" ? "4.0" : "3.0"}`,
+    `FN:${esc(c.formattedName)}`,
+    `N:${esc(c.name.family)};${esc(c.name.given)};${esc(c.name.additional)};;`,
+    ...c.emails.map((e) => `EMAIL:${esc(e.address)}`),
+    ...c.phones.map((p) => `TEL:${esc(p.text)}`),
+    "END:VCARD",
+  ];
+  return `${lines.join("\r\n")}\r\n`;
+}
+
+/**
+ * The export file's name without `.vcf`, by the server's one rule (core
+ * `contacts::export_file_stem`): the app's file-name rule (`safeFileName`, as for
+ * attachments) on `<name>.vcf`, then `.vcf` taken off; `contacts` when nothing usable is
+ * left.
+ */
+export function exportFileStem(name: string): string {
+  const file = safeFileName(`${name.trim()}.vcf`);
+  const stem = file.endsWith(".vcf") ? file.slice(0, -4) : "";
+  return stem.replace(/^[_.]+|[_.]+$/g, "").trim() === "" ? "contacts" : stem;
+}
+/** The fields the editor shows read-only (the server's `lockedFields`). */
+function lockedOf(c: ContactCardWire): string[] {
+  const out: string[] = [];
+  // eslint-disable-next-line no-control-regex
+  if (c.note.length > 10000 || /[\u0000-\u0009\u000b-\u001f\u2028\u2029]/.test(c.note))
+    out.push("note");
+  for (const [key, value] of [
+    ["given", c.name.given],
+    ["family", c.name.family],
+    ["additional", c.name.additional],
+    ["nickname", c.nickname],
+    ["company", c.company],
+    ["title", c.title],
+  ] as const)
+    if (value.length > 1000) out.push(key);
+  return out;
+}
+
+const cleanLabel = (l: ContactLabelWire): ContactLabelWire =>
+  l.kind === "custom" ? { kind: "custom", custom: l.custom ?? "" } : { kind: l.kind };
+
+/** Fields after the server's clean-up: one-line texts trimmed, empty rows dropped. */
+function cleanFields(f: ContactFieldsWire): ContactFieldsWire {
+  const nl = (s: string) => s.replace(/\r\n?/g, "\n").trim();
+  return {
+    given: f.given.trim(),
+    family: f.family.trim(),
+    additional: f.additional.trim(),
+    nickname: f.nickname.trim(),
+    company: f.company.trim(),
+    title: f.title.trim(),
+    emails: f.emails
+      .map((e) => ({ label: cleanLabel(e.label), value: e.value.trim() }))
+      .filter((e) => e.value !== ""),
+    phones: f.phones
+      .map((p) => ({ label: cleanLabel(p.label), value: p.value.trim() }))
+      .filter((p) => p.value !== ""),
+    addresses: f.addresses
+      .map((a) => ({
+        label: cleanLabel(a.label),
+        street: nl(a.street),
+        locality: a.locality.trim(),
+        region: a.region.trim(),
+        code: a.code.trim(),
+        country: a.country.trim(),
+      }))
+      .filter((a) => `${a.street}${a.locality}${a.region}${a.code}${a.country}` !== ""),
+    birthday: f.birthday
+      ? { year: f.birthday.year ?? null, month: f.birthday.month, day: f.birthday.day }
+      : null,
+    website: f.website.trim(),
+    note: nl(f.note),
+  };
+}
+
+/** `base` is the stored card (after the same clean-up). */
+function sameClean(a: ContactFieldsWire, b: ContactFieldsWire): boolean {
+  return JSON.stringify(cleanFields(a)) === JSON.stringify(cleanFields(b));
+}
+
+/**
+ * The person's change (`base` to `next`) put on `now`, as the server writes it: a scalar
+ * is the person's value when they changed it, else `now`'s; a list entry the person
+ * changed or removed is found by value in `now` (one entry, never every equal one); a
+ * changed entry not found there is added, a removed one not found is left out; added
+ * entries are added.
+ */
+export function mergeFields(
+  nowIn: ContactFieldsWire,
+  baseIn: ContactFieldsWire,
+  nextIn: ContactFieldsWire,
+): ContactFieldsWire {
+  const now = cleanFields(nowIn);
+  const base = cleanFields(baseIn);
+  const next = cleanFields(nextIn);
+  const pick = <K extends keyof ContactFieldsWire>(k: K): ContactFieldsWire[K] =>
+    JSON.stringify(base[k]) !== JSON.stringify(next[k]) ? next[k] : now[k];
+  const list = <T>(
+    k: "emails" | "phones" | "addresses",
+    same: (a: T, b: T) => boolean,
+    sameValue: (a: T, b: T) => boolean,
+  ): T[] => {
+    const b = base[k] as T[];
+    const n = next[k] as T[];
+    const out: (T | null)[] = [...(now[k] as T[])];
+    const touched = out.map(() => false);
+    const find = (x: T) => out.findIndex((y, i) => y !== null && !touched[i] && same(y, x));
+    const added: T[] = [];
+    for (const p of pairEntries(b, n, same, sameValue)) {
+      if (p.same) continue;
+      const from = p.b === null ? null : (b[p.b] ?? null);
+      const to = p.n === null ? null : (n[p.n] ?? null);
+      const at = from === null ? -1 : find(from);
+      if (at >= 0) {
+        touched[at] = true;
+        out[at] = to;
+      } else if (to !== null) added.push(to);
+    }
+    return [...out.filter((x): x is T => x !== null), ...added];
+  };
+  return {
+    given: pick("given"),
+    family: pick("family"),
+    additional: pick("additional"),
+    nickname: pick("nickname"),
+    company: pick("company"),
+    title: pick("title"),
+    emails: list("emails", sameEmail, (a, b) => a.value === b.value),
+    phones: list("phones", sameEmail, (a, b) => a.value === b.value),
+    addresses: list("addresses", sameAddress, samePlace),
+    birthday: pick("birthday"),
+    website: pick("website"),
+    note: pick("note"),
+  };
 }
 
 function overLimits(text: string): boolean {

@@ -94,6 +94,13 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_contacts_complete",
     "mail_contacts_senders",
     "mail_contacts_forget_recent",
+    "mail_contact_create",
+    "mail_contact_update",
+    "mail_contact_copy",
+    "mail_contacts_delete",
+    "mail_contacts_deleted",
+    "mail_contacts_restore",
+    "mail_contacts_export",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -164,6 +171,7 @@ struct State {
     contacts: Window,
     contacts_complete: Window,
     contacts_sync: Window,
+    contacts_write: Window,
     calendar: Window,
     calendar_sync: Window,
     sending: bool,
@@ -415,6 +423,11 @@ impl MailHost {
         self.hit(|s| &mut s.contacts_sync, |p| p.contacts_sync)
     }
 
+    /// Counts one contacts change or export, before anything is looked at.
+    pub(super) fn hit_contacts_write(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_write, |p| p.contacts_write)
+    }
+
     /// Counts one calendar read or show/hide (every calendar command but
     /// starting a sync), before anything is looked at.
     pub(super) fn hit_calendar(&self) -> Result<(), CommandError> {
@@ -633,6 +646,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_send" => max_request_bytes(host.engine()?.limits()),
         "mail_save_filters" => super::filters::MAX_FILTERS_ARGS_BYTES,
         "mail_apply_filter" => super::filters::MAX_APPLY_ARGS_BYTES,
+        "mail_contact_create" | "mail_contact_update" => {
+            super::contacts_write::MAX_CONTACT_ARGS_BYTES
+        }
         _ => MAX_ARGS_BYTES,
     };
     if json_size(&args, limit) > limit {
@@ -660,6 +676,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_apply_filter" => to_json(super::filters::apply_filter(host, args).await),
         name if super::contacts::CONTACTS_COMMANDS.contains(&name) => {
             super::contacts::dispatch(host, name, args).await
+        }
+        name if super::contacts_write::CONTACTS_WRITE_COMMANDS.contains(&name) => {
+            super::contacts_write::dispatch(host, name, args).await
         }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await

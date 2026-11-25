@@ -23,7 +23,7 @@ mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
 pub(crate) use calendar::RangeRows;
-pub(crate) use contacts::Visible;
+pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableContact};
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
 pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};

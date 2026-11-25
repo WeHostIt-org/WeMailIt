@@ -1,8 +1,10 @@
-//! Contacts, round one ("Read And Complete", `design/mockups/contacts.html`):
-//! read-only address books found and synced through the DAV base
+//! Contacts (`design/mockups/contacts.html`). Round one ("Read And
+//! Complete"): address books found and synced through the DAV base
 //! ([`crate::dav`]), their cards read with [`vcard`], a search index in the
 //! store, address completion, Recently Written To and the sender check of
-//! the message list. Nothing here writes to an address book.
+//! the message list. Round two ("Add And Edit"): new, changed, copied and
+//! deleted contacts written line by line ([`edit`]) to writable books only,
+//! Recently Deleted and export (`engine/contacts_write.rs`).
 //!
 //! - **Owner-scoped.** Every query joins the account on the owner and keeps
 //!   to the accounts the handle sees ([`crate::OwnerHandle::restricted_to_imap`]);
@@ -33,8 +35,11 @@
 //!   after its mail sync, when due ([`CONTACTS_BACKGROUND_INTERVAL`],
 //!   [`CONTACTS_BACKGROUND_RETRY`] after a failure).
 
+pub mod edit;
 pub mod vcard;
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod tests;
 
@@ -73,10 +78,36 @@ pub struct AddressBook {
     pub name: String,
     /// The server does not let this account change it.
     pub read_only: bool,
+    /// The account's own default address book, told from its address on the
+    /// server (see [`is_personal_href`]), never from its name. At most one
+    /// per account (the first such book found); `false` when it cannot be
+    /// told.
+    pub personal: bool,
     /// Contacts (lists left out) stored now.
     pub contacts: u32,
     /// When it was last brought up to date completely (Unix seconds).
     pub last_synced_at: Option<i64>,
+}
+
+/// Whether the address book at `href` is the account's own default one:
+/// it sits directly in its address-book home (`home`, the principal's
+/// `addressbook-home-set` it was found in) under the path segment
+/// `personal`, the default address book `SOGo` makes for every user
+/// (`/SOGo/dav/<user>/Contacts/personal/`). Books shared by others or
+/// subscribed to have other segments (`<owner>_<name>` and the like), so they
+/// never match. Exact and case-sensitive, compared on the cleaned path keys.
+#[must_use]
+pub fn is_personal_href(href: &str, home: &str) -> bool {
+    let key = crate::dav::path_key(href);
+    let home_key = crate::dav::path_key(home);
+    let home_key = home_key.trim_end_matches('/');
+    let Some(rest) = key.strip_prefix(home_key) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    rest.trim_end_matches('/') == "personal"
 }
 
 /// The address books of one account, with its contacts sync.
@@ -270,7 +301,195 @@ pub struct ContactCard {
     pub book_name: String,
     /// The card read, with its photo checked, or why it cannot be read.
     pub card: Result<Box<Card>, Unreadable>,
+    /// The version stored (its `ETag`): a change is made against it.
+    pub revision: Option<String>,
+    /// Whether WeMailIt changes this card, or why not.
+    pub editable: Result<(), edit::NotEditable>,
+    /// What the editor starts from (when it is editable): the fields as
+    /// stored, and those it does not change.
+    pub fields: Option<edit::EditorFields>,
 }
+
+/// What saving a contact (new, changed, copied or restored) ended with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // one per request
+pub enum ContactWrite {
+    /// Saved on the server; `kept` is false when it could not be stored
+    /// here (storage caps): the next sync shows it. The contact as stored
+    /// now, or, when not kept, as written (not editable: `NotKept`; its id
+    /// is `0` for a new or copied contact).
+    Saved {
+        /// The contact.
+        contact: ContactCard,
+        /// Kept here.
+        kept: bool,
+        /// Its account (for the audit log).
+        account: AccountId,
+        /// Its address book.
+        book: DavCollectionId,
+    },
+    /// Changed on the server since the version given (or the fields the
+    /// change started from are not the stored card's): nothing was written.
+    /// The newer version as stored now (`None` when it could not be read).
+    Changed {
+        /// The contact.
+        contact: Option<ContactCard>,
+        /// The change asked applied onto the newer version
+        /// ([`edit::merge`]), for an update of an editable contact.
+        merged: Option<edit::ContactFields>,
+    },
+    /// The card, or its address book, is no longer on the server.
+    Gone,
+    /// The fields need fixing (nothing was asked of the server).
+    Invalid(Vec<edit::FieldProblem>),
+}
+
+/// How deleting one contact ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    /// Deleted on the server; a copy is under Recently Deleted.
+    Deleted {
+        /// The copy (for Restore).
+        copy: i64,
+    },
+    /// Changed on the server since it was read: not deleted (the newer
+    /// version is stored now; no copy kept).
+    Changed,
+    /// Already gone from the server (removed here too); the copy taken just
+    /// before is kept, if it could be.
+    Gone {
+        /// The copy (for Restore).
+        copy: Option<i64>,
+    },
+    /// The server could not be reached, refused the sign-in or did not
+    /// answer: the delete may have happened, so the copy taken just before
+    /// is kept (if one was).
+    Unavailable {
+        /// The copy (for Restore).
+        copy: Option<i64>,
+    },
+    /// Not tried: the server failed before it.
+    NotTried,
+    /// Not deleted: a copy could not be kept under Recently Deleted (its
+    /// limits; copies of the same request are never dropped for room).
+    CopyNotKept,
+}
+
+/// One contact of a delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteResult {
+    /// The contact.
+    pub id: DavItemId,
+    /// Its account.
+    pub account: AccountId,
+    /// How it ended.
+    pub outcome: DeleteOutcome,
+}
+
+/// How restoring one deleted contact ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    /// Put back on the server (the contact as stored now, if kept).
+    Restored {
+        /// The contact's id here, if kept.
+        contact: Option<DavItemId>,
+    },
+    /// Something is at its address on the server already (the copy stays).
+    Exists,
+    /// Its address book is gone, or read-only now (the copy stays).
+    BookGone,
+    /// The server could not be reached or refused the sign-in.
+    Unavailable,
+    /// Not tried: the server failed before it.
+    NotTried,
+}
+
+/// One copy of a restore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreResult {
+    /// The copy.
+    pub id: i64,
+    /// Its account.
+    pub account: AccountId,
+    /// Its address book.
+    pub book: DavCollectionId,
+    /// How it ended.
+    pub outcome: RestoreOutcome,
+}
+
+/// A contact under Recently Deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedContact {
+    /// The copy.
+    pub id: i64,
+    /// The name it was listed with.
+    pub name: String,
+    /// Its first email address.
+    pub email: Option<String>,
+    /// The address book it was in.
+    pub book: DavCollectionId,
+    /// That book's name.
+    pub book_name: String,
+    /// Its account.
+    pub account: AccountId,
+    /// When it was deleted (Unix seconds).
+    pub deleted_at: i64,
+}
+
+/// What to export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportTarget {
+    /// These contacts (at most [`MAX_EXPORT`]).
+    Contacts(Vec<DavItemId>),
+    /// Every contact of this address book.
+    Book(DavCollectionId),
+}
+
+/// An export: the stored card texts one after another, byte for byte.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactsExport {
+    /// A file name without `.vcf` ([`export_file_stem`]): the contact's or
+    /// book's name, or "contacts".
+    pub name: String,
+    /// The vCard file.
+    pub vcard: String,
+    /// Cards in it.
+    pub count: u32,
+    /// Stored cards left out because they are not UTF-8 text.
+    pub skipped: u32,
+}
+
+/// The file name (without `.vcf`) of an export named `name`: the app's
+/// rule for names offered for saving ([`crate::file_name::safe_filename`]),
+/// "contacts" when nothing usable is left. The server and the desktop app
+/// both use it; a client adds `.vcf`.
+pub fn export_file_stem(name: &str) -> String {
+    let file = crate::file_name::safe_filename(Some(&format!("{}.vcf", name.trim())));
+    match file.strip_suffix(".vcf") {
+        Some(stem)
+            if !stem
+                .trim_matches(|c: char| c == '_' || c == '.')
+                .trim()
+                .is_empty() =>
+        {
+            stem.to_owned()
+        }
+        _ => "contacts".to_owned(),
+    }
+}
+
+/// Most contacts of one delete or restore.
+pub const MAX_DELETE: usize = 100;
+/// Most contacts named in one export.
+pub const MAX_EXPORT: usize = 500;
+/// Most bytes of card text of one export.
+pub const MAX_EXPORT_BYTES: usize = 8 * 1024 * 1024;
+/// How long a deleted contact's copy is kept (seconds).
+pub const DELETED_KEEP_SECS: i64 = 30 * 24 * 60 * 60;
+/// Most copies kept per account (the oldest dropped).
+pub const MAX_DELETED_PER_ACCOUNT: i64 = 1_000;
+/// Most bytes of copies kept per account (the oldest dropped).
+pub const MAX_DELETED_BYTES_PER_ACCOUNT: i64 = 64 * 1024 * 1024;
 
 /// A contact's address offered by completion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

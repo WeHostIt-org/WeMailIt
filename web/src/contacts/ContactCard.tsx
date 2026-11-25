@@ -15,6 +15,7 @@ import {
   safePhoto,
   safeWebsite,
 } from "./contactsModel.ts";
+import { MoreMenu, type MoreItem } from "./MoreMenu.tsx";
 import { initialsOf } from "./names.ts";
 
 export interface Recipient {
@@ -40,6 +41,40 @@ interface ContactCardProps {
   onCopy: (text: string, what: string) => void;
   /** The phone's Back (the card is a page of its own there). */
   onBack?: (() => void) | undefined;
+  /** Round two: changing the card. Left out, the card offers no changes. */
+  actions?: CardActions | undefined;
+}
+
+/** What the card offers beyond reading it (round two). */
+export interface CardActions {
+  /** Why Edit, Delete and Copy To My Contacts are not possible now ("Needs A Connection"). */
+  blocked: string | null;
+  onEdit: () => void;
+  onDelete: () => void;
+  /** A read-only card: a copy in one of your own address books. Null: no book to copy to. */
+  onCopyToMine: (() => void) | null;
+  copyBusy: boolean;
+  onExport: () => void;
+}
+
+/** Why WeMailIt does not change a card whose book is writable. */
+function notEditableText(why: string | null | undefined): string {
+  switch (why) {
+    case "old_version":
+      return "This card is in an old vCard format (2.1) that WeMailIt cannot change safely. Change it in SOGo, or use Copy To My Contacts.";
+    case "undecodable":
+      return "Some of this card's text is in an encoding WeMailIt cannot change safely. Change it in SOGo.";
+    case "unreadable":
+      return "WeMailIt cannot read this card, so it cannot change it. Change it in SOGo.";
+    case "no_version":
+      return "WeMailIt does not know this card's version on the server yet. Sync contacts, then try again.";
+    case "not_kept":
+      return "Saved on the mail server. WeMailIt shows it in the list, and lets you change it, after the next sync.";
+    case "too_large":
+      return "This card has more lines than WeMailIt changes safely. Change it in SOGo.";
+    default:
+      return "WeMailIt cannot change this card safely. Change it in SOGo.";
+  }
 }
 
 /** The round picture: the card's photo when it is a safe picture, else initials. */
@@ -99,6 +134,7 @@ export function ContactCard({
   onNewMessage,
   onCopy,
   onBack,
+  actions,
 }: ContactCardProps) {
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -119,9 +155,60 @@ export function ContactCard({
   const sub = [card?.title ?? "", company !== name.trim() ? company : ""]
     .filter(Boolean)
     .join(" · ");
-  // Every book is read-only in this version; a shared one is read-only on the server too.
-  const readOnlyWhy = sharedBook ? "Read Only" : "Read Only In This Version";
+  // A shared book is read-only on the server; a card of your own may still be one WeMailIt
+  // cannot change safely (vCard 2.1, an encoding it does not write). Without `actions`
+  // (round one's window) nothing is changed at all.
+  const editable = !!actions && contact.editable === true && !sharedBook;
+  // Saved on the mail server but not kept here yet: shown as written until the next sync.
+  const notKept = contact.notEditable === "not_kept";
+  const readOnlyWhy = sharedBook
+    ? "Read Only"
+    : !actions
+      ? "Read Only In This Version"
+      : editable
+        ? null
+        : notKept
+          ? "Not Synced Yet"
+          : "Read Only In WeMailIt";
   const bookLine = [contact.bookName, accountEmail].filter(Boolean).join(" · ");
+  const firstAddress = card?.emails[0]?.address ?? contact.summary.email ?? null;
+  const menuItems: MoreItem[] = actions
+    ? [
+        ...(firstAddress
+          ? [
+              {
+                icon: "copy" as const,
+                label: "Copy Email Address",
+                onSelect: () => {
+                  onCopy(firstAddress, "Email Address");
+                },
+              },
+            ]
+          : []),
+        // A contact not kept here yet has nothing stored to export.
+        ...(notKept
+          ? []
+          : [
+              {
+                icon: "download" as const,
+                label: "Export As vCard File…",
+                onSelect: actions.onExport,
+              },
+            ]),
+        ...(editable
+          ? [
+              {
+                icon: "trash" as const,
+                label: "Delete Contact…",
+                danger: true,
+                separated: true,
+                disabled: actions.blocked,
+                onSelect: actions.onDelete,
+              },
+            ]
+          : []),
+      ]
+    : [];
 
   // On a phone the card is a page of its own: the focus starts at its heading.
   const shownId = contact.summary.id;
@@ -139,6 +226,21 @@ export function ContactCard({
             <Icon name="chevronLeft" size="lg" />
           </button>
           <span className="spacer" />
+          {editable && (
+            <button
+              type="button"
+              className="icon-btn tap"
+              aria-label="Edit"
+              title={actions.blocked ?? "Edit"}
+              aria-disabled={actions.blocked ? true : undefined}
+              onClick={() => {
+                if (!actions.blocked) actions.onEdit();
+              }}
+            >
+              <Icon name="pen" size="lg" />
+            </button>
+          )}
+          {actions && <MoreMenu label="More Contact Actions" items={menuItems} phone />}
         </header>
       )}
       <div className="c-card-scroll">
@@ -152,13 +254,21 @@ export function ContactCard({
             <p className="c-card-book">
               <Icon name="contacts" size="sm" />
               <span>{bookLine}</span>
-              <span className="tag c-tag">
-                <Icon name="lock" size="sm" />
-                {readOnlyWhy}
-              </span>
+              {readOnlyWhy && (
+                <span className="tag c-tag">
+                  <Icon name="lock" size="sm" />
+                  {readOnlyWhy}
+                </span>
+              )}
             </p>
           </div>
         </header>
+        {actions && !sharedBook && !editable && card && (
+          <p className="c-note" role="note">
+            <Icon name="info" size="sm" />
+            <span>{notEditableText(contact.notEditable)}</span>
+          </p>
+        )}
 
         {phone ? (
           <div className="c-phone-acts">
@@ -194,21 +304,62 @@ export function ContactCard({
             )}
           </div>
         ) : (
-          firstEmail &&
-          canMail && (
+          ((firstEmail && canMail) || actions) && (
             <div className="c-card-acts">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => {
-                  mailTo(firstEmail);
-                }}
-              >
-                <Icon name="mail" size="sm" />
-                New Message
-              </button>
+              {firstEmail && canMail && (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    mailTo(firstEmail);
+                  }}
+                >
+                  <Icon name="mail" size="sm" />
+                  New Message
+                </button>
+              )}
+              {actions && editable && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!!actions.blocked}
+                  title={actions.blocked ?? "Edit (Enter)"}
+                  onClick={actions.onEdit}
+                >
+                  <Icon name="pen" size="sm" />
+                  Edit
+                </button>
+              )}
+              {actions && sharedBook && actions.onCopyToMine && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!!actions.blocked || actions.copyBusy}
+                  title={actions.blocked ?? undefined}
+                  onClick={actions.onCopyToMine}
+                >
+                  <Icon name={actions.copyBusy ? "loader" : "copy"} size="sm" />
+                  Copy To My Contacts
+                </button>
+              )}
+              {actions && <MoreMenu label="More Contact Actions" items={menuItems} phone={false} />}
             </div>
           )
+        )}
+        {phone && actions && sharedBook && actions.onCopyToMine && (
+          <div className="c-card-acts c-card-acts--phone">
+            <button
+              type="button"
+              className="btn btn-secondary c-block"
+              disabled={!!actions.blocked || actions.copyBusy}
+              title={actions.blocked ?? undefined}
+              onClick={actions.onCopyToMine}
+            >
+              <Icon name={actions.copyBusy ? "loader" : "copy"} size="sm" />
+              Copy To My Contacts
+            </button>
+            {actions.blocked && <p className="help">{actions.blocked}</p>}
+          </div>
         )}
 
         {card ? (

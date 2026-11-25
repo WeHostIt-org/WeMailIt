@@ -15,6 +15,41 @@ import type {
 export const plural = (n: number, one: string, many: string): string =>
   `${String(n)} ${n === 1 ? one : many}`;
 
+/** What choosing a default book needs of an address book. */
+interface BookFacts {
+  readOnly: boolean;
+  /** The server's word that this is the account's own default book (`AddressBookView`). */
+  personal: boolean;
+}
+
+/**
+ * An account's own default address book (its Personal Address Book): the book the server
+ * marks `personal` when it is writable, else the first writable book in the server's
+ * order. Never a guess from the book's name (a translated SOGo names it otherwise). null
+ * when the account has no writable book.
+ */
+export function defaultBook<B extends BookFacts>(books: readonly B[]): B | null {
+  return books.find((b) => b.personal && !b.readOnly) ?? books.find((b) => !b.readOnly) ?? null;
+}
+
+/**
+ * The book Add To Contacts starts with: the default book of the account the message came
+ * to, else (that account has no book of its own) the first account's.
+ */
+export function bookForAccount<B extends BookFacts>(
+  choices: readonly { accountId: string; books: readonly B[] }[],
+  accountId: string | null,
+): { book: B | null; ownAccount: boolean } {
+  const own = choices.find((c) => c.accountId === accountId);
+  const book = own ? defaultBook(own.books) : null;
+  if (book) return { book, ownAccount: true };
+  for (const c of choices) {
+    const other = defaultBook(c.books);
+    if (other) return { book: other, ownAccount: false };
+  }
+  return { book: null, ownAccount: false };
+}
+
 const LABELS: Record<string, string> = {
   work: "Work",
   home: "Home",

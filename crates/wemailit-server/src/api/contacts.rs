@@ -13,7 +13,8 @@
 //! one, as a `data:` URL of a sniffed PNG, JPEG, GIF or WebP, never SVG,
 //! at most 1 MiB), address completion (contacts and Recently Written To),
 //! the sender check of the message list, and forgetting Recently Written To.
-//! Nothing here writes to an address book.
+//! Nothing here writes to an address book: the changes are in
+//! [`super::contacts_write`].
 //!
 //! Every id (in the path or the body) is looked up within the person's own
 //! accounts that the session sees: another person's contact, address book
@@ -37,6 +38,7 @@ use axum::{body::Bytes, extract::Path, http::HeaderMap, Json};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_core::contacts::edit::{ContactFields, FieldEntry};
 use wemailit_core::contacts::vcard::{
     Card, CardProblem, CardVersion, Label, LabelKind, PhotoProblem, Unreadable,
 };
@@ -72,6 +74,8 @@ pub enum Counted {
     Complete,
     /// `mail_contacts_sync`.
     Sync,
+    /// `mail_contacts_write` ([`super::contacts_write`]).
+    Write,
 }
 
 // ---------------------------------------------------------------------------
@@ -109,10 +113,13 @@ pub struct AddressBookView {
     /// Its name on the mail server (show as text only), or the last part of
     /// its address when it has none.
     pub name: String,
-    /// The mail server does not let this account change it. Every address
-    /// book is read-only in WeMailIt for now; this says whether it is on the
-    /// server too.
+    /// The mail server does not let this account change it: WeMailIt
+    /// refuses every change to it.
     pub read_only: bool,
+    /// The account's own default address book (`SOGo`'s `personal` book,
+    /// told from its address on the mail server, never from its name). At
+    /// most one per account; `false` for every book when it cannot be told.
+    pub personal: bool,
     /// Contacts stored (lists left out).
     pub contacts: u32,
     /// When it was last brought up to date completely (Unix seconds).
@@ -318,6 +325,7 @@ fn books_view(list: Vec<AccountBooks>) -> AddressBooksView {
                         account_id: b.account.0.to_string(),
                         name: b.name,
                         read_only: b.read_only,
+                        personal: b.personal,
                         contacts: b.contacts,
                         last_synced_at: b.last_synced_at,
                     })
@@ -613,9 +621,124 @@ pub struct ContactView {
     /// Why the card cannot be read: `not_vcard`, `encoding`, `nested` or
     /// `too_long`. It stays on the server unchanged.
     pub unreadable: Option<String>,
+    /// The version read (the server's `ETag`): send it back with a change
+    /// (`PUT /mail/contacts/{contactId}`). `null` when the server gave none.
+    pub revision: Option<String>,
+    /// WeMailIt can change this card: its address book is writable and the
+    /// card is safe to change line by line.
+    pub editable: bool,
+    /// Why not: `read_only_book`, `unreadable`, `old_version`,
+    /// `undecodable`, `no_version`, `too_large` (more lines than WeMailIt
+    /// changes safely) or `not_kept` (saved on the mail server but not
+    /// stored here yet: it shows after the next sync).
+    pub not_editable: Option<String>,
+    /// What the editor starts from, read from the stored card (`null` when
+    /// not editable). Send it unchanged as `base` with a change. Its note is
+    /// the note as stored (not shortened), unless the note is locked.
+    pub fields: Option<ContactFieldsView>,
+    /// Fields the editor shows but must send back unchanged: `note` (longer
+    /// than 10,000 characters, or with characters WeMailIt does not write),
+    /// `given`, `family`, `additional`, `nickname`, `company`, `title`
+    /// (longer than 1,000 characters).
+    pub locked_fields: Vec<String>,
 }
 
-fn contact_view(c: ContactCard) -> ContactView {
+/// An email address or phone number of the editor's fields.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldEntryView {
+    /// Its label (`custom` is `null` unless the kind is `custom`).
+    pub label: LabelView,
+    /// The address or number.
+    pub value: String,
+}
+
+/// A postal address of the editor's fields.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressEntryView {
+    /// Its label.
+    pub label: LabelView,
+    /// Street lines (`\n` between them).
+    pub street: String,
+    /// City.
+    pub locality: String,
+    /// Region or state.
+    pub region: String,
+    /// Postal code.
+    pub code: String,
+    /// Country.
+    pub country: String,
+}
+
+/// The contact editor's fields, in the shape of a change's `fields` and
+/// `base`. Every text is the server's: show it as text only.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactFieldsView {
+    /// Given name.
+    pub given: String,
+    /// Family name.
+    pub family: String,
+    /// Middle names.
+    pub additional: String,
+    /// Nickname.
+    pub nickname: String,
+    /// Company.
+    pub company: String,
+    /// Job title.
+    pub title: String,
+    /// Email addresses.
+    pub emails: Vec<FieldEntryView>,
+    /// Phone numbers.
+    pub phones: Vec<FieldEntryView>,
+    /// Postal addresses.
+    pub addresses: Vec<AddressEntryView>,
+    /// Birthday.
+    pub birthday: Option<BirthdayView>,
+    /// Website, or empty.
+    pub website: String,
+    /// Notes.
+    pub note: String,
+}
+
+pub(super) fn fields_view(f: &ContactFields) -> ContactFieldsView {
+    let entry = |e: &FieldEntry| FieldEntryView {
+        label: label_view(&e.label),
+        value: e.value.clone(),
+    };
+    ContactFieldsView {
+        given: f.given.clone(),
+        family: f.family.clone(),
+        additional: f.additional.clone(),
+        nickname: f.nickname.clone(),
+        company: f.company.clone(),
+        title: f.title.clone(),
+        emails: f.emails.iter().map(entry).collect(),
+        phones: f.phones.iter().map(entry).collect(),
+        addresses: f
+            .addresses
+            .iter()
+            .map(|a| AddressEntryView {
+                label: label_view(&a.label),
+                street: a.street.clone(),
+                locality: a.locality.clone(),
+                region: a.region.clone(),
+                code: a.code.clone(),
+                country: a.country.clone(),
+            })
+            .collect(),
+        birthday: f.birthday.map(|b| BirthdayView {
+            year: b.year,
+            month: b.month,
+            day: b.day,
+        }),
+        website: f.website.clone(),
+        note: f.note.clone(),
+    }
+}
+
+pub(super) fn contact_view(c: ContactCard) -> ContactView {
     let (card, unreadable) = match c.card {
         Ok(card) => (Some(card_view(*card)), None),
         Err(why) => (
@@ -636,6 +759,13 @@ fn contact_view(c: ContactCard) -> ContactView {
         book_name: c.book_name,
         card,
         unreadable,
+        revision: c.revision,
+        editable: c.editable.is_ok(),
+        not_editable: c.editable.err().map(|why| why.as_str().to_owned()),
+        locked_fields: c.fields.as_ref().map_or_else(Vec::new, |f| {
+            f.locked.iter().map(|l| (*l).to_owned()).collect()
+        }),
+        fields: c.fields.as_ref().map(|f| fields_view(&f.fields)),
     }
 }
 
@@ -857,7 +987,7 @@ pub struct ForgetRecentRequest {
 }
 
 /// A path id or body id as an engine id; anything else is "not found".
-fn id_of(raw: &str) -> ApiResult<i64> {
+pub(super) fn id_of(raw: &str) -> ApiResult<i64> {
     parse_id(raw)
 }
 
@@ -874,7 +1004,10 @@ fn over_limits(text: &str) -> bool {
 }
 
 /// A JSON object body read as `T`.
-fn json_body<T: serde::de::DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> ApiResult<T> {
+pub(super) fn json_body<T: serde::de::DeserializeOwned>(
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> ApiResult<T> {
     require_json(headers)?;
     // Only a JSON object: serde would also read a struct from an array.
     let _: serde_json::Map<String, serde_json::Value> = parse_json(body)?;

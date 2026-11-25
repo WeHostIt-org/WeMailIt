@@ -388,6 +388,7 @@ export function App({
                   onSync={source === serverSource ? syncServerMail : undefined}
                   compose={composeServices}
                   syncStatus={syncStatus}
+                  windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
                   desktopAccounts={
                     runtime === "desktop" && desktop && localMail && source === serverSource
                       ? { client: desktop.accounts, toast: showToast }

@@ -152,6 +152,9 @@ async fn contacts_are_synced_listed_searched_and_read() {
     assert_eq!(personal["contacts"], 3);
     assert_eq!(personal["readOnly"], false);
     assert_eq!(team["readOnly"], true);
+    // The account's own book is told from its address (`.../personal/`).
+    assert_eq!(personal["personal"], true);
+    assert_eq!(team["personal"], false);
 
     // Everything, by first name; then by last name.
     let page = c.post(QUERY, &json!({})).await.json();

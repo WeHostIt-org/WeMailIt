@@ -1340,8 +1340,14 @@ export interface AddressBookWire {
   accountId: string;
   /** Its name on the mail server. */
   name: string;
-  /** Read-only on the server too (every book is read-only in WeMailIt for now). */
+  /** Read-only on the server (shared with you): no New Contact, Edit or Delete in it. */
   readOnly: boolean;
+  /**
+   * The account's own default address book (SOGo's `personal` book, told by the server from
+   * its address, never from its name). At most one per account; false when it cannot be told.
+   * New contacts go here first when it is writable.
+   */
+  personal: boolean;
   /** Contacts stored (lists left out). */
   contacts: number;
   lastSyncedAt?: number | null;
@@ -1492,7 +1498,105 @@ export interface ContactWire {
   card?: ContactCardWire | null;
   /** `not_vcard`, `encoding`, `nested` or `too_long`. */
   unreadable?: string | null;
+  /** The version WeMailIt read (the stored etag); sent back with a change. */
+  revision?: string | null;
+  /** WeMailIt can change this card (its book is writable and the card is safe to edit). */
+  editable?: boolean;
+  /**
+   * Why not: `read_only_book`, `unreadable`, `old_version`, `undecodable`, `no_version`,
+   * `too_large` (more lines than WeMailIt changes safely) or `not_kept` (saved on the mail
+   * server, not kept here until the next sync).
+   */
+  notEditable?: string | null;
+  /**
+   * The editor's starting values, read by the server from the stored card (the note exactly
+   * as stored). Sent back unchanged as `base` with a change. null when not editable.
+   */
+  fields?: ContactFieldsWire | null;
+  /**
+   * Fields the editor shows read-only and sends back unchanged (`note`, `given`, `family`,
+   * `additional`, `nickname`, `company`, `title`): longer than WeMailIt edits, or holding
+   * characters it does not write.
+   */
+  lockedFields?: string[];
 }
+
+/** Wire: the fields of the contact editor (`ContactFields`), sent as `fields` and `base`. */
+export interface ContactFieldsWire {
+  given: string;
+  family: string;
+  additional: string;
+  nickname: string;
+  company: string;
+  title: string;
+  emails: { label: ContactLabelWire; value: string }[];
+  phones: { label: ContactLabelWire; value: string }[];
+  addresses: {
+    label: ContactLabelWire;
+    street: string;
+    locality: string;
+    region: string;
+    code: string;
+    country: string;
+  }[];
+  birthday: { year: number | null; month: number; day: number } | null;
+  website: string;
+  note: string;
+}
+
+/** Wire: what saving a contact (new, changed or copied) ended with. */
+export type ContactSaveWire =
+  /**
+   * Saved on the mail server. `kept: false`: not kept here until the next sync; `contact`
+   * is the card as written (not editable, `summary.id` "" for a new or copied contact).
+   */
+  | { outcome: "saved"; contact: ContactWire; kept: boolean }
+  /**
+   * Someone changed the card on the server first (or `base` was not the stored card):
+   * nothing was written. `merged`: your change put on the newer version's fields.
+   */
+  | { outcome: "changed"; contact: ContactWire | null; merged: ContactFieldsWire | null }
+  /** The card, or its address book, is no longer on the server. */
+  | { outcome: "gone" };
+
+/** Wire: one contact of a delete. */
+export interface ContactDeleteResultWire {
+  id: string;
+  /** `copy_not_kept`: no copy could be kept under Recently Deleted, so it was not deleted. */
+  outcome: "deleted" | "changed" | "gone" | "unavailable" | "not_tried" | "copy_not_kept";
+  /** Its copy under Recently Deleted (for Restore), whenever one is kept. */
+  deletedId: string | null;
+}
+
+/** Wire: one copy of a restore. */
+export interface ContactRestoreResultWire {
+  id: string;
+  /** `exists`: a contact is at the same place again; nothing written, the copy stays. */
+  outcome: "restored" | "exists" | "book_gone" | "unavailable" | "not_tried";
+  /** `restored` only. */
+  contactId: string | null;
+}
+
+/** Wire: a contact under Recently Deleted (kept 30 days). */
+export interface DeletedContactWire {
+  id: string;
+  name: string;
+  email?: string | null;
+  bookId: string;
+  bookName: string;
+  account: string;
+  /** Unix seconds. */
+  deletedAt: number;
+}
+
+/** What Export ended with: a file for the browser to download, or saved by the desktop app. */
+export type ContactsExportWire =
+  /** `fileName` ends in `.vcf` here (the server's has none). */
+  | { kind: "file"; fileName: string; vcard: string; count: number; skipped: number }
+  | { kind: "saved"; saved: boolean; count: number; skipped: number };
+
+/** Export some contacts, or a whole address book. */
+export type ContactsExportTarget = { ids: string[] } | { bookId: string };
 
 /** Wire: `CompletionContactView`. */
 export interface CompletionContactWire {
@@ -1748,7 +1852,7 @@ export interface CalendarMethods {
   event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
 }
 
-/** Contacts, round one. Optional on `MailClient`: clients without them have no Contacts. */
+/** Contacts, rounds one and two. Optional on `MailClient`: clients without them have no Contacts. */
 export interface ContactsMethods {
   /** Every account's address books and contacts sync (nothing is asked of a server). */
   addressBooks?(options?: ReadOptions): Promise<AddressBooksWire>;
@@ -1766,6 +1870,26 @@ export interface ContactsMethods {
   checkSenders?(senders: SenderQueryWire[], options?: ReadOptions): Promise<SenderMatchWire[]>;
   /** Forgets one address, or all (`null`), from Recently Written To. */
   forgetRecent?(address: string | null): Promise<number>;
+  // Round two: changing address books on the mail server.
+  /** Saves a new contact in a writable address book. */
+  createContact?(bookId: string, fields: ContactFieldsWire): Promise<ContactSaveWire>;
+  /** Saves the changes from `base` to `fields` onto the version `revision` of the card. */
+  updateContact?(
+    contactId: string,
+    revision: string,
+    base: ContactFieldsWire,
+    fields: ContactFieldsWire,
+  ): Promise<ContactSaveWire>;
+  /** Deletes contacts on the server (1 to 100), keeping a copy under Recently Deleted. */
+  deleteContacts?(ids: string[]): Promise<ContactDeleteResultWire[]>;
+  /** Saves a copy of a contact in one of your own address books. */
+  copyContact?(contactId: string, bookId: string): Promise<ContactSaveWire>;
+  /** Recently Deleted: the copies of the last 30 days, newest first. */
+  deletedContacts?(options?: ReadOptions): Promise<DeletedContactWire[]>;
+  /** Puts deleted contacts back on the server (1 to 100). */
+  restoreContacts?(ids: string[]): Promise<ContactRestoreResultWire[]>;
+  /** Exports cards as one vCard file. */
+  exportContacts?(target: ContactsExportTarget): Promise<ContactsExportWire>;
 }
 
 export interface ApiClients {

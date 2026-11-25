@@ -98,6 +98,9 @@ pub(crate) struct Logged {
     pub authorization: Option<String>,
     pub depth: Option<String>,
     pub body: String,
+    /// `If-Match` and `If-None-Match` of a change.
+    pub if_match: Option<String>,
+    pub if_none_match: Option<String>,
 }
 
 /// One calendar or address book.
@@ -161,6 +164,8 @@ pub(crate) struct DavState {
     pub log: Vec<Logged>,
     /// TCP connections accepted.
     pub connections: usize,
+    /// `PUT` answers with the new `ETag` (else without one).
+    pub put_etag: bool,
 }
 
 impl Default for DavState {
@@ -181,6 +186,7 @@ impl Default for DavState {
             canned: HashMap::new(),
             log: Vec::new(),
             connections: 0,
+            put_etag: true,
         }
     }
 }
@@ -443,6 +449,8 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         authorization: request.header("authorization").map(str::to_owned),
         depth: request.header("depth").map(str::to_owned),
         body: String::from_utf8_lossy(&request.body).into_owned(),
+        if_match: request.header("if-match").map(str::to_owned),
+        if_none_match: request.header("if-none-match").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned
@@ -515,8 +523,78 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
                 None => Canned::status(404),
             }
         }
+        ("PUT", _) => put(&mut s, request),
+        ("DELETE", _) => delete(&mut s, request),
         _ => Canned::status(405),
     }
+}
+
+/// The collection and item name of an item path.
+fn item_of(s: &DavState, path: &str) -> Option<(usize, String)> {
+    s.collections.iter().enumerate().find_map(|(i, c)| {
+        let name = path.strip_prefix(c.path.as_str())?;
+        (!name.is_empty() && !name.contains('/')).then(|| (i, name.to_owned()))
+    })
+}
+
+/// `PUT` of an item, under `If-Match` / `If-None-Match: *` as the server
+/// checks them (`412` when they fail); `403` in a read-only collection.
+fn put(s: &mut DavState, request: &Request) -> Canned {
+    let Some((at, name)) = item_of(s, &request.path) else {
+        return Canned::status(404);
+    };
+    let with_etag = s.put_etag;
+    let c = &mut s.collections[at];
+    if c.read_only {
+        return Canned::status(403);
+    }
+    let current = c.items.get(&name).map(|(v, _)| FakeCollection::etag(*v));
+    if request.header("if-none-match") == Some("*") && current.is_some() {
+        return Canned::status(412);
+    }
+    if let Some(wanted) = request.header("if-match") {
+        if current.as_deref() != Some(wanted) {
+            return Canned::status(412);
+        }
+    }
+    let created = current.is_none();
+    c.version += 1;
+    let v = c.version;
+    c.deleted.remove(&name);
+    c.items.insert(name, (v, request.body.clone()));
+    Canned {
+        status: if created { 201 } else { 204 },
+        headers: if with_etag {
+            vec![("ETag".into(), FakeCollection::etag(v))]
+        } else {
+            Vec::new()
+        },
+        ..Canned::default()
+    }
+}
+
+/// `DELETE` of an item under `If-Match`.
+fn delete(s: &mut DavState, request: &Request) -> Canned {
+    let Some((at, name)) = item_of(s, &request.path) else {
+        return Canned::status(404);
+    };
+    let c = &mut s.collections[at];
+    if c.read_only {
+        return Canned::status(403);
+    }
+    let Some(current) = c.items.get(&name).map(|(v, _)| FakeCollection::etag(*v)) else {
+        return Canned::status(404);
+    };
+    if let Some(wanted) = request.header("if-match") {
+        if current != wanted {
+            return Canned::status(412);
+        }
+    }
+    c.version += 1;
+    let v = c.version;
+    c.items.remove(&name);
+    c.deleted.insert(name, v);
+    Canned::status(204)
 }
 
 fn multistatus(responses: &str, extra: &str) -> Canned {

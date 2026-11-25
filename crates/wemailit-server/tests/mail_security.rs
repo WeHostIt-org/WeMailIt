@@ -80,6 +80,7 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         // These servers have no contacts service: the first id a contact
         // would get (tests/contacts.rs covers real contacts of others).
         ("contactId", "1".to_owned()),
+        ("bookId", "1".to_owned()),
         ("calendarId", "1".to_owned()),
         ("eventId", "1".to_owned()),
     ])
@@ -99,8 +100,24 @@ fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
 }
 
 /// The body a mail action route needs (its ids travel in the body): a change of
-/// `ids["messageId"]` (and its conversation) in the folder of the path.
-fn action_body(path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
+/// `ids["messageId"]` (and its conversation) in the folder of the path; for
+/// the contacts changes, a valid one (naming `ids["bookId"]` for a copy), so
+/// that only the ids can be what is refused.
+fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>) -> Option<Value> {
+    if *method == Method::GET {
+        return None;
+    }
+    let fields = json!({ "given": "Eve", "family": "Spy",
+        "emails": [{ "label": { "kind": "work" }, "value": "eve@example.net" }] });
+    if path.ends_with("/{bookId}/contacts") {
+        return Some(json!({ "fields": fields }));
+    }
+    if path == "/mail/contacts/{contactId}" {
+        return Some(json!({ "revision": "\"1\"", "base": fields, "fields": fields }));
+    }
+    if path.ends_with("/{contactId}/copy") {
+        return Some(json!({ "bookId": ids["bookId"] }));
+    }
     let targets = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
@@ -117,8 +134,8 @@ fn action_body(path: &str, ids: &HashMap<&'static str, String>) -> Option<Value>
 }
 
 /// Every mail route that takes an id (reading, syncing, sending, Sent-copy
-/// outcomes, changing flags, moving) answers 404 for `ids`, with exactly the
-/// body of an id that does not exist.
+/// outcomes, changing flags, moving, changing contacts) answers 404 for `ids`,
+/// with exactly the body of an id that does not exist.
 async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'static str, String>) {
     let (_, table) = routes(&s.state);
     let missing: HashMap<&'static str, String> =
@@ -132,7 +149,7 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
             .send(
                 r.method.clone(),
                 &fill(r.path, ids),
-                action_body(r.path, ids).as_ref(),
+                action_body(&r.method, r.path, ids).as_ref(),
                 &[],
             )
             .await;
@@ -148,7 +165,7 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
             .send(
                 r.method.clone(),
                 &fill(r.path, &missing),
-                action_body(r.path, ids).as_ref(),
+                action_body(&r.method, r.path, ids).as_ref(),
                 &[],
             )
             .await;
@@ -156,6 +173,36 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
         checked += 1;
     }
     assert!(checked > 0);
+
+    // The contacts routes with ids in the body (deleting, restoring and
+    // exporting contacts) are "not found" for these ids like for ids that do
+    // not exist, and Recently Deleted shows none of them.
+    for (path, key, field) in [
+        ("/api/v1/mail/contacts/delete", "contactId", "ids"),
+        ("/api/v1/mail/contacts/deleted/restore", "contactId", "ids"),
+        ("/api/v1/mail/contacts/export", "contactId", "ids"),
+        ("/api/v1/mail/contacts/export", "bookId", "bookId"),
+    ] {
+        let at = |id: &str| {
+            if field == "ids" {
+                json!({ "ids": [id] })
+            } else {
+                json!({ field: id })
+            }
+        };
+        let foreign = c.post(path, &at(&ids[key])).await;
+        let absent = c.post(path, &at("987654321")).await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{path} {key}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{path} {key}");
+    }
+    let deleted = c.get("/api/v1/mail/contacts/deleted").await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(deleted.json()["items"], json!([]));
 
     // Search (a route without ids in its path) finds none of that mail, and the
     // ids as search scope are "not found" like ids that do not exist.
@@ -195,6 +242,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "idempotencyKey",
         "index",
         "contactId",
+        "bookId",
         "calendarId",
         "eventId",
     ]
@@ -203,17 +251,33 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
     .collect();
     let mut checked = Vec::new();
     for r in table.iter().filter(|r| r.access == Access::Mail) {
-        let res = c
-            .send(r.method.clone(), &fill(r.path, &ids), None, &[])
-            .await;
-        assert_eq!(
-            (res.status, res.code().as_str()),
-            (StatusCode::FORBIDDEN, "forbidden"),
-            "{} {}: {}",
-            r.method,
-            r.path,
-            res.body
-        );
+        // Without a body, and with a valid one where the route takes one:
+        // refused either way, before anything is read.
+        let mut bodies = vec![None];
+        if let Some(body) = action_body(&r.method, r.path, &ids) {
+            bodies.push(Some(body));
+        } else if [
+            "/mail/contacts/delete",
+            "/mail/contacts/deleted/restore",
+            "/mail/contacts/export",
+        ]
+        .contains(&r.path)
+        {
+            bodies.push(Some(json!({ "ids": ["1"] })));
+        }
+        for body in &bodies {
+            let res = c
+                .send(r.method.clone(), &fill(r.path, &ids), body.as_ref(), &[])
+                .await;
+            assert_eq!(
+                (res.status, res.code().as_str()),
+                (StatusCode::FORBIDDEN, "forbidden"),
+                "{} {} {body:?}: {}",
+                r.method,
+                r.path,
+                res.body
+            );
+        }
         checked.push(r.path);
     }
     for path in [
@@ -224,6 +288,12 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/messages/{messageId}/attachments/{index}",
         "/mail/folders/{folderId}/flags",
         "/mail/folders/{folderId}/move",
+        "/mail/address-books/{bookId}/contacts",
+        "/mail/contacts/{contactId}/copy",
+        "/mail/contacts/delete",
+        "/mail/contacts/deleted",
+        "/mail/contacts/deleted/restore",
+        "/mail/contacts/export",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

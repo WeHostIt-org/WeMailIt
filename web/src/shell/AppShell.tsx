@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { ChangePasswordDialog } from "../accounts/ChangePasswordDialog.tsx";
+import type { WindowCloseGuard } from "../api/tauri.ts";
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
 import type { ComposeServices } from "../compose/composeApi.ts";
 import { ComposeProvider } from "../compose/ComposeContext.tsx";
@@ -16,8 +17,11 @@ import { PopOut } from "../compose/PopOut.tsx";
 import {
   ContactsNavContext,
   useContactsClient,
+  type ContactPrefill,
+  type ContactsDraft,
   type ContactsNav,
 } from "../contacts/contactsClient.ts";
+import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { ContactsWindow } from "../contacts/ContactsWindow.tsx";
 import { useCalendarClient } from "../calendar/calendarClient.ts";
 import { CalendarView } from "../calendar/CalendarView.tsx";
@@ -40,6 +44,7 @@ import { passwordNeeded } from "./passwordNeeded.ts";
 import type { PasswordNeeded, SyncControl, SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps, type DrawerButton, type SearchBox } from "./TopBar.tsx";
 import { Drawer } from "./Drawer.tsx";
+import { LeaveCancelled } from "./leaveCancelled.ts";
 import type { PhoneChrome } from "./PhoneBars.tsx";
 import { useWindowLayout } from "../layout/hooks.ts";
 import { LayoutContext } from "../layout/layout.ts";
@@ -77,6 +82,11 @@ interface AppShellProps {
    * lists follow it (design/mockups/background-sync.html).
    */
   syncStatus?: SyncStatusSource | undefined;
+  /**
+   * The desktop app: closing its window while a contact has changes not saved asks
+   * "Discard Your Changes?" first (the browser asks through `beforeunload` instead).
+   */
+  windowClose?: WindowCloseGuard | undefined;
 }
 
 export interface DesktopAccountsControl {
@@ -114,6 +124,7 @@ export function AppShell({
   settings,
   desktopAccounts,
   syncStatus,
+  windowClose,
 }: AppShellProps) {
   const source = useMailSource();
   const layout = useWindowLayout();
@@ -160,25 +171,88 @@ export function AppShell({
         },
       }
     : undefined;
-  const [module, setModule] = useState<ModuleId>("mail");
+  const [module, setModuleState] = useState<ModuleId>("mail");
+  // A contact being edited with changes not saved yet (the Contacts window says so). It
+  // survives Mail and Calendar (the window stays in the page), but Settings, signing out
+  // and the account pages close the window: those ask "Discard Your Changes?" first.
+  const [contactsDraft, setContactsDraft] = useState<ContactsDraft | null>(null);
+  const [leaving, setLeaving] = useState<{ name: string; go: () => void } | null>(null);
+  const [contactsDiscard, setContactsDiscard] = useState(0);
+  /** Runs `go` at once, or after Discard Changes when a contact draft would be lost. */
+  const guardContacts = (go: () => void) => {
+    if (contactsDraft === null) go();
+    else setLeaving({ name: contactsDraft.name, go });
+  };
+  const setModule = (next: ModuleId) => {
+    if (next === "settings")
+      guardContacts(() => {
+        setModuleState(next);
+      });
+    else setModuleState(next);
+  };
+  // The desktop window's close goes through the same question while a draft is open; its
+  // Discard Changes closes the window. Without a draft the window closes as usual.
+  const hasDraft = contactsDraft !== null;
+  const askBeforeClosing = useEffectEvent(() => {
+    if (!windowClose) return;
+    guardContacts(() => {
+      void windowClose.close();
+    });
+  });
+  useEffect(() => {
+    if (!windowClose || !hasDraft) return;
+    void windowClose.guard(() => {
+      askBeforeClosing();
+    });
+    return () => {
+      void windowClose.guard(null);
+    };
+  }, [windowClose, hasDraft]);
+  // Signing out and the account pages go through the same question.
+  const guardedAccount: AccountProps | undefined = account && {
+    ...account,
+    onSignOut: () => {
+      if (!contactsDraft) return account.onSignOut();
+      guardContacts(() => {
+        void account.onSignOut();
+      });
+      // The menu goes back to how it was; the question decides.
+      return Promise.reject(new LeaveCancelled());
+    },
+    onOpenPage: account.onOpenPage
+      ? (page) => {
+          guardContacts(() => {
+            account.onOpenPage?.(page);
+          });
+        }
+      : undefined,
+  };
   // Contacts (round one): the window, and Open Contact from a message.
   const contactsClient = useContactsClient();
   const [contactShow, setContactShow] = useState<{ contactId: string; n: number } | null>(null);
+  const [contactCreate, setContactCreate] = useState<{
+    prefill: ContactPrefill;
+    n: number;
+  } | null>(null);
   const contactsNav = useMemo<ContactsNav | null>(
     () =>
       contactsClient
         ? {
             openContact: (contactId: string) => {
               setContactShow((s) => ({ contactId, n: (s?.n ?? 0) + 1 }));
-              setModule("contacts");
+              setModuleState("contacts");
+            },
+            newContact: (prefill: ContactPrefill) => {
+              setContactCreate((s) => ({ prefill, n: (s?.n ?? 0) + 1 }));
+              setModuleState("contacts");
             },
           }
         : null,
-    [contactsClient, setModule],
+    [contactsClient],
   );
   const showMail = useCallback(() => {
-    setModule("mail");
-  }, [setModule]);
+    setModuleState("mail");
+  }, []);
   // Once opened, the Contacts window stays in the page while another module is shown, so
   // its address book, search, sort, choice and scroll are there when it is shown again.
   const [contactsOpened, setContactsOpened] = useState(false);
@@ -296,6 +370,10 @@ export function AppShell({
     searchRef.current?.focus();
     searchRef.current?.select();
   });
+  // (Settings asks first when a contact draft would be lost.)
+  const switchModule = useEffectEvent((id: ModuleId) => {
+    setModule(id);
+  });
   // Ctrl+1…5 switch modules, Ctrl+K goes to search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -310,7 +388,7 @@ export function AppShell({
       const target = MODULES.find((m) => m.shortcut !== undefined && String(m.shortcut) === e.key);
       if (target) {
         e.preventDefault();
-        setModule(target.id);
+        switchModule(target.id);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -353,9 +431,9 @@ export function AppShell({
         background: background.status,
         accounts: overview?.accounts,
         online,
-        onSignInAgain: account
+        onSignInAgain: guardedAccount
           ? () => {
-              void account.onSignOut();
+              guardedAccount.onSignOut().catch(() => undefined);
             }
           : undefined,
       }
@@ -419,7 +497,7 @@ export function AppShell({
                       prefs={prefs}
                       searchRef={searchRef}
                       search={searchBox}
-                      account={account}
+                      account={guardedAccount}
                       sync={sync}
                       password={password}
                       drawer={
@@ -495,10 +573,13 @@ export function AppShell({
                       folderSlot={narrow ? folderSlot : null}
                       onBookChosen={closeDrawer}
                       show={contactShow}
+                      create={contactCreate}
                       online={online}
                       visible={module === "contacts"}
                       recentlyUsed={recentlyUsed}
                       onShowMail={showMail}
+                      onDraft={setContactsDraft}
+                      discard={contactsDiscard}
                     />
                   )}
 
@@ -531,7 +612,7 @@ export function AppShell({
                       onClose={closeDrawer}
                       overview={overview}
                       prefs={prefs}
-                      account={account}
+                      account={guardedAccount}
                       module={module}
                       onModule={setModule}
                       engine={engine}
@@ -539,6 +620,21 @@ export function AppShell({
                     />
                   )}
                 </div>
+              )}
+              {leaving && (
+                <DiscardDialog
+                  name={leaving.name}
+                  onKeep={() => {
+                    setLeaving(null);
+                  }}
+                  onDiscard={() => {
+                    const go = leaving.go;
+                    setLeaving(null);
+                    setContactsDraft(null);
+                    setContactsDiscard((n) => n + 1);
+                    go();
+                  }}
+                />
               )}
               {changingPassword && desktopAccounts && (
                 <ChangePasswordDialog

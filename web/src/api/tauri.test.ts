@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createDesktopHost, TauriMailClient, type Invoke } from "./tauri.ts";
+import {
+  createDesktopHost,
+  createWindowCloseGuard,
+  TauriMailClient,
+  type Invoke,
+} from "./tauri.ts";
 import { ApiError, type SendRequestWire } from "./types.ts";
 
 /** A command error as the desktop app sends it. */
@@ -42,6 +47,68 @@ const sendRequest: SendRequestWire = {
 };
 
 describe("TauriMailClient", () => {
+  it("changes contacts with integer ids, the bodies under request", async () => {
+    const fields = {
+      given: "Nina",
+      family: "",
+      additional: "",
+      nickname: "",
+      company: "",
+      title: "",
+      emails: [],
+      phones: [],
+      addresses: [],
+      birthday: null,
+      website: "",
+      note: "",
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_contact_create: { outcome: "gone" },
+      mail_contact_update: { outcome: "gone" },
+      mail_contacts_delete: { results: [{ id: "5", outcome: "deleted", deletedId: "9" }] },
+      mail_contact_copy: { outcome: "gone" },
+      mail_contacts_deleted: { items: [] },
+      mail_contacts_restore: { results: [{ id: "9", outcome: "restored", contactId: "5" }] },
+      mail_contacts_export: { saved: true, count: 2, skipped: 1 },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.createContact("3", fields)).toEqual({ outcome: "gone" });
+    expect(await mail.updateContact("5", '"e1"', fields, fields)).toEqual({ outcome: "gone" });
+    expect(await mail.deleteContacts(["5"])).toEqual([
+      { id: "5", outcome: "deleted", deletedId: "9" },
+    ]);
+    await mail.copyContact("6", "3");
+    expect(await mail.deletedContacts()).toEqual([]);
+    expect(await mail.restoreContacts(["9"])).toEqual([
+      { id: "9", outcome: "restored", contactId: "5" },
+    ]);
+    expect(await mail.exportContacts({ bookId: "3" })).toEqual({
+      kind: "saved",
+      saved: true,
+      count: 2,
+      skipped: 1,
+    });
+    expect(calls).toEqual([
+      { command: "mail_contact_create", args: { bookId: 3, request: { fields } } },
+      {
+        command: "mail_contact_update",
+        args: { contactId: 5, request: { revision: '"e1"', base: fields, fields } },
+      },
+      { command: "mail_contacts_delete", args: { request: { ids: [5] } } },
+      { command: "mail_contact_copy", args: { contactId: 6, request: { bookId: 3 } } },
+      { command: "mail_contacts_deleted", args: {} },
+      { command: "mail_contacts_restore", args: { request: { ids: [9] } } },
+      { command: "mail_contacts_export", args: { request: { bookId: 3 } } },
+    ]);
+    // Read-only books are refused with the server's text.
+    const refused = fakeInvoke({
+      mail_contact_create: reject(commandError(422, "mail_action_refused")),
+    });
+    await expect(
+      new TauriMailClient(refused.invoke).createContact("4", fields),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+  });
+
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({
       mail_accounts: [{ id: "1", email: "ada@example.com", displayName: "Ada" }],
@@ -468,6 +535,127 @@ describe("TauriMailClient", () => {
     expect(invoke.mock.lastCall?.[1]).toMatchObject({
       request: { link: { kind: "forward", messageId: 0 } },
     });
+  });
+});
+
+describe("address books' personal book", () => {
+  it("keeps the server's personal book, at most one per account, false when not said", async () => {
+    const sync = {
+      state: "idle",
+      contacts: 0,
+      startedAt: null,
+      finding: false,
+      booksDone: 0,
+      booksTotal: 0,
+      finishedAt: null,
+      outcome: null,
+      complete: false,
+      tried: [],
+      reason: null,
+      limit: null,
+      errorCode: null,
+      errorMessage: null,
+      running: false,
+      background: false,
+      lastSyncedAt: null,
+    };
+    const book = (id: string, personal?: boolean) => ({
+      id,
+      accountId: "1",
+      name: `Book ${id}`,
+      readOnly: false,
+      ...(personal === undefined ? {} : { personal }),
+      contacts: 0,
+      lastSyncedAt: null,
+    });
+    const { invoke } = fakeInvoke({
+      mail_address_books: {
+        accounts: [
+          { accountId: "1", books: [book("4", false), book("5", true), book("6", true)], sync },
+          { accountId: "2", books: [book("7")], sync },
+        ],
+      },
+    });
+    const view = await new TauriMailClient(invoke).addressBooks();
+    expect(view.accounts.map((a) => a.books.map((b) => [b.id, b.personal]))).toEqual([
+      [
+        ["4", false],
+        ["5", true],
+        ["6", false],
+      ],
+      [["7", false]],
+    ]);
+  });
+});
+
+describe("createWindowCloseGuard", () => {
+  /** Fake channels: each remembers its handler, as Tauri's `Channel.onmessage`. */
+  function channels() {
+    const made: { id: number; send: () => void }[] = [];
+    const open = (onMessage: () => void) => {
+      const channel = { id: made.length + 1, send: onMessage };
+      made.push(channel);
+      return Promise.resolve(channel);
+    };
+    return { made, open };
+  }
+
+  it("guards with a channel, tells only the latest handler, and closes on Discard", async () => {
+    const { invoke, calls } = fakeInvoke({ window_close_guard: null, window_close: null });
+    const { made, open } = channels();
+    const guard = createWindowCloseGuard(invoke, open);
+    const first = vi.fn();
+    const second = vi.fn();
+    await guard.guard(first);
+    await guard.guard(second);
+    expect(calls).toEqual([
+      { command: "window_close_guard", args: { guarded: true, onCloseRequested: made[0] } },
+      { command: "window_close_guard", args: { guarded: true, onCloseRequested: made[1] } },
+    ]);
+    // The app tells the page through the channel: only the latest handler runs.
+    made[0]?.send();
+    made[1]?.send();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    // No draft any more: the window closes as usual.
+    await guard.guard(null);
+    expect(calls[2]).toEqual({
+      command: "window_close_guard",
+      args: { guarded: false, onCloseRequested: made[2] },
+    });
+    made[1]?.send();
+    expect(second).toHaveBeenCalledTimes(1);
+    // Discard Changes: `window_close`, and an older handler is not called again.
+    await guard.guard(first);
+    await guard.close();
+    expect(calls.at(-1)).toEqual({ command: "window_close", args: {} });
+    made[3]?.send();
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it("sends the calls in order and never throws when the app does not answer", async () => {
+    const order: string[] = [];
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const invoke = vi.fn<Invoke>(async (command, args) => {
+      order.push(`${command}:${String(args.guarded)}`);
+      if (order.length === 1) await slow;
+      if (command === "window_close") throw new Error("no ipc");
+      return null;
+    });
+    const guard = createWindowCloseGuard(invoke, channels().open);
+    const on = guard.guard(() => undefined);
+    const off = guard.guard(null);
+    const close = guard.close();
+    release();
+    await expect(Promise.all([on, off, close])).resolves.toBeDefined();
+    expect(order).toEqual([
+      "window_close_guard:true",
+      "window_close_guard:false",
+      "window_close:undefined",
+    ]);
   });
 });
 

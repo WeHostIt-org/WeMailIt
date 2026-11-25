@@ -17,12 +17,19 @@ import { createPortal } from "react-dom";
 
 import {
   ApiError,
+  FieldsError,
   type AccountBooksWire,
+  type AddressBookWire,
+  type ContactDeleteResultWire,
+  type ContactFieldsWire,
   type ContactPageWire,
+  type ContactSaveWire,
+  type ContactsExportTarget,
   type ContactsSyncWire,
   type ContactSort,
   type ContactSummaryWire,
   type ContactWire,
+  type DeletedContactWire,
 } from "../api/types.ts";
 import { isTauri } from "../engine.ts";
 import { useBackStep } from "../layout/hooks.ts";
@@ -31,8 +38,22 @@ import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { ContactCard, ContactPicture, type Recipient } from "./ContactCard.tsx";
-import type { ContactsClient } from "./contactsClient.ts";
-import { plural, syncedAt, syncProblem, triedText } from "./contactsModel.ts";
+import { ConflictDialog, DeleteDialog, DiscardDialog, type DeleteItem } from "./ContactDialogs.tsx";
+import {
+  appliedText,
+  blankFields,
+  diffRows,
+  fieldsOfDraft,
+  nameOfFields,
+  serverProblems,
+  type DiffRow,
+  type Draft,
+  type Problem,
+} from "./contactEdit.ts";
+import { ContactEditor, type BookChoice } from "./ContactEditor.tsx";
+import type { ContactPrefill, ContactsClient, ContactsDraft } from "./contactsClient.ts";
+import { defaultBook, plural, syncedAt, syncProblem, triedText } from "./contactsModel.ts";
+import { MoreMenu } from "./MoreMenu.tsx";
 import "./contacts.css";
 
 /** Contacts shown per page of the list (more with Show More). */
@@ -61,6 +82,8 @@ export interface ContactsViewProps {
   onBookChosen?: (() => void) | undefined;
   /** Show this contact (Open Contact from a message); `n` changes for each request. */
   show?: { contactId: string; n: number } | null | undefined;
+  /** Start a new contact (Add To Contacts' Edit More Details…); `n` changes for each request. */
+  create?: { prefill: ContactPrefill; n: number } | null | undefined;
   /** New Message is possible (a mail account to send from). */
   canMail: boolean;
   onNewMessage: (to: Recipient[]) => void;
@@ -77,6 +100,10 @@ export interface ContactsViewProps {
   giveUpMs?: number;
   searchDelayMs?: number;
   syncAfterMs?: number;
+  /** A contact being edited has unsaved changes (or null: none), for the shell's question. */
+  onDraft?: ((draft: ContactsDraft | null) => void) | undefined;
+  /** Changes when the shell discarded the draft (after its Discard Changes). */
+  discard?: number | undefined;
 }
 
 interface AccountRow {
@@ -90,6 +117,73 @@ type Load =
   | { kind: "loading" }
   | { kind: "ready"; accounts: AccountRow[] }
   | { kind: "failed"; error: ApiError | Error };
+
+/** The editor in the card pane (a page of its own on a phone). */
+type Editing =
+  | {
+      kind: "new";
+      base: ContactFieldsWire;
+      start?: ContactFieldsWire;
+      bookId: string | null;
+      n: number;
+    }
+  | { kind: "edit"; contact: ContactWire; base: ContactFieldsWire; n: number };
+
+/** The question shown over the window. */
+type Dialog =
+  | { kind: "discard"; then: (() => void) | null }
+  | { kind: "delete"; items: ContactSummaryWire[] }
+  | {
+      kind: "conflict";
+      contactId: string;
+      name: string;
+      base: ContactFieldsWire;
+      mine: ContactFieldsWire;
+      server: ContactWire;
+      /** Your change put on the server's version (the server's `merged`). */
+      merged: ContactFieldsWire;
+      rows: DiffRow[];
+    };
+
+/** The note at the bottom: what was just done, with Undo after a delete. */
+interface Toast {
+  text: string;
+  /** Recently Deleted copies that Undo puts back. */
+  undo: string[] | null;
+  n: number;
+}
+
+/** The address book value of Recently Deleted in the left pane. */
+export const DELETED_BOOK = "deleted";
+
+/** The most contacts one export asks for by id (the server's limit). */
+export const EXPORT_MAX = 500;
+
+/** A note without Undo goes after this long. */
+const TOAST_MS = 6000;
+
+/** The Personal Address Book of an account (its default writable book), or null. */
+const personalBook = (books: AddressBookWire[]): AddressBookWire | null => defaultBook(books);
+
+/** Downloads `text` as a file (web; the desktop app saves with its own dialog). */
+function download(fileName: string, text: string): boolean {
+  try {
+    const url = URL.createObjectURL(new Blob([text], { type: "text/vcard;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.rel = "noopener";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 1000);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** A page of the list with the search it answers (Show More continues only that one). */
 interface Listed {
@@ -106,6 +200,7 @@ interface Remembered {
   text: string;
   openId: string | null;
   shownN: number;
+  createdN: number;
   scrollTop: number;
 }
 
@@ -115,7 +210,7 @@ const remembered = new WeakMap<ContactsClient, Remembered>();
 function rememberedOf(client: ContactsClient): Remembered {
   let m = remembered.get(client);
   if (!m) {
-    m = { book: "all", text: "", openId: null, shownN: 0, scrollTop: 0 };
+    m = { book: "all", text: "", openId: null, shownN: 0, createdN: 0, scrollTop: 0 };
     remembered.set(client, m);
   }
   return m;
@@ -178,6 +273,7 @@ export function ContactsView({
   folderSlot,
   onBookChosen,
   show,
+  create,
   canMail,
   onNewMessage,
   online,
@@ -187,6 +283,8 @@ export function ContactsView({
   giveUpMs = GIVE_UP_MS,
   searchDelayMs = SEARCH_DELAY_MS,
   syncAfterMs = SYNC_AFTER_MS,
+  onDraft,
+  discard = 0,
 }: ContactsViewProps) {
   const memory = rememberedOf(client);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -222,6 +320,20 @@ export function ContactsView({
   const restoreScroll = useRef(memory.scrollTop > 0);
   const listHeadingId = useId();
   const syncing = useRef(false);
+  // Round two: the editor in the card pane, the questions, the note at the bottom, and
+  // Recently Deleted.
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const dirtyRef = useRef(false);
+  const [dirty, setDirtyState] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveProblems, setSaveProblems] = useState<Problem[] | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [deleted, setDeleted] = useState<DeletedContactWire[] | null>(null);
+  const [deletedError, setDeletedError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copyBusy, setCopyBusy] = useState(false);
 
   useEffect(() => {
     alive.current = true;
@@ -439,7 +551,7 @@ export function ContactsView({
   const anyBooks = accounts.some((a) => a.books.length > 0);
   const listKey = `${q.trim()}\n${book}\n${sort}\n${String(listRev)}`;
   useEffect(() => {
-    if (!anyBooks) return;
+    if (!anyBooks || book === DELETED_BOOK) return;
     let live = true;
     const query = { q: q.trim(), book, sort };
     client
@@ -464,6 +576,25 @@ export function ContactsView({
       live = false;
     };
   }, [client, q, book, sort, listKey, anyBooks]);
+
+  // Recently Deleted (its count in the left pane, its list when chosen).
+  useEffect(() => {
+    if (!anyBooks || !visible) return;
+    let live = true;
+    client.deletedContacts({ byItself: true }).then(
+      (items) => {
+        if (!live) return;
+        setDeleted(items);
+        setDeletedError(null);
+      },
+      (e: unknown) => {
+        if (live) setDeletedError(errorOf(e).message);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, anyBooks, visible, listRev]);
 
   // The list the window opened with goes back to where it was scrolled.
   useLayoutEffect(() => {
@@ -517,10 +648,34 @@ export function ContactsView({
   const [shownN, setShownN] = useState(memory.shownN);
   if (show && show.n !== shownN) {
     setShownN(show.n);
-    setOpenId(show.contactId);
-    setFocusId(show.contactId);
-    setSel([]);
-    if (phone) setPhoneCard(true);
+    const open = () => {
+      setEditing(null);
+      setOpenId(show.contactId);
+      setFocusId(show.contactId);
+      setSel([]);
+      if (phone) setPhoneCard(true);
+    };
+    if (editing && dirty) setDialog({ kind: "discard", then: open });
+    else open();
+  }
+  // New contact from a message (Add To Contacts' Edit More Details…).
+  const [createdN, setCreatedN] = useState(memory.createdN);
+  if (create && create.n !== createdN) {
+    setCreatedN(create.n);
+    const p = create.prefill;
+    const start: ContactFieldsWire = {
+      ...blankFields(),
+      given: p.given,
+      family: p.family,
+      emails: p.email ? [{ label: { kind: "other" }, value: p.email }] : [],
+    };
+    const open = () => {
+      setEditing({ kind: "new", base: blankFields(), start, bookId: p.bookId, n: create.n });
+      setSaveProblems(null);
+      setSaveError(null);
+    };
+    if (editing && dirty) setDialog({ kind: "discard", then: open });
+    else open();
   }
 
   // Kept for the next time the window opens (it closes for Settings).
@@ -528,12 +683,15 @@ export function ContactsView({
     const m = rememberedOf(client);
     m.book = book;
     m.text = text;
-    m.openId = openId;
+    // (A contact not kept here, "", cannot be shown again after the window closes.)
+    m.openId = openId === "" ? null : openId;
     m.shownN = shownN;
+    m.createdN = createdN;
   });
 
   useEffect(() => {
-    if (openId === null) return;
+    // "": a contact saved on the mail server but not kept here (no id until the next sync).
+    if (openId === null || openId === "") return;
     let live = true;
     client.contact(openId).then(
       (c) => {
@@ -600,11 +758,13 @@ export function ContactsView({
   };
   /** Shows one contact (the card follows the focus). */
   const openOne = (c: ContactSummaryWire, focus: boolean) => {
-    setSel([c]);
-    setOpenId(c.id);
-    anchor.current = c.id;
-    if (focus) focusRow(c.id);
-    else setFocusId(c.id);
+    guard(() => {
+      setSel([c]);
+      setOpenId(c.id);
+      anchor.current = c.id;
+      if (focus) focusRow(c.id);
+      else setFocusId(c.id);
+    });
   };
   const toggle = (c: ContactSummaryWire) => {
     const base = sel.length > 0 ? sel : items.filter((x) => x.id === openId);
@@ -675,6 +835,17 @@ export function ContactsView({
       endChoosing();
       return;
     }
+    if (key === "Delete" && !ctrl && !e.altKey) {
+      e.preventDefault();
+      const list = choosing ? sel : [c];
+      if (!blocked && list.every((x) => !x.readOnly)) askDelete(list);
+      return;
+    }
+    if (key === "Enter" && !phone && !choosing && contact?.summary.id === c.id) {
+      e.preventDefault();
+      if (contact.editable && !c.readOnly) openEdit();
+      return;
+    }
     if (key === "Enter" && phone) {
       e.preventDefault();
       openOne(c, false);
@@ -689,6 +860,539 @@ export function ContactsView({
     if (to.length > 0) onNewMessage(to);
   };
 
+  // ---------------------------------------------------------------- round two: changes
+
+  const editN = useRef(0);
+  const toastN = useRef(0);
+  const blocked = online ? null : "Needs A Connection";
+  /** The address books a new contact may be saved in (your own), by account. */
+  const choices: BookChoice[] = useMemo(
+    () =>
+      accounts
+        .map((a) => ({
+          accountId: a.accountId,
+          email: a.email,
+          books: a.books.filter((b) => !b.readOnly),
+        }))
+        .filter((c) => c.books.length > 0),
+    [accounts],
+  );
+  const bookOf = useCallback(
+    (bookId: string) => {
+      for (const a of accounts) {
+        const b = a.books.find((x) => x.id === bookId);
+        if (b) return { book: b, account: a };
+      }
+      return null;
+    },
+    [accounts],
+  );
+  const newBlocked = blocked ?? (choices.length === 0 ? "No Address Book To Save In" : null);
+
+  const say = (text: string, undo: string[] | null = null) => {
+    toastN.current += 1;
+    setToast({ text, undo, n: toastN.current });
+  };
+
+  const setDirty = useCallback((d: boolean) => {
+    dirtyRef.current = d;
+    setDirtyState(d);
+  }, []);
+
+  const closeEditor = () => {
+    setEditing(null);
+    setDirty(false);
+    setSaveProblems(null);
+    setSaveError(null);
+  };
+
+  /** Runs `fn` once the editor is out of the way: asks first when it has changes. */
+  const guard = (fn: () => void) => {
+    if (editing && dirtyRef.current) {
+      setDialog({ kind: "discard", then: fn });
+      return;
+    }
+    if (editing) closeEditor();
+    fn();
+  };
+
+  const openNew = () => {
+    if (newBlocked) return;
+    guard(() => {
+      editN.current += 1;
+      const inBook = choices.some((c) => c.books.some((b) => b.id === book));
+      const first = choices[0];
+      setEditing({
+        kind: "new",
+        base: blankFields(),
+        // One empty email and phone row to start with (empty rows are not saved).
+        start: {
+          ...blankFields(),
+          emails: [{ label: { kind: "work" }, value: "" }],
+          phones: [{ label: { kind: "mobile" }, value: "" }],
+        },
+        bookId: inBook ? book : first ? (personalBook(first.books)?.id ?? null) : null,
+        n: editN.current,
+      });
+    });
+  };
+
+  const openEdit = () => {
+    if (blocked || !contact?.fields || !contact.editable) return;
+    const c = contact;
+    // `base` is the server's own reading of the stored card, sent back unchanged.
+    const base = contact.fields;
+    guard(() => {
+      editN.current += 1;
+      setEditing({ kind: "edit", contact: c, base, n: editN.current });
+    });
+  };
+
+  /**
+   * After a save: the editor closes and the saved contact is shown. `kept: false`: saved
+   * on the mail server but not kept here, so it is shown as written and not editable; the
+   * list catches up at the next sync (nothing is offered that would save it twice).
+   */
+  const showSaved = (c: ContactWire, text: string, kept = true) => {
+    closeEditor();
+    setDialog(null);
+    setContact(c);
+    setOpenId(c.summary.id);
+    setFocusId(c.summary.id);
+    setSel([]);
+    anchor.current = c.summary.id;
+    if (phone) setPhoneCard(true);
+    say(kept ? text : `${text} It shows in the list after the next sync.`);
+    forgetSenderFacts(client);
+    void loadBooks(true).then(() => {
+      // Not kept: the stored copy is the old one (or none), so it is not read again.
+      if (alive.current && kept) setListRev((n) => n + 1);
+    });
+  };
+
+  const saveEditor = async (draft: Draft, bookId: string | null) => {
+    const ed = editing;
+    if (!ed || saving) return;
+    const { fields, rows } = fieldsOfDraft(draft);
+    setSaving(true);
+    setSaveProblems(null);
+    setSaveError(null);
+    try {
+      let r: ContactSaveWire;
+      if (ed.kind === "new") {
+        if (!bookId) return;
+        r = await client.createContact(bookId, fields);
+      } else {
+        r = await client.updateContact(
+          ed.contact.summary.id,
+          ed.contact.revision ?? "",
+          ed.base,
+          fields,
+        );
+      }
+      if (!alive.current) return;
+      if (r.outcome === "saved") {
+        const where = r.contact.bookName || bookOf(bookId ?? "")?.book.name || "its address book";
+        showSaved(r.contact, `Saved to ${where} on the mail server.`, r.kept);
+      } else if (
+        r.outcome === "changed" &&
+        ed.kind === "edit" &&
+        r.contact?.fields &&
+        r.contact.editable &&
+        r.merged
+      ) {
+        setDialog({
+          kind: "conflict",
+          contactId: ed.contact.summary.id,
+          name: nameOfFields(fields) || r.contact.summary.name,
+          base: ed.base,
+          mine: fields,
+          server: r.contact,
+          merged: r.merged,
+          rows: diffRows(ed.base, fields, r.contact.fields),
+        });
+      } else if (r.outcome === "changed") {
+        setSaveError(
+          "This contact changed on the server, and WeMailIt could not read the new version. Nothing was saved. Sync contacts, then try again.",
+        );
+      } else {
+        setSaveError(
+          ed.kind === "new"
+            ? "This address book is no longer on the mail server. Nothing was saved."
+            : "This contact is no longer on the mail server (deleted in SOGo or on a phone). Nothing was saved.",
+        );
+      }
+    } catch (e) {
+      if (!alive.current) return;
+      if (e instanceof FieldsError) setSaveProblems(serverProblems(e.fields, rows, draft));
+      else setSaveError(errorOf(e).message);
+    } finally {
+      if (alive.current) setSaving(false);
+    }
+  };
+
+  const applyConflict = async () => {
+    const d = dialog;
+    if (d?.kind !== "conflict" || busy) return;
+    setBusy(true);
+    try {
+      // Your change put on the newer version (`merged`, as the server puts it), against
+      // the newer version's own fields and revision.
+      const r = await client.updateContact(
+        d.contactId,
+        d.server.revision ?? "",
+        d.server.fields ?? d.base,
+        d.merged,
+      );
+      if (!alive.current) return;
+      if (r.outcome === "saved") showSaved(r.contact, appliedText(d.rows), r.kept);
+      else if (r.outcome === "changed" && r.contact?.fields && r.contact.editable && r.merged)
+        setDialog({
+          ...d,
+          server: r.contact,
+          merged: r.merged,
+          rows: diffRows(d.base, d.mine, r.contact.fields),
+        });
+      else {
+        setDialog(null);
+        setSaveError(
+          r.outcome === "gone"
+            ? "This contact is no longer on the mail server (deleted in SOGo or on a phone). Nothing was saved."
+            : "This contact changed on the server again. Nothing was saved. Sync contacts, then try again.",
+        );
+      }
+    } catch (e) {
+      if (!alive.current) return;
+      setDialog(null);
+      setSaveError(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  const discardConflict = () => {
+    const d = dialog;
+    if (d?.kind !== "conflict") return;
+    closeEditor();
+    setDialog(null);
+    setContact(d.server);
+    setOpenId(d.server.summary.id);
+    if (phone) setPhoneCard(true);
+    say("Your changes were discarded. This is the version on the server now.");
+    setListRev((n) => n + 1);
+  };
+
+  const deleteItems = (list: ContactSummaryWire[]): DeleteItem[] =>
+    list.map((c) => {
+      const at = bookOf(c.bookId);
+      return {
+        name: rowText(c).name,
+        bookId: c.bookId,
+        bookName: at?.book.name ?? "its address book",
+        accountEmail: at?.account.email ?? "",
+      };
+    });
+
+  const askDelete = (list: ContactSummaryWire[]) => {
+    if (blocked || list.length === 0 || list.some((c) => c.readOnly)) return;
+    setDialog({ kind: "delete", items: list.slice(0, 100) });
+  };
+
+  const doDelete = async () => {
+    const d = dialog;
+    if (d?.kind !== "delete" || busy) return;
+    const list = d.items;
+    setBusy(true);
+    try {
+      const results = await client.deleteContacts(list.map((c) => c.id));
+      if (!alive.current) return;
+      setDialog(null);
+      const gone = new Set(
+        results.filter((r) => r.outcome === "deleted" || r.outcome === "gone").map((r) => r.id),
+      );
+      // Every copy kept under Recently Deleted can be put back (also of a card that was
+      // already gone, or whose delete the mail server did not confirm).
+      const undo = results
+        .map((r) => r.deletedId)
+        .filter((x): x is string => typeof x === "string");
+      if (editing?.kind === "edit" && gone.has(editing.contact.summary.id)) closeEditor();
+      const deletedCount = results.filter((r) => r.outcome === "deleted").length;
+      const count = (o: ContactDeleteResultWire["outcome"]) =>
+        results.filter((r) => r.outcome === o).length;
+      const first = list[0];
+      const parts: string[] = [];
+      if (deletedCount > 0)
+        parts.push(
+          list.length === 1 && first
+            ? `${rowText(first).name} deleted from ${bookOf(first.bookId)?.book.name ?? "its address book"}. A copy is kept in Recently Deleted for 30 days.`
+            : `${plural(deletedCount, "contact", "contacts")} deleted. A copy is kept in Recently Deleted for 30 days.`,
+        );
+      const sentences: [ContactDeleteResultWire["outcome"], (n: number) => string][] = [
+        [
+          "gone",
+          (n) =>
+            `${plural(n, "contact was", "contacts were")} already gone from the mail server (deleted in SOGo or on a phone). A copy is kept in Recently Deleted.`,
+        ],
+        [
+          "changed",
+          (n) =>
+            `${plural(n, "contact was", "contacts were")} not deleted: changed on the server meanwhile. Look at ${n === 1 ? "it" : "them"} again, then delete.`,
+        ],
+        [
+          "copy_not_kept",
+          (n) =>
+            `${plural(n, "contact was", "contacts were")} not deleted: WeMailIt could not keep a copy under Recently Deleted, which is full. Delete fewer at once, or wait until older copies there expire.`,
+        ],
+        [
+          "unavailable",
+          (n) =>
+            `${plural(n, "contact", "contacts")} may not have been deleted: the mail server did not answer. A copy is kept in Recently Deleted; sync contacts to see where ${n === 1 ? "it stands" : "they stand"}.`,
+        ],
+        [
+          "not_tried",
+          (n) =>
+            `${plural(n, "contact was", "contacts were")} not deleted: the mail server stopped answering first. Try again.`,
+        ],
+      ];
+      for (const [outcome, sentence] of sentences) {
+        const n = count(outcome);
+        if (n > 0) parts.push(sentence(n));
+      }
+      const text = parts.join(" ");
+      if (text) say(text, undo.length > 0 ? undo : null);
+      // The next contact is shown in place of the deleted one.
+      if (openId !== null && gone.has(openId)) {
+        const at = indexOf(openId);
+        const next =
+          items.slice(at + 1).find((c) => !gone.has(c.id)) ??
+          items
+            .slice(0, Math.max(0, at))
+            .reverse()
+            .find((c) => !gone.has(c.id));
+        if (next && !phone) openOne(next, true);
+        else {
+          setOpenId(null);
+          setSel([]);
+          setPhoneCard(false);
+        }
+      } else if (sel.length > 1) {
+        setSel(sel.filter((c) => !gone.has(c.id)));
+      }
+      forgetSenderFacts(client);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } catch (e) {
+      if (!alive.current) return;
+      setDialog(null);
+      say(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** Undo of a delete, and Restore in Recently Deleted. */
+  const restore = async (ids: string[]) => {
+    if (blocked || ids.length === 0 || busy) return;
+    setBusy(true);
+    try {
+      const results = await client.restoreContacts(ids);
+      if (!alive.current) return;
+      const back = results.filter((r) => r.outcome === "restored");
+      const exists = results.filter((r) => r.outcome === "exists").length;
+      const bookGone = results.filter((r) => r.outcome === "book_gone").length;
+      const failed = results.length - back.length - exists - bookGone;
+      const parts: string[] = [];
+      if (back.length > 0)
+        parts.push(
+          back.length === 1 && results.length === 1
+            ? "Restored on the mail server."
+            : `${plural(back.length, "contact", "contacts")} restored on the mail server.`,
+        );
+      if (exists > 0)
+        parts.push(
+          `${plural(exists, "contact was", "contacts were")} not restored: a contact is at the same place on the mail server again. The copy stays in Recently Deleted.`,
+        );
+      if (bookGone > 0)
+        parts.push(
+          `${plural(bookGone, "contact", "contacts")} could not be restored: the address book is no longer on the mail server.`,
+        );
+      if (failed > 0)
+        parts.push(
+          `${plural(failed, "contact", "contacts")} could not be restored now. Try again.`,
+        );
+      say(parts.join(" "));
+      const firstBack = back[0]?.contactId;
+      if (back.length === 1 && firstBack && book !== DELETED_BOOK) {
+        setOpenId(firstBack);
+        setFocusId(firstBack);
+        setSel([]);
+      }
+      forgetSenderFacts(client);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** A read-only card: a copy in the Personal Address Book of its account. */
+  const copyTarget = (c: ContactWire): AddressBookWire | null => {
+    const own = bookOf(c.summary.bookId)?.account;
+    return (own ? personalBook(own.books) : null) ?? personalBook(choices[0]?.books ?? []);
+  };
+  const copyToMine = async (c: ContactWire) => {
+    const to = copyTarget(c);
+    if (!to || blocked || copyBusy) return;
+    setCopyBusy(true);
+    try {
+      const r = await client.copyContact(c.summary.id, to.id);
+      if (!alive.current) return;
+      if (r.outcome === "saved")
+        showSaved(
+          r.contact,
+          r.kept
+            ? `Copied to ${r.contact.bookName || to.name}, where you can edit it.`
+            : `Copied to ${r.contact.bookName || to.name} on the mail server.`,
+          r.kept,
+        );
+      else say("The contact could not be copied: it is no longer on the mail server.");
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setCopyBusy(false);
+    }
+  };
+
+  /** Export; `of`: how many contacts were asked for when a limit left some out. */
+  const doExport = async (target: ContactsExportTarget, of: number | null = null) => {
+    try {
+      const r = await client.exportContacts(target);
+      if (!alive.current) return;
+      const extra = [
+        of !== null && of > r.count + r.skipped
+          ? `WeMailIt exports at most ${String(EXPORT_MAX)} contacts at once, so ${plural(of - r.count - r.skipped, "contact was", "contacts were")} left out; export each address book for the rest.`
+          : "",
+        r.skipped > 0
+          ? `${plural(r.skipped, "contact", "contacts")} could not be exported (stored in a text encoding WeMailIt cannot export as it is).`
+          : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const counted =
+        of !== null && of > r.count + r.skipped
+          ? `${String(r.count)} of ${plural(of, "contact", "contacts")}`
+          : plural(r.count, "contact", "contacts");
+      const done = (text: string) => {
+        say(extra ? `${text} ${extra}` : text);
+      };
+      if (r.kind === "saved") {
+        // The desktop app asked where to save; false: the person cancelled there.
+        if (r.saved) done(`${counted} exported as a vCard file.`);
+      } else if (download(r.fileName, r.vcard)) done(`${counted} exported as ${r.fileName}.`);
+      else say("This browser cannot save the file. Try another browser.");
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    }
+  };
+  /**
+   * The list menu's Export: a whole address book, or every contact All Contacts lists (its
+   * search too), asked of the server rather than only the rows loaded so far.
+   */
+  const exportList = async () => {
+    if (book !== "all" && book !== DELETED_BOOK) {
+      void doExport({ bookId: book });
+      return;
+    }
+    const query = q.trim();
+    try {
+      const all = await client.queryContacts({
+        ...(query === "" ? {} : { q: query }),
+        sort,
+        offset: 0,
+        limit: EXPORT_MAX,
+      });
+      if (!alive.current) return;
+      if (all.items.length === 0) {
+        say("There are no contacts to export.");
+        return;
+      }
+      void doExport(
+        { ids: all.items.map((c) => c.id) },
+        all.total > all.items.length ? all.total : null,
+      );
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    }
+  };
+
+  // A note without Undo goes by itself.
+  useEffect(() => {
+    if (!toast || toast.undo) return;
+    const n = toast.n;
+    const t = window.setTimeout(() => {
+      setToast((x) => (x?.n === n ? null : x));
+    }, TOAST_MS);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [toast]);
+
+  // The shell asks before Settings, signing out or an account page close this window
+  // with a draft in it.
+  const draftName =
+    editing && dirty
+      ? editing.kind === "edit"
+        ? editing.contact.summary.name || rowText(editing.contact.summary).name
+        : ""
+      : null;
+  useEffect(() => {
+    onDraft?.(draftName === null ? null : { name: draftName });
+  }, [onDraft, draftName]);
+  useEffect(
+    () => () => {
+      onDraft?.(null);
+    },
+    [onDraft],
+  );
+  // The shell's Discard Changes: the draft goes (the window may close right after).
+  const [discardSeen, setDiscardSeen] = useState(discard);
+  if (discard !== discardSeen) {
+    setDiscardSeen(discard);
+    if (editing) {
+      // (The ref follows: a new editor reports its own state as it opens.)
+      setEditing(null);
+      setDirtyState(false);
+      setSaveProblems(null);
+      setSaveError(null);
+      if (dialog?.kind === "discard" || dialog?.kind === "conflict") setDialog(null);
+    }
+  }
+
+  // Closing the browser tab with changes: the browser's own question.
+  useEffect(() => {
+    if (!editing || !dirty) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => {
+      window.removeEventListener("beforeunload", ask);
+    };
+  }, [editing, dirty]);
+
+  const chooseBook = (id: string) => {
+    guard(() => {
+      setBook(id);
+      setSel([]);
+      setBooksSheet(false);
+      onBookChosen?.();
+    });
+  };
+
   // ---------------------------------------------------------------- what to show
 
   const bookInfo = useMemo(() => {
@@ -699,7 +1403,8 @@ export function ContactsView({
     return null;
   }, [accounts, book]);
   const total = accounts.reduce((n, a) => n + a.books.reduce((m, b) => m + b.contacts, 0), 0);
-  const title = bookInfo ? bookInfo.book.name : "All Contacts";
+  const inDeleted = book === DELETED_BOOK;
+  const title = bookInfo ? bookInfo.book.name : inDeleted ? "Recently Deleted" : "All Contacts";
   const lastSynced = Math.max(0, ...accounts.map((a) => lastSyncOf(a) ?? 0));
   // The quiet sync line of the mockup ("Synced · 10:32", offline: "Contacts From 10:20").
   const syncLine = running
@@ -712,7 +1417,16 @@ export function ContactsView({
         ? `Synced · ${syncedAt(lastSynced)}`
         : "";
   const page = listed?.page ?? null;
-  const meta = [page ? plural(page.total, "Contact", "Contacts") : "", syncLine]
+  const meta = [
+    inDeleted
+      ? deleted
+        ? plural(deleted.length, "Contact", "Contacts")
+        : ""
+      : page
+        ? plural(page.total, "Contact", "Contacts")
+        : "",
+    syncLine,
+  ]
     .filter(Boolean)
     .join(" · ");
 
@@ -744,12 +1458,8 @@ export function ContactsView({
       syncs={syncs}
       book={book}
       total={total}
-      onBook={(id) => {
-        setBook(id);
-        setSel([]);
-        setBooksSheet(false);
-        onBookChosen?.();
-      }}
+      deletedCount={deleted?.length ?? null}
+      onBook={chooseBook}
     />
   );
   // Phone and two-pane layouts: the address books are in the drawer, as the mail folders.
@@ -807,6 +1517,39 @@ export function ContactsView({
   );
 
   const withMail = sel.filter((c) => c.email).length;
+  const deleteBlocked = sel.some((c) => c.readOnly)
+    ? "Some Are In Read-Only Address Books"
+    : sel.length > 100
+      ? "At Most 100 At A Time"
+      : blocked;
+  const listMenu = (
+    <MoreMenu
+      label="More List Actions"
+      phone={phone}
+      items={[
+        {
+          icon: "download",
+          label: "Export As vCard File…",
+          disabled: inDeleted || items.length === 0 ? "No Contacts To Export" : null,
+          onSelect: () => {
+            void exportList();
+          },
+        },
+      ]}
+    />
+  );
+  const newButton = !phone && (
+    <button
+      type="button"
+      className="btn btn-primary"
+      disabled={newBlocked !== null}
+      title={newBlocked ?? undefined}
+      onClick={openNew}
+    >
+      <Icon name="plus" size="sm" />
+      New Contact
+    </button>
+  );
   const chooseBar = choosing && (
     <div className="c-choose" role="region" aria-label="Chosen Contacts">
       <span className="c-choose-count">{sel.length} Chosen</span>
@@ -816,6 +1559,18 @@ export function ContactsView({
           New Message
         </button>
       )}
+      <button
+        type="button"
+        className="btn btn-ghost c-danger"
+        disabled={deleteBlocked !== null}
+        title={deleteBlocked ?? undefined}
+        onClick={() => {
+          askDelete(sel);
+        }}
+      >
+        <Icon name="trash" size="sm" />
+        Delete
+      </button>
       <span className="spacer" />
       <button
         type="button"
@@ -859,7 +1614,12 @@ export function ContactsView({
               </button>
             )
           }
-          right={syncButton}
+          right={
+            <>
+              {syncButton}
+              {listMenu}
+            </>
+          }
         />
       ) : (
         <div className="c-list-head">
@@ -873,6 +1633,7 @@ export function ContactsView({
         </div>
       )}
       <div className="c-tools">
+        {newButton}
         <label className="visually-hidden" htmlFor={`${listHeadingId}-q`}>
           Search Contacts
         </label>
@@ -917,39 +1678,70 @@ export function ContactsView({
           Sort: {sort === "first_name" ? "First Name" : "Last Name"}
         </button>
         {!phone && syncButton}
+        {!phone && listMenu}
       </div>
       {banners}
       {chooseBar}
-      <ContactList
-        page={page}
-        error={listError}
-        q={listed?.q ?? q.trim()}
-        title={title}
-        inBook={bookInfo !== null}
-        openId={openId}
-        sel={sel}
-        tabStop={tabStop}
-        phone={phone}
-        moreBusy={listed !== null && moreBusy === listed.key}
-        labelledBy={listHeadingId}
-        scrollRef={scrollRef}
-        onScroll={(top) => {
-          rememberedOf(client).scrollTop = top;
-        }}
-        onRowClick={rowClick}
-        onRowKey={rowKey}
-        onHold={toggle}
-        onFocusRow={setFocusId}
-        onMore={showMore}
-        onClear={() => {
-          setText("");
-          setQ("");
-          searchRef.current?.focus();
-        }}
-        onSearchAll={() => {
-          setBook("all");
-        }}
-      />
+      {inDeleted ? (
+        <DeletedList
+          items={deleted}
+          error={deletedError}
+          blocked={blocked}
+          busy={busy}
+          emailOf={(account) =>
+            accounts.find((a) => a.accountId === account)?.email ??
+            (account.includes("@") ? account : "")
+          }
+          onRestore={(id) => {
+            void restore([id]);
+          }}
+        />
+      ) : (
+        <ContactList
+          page={page}
+          error={listError}
+          q={listed?.q ?? q.trim()}
+          title={title}
+          inBook={bookInfo !== null}
+          openId={openId}
+          sel={sel}
+          tabStop={tabStop}
+          phone={phone}
+          moreBusy={listed !== null && moreBusy === listed.key}
+          labelledBy={listHeadingId}
+          scrollRef={scrollRef}
+          onScroll={(top) => {
+            rememberedOf(client).scrollTop = top;
+          }}
+          onRowClick={rowClick}
+          onRowKey={rowKey}
+          onHold={toggle}
+          onFocusRow={setFocusId}
+          onMore={showMore}
+          onClear={() => {
+            setText("");
+            setQ("");
+            searchRef.current?.focus();
+          }}
+          onSearchAll={() => {
+            chooseBook("all");
+          }}
+          canNew={newBlocked === null && (bookInfo === null || !bookInfo.book.readOnly)}
+          onNew={openNew}
+        />
+      )}
+      {phone && !choosing && (
+        <button
+          type="button"
+          className="fab"
+          aria-label="New Contact"
+          title={newBlocked ?? "New Contact"}
+          aria-disabled={newBlocked !== null ? true : undefined}
+          onClick={openNew}
+        >
+          <Icon name="plus" size="lg" />
+        </button>
+      )}
     </section>
   );
 
@@ -959,7 +1751,56 @@ export function ContactsView({
         .find((x) => x.b.id === contact.summary.bookId)
     : undefined;
 
+  const editBook = editing?.kind === "edit" ? bookOf(editing.contact.summary.bookId) : null;
+  const editor = editing && (
+    <ContactEditor
+      key={`${editing.kind}-${String(editing.n)}-${editing.kind === "new" && editing.start ? "m" : ""}`}
+      isNew={editing.kind === "new"}
+      base={editing.base}
+      start={editing.kind === "new" ? editing.start : undefined}
+      fromCard={editing.kind === "edit"}
+      choices={choices}
+      bookId={editing.kind === "new" ? editing.bookId : null}
+      bookLine={editing.kind === "edit" ? (editBook?.book.name ?? editing.contact.bookName) : ""}
+      accountEmail={editing.kind === "edit" ? (editBook?.account.email ?? "") : ""}
+      photo={editing.kind === "edit" ? editing.contact.card?.photo : null}
+      keptCount={editing.kind === "edit" ? (editing.contact.card?.unknownCount ?? 0) : 0}
+      phone={phone}
+      online={online}
+      busy={saving}
+      problems={saveProblems}
+      error={saveError}
+      onDirty={setDirty}
+      onSave={(draft, bookId) => {
+        void saveEditor(draft, bookId);
+      }}
+      onCancel={() => {
+        if (dirtyRef.current) setDialog({ kind: "discard", then: null });
+        else closeEditor();
+      }}
+      onDelete={
+        editing.kind === "edit"
+          ? () => {
+              askDelete([editing.contact.summary]);
+            }
+          : undefined
+      }
+      paused={dialog !== null}
+      locked={editing.kind === "edit" ? (editing.contact.lockedFields ?? []) : []}
+    />
+  );
+
   const cardPane = (() => {
+    if (editor) return editor;
+    if (inDeleted && !choosing && !phone)
+      return (
+        <div className="c-card c-card-empty">
+          <p>
+            Contacts deleted in WeMailIt during the last 30 days. Restore puts one back in its
+            address book on the mail server.
+          </p>
+        </div>
+      );
     if (!phone && choosing)
       return (
         <article className="c-card" aria-labelledby={`${listHeadingId}-several`}>
@@ -983,13 +1824,45 @@ export function ContactsView({
                 </p>
               </div>
             </header>
-            {canMail && withMail > 0 && (
-              <div className="c-card-acts">
+            <div className="c-card-acts">
+              {canMail && withMail > 0 && (
                 <button type="button" className="btn btn-primary" onClick={mailChosen}>
                   <Icon name="mail" size="sm" />
                   New Message To All {withMail}
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={deleteBlocked !== null}
+                title={deleteBlocked ?? undefined}
+                aria-describedby={deleteBlocked ? `${listHeadingId}-delwhy` : undefined}
+                onClick={() => {
+                  askDelete(sel);
+                }}
+              >
+                <Icon name="trash" size="sm" />
+                Delete {sel.length} Contacts…
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  void doExport({ ids: sel.map((c) => c.id) });
+                }}
+              >
+                <Icon name="download" size="sm" />
+                Export
+              </button>
+            </div>
+            {deleteBlocked && (
+              <p className="c-help" id={`${listHeadingId}-delwhy`}>
+                {deleteBlocked === "Some Are In Read-Only Address Books"
+                  ? "Some chosen contacts are in address books shared with you, which only their owner can change."
+                  : deleteBlocked === "Needs A Connection"
+                    ? "Deleting needs a connection to the mail server."
+                    : "Delete at most 100 contacts at a time."}
+              </p>
             )}
             {withMail < sel.length && (
               <p className="c-help">
@@ -1012,6 +1885,22 @@ export function ContactsView({
           onNewMessage={onNewMessage}
           onCopy={copy}
           onBack={closePhoneCard}
+          actions={{
+            blocked,
+            onEdit: openEdit,
+            onDelete: () => {
+              askDelete([contact.summary]);
+            },
+            onCopyToMine: copyTarget(contact)
+              ? () => {
+                  void copyToMine(contact);
+                }
+              : null,
+            copyBusy,
+            onExport: () => {
+              void doExport({ ids: [contact.summary.id] });
+            },
+          }}
         />
       );
     if (openId !== null && contactError?.id === openId)
@@ -1046,11 +1935,93 @@ export function ContactsView({
     );
   })();
 
+  const overlays = (
+    <>
+      {dialog?.kind === "discard" && (
+        <DiscardDialog
+          name={
+            editing?.kind === "edit"
+              ? editing.contact.summary.name || rowText(editing.contact.summary).name
+              : ""
+          }
+          onKeep={() => {
+            setDialog(null);
+          }}
+          onDiscard={() => {
+            const then = dialog.then;
+            setDialog(null);
+            closeEditor();
+            then?.();
+          }}
+        />
+      )}
+      {dialog?.kind === "delete" && (
+        <DeleteDialog
+          items={deleteItems(dialog.items)}
+          busy={busy}
+          onCancel={() => {
+            setDialog(null);
+          }}
+          onDelete={() => {
+            void doDelete();
+          }}
+        />
+      )}
+      {dialog?.kind === "conflict" && (
+        <ConflictDialog
+          name={dialog.name}
+          when=""
+          rows={dialog.rows}
+          busy={busy}
+          phone={phone}
+          onKeep={() => {
+            // Back to the editor, every change still there (nothing saved).
+            if (!busy) setDialog(null);
+          }}
+          onDiscard={discardConflict}
+          onApply={() => {
+            void applyConflict();
+          }}
+        />
+      )}
+      {toast && (
+        <div className="toast c-toast" role="status" key={toast.n}>
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button
+              type="button"
+              className="link-btn"
+              disabled={busy || blocked !== null}
+              onClick={() => {
+                const ids = toast.undo ?? [];
+                setToast(null);
+                void restore(ids);
+              }}
+            >
+              Undo
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close Note"
+            onClick={() => {
+              setToast(null);
+            }}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+      )}
+    </>
+  );
+
   if (phone)
     return (
       <main className="contacts contacts--phone" id={mainId} hidden={!visible}>
-        {list}
-        {phoneCard && cardPane}
+        {editing ? editor : list}
+        {!editing && phoneCard && cardPane}
+        {overlays}
         {drawerBooks}
         {booksSheet && !inDrawer && (
           <Sheet
@@ -1072,6 +2043,7 @@ export function ContactsView({
       {drawerBooks}
       {list}
       {cardPane}
+      {overlays}
       {liveRegion}
     </main>
   );
@@ -1145,12 +2117,15 @@ function BooksPane({
   syncs,
   book,
   total,
+  deletedCount,
   onBook,
 }: {
   accounts: AccountRow[];
   syncs: Record<string, ContactsSyncWire>;
   book: string;
   total: number;
+  /** Recently Deleted (null: not known, it is not listed). */
+  deletedCount: number | null;
   onBook: (id: string) => void;
 }) {
   const item = (id: string, name: string, count: string, readOnly: boolean) => (
@@ -1163,7 +2138,7 @@ function BooksPane({
           onBook(id);
         }}
       >
-        <Icon name="contacts" size="sm" />
+        <Icon name={id === DELETED_BOOK ? "trash" : "contacts"} size="sm" />
         <span className="c-book-name">{name}</span>
         {readOnly && (
           <span className="c-ro" title="Read Only">
@@ -1196,7 +2171,99 @@ function BooksPane({
           </div>
         );
       })}
+      {deletedCount !== null && (
+        <div className="c-books-foot">
+          <ul className="c-book-list">
+            {item(DELETED_BOOK, "Recently Deleted", String(deletedCount), false)}
+          </ul>
+        </div>
+      )}
     </nav>
+  );
+}
+
+/** Recently Deleted: the copies WeMailIt keeps for 30 days, each with Restore. */
+function DeletedList({
+  items,
+  error,
+  blocked,
+  busy,
+  emailOf,
+  onRestore,
+}: {
+  items: DeletedContactWire[] | null;
+  error: string | null;
+  blocked: string | null;
+  busy: boolean;
+  /** The account a copy came from, as its email address ("" when not known). */
+  emailOf: (account: string) => string;
+  onRestore: (id: string) => void;
+}) {
+  // When the list was opened (the days left are counted from then).
+  const [now] = useState(() => Date.now());
+  if (!items)
+    return (
+      <div className="c-scroll">
+        <p className="c-empty" role={error ? "alert" : "status"}>
+          {error ?? "Loading Recently Deleted…"}
+        </p>
+      </div>
+    );
+  if (items.length === 0)
+    return (
+      <div className="c-scroll">
+        <EmptyBox
+          icon="trash"
+          title="Nothing Deleted Lately"
+          text="Contacts you delete in WeMailIt are kept here for 30 days, so Restore can put them back."
+        />
+      </div>
+    );
+  const daysLeft = (at: number) =>
+    Math.max(1, Math.ceil((at * 1000 + 30 * 86_400_000 - now) / 86_400_000));
+  return (
+    <div className="c-scroll">
+      <ul className="c-deleted" aria-label="Recently Deleted">
+        {items.map((d) => {
+          const name = d.name || d.email || "No Name";
+          return (
+            <li key={d.id} className="c-del-row">
+              <ContactPicture name={name} size="md" />
+              <span className="c-row-main">
+                <span className="c-row-name">{name}</span>
+                <span className="c-row-sub">
+                  {[d.email ?? "", `From ${d.bookName}`, emailOf(d.account)]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+                <span className="c-row-sub">
+                  Deleted {syncedAt(d.deletedAt)} · Kept{" "}
+                  {plural(daysLeft(d.deletedAt), "more day", "more days")}
+                </span>
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={blocked !== null || busy}
+                title={blocked ?? undefined}
+                aria-label={`Restore ${name}`}
+                onClick={() => {
+                  onRestore(d.id);
+                }}
+              >
+                <Icon name="refresh" size="sm" />
+                Restore
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {error && (
+        <p className="c-empty" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -1281,7 +2348,11 @@ function ContactList({
   onMore,
   onClear,
   onSearchAll,
+  canNew,
+  onNew,
 }: {
+  canNew: boolean;
+  onNew: () => void;
   page: ContactPageWire | null;
   error: string | null;
   q: string;
@@ -1357,8 +2428,15 @@ function ContactList({
           <EmptyBox
             icon="contacts"
             title={`No Contacts In ${inBook ? title : "Your Address Books"}`}
-            text="Contacts are added in SOGo for now. WeMailIt shows them here after the next sync."
-          />
+            text="Add one with New Contact, or from a message: click the sender’s name and choose Add To Contacts."
+          >
+            {canNew && (
+              <button type="button" className="btn btn-primary" onClick={onNew}>
+                <Icon name="plus" size="sm" />
+                New Contact
+              </button>
+            )}
+          </EmptyBox>
         )}
       </div>
     );

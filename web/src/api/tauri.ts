@@ -32,7 +32,9 @@ import {
 } from "./http.ts";
 import {
   ApiError,
+  type ContactFieldsWire,
   type ContactQueryWire,
+  type ContactsExportTarget,
   type EventRangeRequest,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
@@ -319,6 +321,49 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_contacts_forget_recent", () => ({ request }));
   }
 
+  createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply> {
+    return this.call("mail_contact_create", () => ({
+      bookId: id(bookId),
+      request: { fields: request.fields },
+    }));
+  }
+
+  updateContact(
+    contactId: string,
+    request: { revision: string; base: ContactFieldsWire; fields: ContactFieldsWire },
+  ): Promise<Reply> {
+    return this.call("mail_contact_update", () => ({
+      contactId: id(contactId),
+      request: { revision: request.revision, base: request.base, fields: request.fields },
+    }));
+  }
+
+  deleteContacts(request: { ids: string[] }): Promise<Reply> {
+    return this.call("mail_contacts_delete", () => ({ request: { ids: request.ids.map(id) } }));
+  }
+
+  copyContact(contactId: string, request: { bookId: string }): Promise<Reply> {
+    return this.call("mail_contact_copy", () => ({
+      contactId: id(contactId),
+      request: { bookId: id(request.bookId) },
+    }));
+  }
+
+  deletedContacts(): Promise<Reply> {
+    return this.call("mail_contacts_deleted", () => ({}));
+  }
+
+  restoreContacts(request: { ids: string[] }): Promise<Reply> {
+    return this.call("mail_contacts_restore", () => ({ request: { ids: request.ids.map(id) } }));
+  }
+
+  /** The app asks where to save with its own Save dialog and writes the file. */
+  exportContacts(request: ContactsExportTarget): Promise<Reply> {
+    return this.call("mail_contacts_export", () => ({
+      request: "ids" in request ? { ids: request.ids.map(id) } : { bookId: id(request.bookId) },
+    }));
+  }
+
   calendars(): Promise<Reply> {
     return this.call("mail_calendars", () => ({}));
   }
@@ -435,6 +480,71 @@ export class TauriMailClient extends ReplyMailClient {
   }
 }
 
+/**
+ * The main window's close while the page has changes not saved (a contact being edited).
+ * Closing an app window does not run `beforeunload`, so the page tells the app instead
+ * (`apps/desktop/src-tauri/src/commands/window.rs`).
+ */
+export interface WindowCloseGuard {
+  /**
+   * `onClose` set: closing the window is held and `onClose` is called instead (the page
+   * asks "Discard Your Changes?"). null: the window closes as usual. Never throws.
+   */
+  guard(onClose: (() => void) | null): Promise<void>;
+  /** Closes the window after Discard Changes (the guard is dropped first). Never throws. */
+  close(): Promise<void>;
+}
+
+/** Makes a Tauri `Channel` that calls `onMessage` for each message the app sends. */
+export type OpenChannel = (onMessage: () => void) => Promise<unknown>;
+
+const tauriChannel: OpenChannel = async (onMessage) => {
+  const { Channel } = await import("@tauri-apps/api/core");
+  const channel = new Channel<null>();
+  channel.onmessage = () => {
+    onMessage();
+  };
+  return channel;
+};
+
+/**
+ * `window_close_guard` and `window_close`. Each `guard` call replaces the one before: only
+ * the latest `onClose` is called (a message for an older channel is ignored), and a guard
+ * set after the draft went away never wins over a later `guard(null)` (calls are sent in
+ * order).
+ */
+export function createWindowCloseGuard(
+  invoke: Invoke = tauriInvoke,
+  openChannel: OpenChannel = tauriChannel,
+): WindowCloseGuard {
+  let current = 0;
+  let queue: Promise<void> = Promise.resolve();
+  const send = (step: () => Promise<void>): Promise<void> => {
+    queue = queue.then(step).catch(() => undefined);
+    return queue;
+  };
+  return {
+    guard(onClose) {
+      const n = ++current;
+      return send(async () => {
+        const channel = await openChannel(() => {
+          if (n === current && onClose) onClose();
+        });
+        await invoke("window_close_guard", {
+          guarded: onClose !== null,
+          onCloseRequested: channel,
+        });
+      });
+    },
+    close() {
+      current++;
+      return send(async () => {
+        await invoke("window_close", {});
+      });
+    },
+  };
+}
+
 /** The desktop app's engine: whether it started, its mail and its accounts. */
 export interface DesktopHost {
   /** Never throws: an engine that cannot be asked is an error status. */
@@ -442,6 +552,8 @@ export interface DesktopHost {
   mail: TauriMailClient;
   /** Adding, changing and removing accounts (`tauriAccounts.ts`). */
   accounts: DesktopAccountsClient;
+  /** Asking before the window closes while a contact has changes not saved. */
+  windowClose?: WindowCloseGuard | undefined;
 }
 
 const NO_ANSWER: StartupStatusWire = {
@@ -476,5 +588,6 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
     },
     mail: new TauriMailClient(invoke),
     accounts: new TauriAccountsClient(invoke),
+    windowClose: createWindowCloseGuard(invoke),
   };
 }

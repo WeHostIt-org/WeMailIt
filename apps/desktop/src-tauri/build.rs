@@ -56,6 +56,13 @@ fn main() {
             "mail_contacts_complete",
             "mail_contacts_senders",
             "mail_contacts_forget_recent",
+            "mail_contact_create",
+            "mail_contact_update",
+            "mail_contact_copy",
+            "mail_contacts_delete",
+            "mail_contacts_deleted",
+            "mail_contacts_restore",
+            "mail_contacts_export",
             "mail_calendars",
             "mail_calendar_sync",
             "mail_calendar_sync_status",
@@ -71,6 +78,8 @@ fn main() {
             "account_update_servers",
             "account_set_filter_server",
             "mail_save_attachment",
+            "window_close_guard",
+            "window_close",
         ])),
     )
     .expect("failed to run the Tauri build script");

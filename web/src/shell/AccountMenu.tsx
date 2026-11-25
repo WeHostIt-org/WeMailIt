@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { SessionUser } from "../api/types.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
+import { LeaveCancelled } from "./leaveCancelled.ts";
 
 /** Pages opened from the account menu. */
 export type AccountPage = "security" | "admin";
@@ -52,9 +53,11 @@ export function AccountMenu({ user, onSignOut, onOpenPage }: AccountMenuProps) {
     setError(null);
     try {
       await onSignOut();
-    } catch {
+    } catch (e) {
       setBusy(false);
-      setError("Could not sign out. Try again.");
+      // Asked first (unsaved changes): not a failure.
+      if (e instanceof LeaveCancelled) close(false);
+      else setError("Could not sign out. Try again.");
     }
   };
 

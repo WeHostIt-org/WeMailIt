@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 
 use super::calendar as cal;
 use super::contacts as ct;
+use super::contacts_write as cw;
 use super::error::{CommandError, FieldError};
 use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
@@ -143,6 +144,38 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/contacts/recent/forget",
         200,
     ),
+    (
+        "mail_contact_create",
+        "post",
+        "/mail/address-books/{bookId}/contacts",
+        200,
+    ),
+    (
+        "mail_contact_update",
+        "put",
+        "/mail/contacts/{contactId}",
+        200,
+    ),
+    (
+        "mail_contact_copy",
+        "post",
+        "/mail/contacts/{contactId}/copy",
+        200,
+    ),
+    ("mail_contacts_delete", "post", "/mail/contacts/delete", 200),
+    (
+        "mail_contacts_deleted",
+        "get",
+        "/mail/contacts/deleted",
+        200,
+    ),
+    (
+        "mail_contacts_restore",
+        "post",
+        "/mail/contacts/deleted/restore",
+        200,
+    ),
+    ("mail_contacts_export", "post", "/mail/contacts/export", 200),
     ("mail_calendars", "get", "/mail/calendars", 200),
     (
         "mail_calendar_sync",
@@ -388,12 +421,12 @@ fn type_of(value: &Value) -> &'static str {
 }
 
 /// Ids as the server takes them: every integer under a key ending in `Id` or
-/// `Ids` becomes a string.
+/// `Ids`, or named `ids`, becomes a string.
 fn ids_as_strings(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, v) in map.iter_mut() {
-                if key.ends_with("Id") || key.ends_with("Ids") {
+                if key.ends_with("Id") || key.ends_with("Ids") || key == "ids" {
                     stringify_ints(v);
                 } else {
                     ids_as_strings(v);
@@ -812,7 +845,262 @@ fn contact_view(full: bool) -> ct::ContactView {
             unknown: vec!["X-SOMETHING".into()],
         }),
         unreadable: full.then(|| "encoding".into()),
+        revision: full.then(|| "\"etag-1\"".into()),
+        editable: !full,
+        not_editable: full.then(|| "read_only_book".into()),
+        fields: full.then(fields_view),
+        locked_fields: if full {
+            vec!["note".into()]
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// The editor's fields of a card (`fields` and `merged`).
+fn fields_view() -> ct::ContactFieldsView {
+    ct::ContactFieldsView {
+        given: "Mira".into(),
+        family: "Okafor".into(),
+        additional: String::new(),
+        nickname: String::new(),
+        company: "Okafor Design".into(),
+        title: "Designer".into(),
+        emails: vec![ct::FieldEntryView {
+            label: label("work", false),
+            value: "mira@example.com".into(),
+        }],
+        phones: vec![ct::FieldEntryView {
+            label: label("custom", true),
+            value: "+44 20 7946 0958".into(),
+        }],
+        addresses: vec![ct::AddressEntryView {
+            label: label("home", false),
+            street: "1 High Street".into(),
+            locality: "London".into(),
+            region: String::new(),
+            code: "N1".into(),
+            country: "United Kingdom".into(),
+        }],
+        birthday: Some(ct::BirthdayView {
+            year: None,
+            month: 4,
+            day: 2,
+        }),
+        website: "https://example.com/".into(),
+        note: "Met at the fair.".into(),
+    }
+}
+
+fn fields_request(full: bool) -> cw::ContactFieldsRequest {
+    let label = |kind: &str| cw::LabelRequest {
+        kind: kind.into(),
+        custom: (kind == "custom").then(|| "Studio".into()),
+    };
+    if !full {
+        return cw::ContactFieldsRequest {
+            given: "Mira".into(),
+            ..cw::ContactFieldsRequest::default()
+        };
+    }
+    cw::ContactFieldsRequest {
+        given: "Mira".into(),
+        family: "Okafor".into(),
+        additional: "Ada".into(),
+        nickname: "Mi".into(),
+        company: "Okafor Design".into(),
+        title: "Designer".into(),
+        emails: vec![cw::EntryRequest {
+            label: label("work"),
+            value: "mira@example.com".into(),
+        }],
+        phones: vec![cw::EntryRequest {
+            label: label("custom"),
+            value: "+44 20 7946 0958".into(),
+        }],
+        addresses: vec![cw::AddressRequest {
+            label: label("home"),
+            street: "1 High Street".into(),
+            locality: "London".into(),
+            region: "Greater London".into(),
+            code: "N1".into(),
+            country: "United Kingdom".into(),
+        }],
+        birthday: Some(cw::BirthdayRequest {
+            year: Some(1990),
+            month: 4,
+            day: 2,
+        }),
+        website: "https://example.com/".into(),
+        note: "Met at the fair.".into(),
+    }
+}
+
+fn save_view(full: bool, outcome: &'static str) -> cw::ContactSaveView {
+    cw::ContactSaveView {
+        outcome,
+        contact: full.then(|| contact_view(true)),
+        kept: full,
+        merged: full.then(fields_view),
+    }
+}
+
+/// Results of the contacts change commands (`mail_contacts_export` answers
+/// the desktop's own `{ saved, count, skipped }`; see
+/// `export_answers_what_the_server_view_counts`).
+#[allow(clippy::too_many_lines)] // one result per command
+fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_contact_create",
+                200,
+                to_value(save_view(full, "saved")),
+                full,
+            ),
+            (
+                "mail_contact_update",
+                200,
+                to_value(save_view(full, "changed")),
+                full,
+            ),
+            (
+                "mail_contact_copy",
+                200,
+                to_value(save_view(full, "saved")),
+                full,
+            ),
+            (
+                "mail_contacts_delete",
+                200,
+                to_value(cw::DeleteResultsView {
+                    results: vec![cw::DeleteResultView {
+                        id: "21".into(),
+                        outcome: "deleted",
+                        deleted_id: full.then(|| "5".into()),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_deleted",
+                200,
+                to_value(cw::DeletedContactsView {
+                    items: vec![cw::DeletedContactView {
+                        id: "5".into(),
+                        name: "Mira Okafor".into(),
+                        email: full.then(|| "mira@example.com".into()),
+                        book_id: "4".into(),
+                        book_name: "Personal".into(),
+                        account: "1".into(),
+                        deleted_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_restore",
+                200,
+                to_value(cw::RestoreResultsView {
+                    results: vec![cw::RestoreResultView {
+                        id: "5".into(),
+                        outcome: "restored",
+                        contact_id: full.then(|| "22".into()),
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    // Every outcome is one the contract knows.
+    for outcome in ["saved", "changed", "gone"] {
+        all.push((
+            "mail_contact_update",
+            200,
+            to_value(save_view(false, outcome)),
+            false,
+        ));
+    }
+    for outcome in [
+        "deleted",
+        "changed",
+        "gone",
+        "unavailable",
+        "not_tried",
+        "copy_not_kept",
+    ] {
+        let view = cw::DeleteResultsView {
+            results: vec![cw::DeleteResultView {
+                id: "21".into(),
+                outcome,
+                deleted_id: None,
+            }],
+        };
+        all.push(("mail_contacts_delete", 200, to_value(view), false));
+    }
+    for outcome in [
+        "restored",
+        "exists",
+        "book_gone",
+        "unavailable",
+        "not_tried",
+    ] {
+        let view = cw::RestoreResultsView {
+            results: vec![cw::RestoreResultView {
+                id: "5".into(),
+                outcome,
+                contact_id: None,
+            }],
+        };
+        all.push(("mail_contacts_restore", 200, to_value(view), false));
+    }
+    all
+}
+
+fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_contact_create",
+            json!({
+                "bookId": 4,
+                "request": to_value(cw::CreateContactRequest { fields: fields_request(true) }),
+            }),
+        ),
+        (
+            "mail_contact_update",
+            json!({
+                "contactId": 21,
+                "request": to_value(cw::UpdateContactRequest {
+                    revision: "\"etag-1\"".into(),
+                    base: fields_request(true),
+                    fields: fields_request(true),
+                }),
+            }),
+        ),
+        (
+            "mail_contact_copy",
+            json!({
+                "contactId": 21,
+                "request": to_value(cw::CopyContactRequest { book_id: 4 }),
+            }),
+        ),
+        (
+            "mail_contacts_delete",
+            json!({ "request": to_value(cw::IdsRequest { ids: vec![21, 22] }) }),
+        ),
+        ("mail_contacts_deleted", to_value(NoArgs {})),
+        (
+            "mail_contacts_restore",
+            json!({ "request": to_value(cw::IdsRequest { ids: vec![5] }) }),
+        ),
+        (
+            "mail_contacts_export",
+            json!({
+                "request": to_value(cw::ExportRequest { ids: Some(vec![21]), book_id: Some(4) }),
+            }),
+        ),
+    ]
 }
 
 #[allow(clippy::too_many_lines)] // one result per contacts command
@@ -831,6 +1119,7 @@ fn contacts_results() -> Vec<(&'static str, u16, Value, bool)> {
                             account_id: "1".into(),
                             name: "Personal".into(),
                             read_only: full,
+                            personal: !full,
                             contacts: 3,
                             last_synced_at: full.then_some(1_700_000_000),
                         }],
@@ -1416,6 +1705,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
         true,
     ));
     all.extend(contacts_results());
+    all.extend(contacts_write_results());
     all.extend(calendar_results());
     all
 }
@@ -1549,6 +1839,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
         ),
     ];
     all.extend(contacts_arguments());
+    all.extend(contacts_write_arguments());
     all.extend(calendar_arguments());
     all
 }
@@ -1601,6 +1892,7 @@ fn errors() -> Vec<CommandError> {
         all.push(flt::filters_error(&err, false));
         all.push(flt::filters_error(&err, true));
         all.push(flt::apply_error(&err));
+        all.push(cw::write_error(&err));
     }
     for field in ["folder", "filters.rule"] {
         all.push(flt::apply_error(&MailError {
@@ -1646,11 +1938,29 @@ fn every_result_matches_the_contract_and_has_every_field() {
         assert_clean(&checker.result(command, status, &value, full));
         covered.insert(command);
     }
+    // Export answers `{ saved, count, skipped }` (the file is saved by the app).
+    covered.insert("mail_contacts_export");
     assert_eq!(
         covered.len(),
         MAIL_COMMANDS.len(),
         "a command has no result example"
     );
+}
+
+#[test]
+fn export_answers_what_the_server_view_counts() {
+    let checker = Checker::new();
+    let reference = json!({ "$ref": "#/components/schemas/ContactsExportView" });
+    let schema = checker.resolve(&reference);
+    let saved = to_value(cw::ExportSavedView {
+        saved: true,
+        count: 3,
+        skipped: 1,
+    });
+    assert_eq!(saved, json!({ "saved": true, "count": 3, "skipped": 1 }));
+    for key in ["count", "skipped"] {
+        assert_clean(&checker.check(&saved[key], &schema["properties"][key], key, true));
+    }
 }
 
 #[test]
@@ -1731,6 +2041,22 @@ fn the_smallest_arguments_match_too() {
             "mail_contacts_forget_recent",
             json!({ "request": { "all": true } }),
         ),
+        (
+            "mail_contact_create",
+            json!({ "bookId": 4, "request": { "fields": {} } }),
+        ),
+        (
+            "mail_contact_update",
+            json!({ "contactId": 21, "request": { "revision": "e", "base": {}, "fields": {} } }),
+        ),
+        (
+            "mail_contact_create",
+            json!({ "bookId": 4, "request": { "fields": to_value(fields_request(false)) } }),
+        ),
+        (
+            "mail_contacts_export",
+            json!({ "request": { "bookId": 4 } }),
+        ),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...
@@ -1759,6 +2085,17 @@ fn the_smallest_arguments_match_too() {
             }
             "mail_contacts_forget_recent" => {
                 serde_json::from_value::<ct::ForgetArgs>(args.clone()).map(drop)
+            }
+            "mail_contact_create" => {
+                serde_json::from_value::<cw::CreateContactRequest>(args["request"].clone())
+                    .map(drop)
+            }
+            "mail_contact_update" => {
+                serde_json::from_value::<cw::UpdateContactRequest>(args["request"].clone())
+                    .map(drop)
+            }
+            "mail_contacts_export" => {
+                serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
             }
             _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
         };

@@ -570,9 +570,49 @@ impl FakeContacts {
         self.dav.with(|s| s.password = password);
     }
 
+    /// Accepts `user` with `password` (only) from now on: the same address
+    /// books then sync into a second person's account too, so tests can
+    /// give two people address books of their own.
+    pub fn set_user(&self, user: &str, password: &str) {
+        let (user, password) = (user.to_owned(), password.to_owned());
+        self.dav.with(|s| {
+            s.user = user;
+            s.password = password;
+        });
+    }
+
     /// Requests received so far.
     pub fn requests(&self) -> usize {
         self.dav.log().len()
+    }
+
+    /// The items of the collection at `path`: name → body.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such collection.
+    pub fn items(&self, path: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+        self.dav.with(|s| {
+            s.collections
+                .iter()
+                .find(|c| c.path == path)
+                .unwrap()
+                .items
+                .iter()
+                .map(|(name, (_, body))| (name.clone(), body.clone()))
+                .collect()
+        })
+    }
+
+    /// The writes received so far (`PUT` and `DELETE`), each as its method
+    /// and path.
+    pub fn writes(&self) -> Vec<(String, String)> {
+        self.dav
+            .log()
+            .into_iter()
+            .filter(|l| matches!(l.method.as_str(), "PUT" | "DELETE"))
+            .map(|l| (l.method, l.path))
+            .collect()
     }
 
     /// Every request so far only read (`PROPFIND`, `REPORT`, `GET`).

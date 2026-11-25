@@ -4,9 +4,14 @@
 // and isolated (`<bdi>`) so a right-to-left name cannot reorder the address beside it.
 
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { useCompose } from "../compose/composeApi.ts";
-import { useContactsNav } from "../contacts/contactsClient.ts";
+import { AddToContactsDialog } from "../contacts/ContactDialogs.tsx";
+import type { BookChoice } from "../contacts/ContactEditor.tsx";
+import { fieldsFromSender, splitName } from "../contacts/contactEdit.ts";
+import { bookForAccount } from "../contacts/contactsModel.ts";
+import { useContactsClient, useContactsNav } from "../contacts/contactsClient.ts";
 import {
   initialsOf,
   type LookAlike,
@@ -15,7 +20,20 @@ import {
   type SenderLabel,
 } from "../contacts/names.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { senderRecipient, shownName } from "./senderFacts.ts";
+import { forgetSenderFacts, senderRecipient, shownName } from "./senderFacts.ts";
+
+/** The note after Add To Contacts goes after this long. */
+const NOTE_MS = 6000;
+
+/** Add To Contacts: the books of your own (by account), once read. */
+interface Adding {
+  choices: BookChoice[] | null;
+  bookId: string | null;
+  busy: boolean;
+  error: string | null;
+  /** Why Save In starts where it does. */
+  bookNote: string | null;
+}
 
 interface SenderProps {
   address: string;
@@ -23,6 +41,8 @@ interface SenderProps {
   given: string | null;
   facts: SenderFacts | null;
   label: SenderLabel;
+  /** The account the message came to: Add To Contacts starts with its own address book. */
+  accountId?: string | null;
 }
 
 /** "Address copied." said again each time (a live region repeats only changed text). */
@@ -31,13 +51,16 @@ function again(was: string, text: string): string {
 }
 
 /** The sender's name as a button that opens the sender card, the address beside it. */
-export function SenderLine({ address, given, facts, label }: SenderProps) {
+export function SenderLine({ address, given, facts, label, accountId = null }: SenderProps) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState("");
   const button = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const compose = useCompose();
   const nav = useContactsNav();
+  const contacts = useContactsClient();
+  const [adding, setAdding] = useState<Adding | null>(null);
+  const [note, setNote] = useState<{ text: string; n: number } | null>(null);
   const titleId = useId();
   const cardId = useId();
   const saved = facts?.saved ?? null;
@@ -85,6 +108,99 @@ export function SenderLine({ address, given, facts, label }: SenderProps) {
       },
       () => {
         done("The address could not be copied.");
+      },
+    );
+  };
+
+  useEffect(() => {
+    if (!note) return;
+    const t = window.setTimeout(() => {
+      setNote((x) => (x?.n === note.n ? null : x));
+    }, NOTE_MS);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [note]);
+
+  const startAdding = () => {
+    if (!contacts) return;
+    close(false);
+    setAdding({ choices: null, bookId: null, busy: false, error: null, bookNote: null });
+    Promise.all([
+      contacts.addressBooks({ byItself: true }),
+      contacts.accounts({ byItself: true }).catch(() => []),
+    ]).then(
+      ([view, accounts]) => {
+        const choices = view.accounts
+          .map((a) => ({
+            accountId: a.accountId,
+            email: accounts.find((m) => m.id === a.accountId)?.email ?? "",
+            books: a.books.filter((b) => !b.readOnly),
+          }))
+          .filter((c) => c.books.length > 0);
+        // The account the message came to, its own default book; else, said plainly in the
+        // dialog, another account's.
+        const start = bookForAccount(choices, accountId);
+        setAdding((s) =>
+          s
+            ? {
+                ...s,
+                choices,
+                bookId: start.book?.id ?? null,
+                bookNote:
+                  accountId === null || !start.book
+                    ? null
+                    : start.ownAccount
+                      ? "The address book of the account this message came to. You can choose another."
+                      : "The account this message came to has no address book of its own, so another account's is chosen.",
+              }
+            : s,
+        );
+      },
+      (e: unknown) => {
+        setAdding((s) =>
+          s ? { ...s, choices: [], error: e instanceof Error ? e.message : String(e) } : s,
+        );
+      },
+    );
+  };
+
+  const add = (name: string, bookId: string) => {
+    if (!contacts || !adding || adding.busy) return;
+    const bookName =
+      adding.choices?.flatMap((c) => c.books).find((b) => b.id === bookId)?.name ?? "your contacts";
+    setAdding({ ...adding, busy: true, error: null });
+    contacts.createContact(bookId, fieldsFromSender(name, address)).then(
+      (r) => {
+        if (r.outcome === "saved") {
+          forgetSenderFacts(contacts);
+          setAdding(null);
+          const shown = shownName(r.contact.summary.name) ?? shownName(name) ?? address;
+          const where = shownName(r.contact.bookName) ?? bookName;
+          setNote((x) => ({
+            // Not kept here: saved on the mail server, shown after the next sync (never
+            // offered again, which would save a second card).
+            text: r.kept
+              ? `${shown} added to ${where}. The message list now shows the saved name.`
+              : `${shown} added to ${where} on the mail server. The message list shows the saved name after the next sync.`,
+            n: (x?.n ?? 0) + 1,
+          }));
+          button.current?.focus();
+        } else
+          setAdding((s) =>
+            s
+              ? {
+                  ...s,
+                  busy: false,
+                  error: "This address book is no longer on the mail server. Nothing was saved.",
+                }
+              : s,
+          );
+      },
+      (e: unknown) => {
+        setAdding((s) =>
+          s ? { ...s, busy: false, error: e instanceof Error ? e.message : String(e) } : s,
+        );
       },
     );
   };
@@ -223,10 +339,23 @@ export function SenderLine({ address, given, facts, label }: SenderProps) {
                 Open Contact
               </button>
             )}
+            {savedId === null && contacts && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                {...(compose.available ? {} : { "data-autofocus": true })}
+                onClick={startAdding}
+              >
+                <Icon name="plus" size="sm" />
+                Add To Contacts
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost"
-              {...(!compose.available && !(savedId !== null && nav)
+              {...(!compose.available &&
+              !(savedId !== null && nav) &&
+              !(savedId === null && contacts)
                 ? { "data-autofocus": true }
                 : {})}
               onClick={copy}
@@ -240,6 +369,49 @@ export function SenderLine({ address, given, facts, label }: SenderProps) {
           </span>
         </div>
       )}
+      {adding?.choices &&
+        createPortal(
+          <AddToContactsDialog
+            givenName={givenShown ?? ""}
+            address={address}
+            choices={adding.choices}
+            bookId={adding.bookId}
+            busy={adding.busy}
+            error={adding.error}
+            bookNote={adding.bookNote}
+            onCancel={() => {
+              setAdding(null);
+              button.current?.focus();
+            }}
+            onAdd={add}
+            onMore={
+              nav?.newContact
+                ? (name, bookId) => {
+                    setAdding(null);
+                    nav.newContact?.({ ...splitName(name), email: address, bookId });
+                  }
+                : null
+            }
+          />,
+          document.body,
+        )}
+      {note &&
+        createPortal(
+          <div className="toast page-toast c-toast" role="status">
+            <span>{note.text}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Close Note"
+              onClick={() => {
+                setNote(null);
+              }}
+            >
+              <Icon name="x" size="sm" />
+            </button>
+          </div>,
+          document.body,
+        )}
     </span>
   );
 }

@@ -43,6 +43,39 @@ pub(crate) struct StoredContact {
     pub summary: ContactSummary,
     pub book_name: String,
     pub raw: Vec<u8>,
+    /// Its `ETag` as stored.
+    pub etag: Option<String>,
+}
+
+/// A stored card with what is needed to change it on the server.
+#[derive(Debug, Clone)]
+pub(crate) struct WritableContact {
+    pub id: DavItemId,
+    pub account: AccountId,
+    pub book: DavCollectionId,
+    /// The host the book was found on.
+    pub host: String,
+    pub book_name: String,
+    pub read_only: bool,
+    /// The card's path.
+    pub href: String,
+    pub key: String,
+    pub etag: Option<String>,
+    pub raw: Vec<u8>,
+    /// As listed (for Recently Deleted).
+    pub name: String,
+    pub email: Option<String>,
+}
+
+/// A copy under Recently Deleted, with what Restore needs.
+#[derive(Debug, Clone)]
+pub(crate) struct DeletedCopy {
+    pub id: i64,
+    pub account: AccountId,
+    pub host: String,
+    pub book: DavCollectionId,
+    pub href: String,
+    pub raw: Vec<u8>,
 }
 
 /// `(t.account_id = ? AND t.host = ?) OR …` for `visible`, with `t` the
@@ -172,6 +205,81 @@ pub(super) fn index_item(
     Ok(())
 }
 
+/// Drops copies of account `account` older than 30 days before `now`, then
+/// the oldest beyond [`crate::contacts::MAX_DELETED_PER_ACCOUNT`] and
+/// [`crate::contacts::MAX_DELETED_BYTES_PER_ACCOUNT`] (inside the caller's
+/// transaction). Copies with an id from `protect` on (those of the request
+/// running) are counted first, so they are never the ones dropped (the
+/// caller keeps them within the caps).
+fn purge_deleted(tx: &Transaction<'_>, account: AccountId, now: i64, protect: i64) -> Result<()> {
+    use crate::contacts::{
+        DELETED_KEEP_SECS, MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT,
+    };
+    tx.execute(
+        "DELETE FROM contact_deleted WHERE account_id = ?1 AND deleted_at < ?2 AND id < ?3",
+        params![account.0, now - DELETED_KEEP_SECS, protect],
+    )?;
+    tx.execute(
+        "DELETE FROM contact_deleted WHERE id IN ( \
+             SELECT id FROM contact_deleted WHERE account_id = ?1 \
+             ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+        params![account.0, MAX_DELETED_PER_ACCOUNT, protect],
+    )?;
+    // The newest first, until the bytes are used up: the rest go.
+    tx.execute(
+        "DELETE FROM contact_deleted WHERE id IN ( \
+             SELECT id FROM ( \
+                 SELECT id, SUM(size) OVER ( \
+                     ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC) AS running \
+                 FROM contact_deleted WHERE account_id = ?1) \
+             WHERE running > ?2)",
+        params![account.0, MAX_DELETED_BYTES_PER_ACCOUNT, protect],
+    )?;
+    Ok(())
+}
+
+/// A vCard file being built for export: the stored cards one after
+/// another, byte for byte (a line end added after a card without one).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ExportText {
+    pub text: String,
+    /// Cards in it.
+    pub count: u32,
+    /// Cards left out: not UTF-8 text.
+    pub skipped: u32,
+}
+
+impl ExportText {
+    /// Adds the card `raw`; false when the file would pass `max_bytes`.
+    fn push(&mut self, raw: &[u8], max_bytes: usize) -> bool {
+        let Ok(card) = std::str::from_utf8(raw) else {
+            self.skipped = self.skipped.saturating_add(1);
+            return true;
+        };
+        if self.text.len().saturating_add(card.len() + 2) > max_bytes {
+            return false;
+        }
+        self.text.push_str(card);
+        if !card.ends_with('\n') {
+            self.text.push_str("\r\n");
+        }
+        self.count = self.count.saturating_add(1);
+        true
+    }
+}
+
+/// What keeping a copy of a contact about to be deleted ended with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeptCopy {
+    /// Kept: the copy's id.
+    Kept(i64),
+    /// No room: the copies of the same request already fill the caps.
+    NoRoom,
+    /// The contact or its book is gone here, or the account points
+    /// elsewhere now.
+    NotHere,
+}
+
 /// Contacts (lists left out) in collection `id`.
 fn count_in(conn: &Connection, id: DavCollectionId) -> Result<u32> {
     let n: i64 = conn
@@ -209,7 +317,7 @@ impl Store {
         host: &str,
     ) -> Result<Vec<AddressBook>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT c.id, c.display_name, c.read_only, c.last_synced_at, c.href \
+            "SELECT c.id, c.display_name, c.read_only, c.last_synced_at, c.href, c.home \
              FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
              WHERE c.account_id = ?1 AND a.owner = ?2 AND c.kind = 'contacts' \
                  AND c.host = ?3 AND c.shown = 1 \
@@ -222,16 +330,22 @@ impl Store {
                 r.get::<_, bool>(2)?,
                 r.get::<_, Option<i64>>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
             ))
         })?;
         let mut books = Vec::new();
+        let mut personal_seen = false;
         for row in rows {
-            let (book, name, read_only, last_synced_at, href) = row?;
+            let (book, name, read_only, last_synced_at, href, home) = row?;
+            // At most one per account: the first found (lowest id).
+            let personal = !personal_seen && crate::contacts::is_personal_href(&href, &home);
+            personal_seen |= personal;
             books.push(AddressBook {
                 id: book,
                 account: id,
                 name: book_name(name.as_deref(), &href),
                 read_only,
+                personal,
                 contacts: count_in(&self.conn, book)?,
                 last_synced_at,
             });
@@ -333,7 +447,7 @@ impl Store {
             vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
         let sql = format!(
-            "SELECT {SUMMARY}, c.display_name, c.href, d.raw FROM contact_index i \
+            "SELECT {SUMMARY}, c.display_name, c.href, d.raw, d.etag FROM contact_index i \
              JOIN dav_collections c ON c.id = i.collection_id \
              JOIN accounts a ON a.id = i.account_id \
              JOIN dav_items d ON d.id = i.item_id \
@@ -350,9 +464,326 @@ impl Store {
                     summary,
                     book_name: book_name(name.as_deref(), &href),
                     raw: r.get(12)?,
+                    etag: r.get(13)?,
                 })
             })
             .optional()?)
+    }
+
+    /// Contact `id` of `owner` in the `visible` accounts (lists left out),
+    /// with what changing it on the server needs.
+    pub(crate) fn writable_contact(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        id: DavItemId,
+    ) -> Result<Option<WritableContact>> {
+        let mut values: Vec<Value> =
+            vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
+        let clause = visible_clause("c", visible, &mut values);
+        let sql = format!(
+            "SELECT d.id, d.account_id, d.collection_id, c.href, c.host, c.display_name, \
+                 c.read_only, d.href, d.href_key, d.etag, d.raw, i.name, i.first_email \
+             FROM contact_index i \
+             JOIN dav_collections c ON c.id = i.collection_id \
+             JOIN accounts a ON a.id = i.account_id \
+             JOIN dav_items d ON d.id = i.item_id \
+             WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
+                 AND i.is_group = 0 AND {clause}"
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(values.iter()), |r| {
+                let book_href: String = r.get(3)?;
+                let title: Option<String> = r.get(5)?;
+                Ok(WritableContact {
+                    id: DavItemId(r.get(0)?),
+                    account: AccountId(r.get(1)?),
+                    book: DavCollectionId(r.get(2)?),
+                    book_name: book_name(title.as_deref(), &book_href),
+                    host: r.get(4)?,
+                    read_only: r.get(6)?,
+                    href: r.get(7)?,
+                    key: r.get(8)?,
+                    etag: r.get(9)?,
+                    raw: r.get(10)?,
+                    name: r.get(11)?,
+                    email: r.get(12)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// The id of the item at `key` of collection `book` of `owner`.
+    pub(crate) fn dav_item_id(
+        &self,
+        owner: &OwnerId,
+        book: DavCollectionId,
+        key: &str,
+    ) -> Result<Option<DavItemId>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT i.id FROM dav_items i JOIN accounts a ON a.id = i.account_id \
+                 WHERE i.collection_id = ?1 AND i.href_key = ?2 AND a.owner = ?3",
+            )?
+            .query_row(params![book.0, key, owner.as_str()], |r| r.get(0))
+            .optional()?
+            .map(DavItemId))
+    }
+
+    /// Removes the item at `key` of collection `book` of account `account`
+    /// of `owner` (found on `host`): gone from the server. Returns whether
+    /// one was removed.
+    pub(crate) fn remove_dav_item(
+        &mut self,
+        owner: &OwnerId,
+        account: AccountId,
+        book: DavCollectionId,
+        host: &str,
+        key: &str,
+    ) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        if !super::dav::collection_is_current(&tx, owner, account, book, host)? {
+            return Ok(false);
+        }
+        let n = tx.execute(
+            "DELETE FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
+            params![book.0, key],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Keeps a copy of contact `c` under Recently Deleted at `at`, before it
+    /// is deleted on the server (the stored item stays until the server
+    /// deleted it). `first` is the first copy of the same request (of this
+    /// account), if one was kept: those copies and this one must fit the
+    /// caps together, else nothing is kept ([`KeptCopy::NoRoom`]); older
+    /// copies are dropped for room as usual.
+    pub(crate) fn keep_deleted_copy(
+        &mut self,
+        owner: &OwnerId,
+        c: &WritableContact,
+        at: i64,
+        first: Option<i64>,
+    ) -> Result<KeptCopy> {
+        use crate::contacts::{MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT};
+        let tx = self.conn.transaction()?;
+        if !super::dav::collection_is_current(&tx, owner, c.account, c.book, &c.host)? {
+            return Ok(KeptCopy::NotHere);
+        }
+        let raw: Option<Vec<u8>> = tx
+            .prepare_cached("SELECT raw FROM dav_items WHERE id = ?1 AND collection_id = ?2")?
+            .query_row(params![c.id.0, c.book.0], |r| r.get(0))
+            .optional()?;
+        let Some(raw) = raw else {
+            return Ok(KeptCopy::NotHere);
+        };
+        let size = i64::try_from(raw.len()).unwrap_or(i64::MAX);
+        if let Some(first) = first {
+            let (n, bytes): (i64, i64) = tx.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM contact_deleted \
+                 WHERE account_id = ?1 AND id >= ?2",
+                params![c.account.0, first],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if n + 1 > MAX_DELETED_PER_ACCOUNT
+                || bytes.saturating_add(size) > MAX_DELETED_BYTES_PER_ACCOUNT
+            {
+                return Ok(KeptCopy::NoRoom);
+            }
+        } else if size > MAX_DELETED_BYTES_PER_ACCOUNT {
+            return Ok(KeptCopy::NoRoom);
+        }
+        tx.execute(
+            "INSERT INTO contact_deleted (account_id, host, collection_id, book_name, href, name, \
+                 email, raw, size, deleted_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                c.account.0,
+                c.host,
+                c.book.0,
+                c.book_name,
+                c.href,
+                c.name,
+                c.email,
+                raw,
+                size,
+                at
+            ],
+        )?;
+        let copy = tx.last_insert_rowid();
+        purge_deleted(&tx, c.account, at, first.unwrap_or(copy))?;
+        tx.commit()?;
+        Ok(KeptCopy::Kept(copy))
+    }
+
+    /// Drops copies older than 30 days before `now`, of every account
+    /// (periodic upkeep). Returns how many went.
+    pub(crate) fn purge_expired_deleted(&mut self, now: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM contact_deleted WHERE deleted_at < ?1",
+            [now - crate::contacts::DELETED_KEEP_SECS],
+        )?)
+    }
+
+    /// Moves contact `c` (deleted on the server at `at`) to Recently
+    /// Deleted in one step (tests): its copy kept, the item removed.
+    #[cfg(test)]
+    pub(crate) fn move_to_deleted(
+        &mut self,
+        owner: &OwnerId,
+        c: &WritableContact,
+        at: i64,
+    ) -> Result<Option<i64>> {
+        let KeptCopy::Kept(copy) = self.keep_deleted_copy(owner, c, at, None)? else {
+            return Ok(None);
+        };
+        self.conn
+            .execute("DELETE FROM dav_items WHERE id = ?1", [c.id.0])?;
+        Ok(Some(copy))
+    }
+
+    /// Recently Deleted of `owner` in the `visible` accounts (each on its
+    /// current host), newest first; copies older than 30 days are dropped
+    /// first.
+    pub(crate) fn deleted_contacts(
+        &mut self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        now: i64,
+    ) -> Result<Vec<crate::contacts::DeletedContact>> {
+        self.conn.execute(
+            "DELETE FROM contact_deleted WHERE deleted_at < ?1",
+            [now - crate::contacts::DELETED_KEEP_SECS],
+        )?;
+        let mut values: Vec<Value> = vec![Value::Text(owner.as_str().to_owned())];
+        let clause = visible_clause("d", visible, &mut values);
+        let sql = format!(
+            "SELECT d.id, d.name, d.email, d.collection_id, d.book_name, d.account_id, \
+                 d.deleted_at FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
+             WHERE a.owner = ? AND {clause} ORDER BY d.deleted_at DESC, d.id DESC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok(crate::contacts::DeletedContact {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                email: r.get(2)?,
+                book: DavCollectionId(r.get(3)?),
+                book_name: r.get(4)?,
+                account: AccountId(r.get(5)?),
+                deleted_at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Copy `id` under Recently Deleted of `owner` in the `visible`
+    /// accounts (kept 30 days before `now`).
+    pub(crate) fn deleted_copy(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        id: i64,
+        now: i64,
+    ) -> Result<Option<DeletedCopy>> {
+        let mut values: Vec<Value> = vec![
+            Value::Integer(id),
+            Value::Text(owner.as_str().to_owned()),
+            Value::Integer(now - crate::contacts::DELETED_KEEP_SECS),
+        ];
+        let clause = visible_clause("d", visible, &mut values);
+        let sql = format!(
+            "SELECT d.id, d.account_id, d.host, d.collection_id, d.href, d.raw \
+             FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
+             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause}"
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(values.iter()), |r| {
+                Ok(DeletedCopy {
+                    id: r.get(0)?,
+                    account: AccountId(r.get(1)?),
+                    host: r.get(2)?,
+                    book: DavCollectionId(r.get(3)?),
+                    href: r.get(4)?,
+                    raw: r.get(5)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// Drops copy `id` of account `account` from Recently Deleted (put back).
+    pub(crate) fn remove_deleted(&mut self, account: AccountId, id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM contact_deleted WHERE id = ?1 AND account_id = ?2",
+            params![id, account.0],
+        )?;
+        Ok(())
+    }
+
+    /// The export of `ids` (contacts of `owner` in the `visible` accounts,
+    /// lists left out), in the order given, with the first one's name; at
+    /// most `max_bytes` of card text (else `None`).
+    pub(crate) fn contacts_export(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        ids: &[DavItemId],
+        max_bytes: usize,
+    ) -> Result<Option<(ExportText, String)>> {
+        let mut out = ExportText::default();
+        let mut name = None;
+        for id in ids {
+            let Some(c) = self.writable_contact(owner, visible, *id)? else {
+                continue;
+            };
+            if name.is_none() {
+                name = Some(c.name);
+            }
+            if !out.push(&c.raw, max_bytes) {
+                return Ok(None);
+            }
+        }
+        Ok(Some((out, name.unwrap_or_default())))
+    }
+
+    /// The export of every contact (lists left out) of book `book`, in name
+    /// order; at most `max_bytes` of card text (else `None`).
+    pub(crate) fn book_export(
+        &self,
+        owner: &OwnerId,
+        book: DavCollectionId,
+        max_bytes: usize,
+    ) -> Result<Option<ExportText>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT d.raw FROM contact_index i \
+             JOIN dav_items d ON d.id = i.item_id \
+             JOIN accounts a ON a.id = i.account_id \
+             WHERE i.collection_id = ?1 AND a.owner = ?2 AND i.is_group = 0 \
+             ORDER BY i.sort_first, i.item_id",
+        )?;
+        let mut rows = stmt.query(params![book.0, owner.as_str()])?;
+        let mut out = ExportText::default();
+        while let Some(r) = rows.next()? {
+            let raw: Vec<u8> = r.get(0)?;
+            if !out.push(&raw, max_bytes) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Copies under Recently Deleted of account `id` (tests).
+    #[cfg(test)]
+    pub(crate) fn deleted_count(&self, id: AccountId) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM contact_deleted WHERE account_id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )?)
     }
 
     /// Completion for `text`, from the index only (no card is read):

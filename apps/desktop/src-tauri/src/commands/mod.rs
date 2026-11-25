@@ -11,7 +11,9 @@
 //!   shape ([`error::CommandError`]). The Filters commands among them
 //!   (`mail_filters`, `mail_save_filters`, `mail_apply_filter`) are in
 //!   [`filters`]; the Contacts commands (`mail_address_books`,
-//!   `mail_contacts_*`, `mail_contact`) in [`contacts`]; the Calendar
+//!   `mail_contacts_*`, `mail_contact`) in [`contacts`], their changes
+//!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
+//!   `_deleted`, `_restore`, `_export`) in [`contacts_write`]; the Calendar
 //!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
@@ -20,17 +22,22 @@
 //!   `mail_save_attachment`, which asks where to save with the native Save
 //!   dialog and writes the file from Rust, see [`attachments`]. Same argument and
 //!   error rules; it takes no path or file name.
+//! - The window commands ([`window::WINDOW_COMMANDS`]): `window_close_guard`
+//!   and `window_close`, so closing the main window asks "Discard Your
+//!   Changes?" while a contact has changes not saved, see [`window`].
 
 pub mod accounts;
 pub mod attachments;
 pub mod calendar;
 pub mod contacts;
+pub mod contacts_write;
 pub mod error;
 pub mod filters;
 pub mod limits;
 pub mod mail;
 pub mod send;
 pub mod sent_copies;
+pub mod window;
 pub mod wire;
 
 #[cfg(test)]
@@ -76,6 +83,13 @@ pub const COMMANDS: &[&str] = &[
     "mail_contacts_complete",
     "mail_contacts_senders",
     "mail_contacts_forget_recent",
+    "mail_contact_create",
+    "mail_contact_update",
+    "mail_contact_copy",
+    "mail_contacts_delete",
+    "mail_contacts_deleted",
+    "mail_contacts_restore",
+    "mail_contacts_export",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -91,6 +105,8 @@ pub const COMMANDS: &[&str] = &[
     "account_update_servers",
     "account_set_filter_server",
     "mail_save_attachment",
+    "window_close_guard",
+    "window_close",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -184,6 +200,13 @@ mail_commands!(
     mail_contacts_complete,
     mail_contacts_senders,
     mail_contacts_forget_recent,
+    mail_contact_create,
+    mail_contact_update,
+    mail_contact_copy,
+    mail_contacts_delete,
+    mail_contacts_deleted,
+    mail_contacts_restore,
+    mail_contacts_export,
     mail_calendars,
     mail_calendar_sync,
     mail_calendar_sync_status,
@@ -241,10 +264,44 @@ pub async fn mail_save_attachment(
     attachments::dispatch(&host, "mail_save_attachment", args).await
 }
 
+/// The `window_close_guard` command (see [`window`]): while `guarded`,
+/// closing the main window is held and the page told through
+/// `on_close_requested`.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects these by value.
+pub fn window_close_guard(
+    window: tauri::Window,
+    guard: State<'_, window::CloseGuard>,
+    guarded: bool,
+    on_close_requested: tauri::ipc::Channel<()>,
+) {
+    if window.label() == crate::MAIN_WINDOW {
+        guard.set(guarded, on_close_requested);
+    }
+}
+
+/// The `window_close` command (see [`window`]): after Discard Changes, the
+/// guard is dropped and the main window closed the usual way.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects these by value.
+pub fn window_close(window: tauri::Window, guard: State<'_, window::CloseGuard>) {
+    if window.label() != crate::MAIN_WINDOW {
+        return;
+    }
+    guard.clear();
+    if window.close().is_err() {
+        tracing::warn!(
+            code = "window_close_failed",
+            "the window could not be closed"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS, COMMANDS,
+        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS,
+        window::WINDOW_COMMANDS, COMMANDS,
     };
 
     #[test]
@@ -279,13 +336,18 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert!(capability.get("remote").is_none());
         assert!(capability.get("webviews").is_none());
-        // Then the mail commands, the account commands and the attachment
-        // command, in order.
+        // Then the mail commands, the account commands, the attachment
+        // command and the window commands, in order.
         let mail_end = 2 + MAIL_COMMANDS.len();
         let accounts_end = mail_end + ACCOUNT_COMMANDS.len();
+        let attachments_end = accounts_end + ATTACHMENT_COMMANDS.len();
         assert_eq!(&COMMANDS[2..mail_end], MAIL_COMMANDS);
         assert_eq!(&COMMANDS[mail_end..accounts_end], ACCOUNT_COMMANDS);
-        assert_eq!(&COMMANDS[accounts_end..], ATTACHMENT_COMMANDS);
+        assert_eq!(
+            &COMMANDS[accounts_end..attachments_end],
+            ATTACHMENT_COMMANDS
+        );
+        assert_eq!(&COMMANDS[attachments_end..], WINDOW_COMMANDS);
     }
 
     /// The window may call the app's own commands and nothing else: no

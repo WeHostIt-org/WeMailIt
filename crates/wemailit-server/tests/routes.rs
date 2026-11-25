@@ -136,6 +136,17 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/contacts/complete"),
     ("POST", "/mail/contacts/senders"),
     ("POST", "/mail/contacts/recent/forget"),
+    // Contacts, round two: the first routes that write to an address book on
+    // the mail server, only a writable one, never over a newer version.
+    // Deleting keeps a copy under Recently Deleted (restorable for 30 days);
+    // export only reads what is stored here.
+    ("POST", "/mail/address-books/{bookId}/contacts"),
+    ("PUT", "/mail/contacts/{contactId}"),
+    ("POST", "/mail/contacts/{contactId}/copy"),
+    ("POST", "/mail/contacts/delete"),
+    ("GET", "/mail/contacts/deleted"),
+    ("POST", "/mail/contacts/deleted/restore"),
+    ("POST", "/mail/contacts/export"),
     // Calendars, round one (read-only calendars from the range index): the
     // only write is show/hide, kept by WeMailIt and never sent to the server.
     ("GET", "/mail/calendars"),
@@ -273,8 +284,10 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
     // lookup): exactly the mail reads the mail window makes again by itself
     // after a sync by itself, the Contacts window's reads while a contacts
-    // sync runs, the sender check of a list loaded again, and the Calendar
-    // window's reads while a calendar sync runs or after one by itself.
+    // sync runs (Recently Deleted's count included; none of the routes that
+    // change contacts), the sender check of a list loaded again, and the
+    // Calendar window's reads while a calendar sync runs or after one by
+    // itself.
     let when_asked: Vec<(String, String, Access)> = table
         .iter()
         .filter(|r| r.passive_when_asked)
@@ -289,6 +302,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/accounts/{accountId}/contacts/sync"),
         ("GET", "/mail/contacts/{contactId}"),
         ("POST", "/mail/contacts/senders"),
+        ("GET", "/mail/contacts/deleted"),
         ("GET", "/mail/calendars"),
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),

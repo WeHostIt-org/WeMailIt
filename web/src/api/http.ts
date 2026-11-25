@@ -29,6 +29,7 @@ import {
   type AccountClient,
   type AccountSecurity,
   type AccountSetupConfirmResult,
+  type AddressBookWire,
   type AdminClient,
   type ApiClients,
   type AuthClient,
@@ -69,10 +70,18 @@ import {
   type EventWire,
   type CompletionWire,
   type ContactCardWire,
+  type ContactDeleteResultWire,
+  type ContactFieldsWire,
+  type ContactLabelWire,
   type ContactPageWire,
   type ContactQueryWire,
+  type ContactRestoreResultWire,
+  type ContactSaveWire,
   type ContactWire,
+  type ContactsExportTarget,
+  type ContactsExportWire,
   type ContactsSyncWire,
+  type DeletedContactWire,
   type SenderMatchWire,
   type SenderQueryWire,
   FieldsError,
@@ -1453,6 +1462,16 @@ export interface MailExchange {
   completeAddresses(request: { q: string; limit?: number }): Promise<Reply>;
   checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply>;
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply>;
+  createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply>;
+  updateContact(
+    contactId: string,
+    request: { revision: string; base: ContactFieldsWire; fields: ContactFieldsWire },
+  ): Promise<Reply>;
+  deleteContacts(request: { ids: string[] }): Promise<Reply>;
+  copyContact(contactId: string, request: { bookId: string }): Promise<Reply>;
+  deletedContacts(options?: ReadOptions): Promise<Reply>;
+  restoreContacts(request: { ids: string[] }): Promise<Reply>;
+  exportContacts(request: ContactsExportTarget): Promise<Reply>;
   calendars(options?: ReadOptions): Promise<Reply>;
   syncCalendars(accountId: string): Promise<Reply>;
   calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
@@ -1650,6 +1669,52 @@ class HttpMailExchange implements MailExchange {
 
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
     return this.http.request("POST", "/mail/contacts/recent/forget", "session", request);
+  }
+
+  createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/address-books/${encodeURIComponent(bookId)}/contacts`,
+      "session",
+      request,
+    );
+  }
+
+  updateContact(
+    contactId: string,
+    request: { revision: string; base: ContactFieldsWire; fields: ContactFieldsWire },
+  ): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/contacts/${encodeURIComponent(contactId)}`,
+      "session",
+      request,
+    );
+  }
+
+  deleteContacts(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/delete", "session", request);
+  }
+
+  copyContact(contactId: string, request: { bookId: string }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/contacts/${encodeURIComponent(contactId)}/copy`,
+      "session",
+      request,
+    );
+  }
+
+  deletedContacts(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/contacts/deleted", "none", undefined, options);
+  }
+
+  restoreContacts(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/deleted/restore", "session", request);
+  }
+
+  exportContacts(request: ContactsExportTarget): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/export", "session", request);
   }
 
   calendars(options?: ReadOptions): Promise<Reply> {
@@ -2181,6 +2246,7 @@ export class ReplyMailClient implements MailClient {
     return {
       accounts: (body as AddressBooksWire).accounts.map((a) => ({
         ...a,
+        books: personalOnce(a.books),
         sync: contactsSyncOf(a.sync),
       })),
     };
@@ -2306,6 +2372,144 @@ export class ReplyMailClient implements MailClient {
     if (!isObject(body) || typeof body.forgotten !== "number")
       throw new ApiError("Unexpected answer from the server", 200);
     return body.forgotten;
+  }
+
+  /**
+   * POST /mail/address-books/{id}/contacts `{ fields }` → 200 `ContactSaveView`; 422
+   * `validation_failed` is a `FieldsError` with the fields' paths (`emails.0.value`), 422
+   * `mail_action_refused` a read-only book; 404 a book that is gone.
+   */
+  async createContact(bookId: string, fields: ContactFieldsWire): Promise<ContactSaveWire> {
+    const reply = await this.exchange.createContact(bookId, { fields });
+    if (reply.status === 200) return contactSaveOf(reply.body);
+    throw contactWriteFailure(reply, "Saving the contact", this.texts, "book");
+  }
+
+  /** PUT /mail/contacts/{id} `{ revision, base, fields }` → 200 `ContactSaveView`. */
+  async updateContact(
+    contactId: string,
+    revision: string,
+    base: ContactFieldsWire,
+    fields: ContactFieldsWire,
+  ): Promise<ContactSaveWire> {
+    const reply = await this.exchange.updateContact(contactId, { revision, base, fields });
+    if (reply.status === 200) return contactSaveOf(reply.body);
+    throw contactWriteFailure(reply, "Saving the contact", this.texts, "contact");
+  }
+
+  /** POST /mail/contacts/delete `{ ids }` → 200 `{ results }` (one per contact). */
+  async deleteContacts(ids: string[]): Promise<ContactDeleteResultWire[]> {
+    const reply = await this.exchange.deleteContacts({ ids });
+    if (reply.status !== 200)
+      throw contactWriteFailure(reply, "Deleting contacts", this.texts, "contact");
+    const list = objects(isObject(reply.body) ? reply.body.results : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.id === "string" &&
+          DELETE_OUTCOMES.includes(r.outcome as string) &&
+          (r.deletedId === undefined || r.deletedId === null || typeof r.deletedId === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((r) => ({
+      id: r.id as string,
+      outcome: r.outcome as ContactDeleteResultWire["outcome"],
+      deletedId: typeof r.deletedId === "string" ? r.deletedId : null,
+    }));
+  }
+
+  /** POST /mail/contacts/{id}/copy `{ bookId }` → 200 `ContactSaveView`. */
+  async copyContact(contactId: string, bookId: string): Promise<ContactSaveWire> {
+    const reply = await this.exchange.copyContact(contactId, { bookId });
+    if (reply.status === 200) return contactSaveOf(reply.body);
+    throw contactWriteFailure(reply, "Copying the contact", this.texts, "contact");
+  }
+
+  /** GET /mail/contacts/deleted → 200 `{ items }` (Recently Deleted). */
+  async deletedContacts(options?: ReadOptions): Promise<DeletedContactWire[]> {
+    const reply = await this.exchange.deletedContacts(options);
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading Recently Deleted", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.items : null);
+    if (
+      !list?.every(
+        (d) =>
+          typeof d.id === "string" &&
+          typeof d.name === "string" &&
+          typeof d.bookId === "string" &&
+          typeof d.bookName === "string" &&
+          typeof d.deletedAt === "number" &&
+          (d.email === undefined || d.email === null || typeof d.email === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((d) => ({
+      id: d.id as string,
+      name: d.name as string,
+      email: typeof d.email === "string" ? d.email : null,
+      bookId: d.bookId as string,
+      bookName: d.bookName as string,
+      account: typeof d.account === "string" ? d.account : "",
+      deletedAt: d.deletedAt as number,
+    }));
+  }
+
+  /** POST /mail/contacts/deleted/restore `{ ids }` → 200 `{ results }`. */
+  async restoreContacts(ids: string[]): Promise<ContactRestoreResultWire[]> {
+    const reply = await this.exchange.restoreContacts({ ids });
+    if (reply.status !== 200)
+      throw contactWriteFailure(reply, "Restoring contacts", this.texts, "deleted");
+    const list = objects(isObject(reply.body) ? reply.body.results : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.id === "string" &&
+          RESTORE_OUTCOMES.includes(r.outcome as string) &&
+          (r.contactId === undefined || r.contactId === null || typeof r.contactId === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((r) => ({
+      id: r.id as string,
+      outcome: r.outcome as ContactRestoreResultWire["outcome"],
+      contactId: typeof r.contactId === "string" ? r.contactId : null,
+    }));
+  }
+
+  /**
+   * POST /mail/contacts/export `{ ids }` or `{ bookId }` → 200 `{ fileName, vcard, count }`
+   * (the desktop app saves the file itself and answers `{ saved, count }`).
+   */
+  async exportContacts(target: ContactsExportTarget): Promise<ContactsExportWire> {
+    const reply = await this.exchange.exportContacts(
+      "ids" in target ? { ids: target.ids } : { bookId: target.bookId },
+    );
+    if (reply.status === 413)
+      throw new ApiError(
+        "These contacts are more than WeMailIt exports at once. Export fewer.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw contactWriteFailure(reply, "Exporting contacts", this.texts, "contact");
+    const body = reply.body;
+    const skipped = isObject(body) && typeof body.skipped === "number" ? body.skipped : 0;
+    if (isObject(body) && typeof body.count === "number" && typeof body.saved === "boolean")
+      return { kind: "saved", saved: body.saved, count: body.count, skipped };
+    if (
+      !isObject(body) ||
+      typeof body.vcard !== "string" ||
+      typeof body.count !== "number" ||
+      typeof body.fileName !== "string"
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      kind: "file",
+      fileName: vcfName(body.fileName),
+      vcard: body.vcard,
+      count: body.count,
+      skipped,
+    };
   }
 
   /** GET /mail/calendars → 200 `CalendarsView`. */
@@ -2547,9 +2751,23 @@ function isAddressBook(b: Json): boolean {
     typeof b.accountId === "string" &&
     typeof b.name === "string" &&
     typeof b.readOnly === "boolean" &&
+    (b.personal === undefined || typeof b.personal === "boolean") &&
     typeof b.contacts === "number" &&
     isTime(b.lastSyncedAt)
   );
+}
+
+/**
+ * An account's books with `personal` on at most one (the first marked, as the server keeps
+ * it); a server that does not say is read as "cannot be told" (false for every book).
+ */
+function personalOnce(books: AddressBookWire[]): AddressBookWire[] {
+  let seen = false;
+  return books.map((b) => {
+    const personal = !seen && (b.personal as unknown) === true;
+    if (personal) seen = true;
+    return { ...b, personal };
+  });
 }
 
 function isContactsSync(s: unknown): boolean {
@@ -2614,6 +2832,191 @@ function safeWebsite(url: unknown): url is string {
 
 /** A `ContactView`, checked on its shape; unsafe photos and websites are dropped. */
 function contactOf(body: unknown): ContactWire {
+  const view = contactShapeOf(body);
+  // Editable only when the server says so (an older server says nothing: read-only).
+  const b = body as Record<string, unknown>;
+  const fields = fieldsOf(b.fields);
+  const hasRevision = typeof b.revision === "string" && b.revision !== "";
+  return {
+    ...view,
+    revision: hasRevision ? (b.revision as string) : null,
+    // The editor starts from the server's `fields` and sends them back as `base`: no
+    // fields, no editing.
+    editable: b.editable === true && hasRevision && fields !== null,
+    notEditable: typeof b.notEditable === "string" ? b.notEditable : null,
+    fields,
+    lockedFields: Array.isArray(b.lockedFields)
+      ? b.lockedFields.filter((f): f is string => typeof f === "string")
+      : [],
+  };
+}
+
+const LABEL_KINDS = ["work", "home", "mobile", "fax", "other", "custom"];
+
+/** `ContactFields` (the editor's values), checked on its shape; null when absent or not one. */
+function fieldsOf(v: unknown): ContactFieldsWire | null {
+  if (!isObject(v)) return null;
+  const texts = [
+    "given",
+    "family",
+    "additional",
+    "nickname",
+    "company",
+    "title",
+    "website",
+    "note",
+  ];
+  if (!texts.every((k) => typeof v[k] === "string")) return null;
+  const label = (l: unknown): ContactLabelWire | null => {
+    if (!isObject(l) || typeof l.kind !== "string" || !LABEL_KINDS.includes(l.kind)) return null;
+    if (l.kind === "custom")
+      return { kind: "custom", custom: typeof l.custom === "string" ? l.custom : "" };
+    return { kind: l.kind };
+  };
+  const rows = (list: unknown, keys: string[]) => {
+    const all = objects(list);
+    if (!all?.every((r) => label(r.label) !== null && keys.every((k) => typeof r[k] === "string")))
+      return null;
+    return all.map((r) => {
+      const out: Record<string, unknown> = { label: label(r.label) };
+      for (const k of keys) out[k] = r[k];
+      return out;
+    });
+  };
+  const emails = rows(v.emails, ["value"]);
+  const phones = rows(v.phones, ["value"]);
+  const addresses = rows(v.addresses, ["street", "locality", "region", "code", "country"]);
+  if (!emails || !phones || !addresses) return null;
+  const b = v.birthday;
+  let birthday: ContactFieldsWire["birthday"] = null;
+  if (b !== null && b !== undefined) {
+    if (
+      !isObject(b) ||
+      !Number.isInteger(b.month) ||
+      !Number.isInteger(b.day) ||
+      !(b.year === null || b.year === undefined || Number.isInteger(b.year))
+    )
+      return null;
+    birthday = {
+      year: typeof b.year === "number" ? b.year : null,
+      month: b.month as number,
+      day: b.day as number,
+    };
+  }
+  return {
+    given: v.given as string,
+    family: v.family as string,
+    additional: v.additional as string,
+    nickname: v.nickname as string,
+    company: v.company as string,
+    title: v.title as string,
+    emails: emails as unknown as ContactFieldsWire["emails"],
+    phones: phones as unknown as ContactFieldsWire["phones"],
+    addresses: addresses as unknown as ContactFieldsWire["addresses"],
+    birthday,
+    website: v.website as string,
+    note: v.note as string,
+  };
+}
+
+const DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "not_tried", "copy_not_kept"];
+const RESTORE_OUTCOMES = ["restored", "exists", "book_gone", "unavailable", "not_tried"];
+
+/** A `ContactSaveView`, checked on its shape; throws on anything else. */
+function contactSaveOf(body: unknown): ContactSaveWire {
+  if (!isObject(body)) throw new ApiError("Unexpected answer from the server", 200);
+  if (body.outcome === "saved") {
+    const contact = contactOf(body.contact);
+    if (body.kept === false)
+      // Saved on the mail server, not kept here: shown as written, never edited (or saved
+      // again) before the next sync brings it in.
+      return {
+        outcome: "saved",
+        kept: false,
+        contact: {
+          ...contact,
+          editable: false,
+          notEditable: "not_kept",
+          revision: null,
+          fields: null,
+          lockedFields: [],
+        },
+      };
+    return { outcome: "saved", contact, kept: true };
+  }
+  if (body.outcome === "changed")
+    return {
+      outcome: "changed",
+      contact: body.contact === null || body.contact === undefined ? null : contactOf(body.contact),
+      merged: fieldsOf(body.merged),
+    };
+  if (body.outcome === "gone") return { outcome: "gone" };
+  throw new ApiError("Unexpected answer from the server", 200);
+}
+
+/** A file name for the browser's download: plain characters only, ending in `.vcf`. */
+function vcfName(name: string): string {
+  const plain = name
+    .replace(/\.vcf$/i, "")
+    .replace(/[^\p{L}\p{N} ._-]/gu, "")
+    .replace(/^[ .]+|[ .]+$/g, "")
+    .slice(0, 80);
+  return `${plain || "contacts"}.vcf`;
+}
+
+/**
+ * A failed change of an address book as an `ApiError` whose message can be shown as it
+ * is. `what` names the id that may be gone (404).
+ */
+function contactWriteFailure(
+  reply: Reply,
+  action: string,
+  texts: MailTexts,
+  what: "book" | "contact" | "deleted",
+): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some fields need attention. Nothing was saved.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused")
+    return new ApiError(
+      "This address book is read-only, or WeMailIt cannot change this card safely. Nothing was changed.",
+      422,
+      code,
+    );
+  if (reply.status === 404)
+    return new ApiError(
+      what === "book"
+        ? "This address book is no longer available. Sync contacts to bring the list up to date."
+        : what === "deleted"
+          ? "This copy is no longer under Recently Deleted."
+          : "This contact is no longer available. Sync contacts to bring the list up to date.",
+      404,
+      code,
+    );
+  if (reply.status === 413)
+    return new ApiError("This contact is larger than WeMailIt saves.", 413, code);
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Many contacts were changed in a short while. Wait a moment and try again.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError(
+      "The address book is being synced. Wait a moment and try again.",
+      429,
+      code,
+    );
+  return contactsFailure(reply, action, texts);
+}
+
+/** The shape of a `ContactView` (without what round two added). */
+function contactShapeOf(body: unknown): ContactWire {
   if (!isObject(body) || !isObject(body.summary) || !isContactSummary(body.summary))
     throw new ApiError("Unexpected contact from the server", 200);
   const card = body.card;

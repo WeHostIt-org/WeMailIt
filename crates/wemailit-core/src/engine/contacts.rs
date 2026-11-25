@@ -25,6 +25,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use super::{account_not_found, Scope};
+use crate::contacts::edit::NotEditable;
 use crate::contacts::vcard::{read_card, ReadCard};
 use crate::contacts::{
     AccountBooks, Completion, ContactCard, ContactPage, ContactQuery, ContactsBackground,
@@ -55,7 +56,7 @@ pub(crate) struct ContactsRun {
     before: Option<ContactsSyncState>,
 }
 
-fn contact_not_found(id: DavItemId) -> Error {
+pub(super) fn contact_not_found(id: DavItemId) -> Error {
     Error::NotFound {
         what: "contact",
         id: id.0,
@@ -66,7 +67,7 @@ fn runs_poisoned() -> Error {
     Error::Internal("contacts sync lock poisoned".into())
 }
 
-fn unix_now() -> i64 {
+pub(super) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
@@ -166,7 +167,7 @@ impl Drop for BackgroundRun {
 
 impl Scope {
     /// The accounts this scope sees, with their current mail hosts.
-    async fn visible(&self) -> Result<Vec<Visible>> {
+    pub(super) async fn visible(&self) -> Result<Vec<Visible>> {
         Ok(self
             .accounts()
             .await?
@@ -426,6 +427,12 @@ impl Scope {
                 error: scope.client_error(err),
             }
         };
+        // Upkeep: Recently Deleted copies past 30 days go now, not only
+        // when someone lists them.
+        let now = unix_now();
+        if let Err(e) = self.db().call(move |s| s.purge_expired_deleted(now)).await {
+            tracing::info!(owner = %self.owner, error = %e, "Recently Deleted upkeep failed");
+        }
         let host = match self.account(id).await {
             Ok(a) => host_key(&a.config.imap.host),
             Err(e) => return failed(self, &e),
@@ -538,9 +545,22 @@ impl Scope {
             .ok_or_else(|| contact_not_found(id))?;
         // Reading the card (photo included) is bounded work on its bytes.
         let raw = stored.raw;
-        let card = tokio::task::spawn_blocking(move || read_card(&raw, true))
-            .await
-            .map_err(|_| Error::Internal("reading a contact stopped".into()))?;
+        let (card, edit) = tokio::task::spawn_blocking(move || {
+            let card = read_card(&raw, true);
+            let edit = crate::contacts::edit::editor_fields(&raw);
+            (card, edit)
+        })
+        .await
+        .map_err(|_| Error::Internal("reading a contact stopped".into()))?;
+        let (editable, fields) = if stored.summary.read_only {
+            (Err(NotEditable::ReadOnlyBook), None)
+        } else {
+            match edit {
+                Ok(_) if stored.etag.is_none() => (Err(NotEditable::NoVersion), None),
+                Ok(fields) => (Ok(()), Some(fields)),
+                Err(why) => (Err(why), None),
+            }
+        };
         Ok(ContactCard {
             summary: stored.summary,
             book_name: stored.book_name,
@@ -548,6 +568,9 @@ impl Scope {
                 ReadCard::Card(card) => Ok(card),
                 ReadCard::Unreadable(why) => Err(why),
             },
+            revision: stored.etag,
+            editable,
+            fields,
         })
     }
 

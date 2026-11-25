@@ -46,6 +46,7 @@ pub mod admin;
 pub mod auth;
 pub mod calendar;
 pub mod contacts;
+pub mod contacts_write;
 pub mod download;
 pub mod error;
 pub mod extract;
@@ -697,6 +698,39 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/recent/forget",
             contacts::forget_recent,
         )
+        // Contacts changes (see `contacts_write`): written to the address
+        // books on the mail server, only the writable ones.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/contacts",
+            contacts_write::create_contact,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/contacts/{contactId}",
+            contacts_write::update_contact,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contacts/{contactId}/copy",
+            contacts_write::copy_contact,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contacts/delete",
+            contacts_write::delete_contacts,
+        )
+        .mail_read("/mail/contacts/deleted", contacts_write::deleted_contacts)
+        .mail(
+            Method::POST,
+            "/mail/contacts/deleted/restore",
+            contacts_write::restore_contacts,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contacts/export",
+            contacts_write::export_contacts,
+        )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
         .mail_read("/mail/calendars", calendar::calendars)
@@ -1108,6 +1142,13 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts::complete,
         contacts::senders,
         contacts::forget_recent,
+        contacts_write::create_contact,
+        contacts_write::update_contact,
+        contacts_write::copy_contact,
+        contacts_write::delete_contacts,
+        contacts_write::deleted_contacts,
+        contacts_write::restore_contacts,
+        contacts_write::export_contacts,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,
@@ -1123,7 +1164,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; nothing is deleted permanently). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), and contacts (a deleted contact is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

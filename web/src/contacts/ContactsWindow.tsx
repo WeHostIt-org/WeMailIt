@@ -4,7 +4,7 @@ import { useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT } from "../compose/composeState.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import type { Recipient } from "./ContactCard.tsx";
-import type { ContactsClient } from "./contactsClient.ts";
+import type { ContactPrefill, ContactsClient, ContactsDraft } from "./contactsClient.ts";
 import { ContactsView } from "./ContactsView.tsx";
 
 /**
@@ -18,10 +18,13 @@ export function ContactsWindow({
   folderSlot,
   onBookChosen,
   show,
+  create,
   online,
   visible,
   recentlyUsed,
   onShowMail,
+  onDraft,
+  discard,
 }: {
   client: ContactsClient;
   phone: boolean;
@@ -29,10 +32,15 @@ export function ContactsWindow({
   folderSlot?: HTMLElement | null | undefined;
   onBookChosen?: () => void;
   show?: { contactId: string; n: number } | null | undefined;
+  create?: { prefill: ContactPrefill; n: number } | null | undefined;
   online: boolean;
   visible: boolean;
   recentlyUsed: () => boolean;
   onShowMail: () => void;
+  /** A contact being edited has unsaved changes (or null: none). */
+  onDraft?: (draft: ContactsDraft | null) => void;
+  /** Changes when the shell discarded the draft (after Discard Changes). */
+  discard?: number;
 }) {
   const compose = useCompose();
   const { openNew, update, available } = compose;
@@ -58,11 +66,14 @@ export function ContactsWindow({
       folderSlot={folderSlot}
       onBookChosen={onBookChosen}
       show={show}
+      create={create}
       visible={visible}
       recentlyUsed={recentlyUsed}
       canMail={available}
       onNewMessage={newMessage}
       online={online}
+      onDraft={onDraft}
+      discard={discard}
     />
   );
 }

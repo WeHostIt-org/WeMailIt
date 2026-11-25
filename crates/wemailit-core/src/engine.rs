@@ -56,6 +56,7 @@ use crate::mime::{
 mod actions;
 mod calendar;
 mod contacts;
+mod contacts_write;
 mod dav;
 
 use crate::model::{
@@ -5672,6 +5673,96 @@ owner_operations! {
     /// [`ErrorCode::InvalidInput`] for an empty or over-long address,
     /// [`ErrorCode::Internal`] if the store fails.
     ForgetRecent => fn forget_recent(address: Option<String>) -> u32;
+
+    /// Checks that `book` is an address book of the owner that the handle
+    /// sees (before the body of a change to it is read). Nothing is asked
+    /// of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign address book.
+    CheckAddressBook => fn check_address_book(book: DavCollectionId) -> ();
+
+    /// Checks that `contact` is a contact of the owner that the handle sees
+    /// (before the body of a change to it is read). Nothing is asked of a
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign contact.
+    CheckContact => fn check_contact(contact: DavItemId) -> ();
+
+    /// Saves a new contact (vCard 3.0) in address book `book` on its mail
+    /// server (`If-None-Match: *`), then fetches and stores it. Field
+    /// problems are an outcome ([`crate::contacts::ContactWrite::Invalid`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown address book,
+    /// [`ErrorCode::Refused`] for a read-only one, [`ErrorCode::Busy`] while
+    /// a sync of the account runs, the DAV service's errors.
+    CreateContact => fn create_contact(book: DavCollectionId, fields: crate::contacts::edit::ContactFields) -> crate::contacts::ContactWrite;
+
+    /// Saves the change from `base` to `fields` onto version `revision` of
+    /// `contact`, line by line (`If-Match`): everything not edited stays as
+    /// written. A newer version on the server is an outcome
+    /// ([`crate::contacts::ContactWrite::Changed`]); nothing is written then.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Refused`] for one in a read-only book or a card WeMailIt
+    /// does not change, [`ErrorCode::Busy`] while a sync runs, the DAV
+    /// service's errors.
+    UpdateContact => fn update_contact(contact: DavItemId, revision: String, base: crate::contacts::edit::ContactFields, fields: crate::contacts::edit::ContactFields) -> crate::contacts::ContactWrite;
+
+    /// Deletes contacts (1 to [`crate::contacts::MAX_DELETE`]) on their mail
+    /// servers, each only if it is still the version stored (`If-Match`),
+    /// keeping a copy of each under Recently Deleted for 30 days.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no or too many contacts,
+    /// [`ErrorCode::NotFound`] when any is unknown (nothing is deleted),
+    /// [`ErrorCode::Refused`] when any is in a read-only book (nothing is
+    /// deleted), [`ErrorCode::Busy`] while a sync runs.
+    DeleteContacts => fn delete_contacts(contacts: Vec<DavItemId>) -> Vec<crate::contacts::DeleteResult>;
+
+    /// Saves a copy of `contact` (any book, read-only ones too) in address
+    /// book `book` with a new `UID`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact or book,
+    /// [`ErrorCode::Refused`] for a read-only book or an unreadable card.
+    CopyContact => fn copy_contact(contact: DavItemId, book: DavCollectionId) -> crate::contacts::ContactWrite;
+
+    /// Recently Deleted: the copies of contacts deleted in the last 30 days
+    /// in the accounts the handle sees, newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    DeletedContacts => fn deleted_contacts() -> Vec<crate::contacts::DeletedContact>;
+
+    /// Puts deleted contacts back (1 to [`crate::contacts::MAX_DELETE`]) at
+    /// their address in their address book (`If-None-Match: *`).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
+    /// when any copy is unknown (nothing is restored).
+    RestoreContacts => fn restore_contacts(copies: Vec<i64>) -> Vec<crate::contacts::RestoreResult>;
+
+    /// The stored cards of some contacts (at most
+    /// [`crate::contacts::MAX_EXPORT`]) or of a whole address book, one after
+    /// another, as one vCard file. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact or book,
+    /// [`ErrorCode::TooLarge`] over [`crate::contacts::MAX_EXPORT_BYTES`].
+    ExportContacts => fn export_contacts(target: crate::contacts::ExportTarget) -> crate::contacts::ContactsExport;
 
     /// The contacts sync of `account` for background sync
     /// ([`crate::background`]): the hosts run it after a background mail

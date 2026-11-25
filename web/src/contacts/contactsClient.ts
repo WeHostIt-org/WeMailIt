@@ -15,7 +15,14 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     !client.contact ||
     !client.completeAddresses ||
     !client.checkSenders ||
-    !client.forgetRecent
+    !client.forgetRecent ||
+    !client.createContact ||
+    !client.updateContact ||
+    !client.deleteContacts ||
+    !client.copyContact ||
+    !client.deletedContacts ||
+    !client.restoreContacts ||
+    !client.exportContacts
   )
     return null;
   return {
@@ -28,6 +35,13 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     completeAddresses: client.completeAddresses.bind(client),
     checkSenders: client.checkSenders.bind(client),
     forgetRecent: client.forgetRecent.bind(client),
+    createContact: client.createContact.bind(client),
+    updateContact: client.updateContact.bind(client),
+    deleteContacts: client.deleteContacts.bind(client),
+    copyContact: client.copyContact.bind(client),
+    deletedContacts: client.deletedContacts.bind(client),
+    restoreContacts: client.restoreContacts.bind(client),
+    exportContacts: client.exportContacts.bind(client),
   };
 }
 
@@ -45,6 +59,19 @@ export function useContactsClient(): ContactsClient | null {
 export interface ContactsNav {
   /** Opens the Contacts window with this contact shown. */
   openContact(contactId: string): void;
+  /**
+   * Opens the Contacts window with the editor of a new contact (Add To Contacts' Edit More
+   * Details…), filled in with what the dialog had.
+   */
+  newContact?(prefill: ContactPrefill): void;
+}
+
+/** What a new contact starts with when it comes from a message. */
+export interface ContactPrefill {
+  given: string;
+  family: string;
+  email: string;
+  bookId: string | null;
 }
 
 /** Provided by `AppShell`; null outside it (then there is no Open Contact). */
@@ -52,4 +79,10 @@ export const ContactsNavContext = createContext<ContactsNav | null>(null);
 
 export function useContactsNav(): ContactsNav | null {
   return useContext(ContactsNavContext);
+}
+
+/** A contact being edited with changes not saved yet (the shell asks before they are lost). */
+export interface ContactsDraft {
+  /** The contact's name, or "" for a new contact without one. */
+  name: string;
 }

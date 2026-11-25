@@ -284,7 +284,7 @@ describe("contract with api/openapi.json", () => {
       expect(spec.paths[path], path).toBeDefined();
   });
 
-  it("the only mail routes that change anything are sync, send, flags, move, the sync choice and the filters", () => {
+  it("the only mail routes that change anything are sync, send, flags, move, the sync choice, the filters and contacts", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))
       .flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`))
@@ -295,7 +295,9 @@ describe("contract with api/openapi.json", () => {
     // Load Images changes no mail: the server fetches one stored message's pictures.
     // Contacts: query, complete and senders are POSTs only so their words travel in the
     // body; the contacts sync changes only WeMailIt's own copy, and forgetting changes
-    // only the person's own Recently Written To. No address book is ever written.
+    // only the person's own Recently Written To. Contacts round two writes address books:
+    // create, change, delete (with a copy kept first), copy and restore; export is a POST
+    // only so its ids travel in the body.
     // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
     // show/hide is WeMailIt's own choice; no calendar or event is ever written.
     expect(mail.sort()).toEqual([
@@ -304,17 +306,23 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/accounts/{accountId}/filters/apply",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
+      "POST /mail/address-books/{bookId}/contacts",
       "POST /mail/calendars/{calendarId}/shown",
       "POST /mail/contacts/complete",
+      "POST /mail/contacts/delete",
+      "POST /mail/contacts/deleted/restore",
+      "POST /mail/contacts/export",
       "POST /mail/contacts/query",
       "POST /mail/contacts/recent/forget",
       "POST /mail/contacts/senders",
+      "POST /mail/contacts/{contactId}/copy",
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
       "POST /mail/messages/{messageId}/images",
       "POST /mail/search",
       "PUT /mail/accounts/{accountId}/filters",
+      "PUT /mail/contacts/{contactId}",
       "PUT /mail/sync-settings",
     ]);
   });
@@ -1244,6 +1252,106 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.syncContacts?.("a1")).rejects.toMatchObject({ status: 429 });
     fake.contacts.forbidden = true;
     await expect(mail.addressBooks?.()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+  });
+
+  it("contacts round two: saving, deleting, restoring, copying and export match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncContacts?.("a1");
+    const blank = {
+      given: "",
+      family: "",
+      additional: "",
+      nickname: "",
+      company: "",
+      title: "",
+      emails: [],
+      phones: [],
+      addresses: [],
+      birthday: null,
+      website: "",
+      note: "",
+    };
+    // A new contact, then a change to it, then the checks the server makes.
+    const nina = {
+      ...blank,
+      given: "Nina",
+      family: "Park",
+      emails: [{ label: { kind: "work" as const }, value: "nina@park.example.test" }],
+      phones: [{ label: { kind: "mobile" as const }, value: "+44 20 7946 0000" }],
+      birthday: { year: null, month: 2, day: 29 },
+    };
+    const created = await mail.createContact?.("b1", nina);
+    expect(created).toMatchObject({ outcome: "saved", kept: true });
+    if (created?.outcome !== "saved") throw new Error("not saved");
+    expect(created.contact.editable).toBe(true);
+    const base = { ...blank, given: "Nina", family: "Park" };
+    const mira = await mail.contact?.("c1");
+    expect(mira).toMatchObject({ editable: true, notEditable: null });
+    expect(mira?.revision).toBeTruthy();
+    const lena = await mail.contact?.("c4");
+    expect(lena).toMatchObject({ editable: false, notEditable: "old_version" });
+    const ana = await mail.contact?.("c6");
+    expect(ana).toMatchObject({ editable: false, notEditable: "read_only_book" });
+    const updated = await mail.updateContact?.(
+      created.contact.summary.id,
+      created.contact.revision ?? "",
+      nina,
+      { ...nina, title: "Editor" },
+    );
+    expect(updated?.outcome).toBe("saved");
+    await expect(
+      mail.createContact?.("b1", { ...blank, emails: [{ label: { kind: "work" }, value: "x" }] }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(mail.createContact?.("b2", { ...blank, given: "Ro" })).rejects.toMatchObject({
+      status: 422,
+      code: "mail_action_refused",
+    });
+    await expect(mail.createContact?.("not-mine", { ...blank, given: "X" })).rejects.toMatchObject({
+      status: 404,
+    });
+    // Changed on the server meanwhile: nothing written, the new version returned.
+    fake.contacts.changeOnServerNext = true;
+    const changed = await mail.updateContact?.("c1", mira?.revision ?? "", base, base);
+    expect(changed?.outcome).toBe("changed");
+    // Copy To My Contacts, Export, Delete, Recently Deleted and Restore.
+    const copied = await mail.copyContact?.("c6", "b1");
+    expect(copied?.outcome).toBe("saved");
+    const file = await mail.exportContacts?.({ ids: ["c1", "c2"] });
+    expect(file).toMatchObject({ kind: "file", count: 2 });
+    expect(await mail.exportContacts?.({ bookId: "b2" })).toMatchObject({ count: 2 });
+    await expect(mail.deleteContacts?.(["c6"])).rejects.toMatchObject({ status: 422 });
+    const deleted = await mail.deleteContacts?.(["c2"]);
+    expect(deleted?.[0]).toMatchObject({ id: "c2", outcome: "deleted" });
+    const kept = await mail.deletedContacts?.({ byItself: true });
+    expect(kept?.[0]).toMatchObject({ name: "Daniel Berg", bookName: "Personal" });
+    const restored = await mail.restoreContacts?.([kept?.[0]?.id ?? ""]);
+    expect(restored?.[0]).toMatchObject({ outcome: "restored", contactId: "c2" });
+    // Round two's fixes: `merged` on `changed`, a `base` that is not the stored card, a save
+    // not kept here, the delete outcomes and `exists` without an id.
+    expect(changed).toMatchObject({ merged: { title: "Creative Director" } });
+    const now = await mail.contact?.("c1");
+    const stale = await mail.updateContact?.("c1", now?.revision ?? "", base, base);
+    expect(stale).toMatchObject({ outcome: "changed" });
+    fake.contacts.notKeptNext = true;
+    const notKept = await mail.createContact?.("b1", { ...blank, given: "Not", family: "Kept" });
+    expect(notKept).toMatchObject({
+      outcome: "saved",
+      kept: false,
+      contact: { editable: false, notEditable: "not_kept", summary: { id: "" } },
+    });
+    fake.contacts.copyNotKept.add("c3");
+    fake.contacts.noAnswerOnDelete.add("c5");
+    const outcomes = await mail.deleteContacts?.(["c3", "c5"]);
+    expect(outcomes).toEqual([
+      { id: "c3", outcome: "copy_not_kept", deletedId: null },
+      { id: "c5", outcome: "unavailable", deletedId: expect.any(String) as string },
+    ]);
+    const exists = await mail.restoreContacts?.([outcomes?.[1]?.deletedId ?? ""]);
+    expect(exists?.[0]).toMatchObject({ outcome: "exists", contactId: null });
+    expect(file).toMatchObject({ kind: "file", fileName: "contacts.vcf", skipped: 0 });
     expectContract(fake);
   });
 

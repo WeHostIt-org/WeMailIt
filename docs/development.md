@@ -1742,6 +1742,7 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
 | `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
 | `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
 | `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
+| `commands/window.rs` | `CloseGuard`: holding the window's close while a contact has unsaved changes. |
 | `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
 
 ### Desktop Data And Passwords
@@ -1852,6 +1853,9 @@ so each gets an `allow-<command>` permission and is callable only when
 `capabilities/default.json` grants it. The capability lists exactly one
 `allow-<command>` per command and nothing else: no `core:default` (the UI uses no
 window, event, path or other core API), the window `main` only, and no `remote` URLs.
+Asking before the window closes with unsaved contact changes uses two app commands
+(`window_close_guard`, `window_close`) and a Tauri `Channel`, not the window or event
+API, so it needs no core permission either (see **Contacts (Round Two)**).
 A test keeps `commands::COMMANDS`, `build.rs`, `generate_handler!` in `lib.rs` and
 the capability in step, and checks the window and the absence of `remote`. A new command
 goes into all four.
@@ -1944,6 +1948,13 @@ for one route of the server and returns that route's result shape:
 | `mail_contacts_complete` | `{request: CompleteRequest}` | `CompletionView` | `POST /mail/contacts/complete` |
 | `mail_contacts_senders` | `{request: SendersRequest}` | `SendersView` | `POST /mail/contacts/senders` |
 | `mail_contacts_forget_recent` | `{request: ForgetRecentRequest}` | `ForgottenView` | `POST /mail/contacts/recent/forget` |
+| `mail_contact_create` | `{bookId, request: CreateContactRequest}` | `ContactSaveView` | `POST /mail/address-books/{id}/contacts` |
+| `mail_contact_update` | `{contactId, request: UpdateContactRequest}` | `ContactSaveView` | `PUT /mail/contacts/{id}` |
+| `mail_contact_copy` | `{contactId, request: CopyContactRequest}` | `ContactSaveView` | `POST /mail/contacts/{id}/copy` |
+| `mail_contacts_delete` | `{request: ContactIdsRequest}` | `DeleteResultsView` | `POST /mail/contacts/delete` |
+| `mail_contacts_deleted` | `{}` | `DeletedContactsView` | `GET /mail/contacts/deleted` |
+| `mail_contacts_restore` | `{request: ContactIdsRequest}` | `RestoreResultsView` | `POST /mail/contacts/deleted/restore` |
+| `mail_contacts_export` | `{request: ExportRequest}` | `{saved, count}` (the app's Save dialog writes the file) | `POST /mail/contacts/export` |
 | `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
 | `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
 | `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
@@ -3485,8 +3496,8 @@ crate-private and unused).
 
 ### Contacts (Round One)
 
-"Read And Complete" (`design/mockups/contacts.html`, round one): read-only address
-books, completion, the sender check. Nothing is written to any address book.
+"Read And Complete" (`design/mockups/contacts.html`, round one): address books,
+completion, the sender check. Changes are round two (below).
 
 - **Engine** (`crates/wemailit-core/src/contacts/`, `engine/contacts.rs`,
   `store/contacts.rs`, migration in `store/migrations.rs`).
@@ -3611,6 +3622,185 @@ books, completion, the sender check. Nothing is written to any address book.
   `runningPolls`, `forbidden`, `empty`, `throttleNext`) and the tests next to each
   file.
 - **Not tried against a real SOGo server** (see the DAV base above).
+
+### Contacts (Round Two)
+
+"Add And Edit" (`design/mockups/contacts.html`, round two): new, changed, copied,
+deleted and restored contacts, Recently Deleted and export. Lists are round three.
+
+- **Engine.** `contacts/edit.rs` (tests in `contacts/edit_tests.rs`) and
+  `engine/contacts_write.rs`.
+  - `ContactFields` is what the editor changes; `edit::check(base, fields, year)`
+    returns `FieldProblem { field, code, message }` with the mockup's words (`field`
+    like `emails.2.value`; codes `required`, `email`, `phone`, `day_month`,
+    `days_in_month`, `year`, `leap_day`, `website`, `too_long`, `too_many`,
+    `control_characters`, `custom_label`, `card_too_large`, `not_editable`,
+    `company_units`). A contact needs a name, a company or an email address.
+    `check` takes the **stored** card's `EditorFields` (`edit::editor_fields(raw)`:
+    the fields, the `locked` ones and whether `ORG` has units), never the client's
+    `base`: values equal to stored ones are not refused again, a changed locked field
+    is `not_editable`, clearing a company whose `ORG` has units is `company_units`.
+    Control characters (CR, LF, U+2028/U+2029 and the rest) are refused in every
+    field, so no field text can add a line; a note's line ends are escaped (`\n`).
+  - **Notes and long text.** A note is edited as stored (unescaped, CRLF to LF,
+    trimmed), never from shown or capped text. A note over `MAX_NOTE_CHARS` (10,000)
+    or with refused characters, and a name part, company, title or nickname over
+    1,000 characters, is **locked** (`lockedFields` in the card view): shown, never
+    rewritten. Typing over the limit is `too_long` (422).
+  - **The base.** `PUT` sends `{revision, base, fields}`; `base` is the card view's
+    `fields` unchanged. It is capped like the fields (`edit::check_base`: problems
+    `base.<path>` `too_many`/`too_long`, 422) and must equal the stored card's
+    fields (normalized), else the answer is `Changed` with `merged`
+    (`edit::merge(base, fields, stored)`: entries matched by value and label; the
+    newer version wins where only it changed; a removal of an entry the server
+    changed removes nothing). Apply sends `{revision: contact.revision, base:
+    contact.fields, fields: merged}`.
+  - **Line by line** (`edit::apply(raw, base, fields, now)`): the card is split into
+    logical lines with their byte spans; only the lines of fields that differ between
+    `base` and `fields` are replaced, removed or added (after the last line of their
+    kind, before `END:VCARD`), with `REV` updated. Every other byte (unknown and `X-`
+    properties, parameters, groups, photos, line ends, folding) stays as it was.
+    Each line is read once (`Doc` entries computed once per property); within one
+    save a line is matched at most once, so a Remove of one of two equal numbers
+    removes one line, and duplicates differing only in `TYPE` lose the right one.
+    A label-only change rewrites the parameters and keeps the value bytes; a
+    quoted `TYPE` stays quoted; a custom label (`X-ABLabel`) moved to another row
+    goes with it (a new `itemN` group when needed); orphaned `X-ABLabel` lines go in
+    one walk. `FN` is regenerated only when it was empty or equalled the generated
+    form; an unreadable `BDAY` is replaced, not doubled; an `ORG` with units is never
+    removed. Work is bounded: at most 2,000 lines (`MAX_EDIT_LINES`), 200 lines of one
+    property (`MAX_EDIT_PROPERTY_LINES`), a work budget (`MAX_EDIT_WORK`, counted by
+    `apply_counted`, tested) and a 2 s deadline; past any of them the card is
+    `too_large` (not edited). Written lines are folded at 75 octets on character
+    boundaries. Cards WeMailIt does not change (`NotEditable`: `read_only_book`,
+    `unreadable`, `old_version` (2.1), `undecodable`, `no_version` (no `ETag`),
+    `too_large`, `not_kept`) are refused (`Refused`) and the card view says why
+    (`editable`, `notEditable`).
+  - **New cards** (`edit::new_card`): vCard 3.0 with `UID` (a random UUID, also the
+    file name `<uid>.vcf`), `FN`, `N`, `PRODID` and `REV`; at most
+    `MAX_CARD_BYTES` (the DAV item cap, 2 MiB). Copy To My Contacts writes the card
+    with a new `UID` (`edit::with_new_uid`).
+  - **Writes** run under the account's DAV claim (a running sync: wait up to 3 s, then
+    `Busy`), with `If-None-Match: *` for a new card or a restore and `If-Match:
+    <stored ETag>` for a change or a delete. A `412` writes nothing: the card is
+    fetched again and stored, and the answer is `Changed` (with the newer contact and
+    `merged`). After every write the card is fetched again (`fetch_one` keeps only the
+    answer whose href is the one asked) and stored, so what is stored is what the
+    server keeps. A change whose `revision` is not the stored `ETag` is `Changed`
+    without asking the server. When the written card cannot be stored here (storage
+    caps) the answer is still `saved` with `kept: false` and a contact built from the
+    card as written: not editable (`not_kept`), no revision or fields, id `""` for a
+    new or copied contact; the next sync shows it.
+  - Owner operations: `check_address_book`, `check_contact` (the id checks the routes
+    make before reading a body), `create_contact`, `update_contact`, `copy_contact`,
+    `delete_contacts` (1 to `MAX_DELETE` = 100; every id and the read-only check first,
+    so one foreign or read-only contact means nothing is deleted), `deleted_contacts`,
+    `restore_contacts`, `export_contacts` (`MAX_EXPORT` = 500 ids or one book, at most
+    `MAX_EXPORT_BYTES` = 8 MiB, built as one string with no other copy; a stored card
+    that is not UTF-8 is skipped and counted in `skipped`; the file name is
+    `contacts::export_file_stem` (the app's `safe_filename` rule, without `.vcf`,
+    "contacts" when nothing is left), from the store only). Every id is looked up within the
+    owner and the handle's visible accounts; foreign and missing are the same
+    `NotFound`; whether a book is writable is the stored collection's
+    (`read_only` from the server's privileges), never the caller's word.
+  - **Recently Deleted** (`contact_deleted`, migration 12). **No copy, no delete:**
+    the copy (account, host, book, path, name, first address, raw card) is stored
+    first (`keep_deleted_copy`), then the `DELETE` is sent. A copy that cannot be
+    kept (the card no longer stored, or the request's own copies would pass 1000 per
+    account or 64 MiB per account; a request never drops its own copies for room)
+    answers `copy_not_kept` and that contact is not deleted. On `412` the copy is
+    removed (`changed`); on `404` it is kept (`gone`, with `deletedId`); when the
+    server does not answer it is kept (`unavailable`, with `deletedId`: the delete
+    may have happened) and the rest of the request is `not_tried`. Copies older than
+    30 days (`DELETED_KEEP_SECS`), past 1000 per account or 64 MiB per account (the
+    oldest first) are dropped when a copy is kept, and every contacts sync first
+    purges expired copies of every account (`purge_expired_deleted`); removing an
+    account or changing its mail host drops them. Restore writes the copy back at
+    its path with `If-None-Match: *` (`exists` when something is there, the copy
+    stays and `contactId` is null; `book_gone` when the book is gone or read-only now).
+- **Server routes** (`api/contacts_write.rs`): counted first (`mail_contacts_write`,
+  60 a minute; Recently Deleted counts as a read), then the path id is checked, then
+  the body is read (create and update at most 256 KiB, through `Request` so a foreign
+  id never has its body read). Errors: `422 mail_action_refused` (read-only book or a
+  card not changed), `422 validation_failed` (field problems, including `base.*`),
+  `429 mail_busy` (a sync of the account runs), `413` (export over 8 MiB). Audit
+  (server only):
+  `mail.contact_created` (`count`, `copied`, `restored`), `mail.contact_changed`,
+  `mail.contact_deleted` (`count`, per account), with account, sign-in method and
+  book only.
+
+  | Route | Body / result |
+  |---|---|
+  | `POST /mail/address-books/{bookId}/contacts` | `{fields}` → `ContactSaveView` |
+  | `PUT /mail/contacts/{contactId}` | `{revision, base, fields}` → `ContactSaveView` |
+  | `POST /mail/contacts/{contactId}/copy` | `{bookId}` → `ContactSaveView` |
+  | `POST /mail/contacts/delete` | `{ids}` → `DeleteResultsView` |
+  | `GET /mail/contacts/deleted` | `DeletedContactsView` |
+  | `POST /mail/contacts/deleted/restore` | `{ids}` → `RestoreResultsView` |
+  | `POST /mail/contacts/export` | `{ids}` or `{bookId}` → `ContactsExportView` |
+
+- **Desktop commands** (`commands/contacts_write.rs`): `mail_contact_create`
+  (`{bookId, request}`), `mail_contact_update` and `mail_contact_copy`
+  (`{contactId, request}`), `mail_contacts_delete`, `mail_contacts_restore` and
+  `mail_contacts_export` (`{request}`), `mail_contacts_deleted` (`{}`), in the same
+  order of checks (window `contacts_write`, then the engine, then the ids, then the
+  request). Export opens the native Save dialog and writes the file from Rust
+  (`{saved, count, skipped}`).
+- **The account's own address book** (`personal` on `AddressBookView`, server and
+  desktop). The engine decides it from where the book is on the server, never from
+  its name: `contacts::is_personal_href(href, home)` is true for a book directly in
+  its address-book home (the `addressbook-home-set` it was found in) under the path
+  segment `personal`, which is the book SOGo makes for every user
+  (`/SOGo/dav/<user>/Contacts/personal/`). The comparison is exact and on cleaned
+  path keys, so books shared by others (`<owner>_<name>`) never match. No
+  migration: `dav_collections` already keeps `href` and `home`, and
+  `Store::address_books` marks the first such book of the account (lowest id) only,
+  so there is at most one per account and none when it cannot be told (another
+  server, another layout). The web client (`contactsModel.defaultBook`) starts New
+  Contact, Add To Contacts and Copy To My Contacts with the account's `personal`
+  book when it is writable, else its first writable book; `http.ts` reads a missing
+  `personal` as false and keeps it on the first marked book only.
+- **Unsaved changes when the desktop window closes.** A webview window closed by the
+  system does not run `beforeunload`, so the page tells the app
+  (`commands/window.rs`): `window_close_guard {guarded, onCloseRequested}` is sent
+  whenever a contact draft starts or ends (`AppShell`, through
+  `api/tauri.ts` `createWindowCloseGuard`; calls are sent in order and only the
+  latest handler is called). `onCloseRequested` is a Tauri `Channel`. While guarded,
+  `lib.rs` `on_window_event` holds the main window's `CloseRequested`
+  (`prevent_close`) and sends one message on the channel; the page shows **Discard
+  Your Changes?**, and **Discard Changes** calls `window_close`, which drops the
+  guard and closes the window the usual way (the exit hold then applies as for any
+  close). Without a draft, or when the page cannot be told (its channel is gone), the
+  window closes as before; the guard is dropped when the window is destroyed. The
+  capability gained only `allow-window-close-guard` and `allow-window-close` (the two
+  app commands): a channel's small messages are delivered by the app into the page
+  that made the channel, not through Tauri's event system, so no `core:event:*` or
+  `core:window:*` permission is granted. The browser keeps its own `beforeunload`
+  question. The two commands have no server operation; their test is
+  `commands::window` (held and told, closed after Discard, a page that cannot be told
+  never keeps the window open) and `web/src/shell/desktopClose.test.tsx`.
+- **Web**: `contacts/ContactEditor.tsx` (the form), `contactEdit.ts` (fields, checks,
+  the conflict rows), `ContactDialogs.tsx` (discard, delete, changed on the server,
+  Add To Contacts), `MoreMenu.tsx`; the fake (`fakeContacts.ts`) keeps etags, read-only
+  books and Recently Deleted like the engine.
+- **Tests.** Engine: `contacts/edit_tests.rs`, the fake-DAV tests in
+  `dav/contacts_write_tests.rs` (create, line by line, conflict, gone, read-only and old
+  cards refused, injection and folding, limits, delete and restore, copy and export,
+  a forged base, the conflict merge saved, a contact saved but not kept, no copy no
+  delete, an already-gone delete, the purge by sync, non-UTF-8 export),
+  and `owner_tests.rs`. `edit_tests.rs` covers duplicates (two equal numbers, change
+  one and remove the other, reorder, `TYPE`-only duplicates), the merge, locked
+  notes, `BDAY`, `ORG` units, a custom `FN`, label-only bytes, moved custom labels,
+  quoted `TYPE`, U+2028, base caps and counted line work. Server:
+  `tests/contacts_write.rs` (flow and audit, a second person's ids before any body,
+  CSRF, the rate window). Desktop: the contract tests. `FakeContacts` gains `items`
+  and `writes`.
+- **Not tried against a real SOGo server.** Contact writing (create, line-by-line
+  change, conflict, delete, restore, copy) has only been tested against the
+  SOGo-shaped fake DAV server (`dav/fake.rs`), not a real SOGo (Mailcow) server:
+  how SOGo answers `If-Match`/`If-None-Match`, keeps unknown lines, groups and
+  `X-ABLabel`, and names new cards is assumed from its documentation and other
+  clients.
 
 ### Calendar (Round One)
 

@@ -613,6 +613,63 @@ mod access {
                 .map_err(AppError::from)
         }
 
+        /// Records a contacts change (`mail.contact_created`,
+        /// `mail.contact_changed`, `mail.contact_deleted`): the person, how
+        /// the session signed in, the client's address, the account, the
+        /// address book and `extra` (counts and flags). Never a name, an
+        /// address or anything else of a card.
+        ///
+        /// # Errors
+        ///
+        /// The store failed.
+        pub(crate) async fn audit_contacts(
+            &self,
+            action: &'static str,
+            account: AccountId,
+            book: Option<wemailit_core::DavCollectionId>,
+            extra: serde_json::Value,
+        ) -> Result<(), AppError> {
+            let user_id = self.ctx.user_id;
+            let actor = self.ctx.user_email.clone();
+            let method = if self.ctx.mailbox_session {
+                "mailbox_login"
+            } else {
+                "local_accounts"
+            };
+            let ip = self.ctx.client_ip.map(|ip| ip.to_string());
+            let now = self.ctx.state.clock().now();
+            let mut details = serde_json::json!({
+                "account": account.0,
+                "method": method,
+            });
+            if let Some(book) = book {
+                details["book"] = serde_json::json!(book.0);
+            }
+            if let (Some(details), serde_json::Value::Object(extra)) =
+                (details.as_object_mut(), extra)
+            {
+                details.extend(extra);
+            }
+            self.ctx
+                .state
+                .db()
+                .call(move |c| {
+                    store::audit(
+                        c,
+                        &NewAudit {
+                            actor_user_id: Some(user_id),
+                            actor: &actor,
+                            action,
+                            client_ip: ip.as_deref(),
+                            details,
+                        },
+                        now,
+                    )
+                })
+                .await
+                .map_err(AppError::from)
+        }
+
         /// A Sync of `account` the person pressed worked: its next background
         /// sync comes one interval later, with its failures forgotten.
         pub(crate) fn report_manual_sync(&self, account: AccountId) {
@@ -1102,6 +1159,7 @@ mod access {
                 Counted::Read => (Scope::MailContacts, policies.mail_contacts),
                 Counted::Complete => (Scope::MailContactsComplete, policies.mail_contacts_complete),
                 Counted::Sync => (Scope::MailContactsSync, policies.mail_contacts_sync),
+                Counted::Write => (Scope::MailContactsWrite, policies.mail_contacts_write),
             };
             state
                 .throttle()

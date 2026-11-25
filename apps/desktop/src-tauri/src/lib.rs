@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 // The library's unit-test executable links Tauri, and Windows refuses to start
 // it without the application manifest that `tauri-build` links into the app
@@ -42,6 +42,7 @@ extern "C" {}
 
 use crate::commands::accounts::NativeServerConfirm;
 use crate::commands::attachments::NativeSaveDialog;
+use crate::commands::window::CloseGuard;
 use crate::commands::MailHost;
 use crate::engine_host::EngineState;
 use crate::links::LinkDecision;
@@ -182,6 +183,7 @@ pub fn run() -> ExitCode {
         }))
         // HTML mail for the reading pane's sandboxed frame (see `mail_frame`).
         .register_asynchronous_uri_scheme_protocol(mail_frame::SCHEME, serve_mail_frame)
+        .manage(CloseGuard::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
@@ -239,6 +241,13 @@ pub fn run() -> ExitCode {
             commands::mail_contacts_complete,
             commands::mail_contacts_senders,
             commands::mail_contacts_forget_recent,
+            commands::mail_contact_create,
+            commands::mail_contact_update,
+            commands::mail_contact_copy,
+            commands::mail_contacts_delete,
+            commands::mail_contacts_deleted,
+            commands::mail_contacts_restore,
+            commands::mail_contacts_export,
             commands::mail_calendars,
             commands::mail_calendar_sync,
             commands::mail_calendar_sync_status,
@@ -254,7 +263,31 @@ pub fn run() -> ExitCode {
             commands::account_update_servers,
             commands::account_set_filter_server,
             commands::mail_save_attachment,
+            commands::window_close_guard,
+            commands::window_close,
         ])
+        // Closing the main window while the page has a contact with changes
+        // not saved: held, and the page asks "Discard Your Changes?"
+        // (`commands::window`). Its Discard Changes closes it again.
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW {
+                return;
+            }
+            let Some(guard) = window.try_state::<CloseGuard>() else {
+                return;
+            };
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if guard.close_requested() {
+                        api.prevent_close();
+                    }
+                }
+                // A window opened again (see the single-instance plugin) has a
+                // new page, which sets its own guard.
+                WindowEvent::Destroyed => guard.clear(),
+                _ => {}
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building the WeMailIt desktop app");
     let waiting = Arc::new(AtomicBool::new(false));

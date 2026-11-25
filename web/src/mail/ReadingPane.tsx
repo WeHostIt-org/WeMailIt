@@ -827,6 +827,7 @@ function Thread({
               <MessageCard
                 key={m.id}
                 message={m}
+                accountId={conversation.accountId}
                 owner={owner}
                 now={now}
                 isNew={isNew(m)}
@@ -956,6 +957,8 @@ function Thread({
 
 interface MessageCardProps {
   message: Message;
+  /** The account the message came to (Add To Contacts saves in its address book). */
+  accountId: string;
   owner: Person;
   now: Date;
   /** Arrived by a background sync while the conversation was open. */
@@ -973,6 +976,7 @@ function firstLineOf(text: string): string {
 
 function MessageCard({
   message: m,
+  accountId,
   owner,
   now,
   isNew = false,
@@ -1019,7 +1023,13 @@ function MessageCard({
         <span className="who">
           <span className="name">
             {expanded ? (
-              <SenderLine address={m.from.address} given={given} facts={facts} label={label} />
+              <SenderLine
+                address={m.from.address}
+                given={given}
+                facts={facts}
+                label={label}
+                accountId={accountId}
+              />
             ) : (
               // Collapsed too: a display name never hides the real address.
               <>

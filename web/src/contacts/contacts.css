@@ -784,3 +784,359 @@ a.sheet-item {
     font-size: var(--font-size-touch-sm);
   }
 }
+
+/* ================================================================ round two
+ * The editor, the questions, the note at the bottom and Recently Deleted
+ * (design/mockups/contacts.html, views 2, 3 and 7).
+ */
+.contacts {
+  position: relative;
+}
+
+.c-list {
+  position: relative;
+}
+
+/* ---------- The note at the bottom ---------- */
+.toast.c-toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6);
+  border-radius: var(--radius-md);
+  background: var(--color-tooltip-bg);
+  color: var(--color-tooltip-text);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.toast.c-toast > span {
+  flex: 1;
+  min-width: var(--space-0);
+}
+
+.toast.c-toast .link-btn,
+.toast.c-toast .icon-btn {
+  color: inherit;
+}
+
+.toast.c-toast .link-btn {
+  text-decoration: underline;
+  font-weight: var(--font-weight-semibold);
+}
+
+.toast.c-toast .icon-btn:hover {
+  background: none;
+}
+
+.toast.page-toast {
+  position: fixed;
+  z-index: var(--z-page-toast);
+}
+
+/* ---------- Menus ---------- */
+.c-menu {
+  right: var(--space-0);
+  left: auto;
+  min-width: var(--menu-min-w);
+}
+
+.c-menu-group {
+  display: contents;
+}
+
+.c-danger,
+.btn.danger {
+  color: var(--color-danger);
+}
+
+/* ---------- Address books: Recently Deleted at the bottom ---------- */
+.c-books-foot {
+  margin-top: auto;
+  padding-top: var(--space-4);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+/* ---------- Recently Deleted ---------- */
+.c-deleted {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.c-del-row {
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-4);
+  padding: var(--row-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.c-del-row .c-row-sub {
+  display: block;
+}
+
+/* ---------- The editor ---------- */
+.c-ed {
+  max-width: var(--reader-max);
+}
+
+.c-ed-head h2 {
+  margin: var(--space-0);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
+}
+
+.c-ed-head .help,
+.c-ed-help {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+}
+
+.c-ed-sum {
+  margin-top: var(--space-6);
+}
+
+.c-ed-sum ul {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+  padding-left: var(--space-7);
+}
+
+.c-ed-sec {
+  margin-top: var(--space-8);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.c-ed-sec h3 {
+  margin: var(--space-0);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps);
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.c-ed .field {
+  margin: var(--space-0);
+}
+
+.c-grid2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.c-photo-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.c-photo-row .help {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+}
+
+.c-add-btn {
+  align-self: flex-start;
+}
+
+/* One email or phone row: label, value, Remove. */
+.c-mrow {
+  display: grid;
+  grid-template-columns: var(--cf-label-w) minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3);
+}
+
+.c-mrow > .error,
+.c-mrow > .help {
+  grid-column: 2 / -1;
+  margin: var(--space-0);
+}
+
+.c-label-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--control-h);
+  padding: var(--space-0) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  color: var(--color-accent-text);
+}
+
+.c-label-btn:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.c-arow {
+  margin: var(--space-0);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.c-arow-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.c-arow-head .c-label-select {
+  width: auto;
+}
+
+.c-addr-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.c-wide-field {
+  grid-column: 1 / -1;
+}
+
+.c-bday-set {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  border: none;
+}
+
+.c-bday-set legend {
+  padding: var(--space-0);
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.c-bday {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.c-bday .select {
+  width: auto;
+}
+
+.c-bday-y {
+  width: var(--size-num-w);
+}
+
+.c-save-in {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+}
+
+.c-ed-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-8);
+  padding-top: var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.c-ed .c-kept {
+  margin-top: var(--space-6);
+}
+
+/* ---------- The editor on a phone: a page of its own ---------- */
+.c-ed-page {
+  position: absolute;
+  inset: var(--space-0);
+  z-index: var(--z-sticky);
+}
+
+.c-ed-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.c-ed-bar-title {
+  flex: 1;
+  text-align: center;
+}
+
+.c-ed-page .c-card-scroll {
+  padding: var(--space-6) var(--gutter-touch) var(--space-10);
+}
+
+.c-ed-page .c-grid2,
+.c-ed-page .c-addr-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.c-ed-phone-delete {
+  margin-top: var(--space-9);
+}
+
+.c-block {
+  width: 100%;
+  justify-content: center;
+}
+
+.c-card-acts--phone {
+  padding: var(--space-0) var(--gutter-touch) var(--space-6);
+}
+
+/* ---------- The questions ---------- */
+.dlg-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.c-field-l {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.c-acts-split .spacer {
+  flex: 1;
+}
+
+.c-diff-wrap {
+  max-height: var(--picker-list-h);
+  overflow: auto;
+  margin: var(--space-4) var(--space-0);
+}
+
+.c-diff {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.c-diff th,
+.c-diff td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.c-diff thead th {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+}
+
+.c-diff tbody th {
+  font-weight: var(--font-weight-medium);
+}
+
+.c-diff .c-same {
+  color: var(--color-text-faint);
+}

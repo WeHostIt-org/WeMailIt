@@ -9,6 +9,7 @@ import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import type { AccountPage } from "./AccountMenu.tsx";
 import type { EngineStatus } from "./engineStatus.ts";
+import { LeaveCancelled } from "./leaveCancelled.ts";
 import { MODULES, type ModuleId } from "./modules.ts";
 import type { AccountProps } from "./TopBar.tsx";
 
@@ -140,9 +141,11 @@ export function Drawer({
     setSignOutError(null);
     try {
       await account.onSignOut();
-    } catch {
+    } catch (e) {
       setSigningOut(false);
-      setSignOutError("Could not sign out. Try again.");
+      // Asked first (unsaved changes): not a failure; the drawer closes for the question.
+      if (e instanceof LeaveCancelled) onClose();
+      else setSignOutError("Could not sign out. Try again.");
     }
   };
 

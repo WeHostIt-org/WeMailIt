@@ -185,10 +185,12 @@ describe("Contacts window", () => {
     fireEvent.click(await screen.findByText("Mira Okafor"));
     const card = await screen.findByRole("article", { name: "Mira Okafor" });
     expect(within(card).getByText("Founder · Okafor Design")).toBeTruthy();
-    // Its address book and account, and why it cannot be changed.
+    // Its address book and account; a card of your own can be changed.
     expect(card.querySelector(".c-card-book")).toHaveTextContent(
-      `Personal · ${FAKE_MAILBOX.email}Read Only In This Version`,
+      `Personal · ${FAKE_MAILBOX.email}`,
     );
+    expect(card.querySelector(".c-card-book")).not.toHaveTextContent(/Read Only/);
+    expect(within(card).getByRole("button", { name: "Edit" })).toBeEnabled();
     const photo = card.querySelector("img");
     expect(photo?.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
     expect(within(card).getByText("21 April 1988")).toBeTruthy();

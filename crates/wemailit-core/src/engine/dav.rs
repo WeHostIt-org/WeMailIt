@@ -90,7 +90,7 @@ impl DavClaim {
     }
 
     /// The claim for a discovery or sync of `id`; busy while another runs.
-    fn take(inner: &Arc<Inner>, id: AccountId) -> Result<Self> {
+    pub(super) fn take(inner: &Arc<Inner>, id: AccountId) -> Result<Self> {
         let mut busy = inner.dav_busy.lock().map_err(|_| dav_lock_poisoned())?;
         if busy.contains_key(&id) {
             return Err(Error::Busy(
@@ -136,7 +136,10 @@ impl DavClaim {
 
     /// Runs `work` until it ends or the claim is cancelled (the account's
     /// mail host is being changed).
-    async fn until_cancelled<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+    pub(super) async fn until_cancelled<T>(
+        &self,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
         let mut cancelled = self.cancelled.clone();
         tokio::select! {
             biased;
@@ -155,7 +158,7 @@ impl Drop for DavClaim {
 }
 
 /// A session with the account's DAV service, or why there is none.
-enum DavOpen {
+pub(super) enum DavOpen {
     Unavailable(DavUnavailable),
     SignInRefused,
     /// Signed in (as far as Basic tells before the first answer); the host
@@ -165,13 +168,13 @@ enum DavOpen {
 
 /// How an error of a DAV exchange ends the operation: a state, or an error
 /// worded for the service.
-enum Ended {
+pub(super) enum Ended {
     Unavailable(DavUnavailable),
     SignInRefused,
     Failed(Error),
 }
 
-fn ended(err: Error) -> Ended {
+pub(super) fn ended(err: Error) -> Ended {
     if let Some(reason) = unavailable(&err) {
         return Ended::Unavailable(reason);
     }
@@ -187,7 +190,7 @@ fn ended(err: Error) -> Ended {
     }
 }
 
-fn collection_not_found(id: DavCollectionId) -> Error {
+pub(super) fn collection_not_found(id: DavCollectionId) -> Error {
     Error::NotFound {
         what: "calendar or address book",
         id: id.0,
@@ -216,7 +219,7 @@ impl Scope {
     /// Opens a session with the DAV service of `account`'s mail host under
     /// the owner's connection limits, signing in with the saved mail user
     /// name and password, for an operation ending by `deadline`.
-    async fn open_dav(&self, account: &Account, deadline: Instant) -> Result<DavOpen> {
+    pub(super) async fn open_dav(&self, account: &Account, deadline: Instant) -> Result<DavOpen> {
         let connector = self.inner().dav.clone();
         // The policy first: a refused address is a state, and no password
         // is read for it.
@@ -259,7 +262,7 @@ impl Scope {
     }
 
     /// The storage caps of this engine.
-    fn dav_caps(&self) -> DavCaps {
+    pub(super) fn dav_caps(&self) -> DavCaps {
         let limits = &self.inner().limits;
         DavCaps::new(
             Cap {
@@ -351,7 +354,7 @@ impl Scope {
 
     /// The stored collection `id` of this owner, on an account this scope
     /// sees and on that account's current host.
-    async fn stored_collection(&self, id: DavCollectionId) -> Result<StoredCollection> {
+    pub(super) async fn stored_collection(&self, id: DavCollectionId) -> Result<StoredCollection> {
         let owner = self.owner.clone();
         let stored = self
             .db()

@@ -1,10 +1,11 @@
 # Contacts
 
 WeMailIt shows the address books on your Mailcow server (SOGo, CardDAV) and uses them
-when you write and read mail. This is **round one, "Read And Complete"**: WeMailIt
-reads your address books and never changes them. Contacts work in the web client
-(after a WeMailIt or Mail Account sign-in) and in the desktop app. Sample data and
-single sign-on sessions have no contacts.
+when you write and read mail. You can add, change and delete contacts in the address
+books you may change on the server; every change is saved on your mail server, so
+SOGo and your other devices see it too. Contacts work in the web client (after a
+WeMailIt or Mail Account sign-in) and in the desktop app. Sample data and single
+sign-on sessions have no contacts.
 
 ## The Contacts Window
 
@@ -13,7 +14,7 @@ Choose **Contacts** in the module rail (Ctrl+3), or in the menu on a phone.
 - **Address books** (left): every address book found for each of your mail
   accounts, with how many contacts it holds. **All Contacts** shows every book at once.
   Books shared with you that you cannot change on the server are marked **Read
-  Only**. In round one every book is read-only in WeMailIt. On a phone, and when the
+  Only**; WeMailIt changes nothing in them. On a phone, and when the
   window is narrow, the address books are in the drawer (**Address Books** in the top
   bar), as the mail folders are.
 - **The list** (middle): search by the start of any word of a name, company or
@@ -32,14 +33,92 @@ Choose **Contacts** in the module rail (Ctrl+3), or in the menu on a phone.
   opens the composer with that address in To; **New Message** is there only when you
   have a mail account to send from. Websites open in a new tab (web) or your default
   browser (desktop); only `http` and `https` addresses are links. The card also says
-  which address book and account it comes from, and why it cannot be changed: **Read
-  Only** for a book shared with you, **Read Only In This Version** for your own.
+  which address book and account it comes from. When a contact cannot be changed, the
+  card says why: the book is shared with you read only, or the card is in an old
+  vCard format (2.1) or written in a way WeMailIt cannot change safely. **Copy To My
+  Contacts** makes a copy you can change.
 - **Fields WeMailIt cannot show** (from other apps, or special labels) are counted on
   the card with a few examples: "2 more fields that WeMailIt cannot show (for example a
   social profile and related people). They stay unchanged on the server." When there
   are more than three, **Show What They Are** lists their names.
 - Leaving the Contacts window for Mail or Calendar and coming back keeps the address
   book, the search, the open contact and where the list was scrolled.
+
+### Adding And Changing Contacts
+
+- **New Contact** (in the list's toolbar) opens an empty card in the chosen address
+  book: name, company and title, email addresses, phone numbers, postal addresses,
+  birthday (the year is optional), website and notes. A contact needs a name, a
+  company or an email address. **Edit** on a card opens the same form with what the
+  card holds.
+- **Notes** can be up to 10,000 characters. A longer note written by another app is
+  shown but locked: WeMailIt never shortens it; change it where it was written. The
+  same goes for a name, company or title longer than 1,000 characters. A company
+  with departments from another app (`Acme;Sales`) can be renamed but not cleared
+  here, so the departments are not lost.
+- Mistakes are shown next to the field (an email address without `@`, the 31st of
+  April, a website that is not a web address); nothing is saved until they are fixed.
+- **Only what you change is written.** Fields WeMailIt cannot show (a social profile,
+  related people, a photo, labels from other apps) stay on the server exactly as they
+  were. A label you choose replaces only that line's label; the number or address on
+  that line stays exactly as written. If a card has the same number twice, removing
+  one removes one line. A very large card (more than 2,000 lines, or more than 200
+  of one kind such as phone numbers) is shown but cannot be edited here.
+- **Changed on the server meanwhile.** If the contact was changed elsewhere (in SOGo,
+  on your phone) after you opened it, WeMailIt saves nothing and shows **This Contact
+  Changed On The Server**, with your change and what is on the server now, field by
+  field. **Apply My Changes To The New Version** saves your changes onto the newer
+  version (yours win where both changed the same field; the other changes are kept;
+  something you removed that was changed on the server meanwhile stays);
+  **Discard My Changes** keeps the server's version. Nothing is written over without
+  you seeing it.
+- **Add To Contacts** from a message: click the sender's name, then **Add To
+  Contacts**. The name and address are filled in; choose the address book (**Save
+  In**) and save, or **Edit More Details…** to open the full form.
+- **Copy To My Contacts** on a card from a shared or read-only book saves a copy in
+  one of your own books. The original is not changed.
+- **Which address book comes first.** New Contact (outside a chosen book), Add To
+  Contacts and Copy To My Contacts start with your account's own address book: the
+  one SOGo makes for every user (its "Personal Address Book", whatever its name in
+  your language). WeMailIt knows it by its address on the mail server, never by its
+  name. Add To Contacts uses the account the message came to. When the mail server
+  does not show which book is yours, or yours is read-only, the first book you can
+  change is chosen. You can always pick another under **Save In**.
+- **Unsaved changes.** While a contact has changes you have not saved, leaving it asks
+  **Discard Your Changes?** (**Keep Editing** or **Discard Changes**): opening another
+  contact, Settings, signing out, and closing the window. In the browser, closing the
+  tab or reloading shows the browser's own question instead. Switching to Mail or
+  Calendar keeps your changes without asking.
+
+### Deleting And Recently Deleted
+
+- **Delete** on a card (or the Delete key in the list, also for several chosen
+  contacts, at most 100 at a time) asks first, then deletes the contact on your mail
+  server. The note at the bottom says what was deleted and offers **Undo**.
+- WeMailIt keeps a copy of every contact it deletes for 30 days under **Recently
+  Deleted** (in the address books on the left). **Restore** puts one back in its
+  address book. A contact deleted elsewhere (in SOGo) is not kept here.
+- **No copy, no delete.** The copy is stored before the server is asked. If it cannot
+  be stored (Recently Deleted keeps at most 1,000 contacts and 64 MB per account), the
+  contact is not deleted and the note says so. If the server does not answer, the
+  delete may have happened, so the copy stays under Recently Deleted. Copies older
+  than 30 days are removed when contacts sync.
+- A contact that was changed on the server after you opened it is not deleted; the
+  newer version is shown instead.
+- Restore does not write over anything: if a contact is at the same place on the
+  server again, or its address book is gone or read only now, the copy stays and the
+  note says so.
+
+### Export
+
+**Export As vCard File…** (in a card's menu, the list's menu, or for the chosen
+contacts) saves the contacts as one `.vcf` file, exactly as they are stored, byte for
+byte. In the web client the browser downloads it; the desktop app asks where to save
+it. A whole address book, or at most 500 contacts at once, can be exported, up to 8 MB
+of cards; a bigger export is refused (choose fewer contacts). A stored card that is
+not UTF-8 text is left out, and the note says how many were. The file is named after
+the contact or address book, with characters Windows does not allow in file names
+replaced.
 
 ### Syncing
 
@@ -115,19 +194,20 @@ Android). The desktop app offers only Copy. The address books are in the drawer
 
 Your contacts and your Recently Written To are yours alone. Nobody else on the
 WeMailIt server can see them, and a Mail Account sign-in sees only the contacts of
-that mail account. Contact details are not written to logs. Everything on a card is
-shown as plain text.
+that mail account. Contact details are not written to logs; the server's audit log
+records only that a contact was added, changed or deleted, in which account and
+address book, never a name or an address. Everything on a card is shown as plain
+text.
 
 ## Not Supported Yet
 
-- Adding, editing or deleting contacts, and **Add To Contacts** from a message
-  (round two).
 - Merging duplicate contacts.
+- Adding or changing photos (photos already on a card stay as they are).
+- Importing vCard files.
 - Contact lists (groups): lists on the server are left out of the window, the
   suggestions and the counts; the All / People / Lists filter comes with them (round
   three).
 - The **Everyone At …** directory of your mail domain.
-- Importing and exporting vCard files.
 - Photos in the list rows (the list shows initials; the card shows the photo).
 - Photos stored at a web address (only photos inside the card are shown), and photos
   over 1 MiB or 16 million pixels.
@@ -135,5 +215,5 @@ shown as plain text.
 - Call and New Event in the contact sidebar of the mail window.
 - Calendars here (they have a window of their own: see [Calendar](calendar.md)).
 
-Nothing here has met a real Mailcow (SOGo) server yet: discovery and sync were tested
-against a fake server shaped like SOGo.
+Nothing here has met a real Mailcow (SOGo) server yet: discovery, sync and changes
+were tested against a fake server shaped like SOGo.

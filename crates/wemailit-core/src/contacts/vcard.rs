@@ -1,7 +1,7 @@
 //! Reading vCard 3.0 (RFC 2426) and 4.0 (RFC 6350) for showing contacts.
 //!
-//! Round one only reads: nothing here writes a card, and the stored item
-//! stays exactly as the server sent it ([`crate::dav::DavItem::raw`]). The
+//! This module only reads (changes are written line by line by
+//! [`super::edit`]), and the stored item stays exactly as the server sent it ([`crate::dav::DavItem::raw`]). The
 //! reader is written for hostile input:
 //!
 //! - Lines are unfolded on bytes (a fold may split a UTF-8 sequence), then
@@ -307,25 +307,25 @@ pub enum ReadCard {
 
 /// One parameter of a property: its upper-case name and its values.
 #[derive(Debug)]
-struct Param {
-    name: String,
-    values: Vec<String>,
+pub(crate) struct Param {
+    pub(crate) name: String,
+    pub(crate) values: Vec<String>,
 }
 
 /// One logical (unfolded) content line.
 #[derive(Debug)]
-struct Line<'a> {
-    group: Option<String>,
+pub(crate) struct Line<'a> {
+    pub(crate) group: Option<String>,
     /// Upper case.
-    name: String,
-    params: Vec<Param>,
-    value: &'a str,
+    pub(crate) name: String,
+    pub(crate) params: Vec<Param>,
+    pub(crate) value: &'a str,
 }
 
 impl Line<'_> {
     /// All values of parameter `name` (upper case), lower-cased; bare 2.1
     /// parameters count as `TYPE`.
-    fn param(&self, name: &str) -> Vec<String> {
+    pub(crate) fn param(&self, name: &str) -> Vec<String> {
         self.params
             .iter()
             .filter(|p| p.name == name)
@@ -335,7 +335,7 @@ impl Line<'_> {
 
     /// Whether the value is in an encoding or character set this reader
     /// does not decode (photos are handled on their own).
-    fn undecodable(&self) -> bool {
+    pub(crate) fn undecodable(&self) -> bool {
         let charset_bad = self
             .param("CHARSET")
             .iter()
@@ -504,7 +504,7 @@ fn unfold(raw: &[u8]) -> Result<Vec<Vec<u8>>, Unreadable> {
 }
 
 /// Splits `text` on `sep` outside double quotes.
-fn split_unquoted(text: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_unquoted(text: &str, sep: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut quoted = false;
     let mut start = 0;
@@ -548,7 +548,7 @@ fn param_value(text: &str) -> String {
 }
 
 /// Parses one logical line; `None` when it is not a content line.
-fn parse_line(raw: &str) -> Option<Line<'_>> {
+pub(crate) fn parse_line(raw: &str) -> Option<Line<'_>> {
     // The name and parameters end at the first colon outside quotes.
     let mut quoted = false;
     let mut colon = None;
@@ -618,7 +618,7 @@ fn parse_line(raw: &str) -> Option<Line<'_>> {
 }
 
 /// Splits a value on `sep` where it is not escaped with a backslash.
-fn split_escaped(value: &str, sep: char) -> Vec<&str> {
+pub(crate) fn split_escaped(value: &str, sep: char) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut escaped = false;
@@ -645,7 +645,7 @@ fn cut_chars(text: &str, max: usize) -> &str {
 }
 
 /// A text value with its escapes resolved (`\n`, `\,`, `\;`, `\\`).
-fn unescape(value: &str) -> String {
+pub(crate) fn unescape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars();
     while let Some(c) = chars.next() {
@@ -772,7 +772,7 @@ pub(crate) fn website(text: &str) -> Option<String> {
     (ok && out.chars().count() <= MAX_URL_CHARS).then_some(out)
 }
 
-fn days_in(month: u8, year: Option<u16>) -> u8 {
+pub(crate) fn days_in(month: u8, year: Option<u16>) -> u8 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,

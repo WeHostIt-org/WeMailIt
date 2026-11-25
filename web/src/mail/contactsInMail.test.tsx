@@ -142,7 +142,7 @@ describe("the sender card", () => {
     expect(card).toHaveTextContent("sender@example.test");
     expect(card).toHaveTextContent("In Personal");
     expect(within(card).getByRole("button", { name: "New Message" })).toHaveFocus();
-    // Round 2: no Add To Contacts. Open Contact goes to the Contacts window.
+    // Saved already: no Add To Contacts. Open Contact goes to the Contacts window.
     expect(within(card).queryByRole("button", { name: /Add To Contacts/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Open Contact" })).toBeInTheDocument();
     fireEvent.click(within(card).getByRole("button", { name: "Copy Address" }));
@@ -162,6 +162,154 @@ describe("the sender card", () => {
     const composer = await screen.findByRole("region", { name: "New Message" });
     expect(within(composer).getByText("Sam Sender")).toBeInTheDocument();
     expect(within(composer).getByText("sender@example.test")).toBeInTheDocument();
+  });
+
+  it("adds a sender to Personal, and the message list shows the saved name", async () => {
+    const fake = await openMail();
+    fireEvent.click(
+      (await screen.findAllByRole("option", { name: /^Test Sender/ }))[0] as HTMLElement,
+    );
+    const sender = (
+      await screen.findAllByRole("button", { name: "Test Sender" })
+    )[0] as HTMLElement;
+    fireEvent.click(sender);
+    const card = screen.getByRole("dialog", { name: "Test Sender" });
+    fireEvent.click(within(card).getByRole("button", { name: "Add To Contacts" }));
+    const dlg = await screen.findByRole("dialog", { name: "Add To Contacts" });
+    const name = within(dlg).getByLabelText("Name");
+    expect(name).toHaveValue("Test Sender");
+    expect(dlg).toHaveTextContent("sender@example.test");
+    expect(within(dlg).getByLabelText("Save In")).toHaveValue("b1");
+    // Only your own books are offered.
+    expect(within(dlg).queryByRole("option", { name: /Shared With You/ })).toBeNull();
+    fireEvent.change(name, { target: { value: "Sam Sender" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Add Contact" }));
+    expect(
+      await screen.findByText(
+        "Sam Sender added to Personal. The message list now shows the saved name.",
+      ),
+    ).toBeInTheDocument();
+    const created = fake.exchanges.find(
+      (e) => e.method === "POST" && e.path === "/mail/address-books/b1/contacts",
+    );
+    expect(created?.request).toMatchObject({
+      fields: {
+        given: "Sam",
+        family: "Sender",
+        emails: [{ label: { kind: "other" }, value: "sender@example.test" }],
+      },
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole("option", { name: /^Sam Sender/ }).length).toBeGreaterThan(0);
+    });
+  });
+
+  it("says when an added sender was saved on the mail server but not kept here yet", async () => {
+    const fake = await openMail();
+    fake.contacts.notKeptNext = true;
+    fireEvent.click(
+      (await screen.findAllByRole("option", { name: /^Test Sender/ }))[0] as HTMLElement,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "Test Sender" }))[0] as HTMLElement,
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Test Sender" })).getByRole("button", {
+        name: "Add To Contacts",
+      }),
+    );
+    const dlg = await screen.findByRole("dialog", { name: "Add To Contacts" });
+    // The account the message came to, said beside Save In.
+    expect(dlg).toHaveTextContent("The address book of the account this message came to.");
+    fireEvent.click(within(dlg).getByRole("button", { name: "Add Contact" }));
+    expect(
+      await screen.findByText(
+        "Test Sender added to Personal on the mail server. The message list shows the saved name after the next sync.",
+      ),
+    ).toBeInTheDocument();
+    // Not a failure: the dialog closed and nothing invites a second save.
+    expect(screen.queryByRole("dialog", { name: "Add To Contacts" })).toBeNull();
+    expect(
+      fake.exchanges.filter((e) => e.method === "POST" && e.path.endsWith("/contacts")),
+    ).toHaveLength(1);
+  });
+
+  it("opens the full editor from Add To Contacts with Edit More Details…", async () => {
+    await openMail();
+    fireEvent.click(
+      (await screen.findAllByRole("option", { name: /^Test Sender/ }))[0] as HTMLElement,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "Test Sender" }))[0] as HTMLElement,
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Test Sender" })).getByRole("button", {
+        name: "Add To Contacts",
+      }),
+    );
+    const dlg = await screen.findByRole("dialog", { name: "Add To Contacts" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Edit More Details…" }));
+    const editor = await screen.findByRole("region", { name: "Contact Editor" });
+    expect(within(editor).getByLabelText("First Name")).toHaveValue("Test");
+    expect(within(editor).getByLabelText("Last Name")).toHaveValue("Sender");
+    expect(within(editor).getByLabelText("Email Address 1")).toHaveValue("sender@example.test");
+  });
+
+  it("asks before Settings or signing out would drop a contact being edited", async () => {
+    const fake = await openMail();
+    fireEvent.click(
+      (await screen.findAllByRole("option", { name: /^Test Sender/ }))[0] as HTMLElement,
+    );
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: "Test Sender" }))[0] as HTMLElement,
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Test Sender" })).getByRole("button", {
+        name: "Add To Contacts",
+      }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Add To Contacts" })).getByRole("button", {
+        name: "Edit More Details…",
+      }),
+    );
+    const editor = await screen.findByRole("region", { name: "Contact Editor" });
+    fireEvent.change(within(editor).getByLabelText("Job Title"), { target: { value: "Writer" } });
+    // Mail keeps the window (and the draft) in the page: no question.
+    const rail = screen.getByRole("navigation", { name: "Modules" });
+    fireEvent.click(within(rail).getByRole("button", { name: "Mail" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    fireEvent.click(within(rail).getByRole("button", { name: "Contacts" }));
+    expect(
+      within(await screen.findByRole("region", { name: "Contact Editor" })).getByLabelText(
+        "Job Title",
+      ),
+    ).toHaveValue("Writer");
+    // Settings closes the window: it asks first, and Keep Editing keeps everything.
+    fireEvent.click(within(rail).getByRole("button", { name: "Settings" }));
+    const ask = await screen.findByRole("alertdialog", { name: "Discard Your Changes?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep Editing" }));
+    expect(
+      within(screen.getByRole("region", { name: "Contact Editor" })).getByLabelText("Job Title"),
+    ).toHaveValue("Writer");
+    // Signing out asks too, and is not shown as a failure.
+    fireEvent.click(screen.getByRole("button", { name: /^Account:/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Sign Out" }));
+    const ask2 = await screen.findByRole("alertdialog", { name: "Discard Your Changes?" });
+    expect(screen.queryByText("Could not sign out. Try again.")).toBeNull();
+    fireEvent.click(within(ask2).getByRole("button", { name: "Keep Editing" }));
+    expect(screen.getByRole("region", { name: "Contact Editor" })).toBeInTheDocument();
+    expect(fake.exchanges.some((e) => e.path.includes("logout"))).toBe(false);
+    // Discard Changes: on to Settings, the draft gone.
+    fireEvent.click(within(rail).getByRole("button", { name: "Settings" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog", { name: "Discard Your Changes?" })).getByRole(
+        "button",
+        { name: "Discard Changes" },
+      ),
+    );
+    expect(await screen.findByRole("button", { name: "Back To Mail" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Contact Editor" })).toBeNull();
   });
 
   it("offers Open Contact for a saved address when the Contacts window is there", () => {

@@ -267,6 +267,17 @@ fn collection_current(
         .is_some())
 }
 
+/// [`collection_current`] for the other store modules.
+pub(super) fn collection_is_current(
+    conn: &Connection,
+    owner: &OwnerId,
+    account: AccountId,
+    id: DavCollectionId,
+    host: &str,
+) -> Result<bool> {
+    collection_current(conn, owner, account, id, host)
+}
+
 /// The use of collection `id`, of account `account`, and of all of
 /// `owner`'s accounts, from the running totals.
 fn usage(
@@ -766,5 +777,6 @@ pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) 
         "DELETE FROM recent_recipients WHERE account_id = ?1",
         [id.0],
     )?;
+    tx.execute("DELETE FROM contact_deleted WHERE account_id = ?1", [id.0])?;
     Ok(())
 }

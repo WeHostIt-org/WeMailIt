@@ -23,6 +23,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wemailit_core::contacts::edit::{ContactFields, FieldEntry};
 use wemailit_core::contacts::vcard::{
     Card, CardProblem, CardVersion, Label, LabelKind, PhotoProblem, Unreadable,
 };
@@ -94,10 +95,13 @@ pub struct AddressBookView {
     /// Its name on the mail server (show as text only), or the last part of
     /// its address when it has none.
     pub name: String,
-    /// The mail server does not let this account change it. Every address
-    /// book is read-only in WeMailIt for now; this says whether it is on the
-    /// server too.
+    /// The mail server does not let this account change it: WeMailIt
+    /// refuses every change to it.
     pub read_only: bool,
+    /// The account's own default address book (`SOGo`'s `personal` book,
+    /// told from its address on the mail server, never from its name). At
+    /// most one per account; `false` for every book when it cannot be told.
+    pub personal: bool,
     /// Contacts stored (lists left out).
     pub contacts: u32,
     /// When it was last brought up to date completely (Unix seconds).
@@ -303,6 +307,7 @@ fn books_view(list: Vec<AccountBooks>) -> AddressBooksView {
                         account_id: b.account.0.to_string(),
                         name: b.name,
                         read_only: b.read_only,
+                        personal: b.personal,
                         contacts: b.contacts,
                         last_synced_at: b.last_synced_at,
                     })
@@ -598,9 +603,115 @@ pub struct ContactView {
     /// Why the card cannot be read: `not_vcard`, `encoding`, `nested` or
     /// `too_long`. It stays on the server unchanged.
     pub unreadable: Option<String>,
+    /// The version read (the server's `ETag`): sent back with a change.
+    pub revision: Option<String>,
+    /// WeMailIt can change this card.
+    pub editable: bool,
+    /// Why not: `read_only_book`, `unreadable`, `old_version`,
+    /// `undecodable`, `no_version`, `too_large` or `not_kept`.
+    pub not_editable: Option<String>,
+    /// What the editor starts from (`null` when not editable): sent back
+    /// unchanged as `base`.
+    pub fields: Option<ContactFieldsView>,
+    /// Fields the editor must send back unchanged.
+    pub locked_fields: Vec<String>,
 }
 
-fn contact_view(c: ContactCard) -> ContactView {
+/// The server's `FieldEntryView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldEntryView {
+    /// Its label.
+    pub label: LabelView,
+    /// The address or number.
+    pub value: String,
+}
+
+/// The server's `AddressEntryView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressEntryView {
+    /// Its label.
+    pub label: LabelView,
+    /// Street lines.
+    pub street: String,
+    /// City.
+    pub locality: String,
+    /// Region or state.
+    pub region: String,
+    /// Postal code.
+    pub code: String,
+    /// Country.
+    pub country: String,
+}
+
+/// The server's `ContactFieldsView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContactFieldsView {
+    /// Given name.
+    pub given: String,
+    /// Family name.
+    pub family: String,
+    /// Middle names.
+    pub additional: String,
+    /// Nickname.
+    pub nickname: String,
+    /// Company.
+    pub company: String,
+    /// Job title.
+    pub title: String,
+    /// Email addresses.
+    pub emails: Vec<FieldEntryView>,
+    /// Phone numbers.
+    pub phones: Vec<FieldEntryView>,
+    /// Postal addresses.
+    pub addresses: Vec<AddressEntryView>,
+    /// Birthday.
+    pub birthday: Option<BirthdayView>,
+    /// Website.
+    pub website: String,
+    /// Notes.
+    pub note: String,
+}
+
+pub(super) fn fields_view(f: &ContactFields) -> ContactFieldsView {
+    let entry = |e: &FieldEntry| FieldEntryView {
+        label: label_view(&e.label),
+        value: e.value.clone(),
+    };
+    ContactFieldsView {
+        given: f.given.clone(),
+        family: f.family.clone(),
+        additional: f.additional.clone(),
+        nickname: f.nickname.clone(),
+        company: f.company.clone(),
+        title: f.title.clone(),
+        emails: f.emails.iter().map(entry).collect(),
+        phones: f.phones.iter().map(entry).collect(),
+        addresses: f
+            .addresses
+            .iter()
+            .map(|a| AddressEntryView {
+                label: label_view(&a.label),
+                street: a.street.clone(),
+                locality: a.locality.clone(),
+                region: a.region.clone(),
+                code: a.code.clone(),
+                country: a.country.clone(),
+            })
+            .collect(),
+        birthday: f.birthday.map(|b| BirthdayView {
+            year: b.year,
+            month: b.month,
+            day: b.day,
+        }),
+        website: f.website.clone(),
+        note: f.note.clone(),
+    }
+}
+
+pub(super) fn contact_view(c: ContactCard) -> ContactView {
     let (card, unreadable) = match c.card {
         Ok(card) => (Some(card_view(*card)), None),
         Err(why) => (
@@ -621,6 +732,13 @@ fn contact_view(c: ContactCard) -> ContactView {
         book_name: c.book_name,
         card,
         unreadable,
+        revision: c.revision,
+        editable: c.editable.is_ok(),
+        not_editable: c.editable.err().map(|why| why.as_str().to_owned()),
+        locked_fields: c.fields.as_ref().map_or_else(Vec::new, |f| {
+            f.locked.iter().map(|l| (*l).to_owned()).collect()
+        }),
+        fields: c.fields.as_ref().map(|f| fields_view(&f.fields)),
     }
 }
 

@@ -577,6 +577,31 @@ fn letters_and_book_names() {
 }
 
 #[test]
+fn the_personal_book_is_told_from_its_address_not_its_name() {
+    use super::is_personal_href;
+    let home = "/SOGo/dav/ada/Contacts/";
+    assert!(is_personal_href("/SOGo/dav/ada/Contacts/personal/", home));
+    assert!(is_personal_href("/SOGo/dav/ada/Contacts/personal", home));
+    assert!(is_personal_href(
+        "/SOGo/dav/ada/Contacts/personal/",
+        "/SOGo/dav/ada/Contacts"
+    ));
+    // Percent-encoded letters are the same path.
+    assert!(is_personal_href("/SOGo/dav/ada/Contacts/p%65rsonal/", home));
+    for other in [
+        "/SOGo/dav/ada/Contacts/Personal/",
+        "/SOGo/dav/ada/Contacts/bob_personal/",
+        "/SOGo/dav/ada/Contacts/personal2/",
+        "/SOGo/dav/ada/Contacts/team/personal/",
+        "/SOGo/dav/ada/Contactspersonal/",
+        "/SOGo/dav/ada/Contacts/",
+        "/SOGo/dav/bob/Contacts/personal/",
+    ] {
+        assert!(!is_personal_href(other, home), "{other}");
+    }
+}
+
+#[test]
 fn words_start_where_words_start() {
     let words = query_words("  MIR  oka ");
     assert_eq!(words, ["mir", "oka"]);
@@ -877,13 +902,17 @@ async fn address_books_list_only_shown_books_with_their_contacts() {
     let env = env().await;
     let all = env.handle.address_books().await.unwrap();
     assert_eq!(all.len(), 1);
-    let books: Vec<(&str, bool, u32)> = all[0]
+    let books: Vec<(&str, bool, bool, u32)> = all[0]
         .books
         .iter()
-        .map(|b| (b.name.as_str(), b.read_only, b.contacts))
+        .map(|b| (b.name.as_str(), b.read_only, b.personal, b.contacts))
         .collect();
-    // Lists are not counted; the hidden book is not listed.
-    assert_eq!(books, [("Personal", false, 5), ("Team", true, 1)]);
+    // Lists are not counted; the hidden book is not listed; the book at
+    // `<home>/personal/` is the account's own.
+    assert_eq!(
+        books,
+        [("Personal", false, true, 5), ("Team", true, false, 1)]
+    );
     assert_eq!(all[0].sync.contacts, 6);
     assert_eq!(all[0].sync.state, super::ContactsSyncState::Idle);
 }

@@ -147,6 +147,9 @@ pub struct Policies {
     /// Contacts syncs started (`POST /mail/accounts/{accountId}/contacts/sync`)
     /// per signed-in user; each finds and downloads address books.
     pub mail_contacts_sync: WindowLimit,
+    /// Contacts changes (new, changed, copied, deleted, restored, and
+    /// exports) per signed-in user; each change is written to a mail server.
+    pub mail_contacts_write: WindowLimit,
     /// Calendar reads and show/hide (`/mail/calendars`, events of a range,
     /// one event, the sync status) per signed-in user. Nothing here asks a
     /// server: it bounds the store and expansion work.
@@ -261,6 +264,7 @@ impl Default for Policies {
                 max: 20,
                 window: 5 * 60,
             },
+            mail_contacts_write: WindowLimit::per_minute(60),
             mail_calendar: WindowLimit::per_minute(300),
             mail_calendar_sync: WindowLimit {
                 max: 20,
@@ -334,6 +338,8 @@ pub enum Scope {
     MailContactsComplete,
     /// Contacts syncs started per signed-in user.
     MailContactsSync,
+    /// Contacts changes and exports per signed-in user.
+    MailContactsWrite,
     /// Calendar reads per signed-in user.
     MailCalendar,
     /// Calendar syncs started per signed-in user.
