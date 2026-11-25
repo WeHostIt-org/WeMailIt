@@ -546,6 +546,60 @@ UPDATE dav_collections
    SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
  WHERE kind = 'contacts';
 ",
+    // 10: calendars (`crate::calendar`). `calendar_events` holds, per
+    //    stored item of a calendar, one row per event of it (the series and
+    //    each changed occurrence): its span in UTC seconds (floating and
+    //    all-day ones widened; a series without an end reaches
+    //    9223372036854775807), what a range needs (`data`, JSON) and what
+    //    the details need (`details`, JSON), written in the same
+    //    transaction as the item and removed with it by the foreign key.
+    //    Ranges are read by `(collection_id, span_end)`: past events end
+    //    before the range and are never visited. `dav_consent` remembers
+    //    that a person asked for calendars once (Find Calendars). Calendar
+    //    items stored before the index existed are dropped with their sync
+    //    state (no release ever stored any).
+    r"
+CREATE TABLE calendar_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id       INTEGER NOT NULL REFERENCES dav_items(id) ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    span_start    INTEGER NOT NULL,
+    span_end      INTEGER NOT NULL,
+    data          TEXT    NOT NULL,
+    details       TEXT    NOT NULL
+);
+CREATE INDEX calendar_events_item ON calendar_events (item_id);
+CREATE INDEX calendar_events_span ON calendar_events (collection_id, span_end);
+CREATE INDEX calendar_events_account ON calendar_events (account_id);
+
+CREATE TABLE dav_consent (
+    owner TEXT    NOT NULL,
+    kind  TEXT    NOT NULL,
+    at    INTEGER NOT NULL,
+    PRIMARY KEY (owner, kind)
+);
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'calendar');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'calendar';
+",
+    // 11: each event of an item gets its key (`event_key`, a digest of its
+    //    UID and RECURRENCE-ID), so an item changed on the server updates
+    //    its rows in place and every event keeps its id. The index format
+    //    changed too (a series' last start, sorted lists): calendar items
+    //    are dropped with their sync state and fetched again.
+    r"
+ALTER TABLE calendar_events ADD COLUMN event_key TEXT NOT NULL DEFAULT '';
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'calendar');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'calendar';
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

@@ -147,6 +147,13 @@ pub struct Policies {
     /// Contacts syncs started (`POST /mail/accounts/{accountId}/contacts/sync`)
     /// per signed-in user; each finds and downloads address books.
     pub mail_contacts_sync: WindowLimit,
+    /// Calendar reads and show/hide (`/mail/calendars`, events of a range,
+    /// one event, the sync status) per signed-in user. Nothing here asks a
+    /// server: it bounds the store and expansion work.
+    pub mail_calendar: WindowLimit,
+    /// Calendar syncs started (`POST /mail/accounts/{accountId}/calendars/sync`)
+    /// per signed-in user; each finds and downloads calendars.
+    pub mail_calendar_sync: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -172,6 +179,7 @@ impl WindowLimit {
 }
 
 impl Default for Policies {
+    #[allow(clippy::too_many_lines)] // one entry per policy
     fn default() -> Self {
         Self {
             login_ip_attempts: WindowLimit {
@@ -253,6 +261,11 @@ impl Default for Policies {
                 max: 20,
                 window: 5 * 60,
             },
+            mail_calendar: WindowLimit::per_minute(300),
+            mail_calendar_sync: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -321,6 +334,10 @@ pub enum Scope {
     MailContactsComplete,
     /// Contacts syncs started per signed-in user.
     MailContactsSync,
+    /// Calendar reads per signed-in user.
+    MailCalendar,
+    /// Calendar syncs started per signed-in user.
+    MailCalendarSync,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

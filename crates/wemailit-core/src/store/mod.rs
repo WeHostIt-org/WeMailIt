@@ -16,15 +16,17 @@
 //! lookup under the account's lock; they are never reached with a caller's id.
 
 mod actions;
+mod calendar;
 mod contacts;
 mod dav;
 mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
+pub(crate) use calendar::RangeRows;
 pub(crate) use contacts::Visible;
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
-pub(crate) use dav::{Cap, DavCaps, NewItem, StoredCollection, SyncEnd, SyncState};
+pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -381,6 +383,40 @@ impl Store {
         result
     }
 
+    /// Rolls back a transaction a panic left open (the engine calls it when
+    /// it takes the writer back after a panic), and clears the deadline and
+    /// the interrupt flag.
+    pub(crate) fn roll_back_open_transaction(&mut self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        self.deadline.store(0, Ordering::Relaxed);
+        *self
+            .interrupt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Opens a transaction and leaves it open, as an operation that panics
+    /// mid-way would (tests).
+    #[cfg(test)]
+    pub(crate) fn begin_and_leave_open_for_tests(&mut self) -> Result<()> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE half_done (x INTEGER);")?;
+        Ok(())
+    }
+
+    /// Whether no transaction is open, and whether `half_done` exists (tests).
+    #[cfg(test)]
+    pub(crate) fn idle_and_half_done_for_tests(&self) -> Result<(bool, bool)> {
+        let exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'half_done'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((self.conn.is_autocommit(), exists > 0))
+    }
+
     /// Opens a private in-memory database.
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
@@ -563,6 +599,13 @@ impl Store {
         let n = tx.execute(
             "DELETE FROM accounts WHERE id = ?1 AND owner = ?2",
             params![id.0, owner.as_str()],
+        )?;
+        // The owner's last account gone: "asked for calendars once" goes
+        // too, so a later account is not searched without a new request.
+        tx.execute(
+            "DELETE FROM dav_consent WHERE owner = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM accounts WHERE owner = ?1)",
+            [owner.as_str()],
         )?;
         tx.commit()?;
         Ok(n > 0)

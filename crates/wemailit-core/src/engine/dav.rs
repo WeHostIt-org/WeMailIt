@@ -38,7 +38,7 @@ use crate::dav::{
 use crate::error::{Error, Result};
 use crate::model::{Account, AccountId, DavCollectionId, Paging};
 use crate::secret::SecretKind;
-use crate::store::{Cap, DavCaps, NewItem, StoredCollection, SyncEnd, SyncState};
+use crate::store::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};
 
 /// Most items in one page of [`Scope::dav_items`].
 pub(crate) const MAX_ITEMS_PAGE: u32 = 100;
@@ -512,16 +512,28 @@ impl Scope {
             let owner = self.owner.clone();
             let host = target.host.to_owned();
             let items = batch.items;
+            // Read the cards or events first, on the blocking pool and
+            // without the store's writer (S1: never parse under the lock).
+            let kind = target.stored.public.kind;
+            let (items, indexes) = tokio::task::spawn_blocking(move || {
+                let indexes: Vec<ItemIndex> =
+                    items.iter().map(|i| ItemIndex::of(kind, &i.body)).collect();
+                (items, indexes)
+            })
+            .await
+            .map_err(|_| Error::Internal("reading the fetched items stopped".into()))?;
             let (done, items) = self
                 .db()
                 .call(move |s| {
                     let new: Vec<NewItem<'_>> = items
                         .iter()
-                        .map(|i| NewItem {
+                        .zip(&indexes)
+                        .map(|(i, index)| NewItem {
                             href: &i.href,
                             key: &i.key,
                             etag: i.etag.as_deref(),
                             raw: &i.body,
+                            index,
                         })
                         .collect();
                     let done = s.store_dav_items(&owner, account, id, &host, &new, caps)?;

@@ -33,6 +33,7 @@ import {
 import {
   ApiError,
   type ContactQueryWire,
+  type EventRangeRequest,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
   type FlagsRequestWire,
@@ -316,6 +317,37 @@ export class TauriMailExchange implements MailExchange {
 
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
     return this.call("mail_contacts_forget_recent", () => ({ request }));
+  }
+
+  calendars(): Promise<Reply> {
+    return this.call("mail_calendars", () => ({}));
+  }
+
+  syncCalendars(accountId: string): Promise<Reply> {
+    return this.call("mail_calendar_sync", () => ({ accountId: id(accountId) }));
+  }
+
+  calendarSyncStatus(accountId: string): Promise<Reply> {
+    return this.call("mail_calendar_sync_status", () => ({ accountId: id(accountId) }));
+  }
+
+  setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply> {
+    return this.call("mail_calendar_set_shown", () => ({
+      calendarId: id(calendarId),
+      request: { shown: request.shown },
+    }));
+  }
+
+  events(range: EventRangeRequest): Promise<Reply> {
+    return this.call("mail_calendar_events", () => ({
+      from: range.from,
+      to: range.to,
+      timeZone: range.timeZone,
+    }));
+  }
+
+  event(eventId: string): Promise<Reply> {
+    return this.call("mail_calendar_event", () => ({ eventId: id(eventId) }));
   }
 }
 

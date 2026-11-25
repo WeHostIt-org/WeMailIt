@@ -244,6 +244,11 @@ describe("contract with api/openapi.json", () => {
       "/mail/contacts/complete",
       "/mail/contacts/senders",
       "/mail/contacts/recent/forget",
+      "/mail/calendars",
+      "/mail/accounts/{accountId}/calendars/sync",
+      "/mail/calendars/{calendarId}/shown",
+      "/mail/calendars/events",
+      "/mail/calendars/events/{eventId}",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -291,11 +296,15 @@ describe("contract with api/openapi.json", () => {
     // Contacts: query, complete and senders are POSTs only so their words travel in the
     // body; the contacts sync changes only WeMailIt's own copy, and forgetting changes
     // only the person's own Recently Written To. No address book is ever written.
+    // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
+    // show/hide is WeMailIt's own choice; no calendar or event is ever written.
     expect(mail.sort()).toEqual([
+      "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
       "POST /mail/accounts/{accountId}/filters/apply",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
+      "POST /mail/calendars/{calendarId}/shown",
       "POST /mail/contacts/complete",
       "POST /mail/contacts/query",
       "POST /mail/contacts/recent/forget",
@@ -1236,6 +1245,103 @@ describe("contract with api/openapi.json", () => {
     fake.contacts.forbidden = true;
     await expect(mail.addressBooks?.()).rejects.toMatchObject({ status: 403 });
     expectContract(fake);
+  });
+
+  it("calendar: every request and answer matches, in every sync state", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    // Nothing before the person asks for calendars.
+    const before = await mail.calendars?.();
+    expect(before).toMatchObject({ found: false });
+    expect(before?.accounts[0]).toMatchObject({
+      accountId: "a1",
+      calendars: [],
+      sync: { state: "idle" },
+    });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(false);
+    await mail.calendars?.({ byItself: true });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    // A sync that runs, then finishes.
+    fake.calendar.runningPolls = 1;
+    expect(await mail.syncCalendars?.("a1")).toMatchObject({ state: "running", finding: true });
+    expect(await mail.calendarSyncStatus?.("a1", { byItself: true })).toMatchObject({
+      state: "running",
+    });
+    expect(await mail.calendarSyncStatus?.("a1")).toMatchObject({
+      state: "finished",
+      outcome: "synced",
+      complete: true,
+    });
+    fake.calendar.runningPolls = 0;
+    const after = await mail.calendars?.();
+    expect(after?.found).toBe(true);
+    const cals = after?.accounts[0]?.calendars ?? [];
+    expect(cals.length).toBeGreaterThan(0);
+    // Shared (read-only) calendars start hidden.
+    expect(cals.filter((c) => c.readOnly && !c.shown).length).toBeGreaterThan(0);
+    const hiddenOne = cals.find((c) => !c.shown);
+    if (!hiddenOne) throw new Error("a hidden calendar");
+    expect(await mail.setCalendarShown?.(hiddenOne.id, true)).toMatchObject({
+      id: hiddenOne.id,
+      shown: true,
+    });
+    await expect(mail.setCalendarShown?.("not-mine", true)).rejects.toMatchObject({ status: 404 });
+    // A range of events, in a time zone; then one event.
+    const from = fake.now - 7 * 86_400;
+    const range = await mail.events?.({
+      from,
+      to: fake.now + 7 * 86_400,
+      timeZone: "Europe/Berlin",
+    });
+    expect(range?.occurrences.length).toBeGreaterThan(0);
+    await mail.events?.({ from, to: from + 86_400, timeZone: "UTC" }, { byItself: true });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    const first = range?.occurrences[0];
+    if (!first) throw new Error("an occurrence");
+    expect(await mail.event?.(first.eventId)).toMatchObject({ id: first.eventId });
+    await expect(mail.event?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    // Ranges the server refuses.
+    await expect(mail.events?.({ from, to: from, timeZone: "UTC" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      mail.events?.({ from, to: from + 63 * 86_400, timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.events?.({ from, to: from + 86_400, timeZone: "Not A Zone!" }),
+    ).rejects.toMatchObject({ status: 422 });
+    // Every outcome a sync can end with.
+    for (const outcome of [
+      "none_found",
+      "sign_in_refused",
+      "unavailable",
+      "too_large_to_keep",
+      "failed",
+    ] as const) {
+      fake.calendar.nextOutcomes.push(outcome);
+      expect(await mail.syncCalendars?.("a1")).toMatchObject({ state: "finished", outcome });
+    }
+    await expect(mail.syncCalendars?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    fake.calendar.throttleNext = 1;
+    await expect(mail.syncCalendars?.("a1")).rejects.toMatchObject({ status: 429 });
+    fake.calendar.forbidden = true;
+    await expect(mail.calendars?.()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+  });
+
+  it("calendar: one person never sees another's calendars", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const mine = (await mail.calendars?.())?.accounts[0]?.calendars ?? [];
+    expect(mine.length).toBeGreaterThan(0);
+    await auth.logout();
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    const theirs = await mail.calendars?.();
+    expect(theirs?.found).toBe(false);
+    expect(theirs?.accounts.flatMap((a) => a.calendars) ?? []).toEqual([]);
   });
 
   it("contacts: one person never sees another's contacts or recents", async () => {

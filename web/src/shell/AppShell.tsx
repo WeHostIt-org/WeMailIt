@@ -19,6 +19,8 @@ import {
   type ContactsNav,
 } from "../contacts/contactsClient.ts";
 import { ContactsWindow } from "../contacts/ContactsWindow.tsx";
+import { useCalendarClient } from "../calendar/calendarClient.ts";
+import { CalendarView } from "../calendar/CalendarView.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
 import { BY_ITSELF } from "../mail/source.ts";
@@ -33,7 +35,7 @@ import { ModuleEmptyState } from "./ModuleEmptyState.tsx";
 import { ModuleRail } from "./ModuleRail.tsx";
 import { MODULES, type ModuleId } from "./modules.ts";
 import type { SyncReport } from "../mail/serverSource.ts";
-import { StatusBar, type ListInfo } from "./StatusBar.tsx";
+import { StatusBar, type CalendarStatusInfo, type ListInfo } from "./StatusBar.tsx";
 import { passwordNeeded } from "./passwordNeeded.ts";
 import type { PasswordNeeded, SyncControl, SyncState } from "./SyncChip.tsx";
 import { TopBar, type AccountProps, type DrawerButton, type SearchBox } from "./TopBar.tsx";
@@ -181,6 +183,11 @@ export function AppShell({
   // its address book, search, sort, choice and scroll are there when it is shown again.
   const [contactsOpened, setContactsOpened] = useState(false);
   if (module === "contacts" && contactsClient && !contactsOpened) setContactsOpened(true);
+  // Calendar (round one): kept in the page in the same way once opened.
+  const calendarClient = useCalendarClient();
+  const [calendarOpened, setCalendarOpened] = useState(false);
+  if (module === "calendar" && calendarClient && !calendarOpened) setCalendarOpened(true);
+  const [calendarStatus, setCalendarStatus] = useState<CalendarStatusInfo | null>(null);
   const runSync = useCallback(() => {
     if (!onSync) return;
     setSyncState({ kind: "syncing" });
@@ -419,9 +426,11 @@ export function AppShell({
                         narrow
                           ? module === "contacts"
                             ? { ...drawerButton, label: "Address Books" }
-                            : module === "mail"
-                              ? drawerButton
-                              : { ...drawerButton, label: "Menu" }
+                            : module === "calendar" && calendarClient
+                              ? { ...drawerButton, label: "Calendars" }
+                              : module === "mail"
+                                ? drawerButton
+                                : { ...drawerButton, label: "Menu" }
                           : undefined
                       }
                     />
@@ -449,7 +458,8 @@ export function AppShell({
                         )}
                       </main>
                     )
-                  ) : module === "contacts" && contactsClient ? null : (
+                  ) : (module === "contacts" && contactsClient) ||
+                    (module === "calendar" && calendarClient) ? null : (
                     <main className="workspace-message" id="main">
                       {phone && (
                         <header className="appbar module-appbar">
@@ -492,12 +502,27 @@ export function AppShell({
                     />
                   )}
 
+                  {calendarClient && calendarOpened && (
+                    <CalendarView
+                      client={calendarClient}
+                      phone={phone}
+                      drawer={phone ? drawerButton : undefined}
+                      folderSlot={narrow ? folderSlot : null}
+                      onPaneChosen={closeDrawer}
+                      online={online}
+                      visible={module === "calendar"}
+                      recentlyUsed={recentlyUsed}
+                      onStatus={setCalendarStatus}
+                    />
+                  )}
+
                   {!narrow && (
                     <StatusBar
                       overview={overview}
                       listInfo={module === "mail" ? listInfo : null}
                       engine={engine}
                       nextSync={sync ? background.status?.next : null}
+                      calendar={module === "calendar" ? calendarStatus : null}
                     />
                   )}
                   {narrow && (

@@ -1109,6 +1109,28 @@ mod access {
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 
+        /// Counts one calendar request towards its window (`sync`: starting a
+        /// calendar sync; else a read or show/hide), before anything else is
+        /// looked at.
+        ///
+        /// # Errors
+        ///
+        /// `rate_limited` once the window is full.
+        pub fn count_calendar(&self, sync: bool) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let policies = &state.throttle().policies;
+            let (scope, limit) = if sync {
+                (Scope::MailCalendarSync, policies.mail_calendar_sync)
+            } else {
+                (Scope::MailCalendar, policies.mail_calendar)
+            };
+            state
+                .throttle()
+                .hit(scope, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
         /// Counts a mail action as running and takes a server-wide action permit
         /// (the request was counted by [`Self::count_action`]).
         ///

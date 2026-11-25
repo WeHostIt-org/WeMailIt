@@ -3282,6 +3282,159 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/calendars/sync": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Where the calendar sync of one account stands, and its events stored.",
+        "operationId": "calendar_sync_status",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where the sync stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Starts a calendar sync of one account: finds its calendars on the\naccount's own mail host and downloads them (read-only), and remembers\nthat the person asked for calendars (Find Calendars). Joins a sync of\nthe account that is running. Waits up to 2 seconds, then answers with\nwhere it stands; it goes on by itself.",
+        "operationId": "start_calendar_sync",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where the sync stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSyncView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (20 calendar syncs in 5 minutes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/accounts/{accountId}/contacts/sync": {
       "get": {
         "tags": [
@@ -4318,6 +4471,344 @@
         },
         "security": [
           {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The calendars of every mail account this sign-in opens, with each\naccount's calendar sync. Nothing is asked of a mail server.",
+        "operationId": "calendars",
+        "responses": {
+          "200": {
+            "description": "The calendars",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/events": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The occurrences of the events of the shown calendars in a range of at\nmost 62 days, from WeMailIt's copy (nothing is asked of the mail\nserver). At most 3 000 occurrences, 400 of one event, and a bounded\namount of work and data shared fairly between the calendars\n(`truncated`). Two ranges of a person are read at once (a third waits up\nto 2 seconds, then `429`).",
+        "operationId": "calendar_events",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start of the range (Unix seconds).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End of the range (Unix seconds, exclusive; at most 62 days after\n`from`).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "timeZone",
+            "in": "query",
+            "description": "The viewer's IANA time zone (`Europe/Berlin`): floating and all-day\nevents are placed in it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The occurrences",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventRangeView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `from` or `to` missing or not whole seconds, `to` not after `from` (`invalid`) or over 62 days later (`too_long`), `timeZone` missing or unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute, or 2 of the person's ranges, or too many on the server, are being read already)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/events/{eventId}": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "One event (a series or one changed occurrence) with its details, from\nWeMailIt's copy.",
+        "operationId": "calendar_event",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The event",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours (or in a hidden calendar, or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/{calendarId}/shown": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Shows or hides a calendar in WeMailIt. Kept by the WeMailIt server for\nthe person; never sent to the mail server (SOGo and phones keep their\nown choice). A hidden calendar is never downloaded: hiding one drops its\nstored events, and showing a hidden one starts the account's calendar\nsync (counted in the calendar sync window, 20 in 5 minutes; when that is\nused up nothing is started and the next sync brings the events). Poll\n`GET /mail/accounts/{accountId}/calendars/sync` after showing one.",
+        "operationId": "set_calendar_shown",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShownRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The calendar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours (or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "session": []
           }
         ]
@@ -6879,6 +7370,32 @@
           }
         }
       },
+      "AccountCalendarsView": {
+        "type": "object",
+        "description": "The calendars of one account.",
+        "required": [
+          "accountId",
+          "calendars",
+          "sync"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "calendars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CalendarView"
+            },
+            "description": "Its event calendars (task-only ones left out), hidden ones too, in\nthe order found."
+          },
+          "sync": {
+            "$ref": "#/components/schemas/CalendarSyncView",
+            "description": "Its calendar sync."
+          }
+        }
+      },
       "AccountConfirmSetupRequest": {
         "type": "object",
         "description": "The code that confirms the new app.",
@@ -7381,6 +7898,243 @@
             "format": "int32",
             "description": "Year, if the card gives one.",
             "minimum": 0
+          }
+        }
+      },
+      "CalendarOutcomeName": {
+        "type": "string",
+        "description": "How a calendar sync ended.",
+        "enum": [
+          "synced",
+          "none_found",
+          "sign_in_refused",
+          "unavailable",
+          "too_large_to_keep",
+          "failed"
+        ]
+      },
+      "CalendarSyncStateName": {
+        "type": "string",
+        "description": "Where a calendar sync stands.",
+        "enum": [
+          "idle",
+          "running",
+          "finished"
+        ]
+      },
+      "CalendarSyncView": {
+        "type": "object",
+        "description": "The calendar sync of an account.",
+        "required": [
+          "state",
+          "events",
+          "finding",
+          "calendarsDone",
+          "calendarsTotal",
+          "complete",
+          "tried",
+          "failedCalendars",
+          "running",
+          "background"
+        ],
+        "properties": {
+          "background": {
+            "type": "boolean",
+            "description": "The running sync was started by background sync."
+          },
+          "calendarsDone": {
+            "type": "integer",
+            "format": "int32",
+            "description": "While running: calendars done so far.",
+            "minimum": 0
+          },
+          "calendarsTotal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "While running: calendars found (0 while finding).",
+            "minimum": 0
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "`synced`: whether every calendar is completely up to date."
+          },
+          "errorCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`failed`: the error code."
+          },
+          "errorMessage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`failed`: a fixed message to show."
+          },
+          "events": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Events of the account stored now.",
+            "minimum": 0
+          },
+          "failedCalendars": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "When finished: the calendars that could not be synced (the others\nwere; `outcome` is then the worst of their problems). Empty\notherwise."
+          },
+          "finding": {
+            "type": "boolean",
+            "description": "While running: still finding the calendars."
+          },
+          "finishedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When finished: when it ended (Unix seconds)."
+          },
+          "lastSyncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the account's calendars were last brought up to date (Unix\nseconds), also after a restart."
+          },
+          "limit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`too_large_to_keep`: `collection`, `account` or `owner`."
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CalendarOutcomeName",
+                "description": "When finished: how."
+              }
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`unavailable`: `unreachable`, `no_answer`, `not_https`, `tls` or\n`not_allowed`."
+          },
+          "running": {
+            "type": "boolean",
+            "description": "A calendar sync of the account runs now."
+          },
+          "startedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "While running: when it started (Unix seconds)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CalendarSyncStateName",
+            "description": "Idle, running or finished."
+          },
+          "tried": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriedView"
+            },
+            "description": "`none_found`: the addresses asked, always on the account's own mail\nhost, and what each gave."
+          }
+        }
+      },
+      "CalendarView": {
+        "type": "object",
+        "description": "A calendar.",
+        "required": [
+          "id",
+          "accountId",
+          "name",
+          "colorIndex",
+          "readOnly",
+          "shown",
+          "events"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "colorIndex": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The theme colour shown, 1 to 6 (`--cal-1` … `--cal-6`): the nearest\nto the server's colour, else one picked by the calendar's id (it\ndoes not change when other calendars come or go).",
+            "minimum": 0
+          },
+          "events": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Events stored (each series once).",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "Calendar id."
+          },
+          "lastSyncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last brought up to date completely (Unix seconds)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name on the mail server (show as text only), or the last part of\nits address."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "The mail server does not let this account change it (shared with\nyou read-only). Every calendar is read-only in WeMailIt for now."
+          },
+          "serverColor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's colour (`#rrggbb`), when it gives one."
+          },
+          "shown": {
+            "type": "boolean",
+            "description": "Shown in WeMailIt (kept by WeMailIt, never sent to the server).\nShared read-only calendars start hidden. A hidden calendar is not\ndownloaded (`events` 0) until it is shown."
+          }
+        }
+      },
+      "CalendarsView": {
+        "type": "object",
+        "description": "The calendars of every account the session sees.",
+        "required": [
+          "found",
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountCalendarsView"
+            },
+            "description": "One entry per mail account, in the order of `GET /mail/accounts`."
+          },
+          "found": {
+            "type": "boolean",
+            "description": "The person has asked for calendars once (Find Calendars, or any\ncalendar sync they started). Until then nothing is looked for by\nitself."
           }
         }
       },
@@ -8387,6 +9141,225 @@
           "internal"
         ]
       },
+      "EventRangeView": {
+        "type": "object",
+        "description": "The occurrences of the shown calendars in a range.",
+        "required": [
+          "from",
+          "to",
+          "timeZone",
+          "occurrences",
+          "truncated"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The range asked for (Unix seconds)."
+          },
+          "occurrences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OccurrenceView"
+            },
+            "description": "In order: all-day ones first, then by start."
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The zone asked for."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The end of the range asked for (Unix seconds, exclusive)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Some were left out (at most 3 000 occurrences, 400 of one event, and\na bounded amount of work and data, shared fairly between the\ncalendars)."
+          }
+        }
+      },
+      "EventStatusName": {
+        "type": "string",
+        "description": "Confirmed, tentative or cancelled.",
+        "enum": [
+          "confirmed",
+          "tentative",
+          "cancelled"
+        ]
+      },
+      "EventView": {
+        "type": "object",
+        "description": "One event with its details.",
+        "required": [
+          "id",
+          "calendarId",
+          "accountId",
+          "calendarName",
+          "readOnly",
+          "summary",
+          "location",
+          "description",
+          "status",
+          "free",
+          "start",
+          "end",
+          "allDay",
+          "attendees",
+          "attendeesMore",
+          "ruleUnsupported",
+          "exceptions",
+          "changed"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "allDay": {
+            "type": "boolean",
+            "description": "All day."
+          },
+          "attendees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonView"
+            },
+            "description": "Attendees (at most 100)."
+          },
+          "attendeesMore": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Attendees left out.",
+            "minimum": 0
+          },
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id."
+          },
+          "calendarName": {
+            "type": "string",
+            "description": "The calendar's name (show as text only)."
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "A changed occurrence of a series."
+          },
+          "description": {
+            "type": "string",
+            "description": "Description as plain text (show as text only; HTML from other\nprograms is not turned into markup), at most 16 000 characters."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "This event's own end."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the day after the last."
+          },
+          "exceptions": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Occurrences removed from the series.",
+            "minimum": 0
+          },
+          "free": {
+            "type": "boolean",
+            "description": "Shown as free."
+          },
+          "id": {
+            "type": "string",
+            "description": "Event id."
+          },
+          "location": {
+            "type": "string",
+            "description": "Location (show as text only; a link only when it is a valid `http`\nor `https` address)."
+          },
+          "organizer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PersonView",
+                "description": "The organizer."
+              }
+            ]
+          },
+          "originalStart": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A changed occurrence: when it was to start (Unix seconds; a\nfloating or all-day one read as UTC: use `originalStartLocal`)."
+          },
+          "originalStartLocal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A changed occurrence of a floating series (`YYYY-MM-DDTHH:MM:SS`) or\nof an all-day one (`YYYY-MM-DD`): when it was to start, as written\n(show as it is). Null otherwise: show `originalStart` in the\nviewer's zone."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "The calendar is read-only."
+          },
+          "rule": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RuleView",
+                "description": "The series' rule (a changed occurrence: its series')."
+              }
+            ]
+          },
+          "ruleUnsupported": {
+            "type": "boolean",
+            "description": "A series WeMailIt cannot expand: only its first occurrence is shown."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "This event's own start (a series: its first occurrence; floating\ntimes read as UTC). The window shows the occurrence's times."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day."
+          },
+          "startLocal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A floating event (no zone): its start as written,\n`YYYY-MM-DDTHH:MM:SS`, to show as it is (word a repeat rule from it,\nnot from `start`). Null otherwise; an all-day event has `startDate`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/EventStatusName",
+            "description": "Confirmed, tentative or cancelled."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Title (show as text only)."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event's own IANA zone, when it was made in one."
+          }
+        }
+      },
       "FieldError": {
         "type": "object",
         "description": "One problem with one field of a request.",
@@ -9308,6 +10281,16 @@
             "minimum": 0
           }
         }
+      },
+      "FrequencyName": {
+        "type": "string",
+        "description": "How often a series repeats.",
+        "enum": [
+          "daily",
+          "weekly",
+          "monthly",
+          "yearly"
+        ]
       },
       "GeneralSettings": {
         "type": "object",
@@ -10318,6 +11301,123 @@
           "administrator_added_only"
         ]
       },
+      "OccurrenceView": {
+        "type": "object",
+        "description": "One occurrence of an event in a range.",
+        "required": [
+          "key",
+          "eventId",
+          "calendarId",
+          "accountId",
+          "summary",
+          "location",
+          "start",
+          "end",
+          "allDay",
+          "status",
+          "free",
+          "repeats",
+          "changed",
+          "ruleUnsupported",
+          "readOnly"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "allDay": {
+            "type": "boolean",
+            "description": "All day: place it by `startDate` and `endDate`."
+          },
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id."
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "One changed occurrence of a series."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End (Unix seconds, never before the start)."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the day after the last (`YYYY-MM-DD`, exclusive)."
+          },
+          "eventId": {
+            "type": "string",
+            "description": "The event (a series or one changed occurrence) for `GET\n/mail/calendars/events/{eventId}`."
+          },
+          "free": {
+            "type": "boolean",
+            "description": "Shown as free (`TRANSP:TRANSPARENT`)."
+          },
+          "key": {
+            "type": "string",
+            "description": "Unique within the answer and stable across answers."
+          },
+          "location": {
+            "type": "string",
+            "description": "Location (show as text only)."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "Its calendar is read-only."
+          },
+          "repeats": {
+            "type": "boolean",
+            "description": "Part of a series."
+          },
+          "ruleUnsupported": {
+            "type": "boolean",
+            "description": "A series WeMailIt cannot expand: only its first occurrence is shown."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start (Unix seconds; floating and all-day times in the asked zone)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day (`YYYY-MM-DD`)."
+          },
+          "status": {
+            "$ref": "#/components/schemas/EventStatusName",
+            "description": "Confirmed, tentative or cancelled."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Title (show as text only)."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event's own IANA zone when it was made in one; null for UTC,\nfloating and all-day events."
+          }
+        }
+      },
+      "PartStatName": {
+        "type": "string",
+        "description": "An attendee's answer.",
+        "enum": [
+          "accepted",
+          "declined",
+          "tentative",
+          "needs_action",
+          "delegated"
+        ]
+      },
       "PasswordKind": {
         "type": "string",
         "description": "Which password the person has.",
@@ -10438,6 +11538,55 @@
           "name": {
             "type": "string",
             "description": "Full name."
+          }
+        }
+      },
+      "PersonView": {
+        "type": "object",
+        "description": "The organizer or an attendee (display only).",
+        "required": [
+          "you"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address, when it is a plain address (show as text only)."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name given (show as text only)."
+          },
+          "role": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoleName",
+                "description": "The role, for an attendee."
+              }
+            ]
+          },
+          "status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PartStatName",
+                "description": "The answer, for an attendee."
+              }
+            ]
+          },
+          "you": {
+            "type": "boolean",
+            "description": "The address is the account's own."
           }
         }
       },
@@ -10843,6 +11992,96 @@
           "administrator",
           "user"
         ]
+      },
+      "RoleName": {
+        "type": "string",
+        "description": "An attendee's role.",
+        "enum": [
+          "chair",
+          "required",
+          "optional",
+          "non_participant"
+        ]
+      },
+      "RuleView": {
+        "type": "object",
+        "description": "A series' rule, for showing it in words.",
+        "required": [
+          "frequency",
+          "interval",
+          "byDay",
+          "byMonthDay",
+          "byMonth",
+          "bySetPos"
+        ],
+        "properties": {
+          "byDay": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Weekdays (`MO`, `2WE`, `-1FR`)."
+          },
+          "byMonth": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "Months (1 to 12)."
+          },
+          "byMonthDay": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Days of the month (negative: from the end)."
+          },
+          "bySetPos": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "Positions within each period (`BYSETPOS`)."
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Ends after this many occurrences.",
+            "minimum": 0
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/FrequencyName",
+            "description": "How often."
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Every this many.",
+            "minimum": 0
+          },
+          "until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Ends at this time (Unix seconds)."
+          },
+          "untilDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Ends on this day (`YYYY-MM-DD`)."
+          }
+        }
       },
       "SavedSenderView": {
         "type": "object",
@@ -11563,6 +12802,20 @@
             "description": "`true` until `POST /setup/complete` succeeds."
           }
         }
+      },
+      "ShownRequest": {
+        "type": "object",
+        "description": "`POST /mail/calendars/{calendarId}/shown`.",
+        "required": [
+          "shown"
+        ],
+        "properties": {
+          "shown": {
+            "type": "boolean",
+            "description": "Show (`true`) or hide (`false`) the calendar in WeMailIt."
+          }
+        },
+        "additionalProperties": false
       },
       "SignInMethodsInput": {
         "type": "object",

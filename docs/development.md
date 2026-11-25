@@ -206,8 +206,10 @@ Security rules for this code, which reviews should check:
   keeps the person in background sync (`recent_mail_sessions`). Routes registered with
   `Routes::mail_read` (`RouteInfo::passive_when_asked`: `GET /mail/accounts`,
   `/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations`,
-  `/mail/conversations/{conversationId}`, and for contacts `/mail/address-books`,
-  `/mail/accounts/{accountId}/contacts/sync` and `/mail/contacts/{contactId}`;
+  `/mail/conversations/{conversationId}`, for contacts `/mail/address-books`,
+  `/mail/accounts/{accountId}/contacts/sync` and `/mail/contacts/{contactId}`, and for
+  calendars `/mail/calendars`, `/mail/accounts/{accountId}/calendars/sync`,
+  `/mail/calendars/events` and `/mail/calendars/events/{eventId}`;
   `tests/routes.rs` holds that reviewed list too) are passive only for a `GET` carrying
   `X-Passive-Request: 1`; the one `POST` that may be passive is
   `/mail/contacts/senders`, registered with `Routes::mail_lookup` (`Idle::LookupWhenAsked`:
@@ -1942,6 +1944,12 @@ for one route of the server and returns that route's result shape:
 | `mail_contacts_complete` | `{request: CompleteRequest}` | `CompletionView` | `POST /mail/contacts/complete` |
 | `mail_contacts_senders` | `{request: SendersRequest}` | `SendersView` | `POST /mail/contacts/senders` |
 | `mail_contacts_forget_recent` | `{request: ForgetRecentRequest}` | `ForgottenView` | `POST /mail/contacts/recent/forget` |
+| `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
+| `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
+| `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
+| `mail_calendar_set_shown` | `{calendarId, request: ShownRequest}` | `CalendarView` | `POST /mail/calendars/{id}/shown` |
+| `mail_calendar_events` | `{from, to, timeZone}` | `EventRangeView` | `GET /mail/calendars/events` |
+| `mail_calendar_event` | `{eventId}` | `EventView` | `GET /mail/calendars/events/{id}` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
@@ -3312,8 +3320,8 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
 
 The shared base of calendars (CalDAV) and contacts (CardDAV) is in the engine only
 (`crates/wemailit-core/src/dav/`, `engine/dav.rs`, `store/dav.rs`). Contacts are
-built on it (see [Contacts (Round One)](#contacts-round-one)); calendars have no
-routes, commands or pages yet, and nothing reads iCalendar. Items are kept as the
+built on it (see [Contacts (Round One)](#contacts-round-one)), and so are calendars
+(see [Calendar (Round One)](#calendar-round-one)). Items are kept as the
 server sent them. **Round one only reads:** nothing is written to the
 server (the client's `PUT` and `DELETE` with `If-Match` / `If-None-Match` exist,
 crate-private and unused).
@@ -3603,6 +3611,134 @@ books, completion, the sender check. Nothing is written to any address book.
   `runningPolls`, `forbidden`, `empty`, `throttleNext`) and the tests next to each
   file.
 - **Not tried against a real SOGo server** (see the DAV base above).
+
+### Calendar (Round One)
+
+"Read" (`design/mockups/calendar.html`, round one): read-only calendars in the Day,
+Work Week, Week, Month and Agenda views with the details pane, show/hide, the states,
+and the phone agenda/day/month. Nothing is written to any calendar; the only write
+is show/hide, kept by WeMailIt. User docs: [Calendar](calendar.md).
+
+- **Engine** (`crates/wemailit-core/src/calendar/`, `engine/calendar.rs`,
+  `store/calendar.rs`, migrations 10 and 11 in `store/migrations.rs`; 11 adds
+  `calendar_events.event_key` and has calendars downloaded again).
+  - `calendar/ical.rs` reads iCalendar: linear unfolding, quoted parameters, escapes,
+    `BEGIN`/`END` nesting. Hostile input is bounded before work: `MAX_LINES` 60 000,
+    a logical line of `MAX_LINE_BYTES` 256 KiB, `MAX_PARAMS` 24, `MAX_DEPTH` 4,
+    `MAX_COMPONENTS` 2 000; anything else is `Unreadable` (`NotCalendar`, `TooLarge`,
+    `Broken`, `NoEvent`), never a panic.
+  - `calendar/tz.rs` resolves a `TZID`: an IANA name (jiff's bundled database,
+    `tzdb-bundle-always`, so Windows needs no zone files), a prefixed one
+    (`/mozilla.org/.../Europe/Berlin`), a Windows name (CLDR table), the
+    `VTIMEZONE`'s `X-LIC-LOCATION`, else a POSIX rule built from its yearly
+    `STANDARD`/`DAYLIGHT` rules, else its fixed offset. A zone that cannot be read
+    makes the time floating. `calendar/time.rs` has the civil-day arithmetic (years
+    1 to 9999) and DST-safe conversions (a time in the spring gap moves forward).
+  - `calendar/rrule.rs` is WeMailIt's own expander, not the `rrule` crate (which
+    would add the `chrono-tz` database and has no bound per call): `FREQ` DAILY,
+    WEEKLY, MONTHLY, YEARLY with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY` (with
+    ordinals), `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `WKST`; at most `MAX_PERIODS`
+    100 000 periods per call, `MAX_BY_VALUES` 64, `INTERVAL` at most 10 000. Anything
+    else (`HOURLY`, `BYWEEKNO`, `BYYEARDAY`, a broken rule) is `Unsupported`: the
+    event shows its first occurrence with a "repeats" note (`ruleUnsupported`).
+    Only ASCII rule text is read (no slice can fall inside a character). Every
+    period visited is paid for from a `Budget`: `ITEM_WORK` 200 000 per stored item,
+    `RANGE_WORK` 1 000 000 shared by all events of one range query. A walk also
+    stops after `empty_run_limit` periods in a row without a start (about 50 years)
+    and at the first period after the window (`with_horizon`). `BY` lists are sorted
+    and deduplicated; `BYSETPOS` values past the period's size are dropped, and a
+    rule left with none, or a `BYMONTH`/`BYMONTHDAY` pair no month has, is
+    `Unsupported`. A `COUNT` series is counted once when stored (`Indexed::last`);
+    one too long to count, or a rule that never gives a second start, is shown at
+    its first occurrence (`ruleUnsupported`).
+  - `calendar/event.rs` builds the **range index** at sync time
+    (`calendar_events`, one row per `VEVENT` with its span in UTC: floating and
+    all-day spans widened by 15 hours either side, an endless series to
+    `i64::MAX`; `data` and `details` are JSON). Changed occurrences
+    (`RECURRENCE-ID`) are grouped with their series by `UID`; the series lists the
+    starts they replace. `EXDATE` (also `VALUE=DATE`) and `RDATE` are applied. A
+    range query reads only shown calendars' rows whose span overlaps, and expands
+    them off the runtime (`spawn_blocking`); no stored item is parsed per request.
+    The index's bytes count toward the DAV storage caps. Text is cleaned with the
+    contacts' `clean_line`/`clean_multiline` (hidden and bidi characters) and capped
+    (`MAX_SUMMARY_CHARS` 1 000, `MAX_DESCRIPTION_CHARS` 16 000, `MAX_ATTENDEES` 100);
+    an organizer's or attendee's address is kept only when it is a plain `mailto:`
+    address. The server colour is passed on only as a checked `#rrggbb`.
+    Each row has a stable `event_key` (SHA-256 of `UID` and `RECURRENCE-ID`): a
+    changed item updates its rows in place, so an event keeps its id. An item is
+    read before the writer is taken (`spawn_blocking`), with a panic turned into
+    `Unreadable::Broken` (`index_rows_guarded`; the contacts parser likewise); a
+    `TZID` is resolved once per item (at most 50 per item, 200 observances per
+    `VTIMEZONE`); a row's `data` over `MAX_ROW_DATA_BYTES` (32 KiB) drops its dates
+    and shows the first occurrence only. A panic while the writer is held does not
+    poison the store for good: the lock is taken back and an open transaction rolled
+    back (`recover_writer`).
+  - Limits per answer: a range of at most `MAX_RANGE_SECONDS` (62 days),
+    `MAX_OCCURRENCES` 3 000 occurrences, `MAX_OCCURRENCES_PER_EVENT` 400,
+    `MAX_RANGE_EVENTS` 20 000 index rows read and `MAX_RANGE_BYTES` 16 MiB of them,
+    both shared fairly between the calendars (`fair_shares`: what a small calendar
+    does not need goes to the others), and the shared `RANGE_WORK` (`truncated`
+    says some were left out). At most `RANGES_PER_OWNER` (2) range queries of a
+    person and `RANGES_ENGINE_WIDE` (8) in all run at once; another waits up to
+    `RANGE_WAIT` (2 s), then is `Busy` (429 `rate_limited`).
+  - Owner operations: `calendars`, `sync_calendars(account, wait)`,
+    `calendar_sync`, `set_calendar_shown`, `calendar_events(EventQuery)`,
+    `calendar_event`, `sync_calendars_in_background`. A calendar sync discovers
+    the account's calendars (`DavKind::Calendar`, task-only ones left out) and syncs
+    every shown one in a task of its own (a hidden calendar is not downloaded, and
+    hiding one drops its items and sync state; the event route gives `NotFound`
+    for it). One calendar that fails does not stop the others: the sync ends with
+    the worst problem (`failed` > `unavailable` > `too_large_to_keep`) and lists the
+    calendars in `CalendarSyncState::Finished::failed`; a refused sign-in, an
+    unreachable host, or the account or owner storage limit stops it; a second request joins it. It
+    takes the same per-owner turn as the contacts sync. The first sync the person
+    asks for records consent (`dav_consent`, kind `calendar`): until then background
+    sync never looks for calendars (`CalendarBackground::NotAsked`). Shared
+    read-only calendars start hidden. Removing an account forgets its run and
+    deletes its index rows; removing the owner's last account also deletes the
+    consent. The fallback colour comes from the calendar id, not its place.
+  - **Background.** After the account's mail sync and its contacts sync, in the
+    same slot, one after the other, with the contacts intervals (15 minutes; 1 hour
+    after a run that found nothing or failed).
+- **Server routes** (`crates/wemailit-server/src/api/calendar.rs`), all
+  `Access::Mail` through `MailAccess`; each request is counted first, then the id is
+  checked (`set_shown` checks the calendar is the person's before the body), and
+  another person's id is the same `404` as a missing or malformed one:
+
+  | Route | Body / result | Rate window |
+  |---|---|---|
+  | `GET /mail/calendars` | `CalendarsView` (passive when asked) | calendar |
+  | `POST /mail/accounts/{id}/calendars/sync` | waits up to 2 s, then `CalendarSyncView` | calendar sync |
+  | `GET /mail/accounts/{id}/calendars/sync` | `CalendarSyncView` (passive when asked) | calendar |
+  | `POST /mail/calendars/{id}/shown` | `{shown}` → `CalendarView`; showing a hidden one also starts the account's sync (without waiting) when the calendar sync window allows | calendar (+ calendar sync) |
+  | `GET /mail/calendars/events?from&to&timeZone` | `EventRangeView` (passive when asked) | calendar |
+  | `GET /mail/calendars/events/{id}` | `EventView` (passive when asked) | calendar |
+
+  Rate windows per person: calendar 300 a minute (`mail_calendar`), calendar sync
+  20 in 5 minutes (`mail_calendar_sync`). The events query gives `422` for a
+  missing or non-integer `from`/`to`, `to` not after `from` (`invalid`) or more
+  than 62 days later (`too_long`), and a `timeZone` that is not a known IANA name of
+  at most 64 characters. No event data is logged.
+- **Desktop commands** (`commands/calendar.rs`): `mail_calendars`,
+  `mail_calendar_sync`, `mail_calendar_sync_status`, `mail_calendar_set_shown`,
+  `mail_calendar_events`, `mail_calendar_event`, with the server's shapes and
+  checks, the same rate windows (`limits.rs`: `calendar`, `calendar_sync`), main
+  window only. The views are the server's, field for field (`contract_tests.rs`
+  checks them against `api/openapi.json`).
+- **Web** (`web/src/calendar/`): the window, its views and the details pane; event
+  text is rendered as text only, links only from a validated `http`/`https` value;
+  `web/src/api/fakeCalendar.ts` (`FakeServer.calendar`: `nextOutcomes`,
+  `holdRunning`, `runningPolls`, `forbidden`, `empty`, `throttleNext`,
+  `failEvents`). New tokens are in the marked calendar group of `tokens.css`.
+- **Fakes and tests.** `FakeContacts` also serves calendars (`add_calendar`,
+  `put_event`, `delete_item`). Engine: `cargo test -p wemailit-core calendar` (the
+  parsing table: zones, DST, all-day, floating, each rule part, `EXDATE`/`RDATE`,
+  changed occurrences, hostile input and caps) and the calendar sync tests in
+  `dav/tests.rs`; `owner_tests.rs` covers every new operation. Server:
+  `tests/calendar.rs` (sync, listing, ranges, details, show/hide, states,
+  isolation, validation and CSRF, rate limits, background sync after mail) and the id
+  sweeps in `tests/mail.rs` and `tests/mail_security.rs`.
+- **Not tried against a real SOGo server.**
 
 ## API Contract
 

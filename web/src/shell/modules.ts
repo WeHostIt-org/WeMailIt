@@ -19,7 +19,7 @@ export const MODULES: readonly ModuleInfo[] = [
     label: "Calendar",
     icon: "calendar",
     shortcut: 2,
-    plan: "Calendars from your Mailcow server (SOGo, CalDAV) are planned.",
+    plan: "Calendars come from your Mailcow server (SOGo, CalDAV) and need a mail account that is signed in. Sample data and single sign-on sessions have none.",
   },
   {
     id: "contacts",

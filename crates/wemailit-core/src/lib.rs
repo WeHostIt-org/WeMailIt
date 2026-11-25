@@ -55,6 +55,7 @@
 //!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
 
 pub mod background;
+pub mod calendar;
 pub mod compose;
 pub mod config;
 pub mod contacts;
@@ -135,12 +136,12 @@ pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
-    ActionSelection, Attachment, AttachmentContent, Conversation, ConversationId, ConversationPage,
-    ConversationSummary, DavCollectionId, DavItemId, EmailAddress, FlagChange, Folder,
-    FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody,
-    MessageFlags, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome,
-    RejectedRecipient, SearchControl, SearchPage, SearchQuery, SearchResult, SendReport, SentCopy,
-    SyncOutcome, SyncStrategy,
+    ActionSelection, Attachment, AttachmentContent, CalendarEventId, Conversation, ConversationId,
+    ConversationPage, ConversationSummary, DavCollectionId, DavItemId, EmailAddress, FlagChange,
+    Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus,
+    MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging,
+    RecordedSyncOutcome, RejectedRecipient, SearchControl, SearchPage, SearchQuery, SearchResult,
+    SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;

@@ -1303,6 +1303,7 @@ async fn re_pointing_the_account_drops_its_dav_data() {
                     key: "/x/a.ics",
                     etag: None,
                     raw: b"x",
+                    index: &crate::store::ItemIndex::of(DavKind::Calendar, b"x"),
                 }],
                 default_caps(),
             )
@@ -1357,6 +1358,10 @@ async fn store_items(
 ) -> ItemsStored {
     db.call(move |s| {
         let raw = vec![b'x'; size];
+        let kind = s
+            .dav_collection(&OwnerId::local(), id)?
+            .map_or(DavKind::Calendar, |c| c.public.kind);
+        let index = crate::store::ItemIndex::of(kind, &raw);
         let items: Vec<crate::store::NewItem<'_>> = names
             .iter()
             .map(|n| crate::store::NewItem {
@@ -1364,6 +1369,7 @@ async fn store_items(
                 key: n,
                 etag: None,
                 raw: &raw,
+                index: &index,
             })
             .collect();
         s.store_dav_items(&OwnerId::local(), account, id, "127.0.0.1", &items, caps)
@@ -2434,4 +2440,668 @@ async fn removing_an_account_forgets_its_contacts_sync() {
     assert!(env.scope.has_contacts_run(env.account.id));
     env.handle.remove_account(env.account.id).await.unwrap();
     assert!(!env.scope.has_contacts_run(env.account.id));
+}
+
+// ------------------------------------------------------------ calendar sync
+
+const STANDUP_ICS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:standup\r\nDTSTART:20250106T090000Z\r\nDTEND:20250106T091500Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\nSUMMARY:Stand-up\r\nORGANIZER;CN=Mira:mailto:mira@example.com\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:ada@example.com\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:standup\r\nRECURRENCE-ID:20250108T090000Z\r\nDTSTART:20250108T140000Z\r\nDTEND:20250108T141500Z\r\nSUMMARY:Stand-up (moved)\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+const HOLIDAY_ICS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:holiday\r\nDTSTART;VALUE=DATE:20250107\r\nSUMMARY:Team Day\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+const TASK_ICS: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:task\r\nSUMMARY:Buy milk\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+
+/// The week of 6 January 2025 (UTC).
+fn week() -> crate::calendar::EventQuery {
+    crate::calendar::EventQuery {
+        from: 1_736_121_600,
+        to: 1_736_121_600 + 7 * 86_400,
+        time_zone: "UTC".into(),
+    }
+}
+
+/// Waits for the calendar sync of the account to end, and returns how.
+async fn calendar_outcome(env: &Env) -> crate::calendar::CalendarOutcome {
+    for _ in 0..500 {
+        let sync = env.handle.calendar_sync(env.account.id).await.unwrap();
+        if let crate::calendar::CalendarSyncState::Finished { outcome, .. } = sync.state {
+            return outcome;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the calendar sync did not end");
+}
+
+/// Syncs the account's calendars, waiting for the end, and returns how.
+async fn sync_calendars_now(env: &Env) -> crate::calendar::CalendarOutcome {
+    let sync = env
+        .handle
+        .sync_calendars(env.account.id, Duration::from_secs(20))
+        .await
+        .unwrap();
+    match sync.state {
+        crate::calendar::CalendarSyncState::Finished { outcome, .. } => outcome,
+        other => panic!("not finished: {other:?}"),
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn a_calendar_sync_finds_stores_and_answers_ranges() {
+    use crate::calendar::{CalendarOutcome, CalendarSyncState};
+    let env = env(DavState::default()).await;
+    // Nothing before the first sync, and nothing asked yet.
+    let before = env.handle.calendars().await.unwrap();
+    assert!(!before.found);
+    assert_eq!(before.accounts[0].calendars.len(), 0);
+    assert_eq!(before.accounts[0].sync.state, CalendarSyncState::Idle);
+
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let team = env.dav.add_collection(DavKind::Calendar, "team", "Team");
+    env.dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    env.dav.with(|s| {
+        for c in &mut s.collections {
+            if c.path == work {
+                c.color = Some("#3366CCFF".into());
+            }
+            if c.path == team {
+                c.read_only = true;
+            }
+        }
+    });
+    env.dav.put_item(&work, "standup.ics", STANDUP_ICS);
+    env.dav.put_item(&work, "task.ics", TASK_ICS);
+    env.dav.put_item(&team, "holiday.ics", HOLIDAY_ICS);
+
+    assert_eq!(
+        sync_calendars_now(&env).await,
+        CalendarOutcome::Synced {
+            calendars: 2,
+            complete: true
+        }
+    );
+    let list = env.handle.calendars().await.unwrap();
+    assert!(list.found, "asking once is remembered");
+    let listed: Vec<(&str, bool, bool, u32)> = list.accounts[0]
+        .calendars
+        .iter()
+        .map(|c| (c.name.as_str(), c.read_only, c.shown, c.events))
+        .collect();
+    // Shared read-only calendars start hidden, and a hidden calendar is not
+    // downloaded; the task is not an event.
+    assert_eq!(listed, [("Work", false, true, 1), ("Team", true, false, 0)]);
+    assert!(list.accounts[0].calendars[1].last_synced_at.is_none());
+    assert!(
+        env.dav
+            .log()
+            .iter()
+            .all(|l| !(l.path.starts_with(&team) && l.method != "PROPFIND")),
+        "the hidden calendar's items were not asked for"
+    );
+    let work_cal = &list.accounts[0].calendars[0];
+    assert_eq!(work_cal.server_color.as_deref(), Some("#3366cc"));
+    assert!((1..=6).contains(&work_cal.color_index));
+    assert!(work_cal.last_synced_at.is_some());
+    assert_eq!(list.accounts[0].sync.events, 1);
+    // Nothing was written to the server: only reads.
+    assert!(env
+        .dav
+        .log()
+        .iter()
+        .all(|l| matches!(l.method.as_str(), "PROPFIND" | "REPORT" | "GET")));
+
+    // The week: the series with its moved occurrence, the hidden calendar
+    // left out.
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    let got: Vec<(&str, i64)> = range
+        .occurrences
+        .iter()
+        .map(|o| (o.summary.as_str(), o.start))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Stand-up", 1_736_154_000),
+            ("Stand-up", 1_736_240_400),
+            ("Stand-up (moved)", 1_736_344_800),
+            ("Stand-up", 1_736_413_200),
+            ("Stand-up", 1_736_499_600),
+        ]
+    );
+    assert!(!range.truncated);
+    let keys: std::collections::BTreeSet<&str> =
+        range.occurrences.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys.len(), 5, "keys are unique");
+    assert!(range.occurrences.iter().all(|o| o.repeats));
+    assert_eq!(range.occurrences.iter().filter(|o| o.changed).count(), 1);
+
+    // Showing the shared calendar (and syncing, as the server and the
+    // desktop start then) adds its all-day event, first.
+    let team_id = list.accounts[0].calendars[1].id;
+    let shown = env.handle.set_calendar_shown(team_id, true).await.unwrap();
+    assert!(shown.shown);
+    assert_eq!(shown.events, 0, "not downloaded yet");
+    sync_calendars_now(&env).await;
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    assert_eq!(range.occurrences[0].summary, "Team Day");
+    assert!(range.occurrences[0].all_day);
+    assert_eq!(
+        range.occurrences[0].start_date.as_deref(),
+        Some("2025-01-07")
+    );
+    assert_eq!(range.occurrences[0].end_date.as_deref(), Some("2025-01-08"));
+    assert!(range.occurrences[0].read_only);
+    // The choice is kept by WeMailIt: nothing is sent.
+    assert!(env
+        .dav
+        .log()
+        .iter()
+        .all(|l| matches!(l.method.as_str(), "PROPFIND" | "REPORT" | "GET")));
+    // ... and survives the next sync.
+    sync_calendars_now(&env).await;
+    let list = env.handle.calendars().await.unwrap();
+    assert!(list.accounts[0].calendars[1].shown);
+
+    // One event's details.
+    let series = range
+        .occurrences
+        .iter()
+        .find(|o| o.summary == "Stand-up")
+        .unwrap()
+        .event;
+    let details = env.handle.calendar_event(series).await.unwrap();
+    assert_eq!(details.calendar_name, "Work");
+    assert_eq!(details.rule.as_ref().map(|r| r.count), Some(Some(5)));
+    assert_eq!(
+        details
+            .organizer
+            .as_ref()
+            .and_then(|p| p.address.as_deref()),
+        Some("mira@example.com")
+    );
+    let ada = &details.attendees[0];
+    assert_eq!(ada.you, ada.address.as_deref() == Some(USER));
+
+    // A change on the server arrives with the next sync.
+    env.dav.delete_item(&work, "standup.ics");
+    sync_calendars_now(&env).await;
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    assert_eq!(range.occurrences.len(), 1, "{range:?}");
+    let err = env.handle.calendar_event(series).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn an_events_query_is_bounded() {
+    let env = env(DavState::default()).await;
+    for query in [
+        crate::calendar::EventQuery {
+            to: week().from,
+            ..week()
+        },
+        crate::calendar::EventQuery {
+            to: week().from + crate::calendar::MAX_RANGE_SECONDS + 1,
+            ..week()
+        },
+        crate::calendar::EventQuery {
+            time_zone: "Mars/Olympus".into(),
+            ..week()
+        },
+        crate::calendar::EventQuery {
+            time_zone: "../../etc/passwd".into(),
+            ..week()
+        },
+    ] {
+        let err = env.handle.calendar_events(query).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+    }
+}
+
+#[tokio::test]
+async fn many_endless_series_fill_a_long_range_within_the_caps() {
+    use crate::calendar::{MAX_OCCURRENCES_PER_EVENT, MAX_RANGE_SECONDS};
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    // Twenty daily series without an end.
+    for i in 0..20 {
+        let ics = format!(
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20250101T{:02}0000Z\r\nRRULE:FREQ=DAILY\r\nSUMMARY:S{i}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+            i % 24
+        );
+        env.dav
+            .put_item(&work, &format!("s{i}.ics"), ics.as_bytes());
+    }
+    sync_calendars_now(&env).await;
+    let from = 1_735_689_600; // 2025-01-01
+    let range = env
+        .handle
+        .calendar_events(crate::calendar::EventQuery {
+            from,
+            to: from + MAX_RANGE_SECONDS,
+            time_zone: "UTC".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(range.occurrences.len(), 20 * 62);
+    assert!(!range.truncated);
+    const { assert!(62 < MAX_OCCURRENCES_PER_EVENT) };
+}
+
+#[tokio::test]
+async fn a_second_calendar_sync_joins_the_running_one() {
+    use crate::calendar::{CalendarOutcome, CalendarSyncState};
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&work, "holiday.ics", HOLIDAY_ICS);
+    env.dav.canned(
+        "PROPFIND",
+        "/.well-known/caldav",
+        Canned {
+            delay: Some(Duration::from_millis(500)),
+            ..Canned::redirect("/SOGo/dav/")
+        },
+    );
+    let first = env
+        .handle
+        .sync_calendars(env.account.id, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            first.state,
+            CalendarSyncState::Running { finding: true, .. }
+        ),
+        "{first:?}"
+    );
+    let second = env
+        .handle
+        .sync_calendars(env.account.id, Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(matches!(second.state, CalendarSyncState::Running { .. }));
+    assert!(matches!(
+        calendar_outcome(&env).await,
+        CalendarOutcome::Synced { calendars: 1, .. }
+    ));
+    let asked = env
+        .dav
+        .log()
+        .iter()
+        .filter(|l| l.path == "/.well-known/caldav")
+        .count();
+    assert_eq!(asked, 1, "one discovery for both requests");
+}
+
+#[tokio::test]
+async fn calendar_sync_outcomes_are_states() {
+    use crate::calendar::CalendarOutcome;
+    let none = env(DavState {
+        well_known: WellKnown::NotFound,
+        sogo: false,
+        ..DavState::default()
+    })
+    .await;
+    let CalendarOutcome::NoneFound { tried } = sync_calendars_now(&none).await else {
+        panic!("found");
+    };
+    let urls: Vec<String> = tried.iter().map(|t| t.url.clone()).collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{}/.well-known/caldav", none.base()),
+            format!("{}/SOGo/dav/", none.base()),
+        ]
+    );
+    let refused = env(DavState {
+        password: "another password".into(),
+        ..DavState::default()
+    })
+    .await;
+    assert_eq!(
+        sync_calendars_now(&refused).await,
+        CalendarOutcome::SignInRefused
+    );
+    // The password is kept: a refusal for calendars says nothing of mail.
+    assert!(refused
+        .handle
+        .accounts()
+        .await
+        .unwrap()
+        .iter()
+        .any(|a| a.id == refused.account.id));
+    // A missing account: not found.
+    let err = refused
+        .handle
+        .sync_calendars(crate::model::AccountId(9_999), Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let err = refused
+        .handle
+        .calendar_sync(crate::model::AccountId(9_999))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn background_calendar_sync_waits_until_calendars_were_asked_for() {
+    use crate::calendar::{CalendarBackground, CalendarOutcome};
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&work, "holiday.ics", HOLIDAY_ICS);
+    // Never asked: nothing is looked for by itself.
+    assert_eq!(
+        env.handle
+            .sync_calendars_in_background(env.account.id)
+            .await
+            .unwrap(),
+        CalendarBackground::NotAsked
+    );
+    assert!(env
+        .dav
+        .log()
+        .iter()
+        .all(|l| l.path != "/.well-known/caldav"));
+    // Asked once (Find Calendars): from then on, when due.
+    sync_calendars_now(&env).await;
+    assert_eq!(
+        env.handle
+            .sync_calendars_in_background(env.account.id)
+            .await
+            .unwrap(),
+        CalendarBackground::NotDue
+    );
+    // A fresh run (a restart) syncs.
+    env.scope.forget_calendar_run_for_tests(env.account.id);
+    assert_eq!(
+        env.handle
+            .sync_calendars_in_background(env.account.id)
+            .await
+            .unwrap(),
+        CalendarBackground::Ran(CalendarOutcome::Synced {
+            calendars: 1,
+            complete: true
+        })
+    );
+    let after = env.handle.calendar_sync(env.account.id).await.unwrap();
+    assert!(after.last_synced_at.is_some());
+    assert!(!after.running() && !after.background);
+}
+
+#[tokio::test]
+async fn removing_an_account_forgets_its_calendar_sync_and_events() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&work, "holiday.ics", HOLIDAY_ICS);
+    sync_calendars_now(&env).await;
+    assert!(env.scope.has_calendar_run(env.account.id));
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    let event = range.occurrences[0].event;
+    env.handle.remove_account(env.account.id).await.unwrap();
+    assert!(!env.scope.has_calendar_run(env.account.id));
+    let err = env.handle.calendar_event(event).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let counted: i64 = env
+        .scope
+        .db_for_tests()
+        .call(|s| s.count_calendar_events_for_tests())
+        .await
+        .unwrap();
+    assert_eq!(counted, 0);
+}
+
+// ------------------------------------------------- calendar sync: review fixes
+
+/// The event ids and keys of the week, by summary.
+async fn week_ids(env: &Env) -> Vec<(String, i64, String)> {
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    range
+        .occurrences
+        .iter()
+        .map(|o| (o.summary.clone(), o.event.0, o.key.clone()))
+        .collect()
+}
+
+/// How the last calendar sync ended, with the calendars that failed.
+async fn finished_with_failed(
+    env: &Env,
+) -> (
+    crate::calendar::CalendarOutcome,
+    Vec<crate::model::DavCollectionId>,
+) {
+    let sync = env.handle.calendar_sync(env.account.id).await.unwrap();
+    match sync.state {
+        crate::calendar::CalendarSyncState::Finished {
+            outcome, failed, ..
+        } => (outcome, failed),
+        other => panic!("not finished: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_edited_event_keeps_its_id() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&work, "standup.ics", STANDUP_ICS);
+    sync_calendars_now(&env).await;
+    let before = week_ids(&env).await;
+    assert_eq!(before.len(), 5);
+    // The same events, retitled and with one more occurrence moved.
+    let edited = std::str::from_utf8(STANDUP_ICS)
+        .unwrap()
+        .replace("SUMMARY:Stand-up\r\n", "SUMMARY:Daily\r\n");
+    env.dav.put_item(&work, "standup.ics", edited.as_bytes());
+    sync_calendars_now(&env).await;
+    let after = week_ids(&env).await;
+    assert_eq!(after.len(), 5);
+    for (b, a) in before.iter().zip(&after) {
+        assert_eq!((b.1, &b.2), (a.1, &a.2), "{b:?} → {a:?}");
+    }
+    assert!(after.iter().any(|o| o.0 == "Daily"));
+    // An event that is gone loses its id.
+    let series = before.iter().find(|o| o.0 == "Stand-up").unwrap().1;
+    let only_moved = std::str::from_utf8(STANDUP_ICS)
+        .unwrap()
+        .split("BEGIN:VEVENT\r\n")
+        .enumerate()
+        .filter(|(i, _)| *i != 1)
+        .map(|(_, p)| p)
+        .collect::<Vec<_>>()
+        .join("BEGIN:VEVENT\r\n");
+    env.dav
+        .put_item(&work, "standup.ics", only_moved.as_bytes());
+    sync_calendars_now(&env).await;
+    let err = env
+        .handle
+        .calendar_event(crate::model::CalendarEventId(series))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    let moved = week_ids(&env).await;
+    assert_eq!(moved.len(), 1);
+    assert_eq!(
+        moved[0].1,
+        before.iter().find(|o| o.0 == "Stand-up (moved)").unwrap().1
+    );
+}
+
+#[tokio::test]
+async fn a_calendar_removed_renamed_or_made_read_only_on_the_server() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let old = env.dav.add_collection(DavKind::Calendar, "old", "Old");
+    env.dav.put_item(&work, "standup.ics", STANDUP_ICS);
+    env.dav.put_item(&old, "holiday.ics", HOLIDAY_ICS);
+    sync_calendars_now(&env).await;
+    let ids = week_ids(&env).await;
+    assert_eq!(ids.len(), 6);
+    env.dav.with(|s| {
+        s.collections.retain(|c| c.path != old);
+        for c in &mut s.collections {
+            if c.path == work {
+                c.name = "Work (renamed)".into();
+                c.read_only = true;
+            }
+        }
+    });
+    sync_calendars_now(&env).await;
+    let list = env.handle.calendars().await.unwrap();
+    let cals = &list.accounts[0].calendars;
+    assert_eq!(cals.len(), 1, "the removed calendar is gone");
+    assert_eq!(cals[0].name, "Work (renamed)");
+    assert!(cals[0].read_only);
+    assert!(cals[0].shown, "a calendar of one's own stays shown");
+    // Its events are still there, with their ids; the removed one's are not.
+    let after = week_ids(&env).await;
+    assert_eq!(after.len(), 5);
+    assert!(after.iter().all(|o| o.0 != "Team Day"));
+    for a in &after {
+        assert!(ids.iter().any(|b| b.1 == a.1 && b.2 == a.2));
+    }
+}
+
+#[tokio::test]
+async fn an_item_that_becomes_unreadable_drops_its_events_only() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&work, "standup.ics", STANDUP_ICS);
+    env.dav.put_item(&work, "holiday.ics", HOLIDAY_ICS);
+    sync_calendars_now(&env).await;
+    assert_eq!(week_ids(&env).await.len(), 6);
+    env.dav.put_item(
+        &work,
+        "standup.ics",
+        "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nRRULE:FREQ=WEEKLY;BYDAY=\u{20AC}\r\nDTSTART:2025\u{e9}\r\n"
+            .as_bytes(),
+    );
+    let outcome = sync_calendars_now(&env).await;
+    assert!(
+        matches!(outcome, crate::calendar::CalendarOutcome::Synced { .. }),
+        "{outcome:?}"
+    );
+    let after = week_ids(&env).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].0, "Team Day");
+}
+
+#[tokio::test]
+async fn one_failing_calendar_does_not_stop_the_others() {
+    use crate::calendar::CalendarOutcome;
+    let env = env(DavState::default()).await;
+    let bad = env.dav.add_collection(DavKind::Calendar, "bad", "Bad");
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&bad, "holiday.ics", HOLIDAY_ICS);
+    env.dav.put_item(&work, "standup.ics", STANDUP_ICS);
+    env.dav.canned("REPORT", &bad, Canned::status(500));
+    env.dav.canned("PROPFIND", &bad, Canned::status(500));
+    let outcome = sync_calendars_now(&env).await;
+    assert!(
+        !matches!(outcome, CalendarOutcome::Synced { .. }),
+        "{outcome:?}"
+    );
+    let (_, failed) = finished_with_failed(&env).await;
+    let list = env.handle.calendars().await.unwrap();
+    let cals = &list.accounts[0].calendars;
+    let bad_id = cals.iter().find(|c| c.name == "Bad").unwrap().id;
+    let work_cal = cals.iter().find(|c| c.name == "Work").unwrap();
+    assert_eq!(failed, vec![bad_id]);
+    // The calendar after it was still synced.
+    assert_eq!(work_cal.events, 1);
+    assert!(work_cal.last_synced_at.is_some());
+    assert_eq!(week_ids(&env).await.len(), 5);
+    // Fixed on the server: the next sync is clean.
+    env.dav.with(|s| s.canned.clear());
+    assert!(matches!(
+        sync_calendars_now(&env).await,
+        CalendarOutcome::Synced { .. }
+    ));
+    assert_eq!(finished_with_failed(&env).await.1.len(), 0);
+    assert_eq!(week_ids(&env).await.len(), 6);
+}
+
+#[tokio::test]
+async fn hiding_a_calendar_drops_its_events_and_showing_brings_them_back() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    env.dav.put_item(&work, "standup.ics", STANDUP_ICS);
+    sync_calendars_now(&env).await;
+    let list = env.handle.calendars().await.unwrap();
+    let work_id = list.accounts[0].calendars[0].id;
+    let series = week_ids(&env).await[0].1;
+
+    let hidden = env.handle.set_calendar_shown(work_id, false).await.unwrap();
+    assert!(!hidden.shown);
+    assert_eq!(hidden.events, 0, "its events are dropped");
+    assert!(hidden.last_synced_at.is_none());
+    assert_eq!(week_ids(&env).await.len(), 0);
+    // Its events cannot be opened either.
+    let err = env
+        .handle
+        .calendar_event(crate::model::CalendarEventId(series))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    // A sync leaves it alone.
+    env.dav.clear_log();
+    sync_calendars_now(&env).await;
+    assert!(env
+        .dav
+        .log()
+        .iter()
+        .all(|l| !(l.path.starts_with(&work) && l.method != "PROPFIND")));
+    assert_eq!(
+        env.handle.calendars().await.unwrap().accounts[0].calendars[0].events,
+        0
+    );
+
+    // Shown again: the next sync downloads it.
+    let shown = env.handle.set_calendar_shown(work_id, true).await.unwrap();
+    assert!(shown.shown);
+    sync_calendars_now(&env).await;
+    let back = week_ids(&env).await;
+    assert_eq!(back.len(), 5);
+    // Showing one that is shown changes nothing.
+    let again = env.handle.set_calendar_shown(work_id, true).await.unwrap();
+    assert_eq!(again.events, 1);
+}
+
+#[tokio::test]
+async fn fallback_colours_follow_the_calendar_not_its_place() {
+    let env = env(DavState::default()).await;
+    let a = env.dav.add_collection(DavKind::Calendar, "a", "A");
+    env.dav.add_collection(DavKind::Calendar, "b", "B");
+    env.dav.add_collection(DavKind::Calendar, "c", "C");
+    env.dav.with(|s| {
+        for c in &mut s.collections {
+            c.color = None;
+        }
+    });
+    sync_calendars_now(&env).await;
+    let colours = |list: &crate::calendar::CalendarList| -> Vec<(String, u8)> {
+        list.accounts[0]
+            .calendars
+            .iter()
+            .map(|c| (c.name.clone(), c.color_index))
+            .collect()
+    };
+    let before = colours(&env.handle.calendars().await.unwrap());
+    env.dav.with(|s| s.collections.retain(|c| c.path != a));
+    sync_calendars_now(&env).await;
+    let after = colours(&env.handle.calendars().await.unwrap());
+    assert_eq!(after.len(), 2);
+    for c in &after {
+        assert!(before.contains(c), "{c:?} kept its colour");
+    }
+}
+
+#[tokio::test]
+async fn removing_the_last_account_forgets_the_calendar_consent() {
+    let env = env(DavState::default()).await;
+    env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    sync_calendars_now(&env).await;
+    assert!(env.handle.calendars().await.unwrap().found);
+    env.handle.remove_account(env.account.id).await.unwrap();
+    assert!(
+        !env.handle.calendars().await.unwrap().found,
+        "asked again with the next account"
+    );
 }

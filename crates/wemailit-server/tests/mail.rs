@@ -105,6 +105,36 @@ async fn contact_of(c: &mut Client<'_>, account: &str) -> String {
     page.json()["items"][0]["id"].as_str().unwrap().to_owned()
 }
 
+/// Syncs the calendars of `account` and returns the ids of its first
+/// calendar and of the first event of the week of 6 January 2025.
+async fn calendar_of(c: &mut Client<'_>, account: &str) -> (String, String) {
+    let path = format!("/api/v1/mail/accounts/{account}/calendars/sync");
+    let r = c.send(Method::POST, &path, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for _ in 0..100 {
+        let sync = c.get(&path).await.json();
+        if sync["state"] == "finished" {
+            assert_eq!(sync["outcome"], "synced", "{sync}");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let list = c.get("/api/v1/mail/calendars").await.json();
+    let calendar = list["accounts"][0]["calendars"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let range = c
+        .get("/api/v1/mail/calendars/events?from=1736121600&to=1736726400&timeZone=UTC")
+        .await;
+    assert_eq!(range.status, StatusCode::OK, "{}", range.body);
+    let event = range.json()["occurrences"][0]["eventId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (calendar, event)
+}
+
 /// The route-table path with each `{param}` replaced by `ids[param]`.
 fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     let mut out = String::from("/api/v1");
@@ -187,12 +217,22 @@ EMAIL:cy@example.net
 END:VCARD
 ",
     );
+    // ... and one event (the same service is her calendar service).
+    let work = contacts.add_calendar("work", "Work", None);
+    contacts.put_event(
+        &work,
+        "board.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\nDTSTART:20250106T100000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
     let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
     let mut b_ids = ids_of(&mut b).await;
     b_ids.insert("contactId", contact_of(&mut b, &b_ids["accountId"]).await);
+    let (calendar, event) = calendar_of(&mut b, &b_ids["accountId"]).await;
+    b_ids.insert("calendarId", calendar);
+    b_ids.insert("eventId", event);
     // The body each route needs for the owner's own request to succeed. B's send
     // below makes B's idempotency key known (the send route comes before the
     // sent-copy route in the table). The flag and move routes come last, so B's
@@ -211,6 +251,8 @@ END:VCARD
                 json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
                 "subject": "To myself", "text": "Hello." }),
             )
+        } else if path.ends_with("/shown") {
+            Some(json!({ "shown": true }))
         } else if path.ends_with("/flags") {
             Some(json!({ "messageIds": [b_ids["messageId"]], "seen": true }))
         } else if path.ends_with("/move") {
@@ -281,11 +323,12 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 11,
+        without_ids, 13,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
          tests/background_sync.rs), GET /mail/address-books and the contacts \
-         query, completion, sender check and forgetting (see tests/contacts.rs)"
+         query, completion, sender check and forgetting (see tests/contacts.rs), \
+         GET /mail/calendars and the events of a range (see tests/calendar.rs)"
     );
     assert_eq!(
         checked,
@@ -485,8 +528,10 @@ async fn administrators_cannot_read_other_peoples_mail() {
     let (fake, s) = mailfake::start().await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let mut b_ids = ids_of(&mut b).await;
-    // No contacts service here: the first id a contact would get.
+    // No contacts or calendar service here: the first ids they would get.
     b_ids.insert("contactId", "1".to_owned());
+    b_ids.insert("calendarId", "1".to_owned());
+    b_ids.insert("eventId", "1".to_owned());
 
     let mut admin = s.client();
     assert_eq!(

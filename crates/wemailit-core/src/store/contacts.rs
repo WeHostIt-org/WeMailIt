@@ -48,7 +48,7 @@ pub(crate) struct StoredContact {
 /// `(t.account_id = ? AND t.host = ?) OR …` for `visible`, with `t` the
 /// table alias `alias` (`FALSE` when none), its values appended to
 /// `values`.
-fn visible_clause(alias: &str, visible: &[Visible], values: &mut Vec<Value>) -> String {
+pub(super) fn visible_clause(alias: &str, visible: &[Visible], values: &mut Vec<Value>) -> String {
     if visible.is_empty() {
         return "0".to_owned();
     }

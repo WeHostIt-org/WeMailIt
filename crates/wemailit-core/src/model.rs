@@ -48,6 +48,12 @@ id_type!(
     /// Local id of a stored calendar or contacts item ([`crate::dav`]).
     DavItemId
 );
+id_type!(
+    /// Local id of one event of a stored calendar item in the calendar index
+    /// ([`crate::calendar`]): the series, or one changed occurrence. A new
+    /// copy of the item from the server gives its events new ids.
+    CalendarEventId
+);
 
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

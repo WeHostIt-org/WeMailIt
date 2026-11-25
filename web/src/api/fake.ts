@@ -16,6 +16,7 @@
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
+import { FakeCalendar } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
@@ -690,6 +691,12 @@ export class FakeServer implements ApiClients {
    * `forbidden`, `empty`, `throttleNext`).
    */
   readonly contacts = new FakeContacts(() => this.now);
+  /**
+   * Calendar (round one): every person's calendars, calendar sync, show/hide and the
+   * events, with test knobs (`nextOutcomes`, `runningPolls`, `holdRunning`, `forbidden`,
+   * `empty`, `throttleNext`, `failEvents`).
+   */
+  readonly calendar = new FakeCalendar(() => this.now);
   /** Tests: `PUT /mail/sync-settings` answers `403 partial_mail_access`. */
   partialMailAccess = false;
   /** Filters: `ready`, or the filter service is missing or refuses the sign-in. */
@@ -3565,7 +3572,11 @@ export class FakeServer implements ApiClients {
     const id = parts[1] ?? "";
     if (
       session.method === "single_sign_on" &&
-      (parts[0] === "contacts" || parts[0] === "address-books" || parts[2] === "contacts")
+      (parts[0] === "contacts" ||
+        parts[0] === "address-books" ||
+        parts[2] === "contacts" ||
+        parts[0] === "calendars" ||
+        parts[2] === "calendars")
     )
       return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
     const contacts = this.contacts.route(
@@ -3576,6 +3587,15 @@ export class FakeServer implements ApiClients {
       box ? box.account.id : null,
     );
     if (contacts) return contacts;
+    const calendar = this.calendar.route(
+      method,
+      parts,
+      query,
+      body,
+      session.email,
+      box ? box.account.id : null,
+    );
+    if (calendar) return calendar;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);

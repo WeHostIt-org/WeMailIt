@@ -45,13 +45,52 @@ pub(crate) struct StoredCollection {
     pub full_pending: bool,
 }
 
-/// One item to store.
+/// What an item is indexed as: read from it BEFORE the store is asked
+/// ([`ItemIndex::of`], on the blocking pool), never while the store's
+/// writer is held, so a slow or faulty reading of one item never stops the
+/// store for everyone.
+#[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // built once per item, moved, never kept in bulk
+pub(crate) enum ItemIndex {
+    /// The card of an address book item.
+    Contact(crate::contacts::IndexRow),
+    /// The events of a calendar item (none when it cannot be read: it is
+    /// stored raw without events).
+    Events(Vec<crate::calendar::event::IndexRow>),
+}
+
+impl ItemIndex {
+    /// Reads the index of an item of a collection of `kind` (a panic in
+    /// the reading makes the item unreadable, nothing more).
+    pub(crate) fn of(kind: DavKind, raw: &[u8]) -> Self {
+        match kind {
+            DavKind::Contacts => Self::Contact(crate::contacts::index_row_guarded(raw)),
+            DavKind::Calendar => {
+                Self::Events(crate::calendar::event::index_rows_guarded(raw).unwrap_or_default())
+            }
+        }
+    }
+
+    /// Bytes the index takes, counted with the item against the caps.
+    fn stored_bytes(&self) -> usize {
+        match self {
+            Self::Contact(row) => row.stored_bytes(),
+            Self::Events(rows) => rows
+                .iter()
+                .map(crate::calendar::event::IndexRow::stored_bytes)
+                .sum(),
+        }
+    }
+}
+
+/// One item to store, with its index read beforehand.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NewItem<'a> {
     pub href: &'a str,
     pub key: &'a str,
     pub etag: Option<&'a str>,
     pub raw: &'a [u8],
+    pub index: &'a ItemIndex,
 }
 
 /// One storage cap: most items and most bytes.
@@ -292,8 +331,9 @@ impl Store {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO dav_collections (account_id, kind, host, href, href_key, home, \
-                     display_name, color, components, read_only, sync_supported, discovered_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+                     display_name, color, components, read_only, sync_supported, discovered_at, \
+                     shown) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
                  ON CONFLICT (account_id, kind, href_key) DO UPDATE SET \
                      host = excluded.host, href = excluded.href, home = excluded.home, \
                      display_name = excluded.display_name, color = excluded.color, \
@@ -314,7 +354,11 @@ impl Store {
                     c.components.join(","),
                     c.read_only,
                     c.sync_supported,
-                    at
+                    at,
+                    // A new calendar shared read-only starts hidden (own
+                    // ones and address books start shown); a calendar found
+                    // before keeps its choice.
+                    !(kind == DavKind::Calendar && c.read_only)
                 ])?;
             }
         }
@@ -458,20 +502,31 @@ impl Store {
         let (mut in_collection, mut in_account, mut in_owner) = usage(&tx, owner, account, id)?;
         let mut done = ItemsStored::default();
         let at = now();
-        // Address books keep their contacts index with the items.
-        let contacts = tx
+        // Address books keep their contacts index with the items, calendars
+        // their events index.
+        let kind = tx
             .prepare_cached("SELECT kind FROM dav_collections WHERE id = ?1")?
-            .query_row([id.0], |r| r.get::<_, String>(0))?
-            == DavKind::Contacts.as_str();
+            .query_row([id.0], |r| r.get::<_, String>(0))?;
+        let kind = DavKind::parse(&kind)
+            .ok_or_else(|| crate::error::Error::Internal("unknown DAV kind".into()))?;
         for item in items {
-            // An address book's card is counted with its index rows
-            // ([`crate::contacts::IndexRow::stored_bytes`]), so the index
-            // never takes the store past the caps.
-            let row = contacts.then(|| crate::contacts::index_row(item.raw));
-            let accounted = item.raw.len()
-                + row
-                    .as_ref()
-                    .map_or(0, crate::contacts::IndexRow::stored_bytes);
+            // The index was read before the store was asked; it must be the
+            // collection's kind.
+            match (kind, item.index) {
+                (DavKind::Contacts, ItemIndex::Contact(_))
+                | (DavKind::Calendar, ItemIndex::Events(_)) => {}
+                _ => {
+                    return Err(crate::error::Error::Internal(
+                        "an item's index does not fit its collection".into(),
+                    ))
+                }
+            }
+            // An item is counted with its index rows
+            // ([`crate::contacts::IndexRow::stored_bytes`],
+            // [`crate::calendar::event::IndexRow::stored_bytes`]), so the
+            // index never takes the store past the caps. An event item that
+            // cannot be read is kept (byte for byte) without index rows.
+            let accounted = item.raw.len() + item.index.stored_bytes();
             let size = i64::try_from(accounted).unwrap_or(i64::MAX);
             let old: Option<i64> = tx
                 .prepare_cached(
@@ -512,13 +567,18 @@ impl Store {
             .execute(params![
                 id.0, account.0, item.href, item.key, item.etag, size, at, item.raw
             ])?;
-            if let Some(row) = &row {
-                let item_id: i64 = tx
-                    .prepare_cached(
-                        "SELECT id FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
-                    )?
-                    .query_row(params![id.0, item.key], |r| r.get(0))?;
-                super::contacts::index_item(&tx, item_id, id.0, account.0, row)?;
+            let item_id: i64 = tx
+                .prepare_cached(
+                    "SELECT id FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
+                )?
+                .query_row(params![id.0, item.key], |r| r.get(0))?;
+            match item.index {
+                ItemIndex::Contact(row) => {
+                    super::contacts::index_item(&tx, item_id, id.0, account.0, row)?;
+                }
+                ItemIndex::Events(rows) => {
+                    super::calendar::index_item(&tx, item_id, id.0, account.0, rows)?;
+                }
             }
             (in_collection, in_account, in_owner) = next;
             done.stored += 1;
@@ -697,6 +757,7 @@ pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
 /// mail host too): the account is removed, or now points at another mail
 /// host.
 pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) -> Result<()> {
+    tx.execute("DELETE FROM calendar_events WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_emails WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_index WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;

@@ -92,6 +92,14 @@ pub struct Policy {
     /// Contacts syncs started (`mail_contacts_sync`). Server: 20 in 5
     /// minutes (`mail_contacts_sync`).
     pub contacts_sync: WindowLimit,
+    /// Calendar reads and show/hide (`mail_calendars`,
+    /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
+    /// `mail_calendar_events`, `mail_calendar_event`), counted before
+    /// anything is looked at. Server: 300 per minute (`mail_calendar`).
+    pub calendar: WindowLimit,
+    /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
+    /// minutes (`mail_calendar_sync`).
+    pub calendar_sync: WindowLimit,
 }
 
 impl Policy {
@@ -157,6 +165,14 @@ impl Policy {
                 window: Duration::from_secs(60),
             },
             contacts_sync: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
+            },
+            calendar: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
+            calendar_sync: WindowLimit {
                 max: 20,
                 window: Duration::from_mins(5),
             },

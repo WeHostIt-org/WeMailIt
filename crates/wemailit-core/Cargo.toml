@@ -47,6 +47,13 @@ quick-xml = { version = "0.42", default-features = false }
 # the workspace lockfile (through `url` → `idna_adapter`); compiled data only.
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# Calendars (src/calendar/): time zones of events (IANA names, POSIX rules
+# made from a VTIMEZONE) and the clock changes between local time and UTC.
+# Already in the workspace lockfile (through serde_with), with its bundled
+# copy of the time-zone database (jiff-tzdb), used always so a server
+# image without /usr/share/zoneinfo still knows every zone; the system
+# database is read first where it exists.
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-zoneinfo"] }
 
 # The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
 # Object that kills the worker with the server on Windows. `rustix` (Linux

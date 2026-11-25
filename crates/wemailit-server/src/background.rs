@@ -85,6 +85,7 @@ use wemailit_core::background::{
     gave_way_error, Attempt, BackgroundHost, BackgroundSync, BackgroundSyncConfig, Candidate,
     CandidatesUnavailable, ManualSyncs, StatusBoard, SyncChoice,
 };
+use wemailit_core::calendar::CalendarBackground;
 use wemailit_core::contacts::ContactsBackground;
 use wemailit_core::{AccountId, AuthDetail, ErrorCode as MailCode};
 
@@ -513,23 +514,44 @@ impl ServerHost {
         let Some(slot) = mail.begin_background_contacts(account) else {
             return;
         };
+        // Contacts first, then the calendars (once the person asked for
+        // them), one after the other in the same slot: the person's
+        // connections are shared with mail.
         let work = async {
             tokio::select! {
-                result = mail.mail().sync_contacts_in_background(account) => Some(result),
+                result = async {
+                    let contacts = mail.mail().sync_contacts_in_background(account).await;
+                    let calendars = mail.mail().sync_calendars_in_background(account).await;
+                    (contacts, calendars)
+                } => Some(result),
                 () = self.until_not_allowed(started) => None,
             }
         };
-        match slot.until_give_way(work).await.flatten() {
-            Some(Ok(ContactsBackground::Ran(_))) => {
-                tracing::debug!(account = account.0, "background contacts sync ran");
+        if let Some((contacts, calendars)) = slot.until_give_way(work).await.flatten() {
+            match contacts {
+                Ok(ContactsBackground::Ran(_)) => {
+                    tracing::debug!(account = account.0, "background contacts sync ran");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    account = account.0,
+                    code = e.code.as_str(),
+                    "background contacts sync failed"
+                ),
             }
-            Some(Ok(_)) => {}
-            Some(Err(e)) => tracing::warn!(
-                account = account.0,
-                code = e.code.as_str(),
-                "background contacts sync failed"
-            ),
-            None => tracing::debug!(account = account.0, "background contacts sync gave way"),
+            match calendars {
+                Ok(CalendarBackground::Ran(_)) => {
+                    tracing::debug!(account = account.0, "background calendar sync ran");
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    account = account.0,
+                    code = e.code.as_str(),
+                    "background calendar sync failed"
+                ),
+            }
+        } else {
+            tracing::debug!(account = account.0, "background contacts sync gave way");
         }
         drop(slot);
     }

@@ -523,6 +523,38 @@ impl FakeContacts {
         self.dav.put_item(path, name, vcard);
     }
 
+    /// Adds a calendar (events and tasks) named `name`, with the server
+    /// colour `color` (`#rrggbb`) when given; returns its path (pass it to
+    /// [`FakeContacts::put_event`]). The same server is the calendar
+    /// (CalDAV) service.
+    pub fn add_calendar(&self, slug: &str, name: &str, color: Option<&str>) -> String {
+        let path = self
+            .dav
+            .add_collection(crate::dav::DavKind::Calendar, slug, name);
+        let color = color.map(str::to_owned);
+        self.dav.with(|s| {
+            if let Some(c) = s.collections.iter_mut().find(|c| c.path == path) {
+                c.color = color;
+            }
+        });
+        path
+    }
+
+    /// Adds or changes the iCalendar item `name` (for example `standup.ics`)
+    /// of the calendar at `path`.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such calendar.
+    pub fn put_event(&self, path: &str, name: &str, ics: &[u8]) {
+        self.dav.put_item(path, name, ics);
+    }
+
+    /// Removes the item `name` of the collection at `path`.
+    pub fn delete_item(&self, path: &str, name: &str) {
+        self.dav.delete_item(path, name);
+    }
+
     /// From now on, no contacts service is found: the well-known address
     /// and the `SOGo` root answer `404`.
     pub fn hide_service(&self) {
@@ -541,5 +573,13 @@ impl FakeContacts {
     /// Requests received so far.
     pub fn requests(&self) -> usize {
         self.dav.log().len()
+    }
+
+    /// Every request so far only read (`PROPFIND`, `REPORT`, `GET`).
+    pub fn only_reads(&self) -> bool {
+        self.dav
+            .log()
+            .iter()
+            .all(|l| matches!(l.method.as_str(), "PROPFIND" | "REPORT" | "GET"))
     }
 }

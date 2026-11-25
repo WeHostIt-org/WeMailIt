@@ -16,6 +16,7 @@ import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
+import { CalendarClientContext, calendarClient } from "./calendar/calendarClient.ts";
 import { ContactsClientContext, contactsClient } from "./contacts/contactsClient.ts";
 import { FiltersClientContext } from "./settings/filtersClientContext.ts";
 import { filtersClient } from "./settings/filtersModel.ts";
@@ -249,6 +250,10 @@ export function App({
   const contactsOfClient = useMemo(() => contactsClient(mailClient), [mailClient]);
   const mailContacts =
     source === serverSource && (runtime === "web" || localMail) ? contactsOfClient : null;
+  // Calendar (round one, read-only): of the same mail, none for sample data.
+  const calendarOfClient = useMemo(() => calendarClient(mailClient), [mailClient]);
+  const mailCalendar =
+    source === serverSource && (runtime === "web" || localMail) ? calendarOfClient : null;
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -370,64 +375,66 @@ export function App({
         <MailSourceContext value={source}>
           <FiltersClientContext value={mailFilters}>
             <ContactsClientContext value={mailContacts}>
-              <AppShell
-                prefs={prefs}
-                engine={engine}
-                onRetryEngine={retryEngine}
-                account={
-                  start.user
-                    ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
-                    : undefined
-                }
-                onSync={source === serverSource ? syncServerMail : undefined}
-                compose={composeServices}
-                syncStatus={syncStatus}
-                desktopAccounts={
-                  runtime === "desktop" && desktop && localMail && source === serverSource
-                    ? { client: desktop.accounts, toast: showToast }
-                    : undefined
-                }
-                settings={
-                  runtime === "desktop" && desktop
-                    ? ({ onBack, owner, onSyncSaved }) => (
-                        <DesktopSettings
-                          client={desktop.accounts}
-                          prefs={prefs}
-                          toast={showToast}
-                          onBack={onBack}
-                          owner={owner}
-                          sync={localMail ? syncSettings : null}
-                          filters={localMail ? filterSettings : null}
-                          onSyncSaved={onSyncSaved}
-                          onAccountsChanged={(count) => {
-                            setStart(
-                              count > 0
-                                ? { kind: "mail", user: null, local: true }
-                                : { kind: "mail", user: null },
-                            );
-                            setSyncRevision((n) => n + 1);
-                          }}
-                        />
-                      )
-                    : runtime === "web" && start.user && syncSettings && source === serverSource
-                      ? ({ onBack, onSyncSaved }) => (
-                          <WebSettings
-                            client={syncSettings}
-                            filters={filterSettings}
-                            session={start.user?.method}
+              <CalendarClientContext value={mailCalendar}>
+                <AppShell
+                  prefs={prefs}
+                  engine={engine}
+                  onRetryEngine={retryEngine}
+                  account={
+                    start.user
+                      ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                      : undefined
+                  }
+                  onSync={source === serverSource ? syncServerMail : undefined}
+                  compose={composeServices}
+                  syncStatus={syncStatus}
+                  desktopAccounts={
+                    runtime === "desktop" && desktop && localMail && source === serverSource
+                      ? { client: desktop.accounts, toast: showToast }
+                      : undefined
+                  }
+                  settings={
+                    runtime === "desktop" && desktop
+                      ? ({ onBack, owner, onSyncSaved }) => (
+                          <DesktopSettings
+                            client={desktop.accounts}
+                            prefs={prefs}
+                            toast={showToast}
                             onBack={onBack}
-                            account={
-                              start.user
-                                ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
-                                : undefined
-                            }
-                            onSaved={onSyncSaved}
+                            owner={owner}
+                            sync={localMail ? syncSettings : null}
+                            filters={localMail ? filterSettings : null}
+                            onSyncSaved={onSyncSaved}
+                            onAccountsChanged={(count) => {
+                              setStart(
+                                count > 0
+                                  ? { kind: "mail", user: null, local: true }
+                                  : { kind: "mail", user: null },
+                              );
+                              setSyncRevision((n) => n + 1);
+                            }}
                           />
                         )
-                      : undefined
-                }
-                {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-              />
+                      : runtime === "web" && start.user && syncSettings && source === serverSource
+                        ? ({ onBack, onSyncSaved }) => (
+                            <WebSettings
+                              client={syncSettings}
+                              filters={filterSettings}
+                              session={start.user?.method}
+                              onBack={onBack}
+                              account={
+                                start.user
+                                  ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                                  : undefined
+                              }
+                              onSaved={onSyncSaved}
+                            />
+                          )
+                        : undefined
+                  }
+                  {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                />
+              </CalendarClientContext>
             </ContactsClientContext>
           </FiltersClientContext>
         </MailSourceContext>

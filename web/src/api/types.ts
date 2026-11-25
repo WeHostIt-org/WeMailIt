@@ -1238,7 +1238,7 @@ export interface ReadOptions {
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
  * above throw an `ApiError` whose message can be shown as it is.
  */
-export interface MailClient extends ContactsMethods {
+export interface MailClient extends ContactsMethods, CalendarMethods {
   limits(): Promise<MailLimits>;
   /** Never throws: a network failure is `{ kind: "ambiguous" }`. */
   send(accountId: string, request: SendRequestWire): Promise<SendResult>;
@@ -1536,6 +1536,216 @@ export interface SenderMatchWire {
   } | null;
   /** Not saved, but a contact has the name the sender gives: show the real address with a warning. */
   nameClash?: { contactId: string; name: string; addresses: string[] } | null;
+}
+
+// ---------------------------------------------------------------------------
+// Calendar (round one: read-only calendars, design/mockups/calendar.html)
+// ---------------------------------------------------------------------------
+// Every text below comes from the mail server (the calendars are SOGo's): show it as
+// text only, never as HTML (descriptions from other programs may hold HTML: it stays
+// text), and build links only from validated http/https addresses.
+
+/** Wire: `CalendarView`. */
+export interface CalendarWire {
+  id: string;
+  accountId: string;
+  /** Its name on the mail server. */
+  name: string;
+  /** The nearest of the six theme colours (`--cal-1` … `--cal-6`). */
+  colorIndex: number;
+  /** The server's own colour ("#rrggbb"), when it gave one; for information only. */
+  serverColor?: string | null;
+  /** Read-only on the server (shared with you, or subscribed). */
+  readOnly: boolean;
+  /** Shown in WeMailIt (remembered by WeMailIt, never sent to the server). */
+  shown: boolean;
+  /** Events stored. */
+  events: number;
+  lastSyncedAt?: number | null;
+}
+
+/** Wire: `CalendarSyncView`: the calendar sync of one account. */
+export interface CalendarSyncWire {
+  state: ContactsSyncState;
+  /** A calendar sync of the account runs now (pressed, or with background sync). */
+  running: boolean;
+  /** The running sync was started by background sync. */
+  background: boolean;
+  /** When the account's calendars were last brought up to date (Unix seconds); null: never. */
+  lastSyncedAt?: number | null;
+  /** Events of the account stored now. */
+  events: number;
+  startedAt?: number | null;
+  /** Running: still finding the calendars. */
+  finding: boolean;
+  calendarsDone: number;
+  calendarsTotal: number;
+  finishedAt?: number | null;
+  outcome?: ContactsOutcome | null;
+  /** `synced`: every calendar completely up to date. */
+  complete: boolean;
+  tried: ContactsTriedWire[];
+  /** `unavailable`: `unreachable`, `no_answer`, `not_https`, `tls` or `not_allowed`. */
+  reason?: string | null;
+  /** `too_large_to_keep`: `collection`, `account` or `owner`. */
+  limit?: string | null;
+  errorCode?: string | null;
+  /** `failed`: WeMailIt's fixed text. */
+  errorMessage?: string | null;
+  /**
+   * Finished: the ids of the calendars that could not be synced (the others were); the
+   * outcome is then the worst of their problems. Empty otherwise.
+   */
+  failedCalendars: string[];
+}
+
+/** Wire: `AccountCalendarsView`. */
+export interface AccountCalendarsWire {
+  accountId: string;
+  calendars: CalendarWire[];
+  sync: CalendarSyncWire;
+}
+
+/** Wire: `CalendarsView`. */
+export interface CalendarsWire {
+  /**
+   * The person asked for calendars once (Find Calendars, or any calendar sync). Until
+   * then nothing looks for calendars by itself.
+   */
+  found: boolean;
+  accounts: AccountCalendarsWire[];
+}
+
+/** Wire: an event's status. */
+export type EventStatus = "confirmed" | "tentative" | "cancelled";
+
+/** Wire: `OccurrenceView`: one occurrence of an event in the range asked for. */
+export interface OccurrenceWire {
+  /** Unique within the answer, stable across answers. */
+  key: string;
+  eventId: string;
+  calendarId: string;
+  accountId: string;
+  summary: string;
+  location: string;
+  /** Unix seconds (floating and all-day times resolved in the zone asked for). */
+  start: number;
+  end: number;
+  allDay: boolean;
+  /** All-day: "YYYY-MM-DD"; `endDate` is exclusive. Place all-day events by these. */
+  startDate?: string | null;
+  endDate?: string | null;
+  /** The event's own IANA zone, when it was made in one (null: UTC, floating, all-day). */
+  timeZone?: string | null;
+  status: EventStatus;
+  /** Shown as free (TRANSP:TRANSPARENT). */
+  free: boolean;
+  repeats: boolean;
+  /** One occurrence of a series changed on its own. */
+  changed: boolean;
+  /** A rule WeMailIt cannot expand: only the first occurrence is shown. */
+  ruleUnsupported: boolean;
+  readOnly: boolean;
+}
+
+/** Wire: `EventRangeView`. */
+export interface EventRangeWire {
+  from: number;
+  to: number;
+  timeZone: string;
+  occurrences: OccurrenceWire[];
+  /** More occurrences than the server answers with at once: some are left out. */
+  truncated: boolean;
+}
+
+/** Wire: an attendee's answer. */
+export type ParticipationStatus =
+  "accepted" | "declined" | "tentative" | "needs_action" | "delegated";
+
+/** Wire: `PersonView`: the organizer or an attendee (display only). */
+export interface EventPersonWire {
+  name?: string | null;
+  address?: string | null;
+  /** This is the account itself. */
+  you: boolean;
+  status?: ParticipationStatus | null;
+  role?: "chair" | "required" | "optional" | "non_participant" | null;
+}
+
+/** Wire: `RuleView`. */
+export interface EventRuleWire {
+  frequency: "daily" | "weekly" | "monthly" | "yearly";
+  interval: number;
+  count?: number | null;
+  until?: number | null;
+  untilDate?: string | null;
+  /** "MO", "2WE", "-1FR". */
+  byDay: string[];
+  byMonthDay: number[];
+  byMonth: number[];
+  bySetPos: number[];
+}
+
+/** Wire: `EventView`: one event (a series, or one changed occurrence). */
+export interface EventWire {
+  id: string;
+  calendarId: string;
+  accountId: string;
+  calendarName: string;
+  readOnly: boolean;
+  summary: string;
+  location: string;
+  /** Plain text (HTML from other programs is NOT converted), at most 16 000 characters. */
+  description: string;
+  status: EventStatus;
+  free: boolean;
+  start: number;
+  end: number;
+  allDay: boolean;
+  startDate?: string | null;
+  endDate?: string | null;
+  timeZone?: string | null;
+  /** Floating events only: the wall-clock start "YYYY-MM-DDTHH:MM:SS" (in no zone). */
+  startLocal?: string | null;
+  organizer?: EventPersonWire | null;
+  attendees: EventPersonWire[];
+  attendeesMore: number;
+  rule?: EventRuleWire | null;
+  ruleUnsupported: boolean;
+  /** Occurrences removed from the series. */
+  exceptions: number;
+  changed: boolean;
+  /** A changed occurrence: when it was before it was changed. */
+  originalStart?: number | null;
+  /**
+   * A changed occurrence of a floating series ("YYYY-MM-DDTHH:MM:SS") or of an all-day
+   * one ("YYYY-MM-DD"): where it was, as wall-clock text; null otherwise (then
+   * `originalStart` in the viewer's zone).
+   */
+  originalStartLocal?: string | null;
+}
+
+/** The range of `CalendarMethods.events`. */
+export interface EventRangeRequest {
+  from: number;
+  to: number;
+  timeZone: string;
+}
+
+/** Calendar, round one. Optional on `MailClient`: clients without them have no Calendar. */
+export interface CalendarMethods {
+  /** Every account's calendars and calendar sync (nothing is asked of a server). */
+  calendars?(options?: ReadOptions): Promise<CalendarsWire>;
+  /** Starts (or joins) a calendar sync of the account; answers with where it stands. */
+  syncCalendars?(accountId: string): Promise<CalendarSyncWire>;
+  /** Where the calendar sync of the account stands. */
+  calendarSyncStatus?(accountId: string, options?: ReadOptions): Promise<CalendarSyncWire>;
+  /** Shows or hides a calendar in WeMailIt (never on the server). */
+  setCalendarShown?(calendarId: string, shown: boolean): Promise<CalendarWire>;
+  /** The occurrences of the shown calendars in a range, in a time zone. */
+  events?(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire>;
+  /** One event's details. */
+  event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
 }
 
 /** Contacts, round one. Optional on `MailClient`: clients without them have no Contacts. */

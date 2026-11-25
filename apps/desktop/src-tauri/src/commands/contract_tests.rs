@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use super::calendar as cal;
 use super::contacts as ct;
 use super::error::{CommandError, FieldError};
 use super::filters as flt;
@@ -140,6 +141,32 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_contacts_forget_recent",
         "post",
         "/mail/contacts/recent/forget",
+        200,
+    ),
+    ("mail_calendars", "get", "/mail/calendars", 200),
+    (
+        "mail_calendar_sync",
+        "post",
+        "/mail/accounts/{accountId}/calendars/sync",
+        200,
+    ),
+    (
+        "mail_calendar_sync_status",
+        "get",
+        "/mail/accounts/{accountId}/calendars/sync",
+        200,
+    ),
+    (
+        "mail_calendar_set_shown",
+        "post",
+        "/mail/calendars/{calendarId}/shown",
+        200,
+    ),
+    ("mail_calendar_events", "get", "/mail/calendars/events", 200),
+    (
+        "mail_calendar_event",
+        "get",
+        "/mail/calendars/events/{eventId}",
         200,
     ),
 ];
@@ -907,6 +934,228 @@ fn contacts_results() -> Vec<(&'static str, u16, Value, bool)> {
     all
 }
 
+fn calendar_sync(full: bool, outcome: cal::CalendarOutcomeName) -> cal::CalendarSyncView {
+    cal::CalendarSyncView {
+        state: if full {
+            cal::CalendarSyncStateName::Finished
+        } else {
+            cal::CalendarSyncStateName::Idle
+        },
+        events: 3,
+        started_at: full.then_some(1_700_000_000),
+        finding: false,
+        calendars_done: 1,
+        calendars_total: 2,
+        finished_at: full.then_some(1_700_000_010),
+        outcome: full.then_some(outcome),
+        complete: full,
+        tried: if full {
+            vec![ct::TriedView {
+                url: "https://mail.example.com/.well-known/caldav".into(),
+                reason: "not_found".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        reason: full.then(|| "unreachable".into()),
+        limit: full.then(|| "account".into()),
+        error_code: full.then(|| "busy".into()),
+        error_message: full.then(|| "Busy.".into()),
+        running: full,
+        background: full,
+        last_synced_at: full.then_some(1_700_000_010),
+        failed_calendars: if full { vec!["8".into()] } else { Vec::new() },
+    }
+}
+
+fn calendar_view(full: bool) -> cal::CalendarView {
+    cal::CalendarView {
+        id: "7".into(),
+        account_id: "1".into(),
+        name: "Work".into(),
+        color_index: 2,
+        server_color: full.then(|| "#3366cc".into()),
+        read_only: full,
+        shown: true,
+        events: 4,
+        last_synced_at: full.then_some(1_700_000_000),
+    }
+}
+
+fn person(full: bool) -> cal::PersonView {
+    cal::PersonView {
+        name: full.then(|| "Mira".into()),
+        address: full.then(|| "mira@example.com".into()),
+        you: full,
+        status: full.then_some(cal::PartStatName::Accepted),
+        role: full.then_some(cal::RoleName::Chair),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_calendars",
+                200,
+                to_value(cal::CalendarsView {
+                    found: full,
+                    accounts: vec![cal::AccountCalendarsView {
+                        account_id: "1".into(),
+                        calendars: vec![calendar_view(full)],
+                        sync: calendar_sync(full, cal::CalendarOutcomeName::Synced),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_sync",
+                200,
+                to_value(calendar_sync(full, cal::CalendarOutcomeName::NoneFound)),
+                full,
+            ),
+            (
+                "mail_calendar_sync_status",
+                200,
+                to_value(calendar_sync(full, cal::CalendarOutcomeName::Failed)),
+                full,
+            ),
+            (
+                "mail_calendar_set_shown",
+                200,
+                to_value(calendar_view(full)),
+                full,
+            ),
+            (
+                "mail_calendar_events",
+                200,
+                to_value(cal::EventRangeView {
+                    from: 1_700_000_000,
+                    to: 1_700_604_800,
+                    time_zone: "Europe/Berlin".into(),
+                    occurrences: vec![cal::OccurrenceView {
+                        key: "12:1700003600".into(),
+                        event_id: "12".into(),
+                        calendar_id: "7".into(),
+                        account_id: "1".into(),
+                        summary: "Stand-up".into(),
+                        location: "Room 2".into(),
+                        start: 1_700_003_600,
+                        end: 1_700_005_400,
+                        all_day: full,
+                        start_date: full.then(|| "2023-11-14".into()),
+                        end_date: full.then(|| "2023-11-15".into()),
+                        time_zone: full.then(|| "Europe/Berlin".into()),
+                        status: cal::EventStatusName::Tentative,
+                        free: full,
+                        repeats: full,
+                        changed: full,
+                        rule_unsupported: full,
+                        read_only: full,
+                    }],
+                    truncated: full,
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_event",
+                200,
+                to_value(cal::EventView {
+                    id: "12".into(),
+                    calendar_id: "7".into(),
+                    account_id: "1".into(),
+                    calendar_name: "Work".into(),
+                    read_only: full,
+                    summary: "Stand-up".into(),
+                    location: "Room 2".into(),
+                    description: "Notes".into(),
+                    status: cal::EventStatusName::Cancelled,
+                    free: full,
+                    start: 1_700_003_600,
+                    end: 1_700_005_400,
+                    all_day: full,
+                    start_date: full.then(|| "2023-11-14".into()),
+                    end_date: full.then(|| "2023-11-15".into()),
+                    time_zone: full.then(|| "Europe/Berlin".into()),
+                    organizer: full.then(|| person(true)),
+                    attendees: vec![person(full)],
+                    attendees_more: 0,
+                    rule: full.then(|| cal::RuleView {
+                        frequency: cal::FrequencyName::Weekly,
+                        interval: 1,
+                        count: Some(10),
+                        until: Some(1_710_000_000),
+                        until_date: Some("2024-03-09".into()),
+                        by_day: vec!["MO".into(), "-1FR".into()],
+                        by_month_day: vec![-1],
+                        by_month: vec![3],
+                        by_set_pos: vec![1],
+                    }),
+                    rule_unsupported: full,
+                    exceptions: 1,
+                    changed: full,
+                    original_start: full.then_some(1_700_003_600),
+                    start_local: full.then(|| "2023-11-14T09:00:00".into()),
+                    original_start_local: full.then(|| "2023-11-14".into()),
+                }),
+                full,
+            ),
+        ]);
+    }
+    for outcome in [
+        cal::CalendarOutcomeName::SignInRefused,
+        cal::CalendarOutcomeName::Unavailable,
+        cal::CalendarOutcomeName::TooLargeToKeep,
+    ] {
+        all.push((
+            "mail_calendar_sync_status",
+            200,
+            to_value(calendar_sync(true, outcome)),
+            true,
+        ));
+    }
+    let mut running = calendar_sync(false, cal::CalendarOutcomeName::Synced);
+    running.state = cal::CalendarSyncStateName::Running;
+    running.finding = true;
+    all.push(("mail_calendar_sync", 200, to_value(running), false));
+    all
+}
+
+fn calendar_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        ("mail_calendars", to_value(NoArgs {})),
+        (
+            "mail_calendar_sync",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_calendar_sync_status",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_calendar_set_shown",
+            to_value(cal::ShownArgs {
+                calendar_id: 7,
+                request: cal::ShownRequest { shown: false },
+            }),
+        ),
+        (
+            "mail_calendar_events",
+            to_value(cal::EventsArgs {
+                from: 1_700_000_000,
+                to: 1_700_604_800,
+                time_zone: "Europe/Berlin".into(),
+            }),
+        ),
+        (
+            "mail_calendar_event",
+            to_value(cal::EventArgs { event_id: 12 }),
+        ),
+    ]
+}
+
 fn contacts_arguments() -> Vec<(&'static str, Value)> {
     vec![
         ("mail_address_books", to_value(NoArgs {})),
@@ -1167,6 +1416,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
         true,
     ));
     all.extend(contacts_results());
+    all.extend(calendar_results());
     all
 }
 
@@ -1299,6 +1549,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
         ),
     ];
     all.extend(contacts_arguments());
+    all.extend(calendar_arguments());
     all
 }
 

@@ -44,6 +44,7 @@
 pub mod account;
 pub mod admin;
 pub mod auth;
+pub mod calendar;
 pub mod contacts;
 pub mod download;
 pub mod error;
@@ -696,6 +697,25 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/recent/forget",
             contacts::forget_recent,
         )
+        // Calendars, round one (see `calendar`): read-only calendars found
+        // and synced through the DAV base, answered from the range index.
+        .mail_read("/mail/calendars", calendar::calendars)
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/calendars/sync",
+            calendar::start_sync,
+        )
+        .mail_read(
+            "/mail/accounts/{accountId}/calendars/sync",
+            calendar::sync_status,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/shown",
+            calendar::set_shown,
+        )
+        .mail_read("/mail/calendars/events", calendar::events)
+        .mail_read("/mail/calendars/events/{eventId}", calendar::event)
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
             Method::GET,
@@ -1088,6 +1108,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts::complete,
         contacts::senders,
         contacts::forget_recent,
+        calendar::calendars,
+        calendar::start_sync,
+        calendar::sync_status,
+        calendar::set_shown,
+        calendar::events,
+        calendar::event,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

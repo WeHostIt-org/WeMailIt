@@ -61,6 +61,12 @@ import {
   type TwoStepSetup,
   type CompleteSetupResult,
   type AddressBooksWire,
+  type CalendarSyncWire,
+  type CalendarWire,
+  type CalendarsWire,
+  type EventRangeRequest,
+  type EventRangeWire,
+  type EventWire,
   type CompletionWire,
   type ContactCardWire,
   type ContactPageWire,
@@ -1447,6 +1453,12 @@ export interface MailExchange {
   completeAddresses(request: { q: string; limit?: number }): Promise<Reply>;
   checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply>;
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply>;
+  calendars(options?: ReadOptions): Promise<Reply>;
+  syncCalendars(accountId: string): Promise<Reply>;
+  calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
+  setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply>;
+  events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
+  event(eventId: string, options?: ReadOptions): Promise<Reply>;
 }
 
 class HttpMailExchange implements MailExchange {
@@ -1638,6 +1650,62 @@ class HttpMailExchange implements MailExchange {
 
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
     return this.http.request("POST", "/mail/contacts/recent/forget", "session", request);
+  }
+
+  calendars(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendars", "none", undefined, options);
+  }
+
+  syncCalendars(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/calendars/sync`,
+      "session",
+    );
+  }
+
+  calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/calendars/sync`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/shown`,
+      "session",
+      request,
+    );
+  }
+
+  events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply> {
+    const query = new URLSearchParams({
+      from: String(range.from),
+      to: String(range.to),
+      timeZone: range.timeZone,
+    });
+    return this.http.request(
+      "GET",
+      `/mail/calendars/events?${query.toString()}`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  event(eventId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}`,
+      "none",
+      undefined,
+      options,
+    );
   }
 }
 
@@ -2239,6 +2307,204 @@ export class ReplyMailClient implements MailClient {
       throw new ApiError("Unexpected answer from the server", 200);
     return body.forgotten;
   }
+
+  /** GET /mail/calendars → 200 `CalendarsView`. */
+  async calendars(options?: ReadOptions): Promise<CalendarsWire> {
+    const reply = await this.exchange.calendars(options);
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading the calendars", this.texts);
+    const body = reply.body;
+    const accounts = objects(isObject(body) ? body.accounts : null);
+    if (
+      !isObject(body) ||
+      typeof body.found !== "boolean" ||
+      !accounts?.every(
+        (a) =>
+          typeof a.accountId === "string" &&
+          (objects(a.calendars)?.every(isCalendar) ?? false) &&
+          isCalendarSync(a.sync),
+      )
+    )
+      throw new ApiError("Unexpected calendars from the server", 200);
+    return {
+      found: body.found,
+      accounts: (body as unknown as CalendarsWire).accounts.map((a) => ({
+        ...a,
+        sync: calendarSyncOf(a.sync),
+      })),
+    };
+  }
+
+  /** POST /mail/accounts/{id}/calendars/sync → 200 `CalendarSyncView`. */
+  async syncCalendars(accountId: string): Promise<CalendarSyncWire> {
+    const reply = await this.exchange.syncCalendars(accountId);
+    if (reply.status === 429 && errorCode(reply.body) === "rate_limited")
+      throw new ApiError(
+        "Calendars were synced many times in a short while. Wait a few minutes and try again.",
+        429,
+        "rate_limited",
+      );
+    if (reply.status !== 200) throw calendarFailure(reply, "Syncing calendars", this.texts);
+    return calendarSyncOf(reply.body);
+  }
+
+  /** GET /mail/accounts/{id}/calendars/sync → 200 `CalendarSyncView`. */
+  async calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<CalendarSyncWire> {
+    const reply = await this.exchange.calendarSyncStatus(accountId, options);
+    if (reply.status !== 200)
+      throw calendarFailure(reply, "Checking the calendar sync", this.texts);
+    return calendarSyncOf(reply.body);
+  }
+
+  /** POST /mail/calendars/{id}/shown `{shown}` → 200 `CalendarView`. */
+  async setCalendarShown(calendarId: string, shown: boolean): Promise<CalendarWire> {
+    const reply = await this.exchange.setCalendarShown(calendarId, { shown });
+    if (reply.status === 404)
+      throw new ApiError(
+        "This calendar is no longer available. Sync calendars to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw calendarFailure(
+        reply,
+        shown ? "Showing the calendar" : "Hiding the calendar",
+        this.texts,
+      );
+    if (!isObject(reply.body) || !isCalendar(reply.body))
+      throw new ApiError("Unexpected calendar from the server", 200);
+    return reply.body as unknown as CalendarWire;
+  }
+
+  /** GET /mail/calendars/events?from&to&timeZone → 200 `EventRangeView`. */
+  async events(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire> {
+    const reply = await this.exchange.events(range, options);
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading the events", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.truncated !== "boolean" ||
+      !(objects(body.occurrences)?.every(isOccurrence) ?? false)
+    )
+      throw new ApiError("Unexpected events from the server", 200);
+    return body as unknown as EventRangeWire;
+  }
+
+  /** GET /mail/calendars/events/{id} → 200 `EventView`. */
+  async event(eventId: string, options?: ReadOptions): Promise<EventWire> {
+    const reply = await this.exchange.event(eventId, options);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This event is no longer in the calendar. It may have been changed or removed on the server.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading the event", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.id !== "string" ||
+      typeof body.summary !== "string" ||
+      typeof body.description !== "string" ||
+      typeof body.calendarName !== "string" ||
+      !EVENT_STATUSES.includes(body.status as string) ||
+      !(objects(body.attendees)?.every(isPerson) ?? false) ||
+      !(body.organizer === undefined || body.organizer === null || isPerson(body.organizer))
+    )
+      throw new ApiError("Unexpected event from the server", 200);
+    return body as unknown as EventWire;
+  }
+}
+
+/** `403 forbidden` on the calendars: a recovery or single sign-on session cannot open mail. */
+export const CALENDAR_FORBIDDEN =
+  "Calendars use your mail account's password. A recovery sign-in or a single sign-on session cannot open mail yet, so it cannot read calendars either. Sign in with your mail account (Mailbox Login) instead.";
+
+/** A failed calendar reply as an `ApiError` whose message can be shown as it is. */
+function calendarFailure(reply: Reply, what: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(CALENDAR_FORBIDDEN, 403, code);
+  if (reply.status === 403 && code === "csrf_rejected")
+    return new ApiError(
+      "The server refused the request. Reload the page and try again.",
+      403,
+      code,
+    );
+  if (reply.status === 404) return new ApiError("This account is no longer available.", 404, code);
+  if (reply.status === 429)
+    return new ApiError("Too many calendar requests. Wait a moment and try again.", 429, code);
+  return mailFailure(reply, what, texts);
+}
+
+const EVENT_STATUSES = ["confirmed", "tentative", "cancelled"];
+
+function isCalendar(c: Json): boolean {
+  return (
+    typeof c.id === "string" &&
+    typeof c.accountId === "string" &&
+    typeof c.name === "string" &&
+    typeof c.colorIndex === "number" &&
+    typeof c.readOnly === "boolean" &&
+    typeof c.shown === "boolean" &&
+    typeof c.events === "number" &&
+    isTime(c.lastSyncedAt)
+  );
+}
+
+function isCalendarSync(s: unknown): boolean {
+  return (
+    isObject(s) &&
+    CONTACTS_STATES.includes(s.state as string) &&
+    typeof s.events === "number" &&
+    typeof s.finding === "boolean" &&
+    typeof s.calendarsDone === "number" &&
+    typeof s.calendarsTotal === "number" &&
+    isTime(s.lastSyncedAt) &&
+    (s.outcome === undefined ||
+      s.outcome === null ||
+      CONTACTS_OUTCOMES.includes(s.outcome as string)) &&
+    objects(s.tried) !== null
+  );
+}
+
+/** A `CalendarSyncView`, checked on its shape; throws on anything else. */
+function calendarSyncOf(body: unknown): CalendarSyncWire {
+  if (!isCalendarSync(body)) throw new ApiError("Unexpected calendar sync from the server", 200);
+  const sync = body as CalendarSyncWire;
+  const failed = (sync as { failedCalendars?: unknown }).failedCalendars;
+  return {
+    ...sync,
+    running: typeof sync.running === "boolean" ? sync.running : sync.state === "running",
+    background: (sync as { background?: unknown }).background === true,
+    failedCalendars: Array.isArray(failed)
+      ? failed.filter((id): id is string => typeof id === "string")
+      : [],
+  };
+}
+
+function isOccurrence(o: Json): boolean {
+  return (
+    typeof o.key === "string" &&
+    typeof o.eventId === "string" &&
+    typeof o.calendarId === "string" &&
+    typeof o.summary === "string" &&
+    typeof o.location === "string" &&
+    typeof o.start === "number" &&
+    Number.isFinite(o.start) &&
+    typeof o.end === "number" &&
+    Number.isFinite(o.end) &&
+    typeof o.allDay === "boolean" &&
+    EVENT_STATUSES.includes(o.status as string)
+  );
+}
+
+function isPerson(p: unknown): boolean {
+  return (
+    isObject(p) &&
+    typeof p.you === "boolean" &&
+    (p.name === undefined || p.name === null || typeof p.name === "string") &&
+    (p.address === undefined || p.address === null || typeof p.address === "string")
+  );
 }
 
 /** `403 forbidden` on the contacts: a recovery or single sign-on session cannot open mail. */

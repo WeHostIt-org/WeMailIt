@@ -779,14 +779,20 @@ async fn env() -> Env {
                     .iter()
                     .map(|(name, _)| format!("{home}{slug}/{name}"))
                     .collect();
+                let indexes: Vec<crate::store::ItemIndex> = cards
+                    .iter()
+                    .map(|(_, raw)| crate::store::ItemIndex::of(crate::dav::DavKind::Contacts, raw))
+                    .collect();
                 let items: Vec<crate::store::NewItem<'_>> = cards
                     .iter()
                     .zip(&hrefs)
-                    .map(|((_, raw), href)| crate::store::NewItem {
+                    .zip(&indexes)
+                    .map(|(((_, raw), href), index)| crate::store::NewItem {
                         href,
                         key: href,
                         etag: None,
                         raw,
+                        index,
                     })
                     .collect();
                 s.store_dav_items(&owner, id, book, "127.0.0.1", &items, caps())
@@ -1371,14 +1377,20 @@ impl Env {
                     .iter()
                     .map(|(name, _)| format!("/dav/card/extra/{book}/{name}", book = book.0))
                     .collect();
+                let indexes: Vec<crate::store::ItemIndex> = cards
+                    .iter()
+                    .map(|(_, raw)| crate::store::ItemIndex::of(crate::dav::DavKind::Contacts, raw))
+                    .collect();
                 let items: Vec<crate::store::NewItem<'_>> = cards
                     .iter()
                     .zip(&hrefs)
-                    .map(|((_, raw), href)| crate::store::NewItem {
+                    .zip(&indexes)
+                    .map(|(((_, raw), href), index)| crate::store::NewItem {
                         href,
                         key: href,
                         etag: None,
                         raw,
+                        index,
                     })
                     .collect();
                 let stored = s

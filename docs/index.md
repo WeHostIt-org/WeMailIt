@@ -33,6 +33,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [Contacts](contacts.md): the Contacts window (your address books on the mail
   server, read only), syncing, suggestions in To/Cc/Bcc and Recently Written To, the
   sender's card, saved names and look-alike senders, and what is not supported yet.
+- [Calendar](calendar.md): the Calendar window (your calendars on the mail server, read
+  only): finding them, Day, Work Week, Week, Month and Agenda, show and hide, the
+  details, time zones, keys, syncing, the phone, and what is not supported yet.
 - [Filters](filters.md): rules that sort new mail on your mail server, Settings →
   Filters, conditions and actions, order and Stop, forwarding, rules made elsewhere
   (read only), and when the mail server has no filter service.
@@ -76,5 +79,5 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
 | Vacation replies | Planned |
 | Contacts (SOGo CardDAV): the Contacts window, suggestions from contacts and Recently Written To, the sender's card, saved names and the look-alike check (see [Contacts](contacts.md)) | Available read only, synced when you open Contacts or press Sync; adding and editing contacts, lists and the directory planned |
-| Calendars (SOGo CalDAV) | Planned |
+| Calendars (SOGo CalDAV): the Calendar window with Day, Work Week, Week, Month and Agenda, show and hide, event details (see [Calendar](calendar.md)) | Available read only, after Find Calendars; new events, editing, answering invitations and reminders planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

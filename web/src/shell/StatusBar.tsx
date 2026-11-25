@@ -8,17 +8,53 @@ export interface ListInfo {
   selected: number;
 }
 
+/** What the status bar says while Calendar is shown (design/mockups/calendar.html). */
+export interface CalendarStatusInfo {
+  /** "Calendars Synced By WeMailIt Server (CalDAV) · 10:32", "Offline · …". */
+  text: string;
+  calendars: number;
+  hidden: number;
+  /** The zone the times are shown in. */
+  zone: string;
+}
+
 interface StatusBarProps {
   overview: MailboxOverview | undefined;
   listInfo: ListInfo | null;
   engine: EngineStatus;
   /** When the next sync by itself is due ("Last Sync 10:20 · Next 10:35"); null: none. */
   nextSync?: Date | null | undefined;
+  /** Calendar is shown: its own items in place of the mail ones. */
+  calendar?: CalendarStatusInfo | null | undefined;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
 
-export function StatusBar({ overview, listInfo, engine, nextSync }: StatusBarProps) {
+export function StatusBar({ overview, listInfo, engine, nextSync, calendar }: StatusBarProps) {
+  if (calendar)
+    return (
+      <footer className="statusbar" aria-label="Status">
+        {calendar.text && (
+          <span className="item">
+            <Icon name="calendar" size="sm" />
+            {calendar.text}
+          </span>
+        )}
+        <span className="spacer" />
+        {calendar.calendars > 0 && (
+          <span className="item">
+            {calendar.calendars} {calendar.calendars === 1 ? "Calendar" : "Calendars"}
+            {calendar.hidden > 0 && ` · ${String(calendar.hidden)} Hidden`}
+          </span>
+        )}
+        <span className="item">Times In {calendar.zone}</span>
+        <span className="item engine-version" title="Engine Version">
+          {engine.kind === "ready" && `Engine ${engine.info.version}`}
+          {engine.kind === "loading" && "Engine …"}
+          {engine.kind === "error" && "Engine Unavailable"}
+        </span>
+      </footer>
+    );
   const status = overview?.status;
   const usedRatio =
     status && status.storageQuotaBytes > 0

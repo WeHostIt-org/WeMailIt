@@ -616,26 +616,39 @@ fn push_words(text: &mut String, words: &[String], max: usize) {
     }
 }
 
+/// The index row of a card that cannot be read (found by nothing).
+fn unreadable_row() -> IndexRow {
+    IndexRow {
+        is_group: false,
+        name: String::new(),
+        name_last_first: String::new(),
+        first_email: None,
+        company: String::new(),
+        sort_first: String::new(),
+        sort_last: String::new(),
+        name_key: String::new(),
+        name_text: " ".to_owned(),
+        search_text: " ".to_owned(),
+        emails: Vec::new(),
+        email_count: 0,
+    }
+}
+
+/// [`index_row`], with a panic in the reading (a fault WeMailIt does not
+/// know of) turned into the row of an unreadable card: the card is still
+/// stored, and nothing else is affected.
+pub(crate) fn index_row_guarded(raw: &[u8]) -> IndexRow {
+    std::panic::catch_unwind(|| index_row(raw)).unwrap_or_else(|_| {
+        tracing::warn!("a contact card could not be read (reading stopped); kept unreadable");
+        unreadable_row()
+    })
+}
+
 /// The index row of the card in `raw` (photos are not decoded).
 pub(crate) fn index_row(raw: &[u8]) -> IndexRow {
     let card = match vcard::read_card(raw, false) {
         ReadCard::Card(card) => card,
-        ReadCard::Unreadable(_) => {
-            return IndexRow {
-                is_group: false,
-                name: String::new(),
-                name_last_first: String::new(),
-                first_email: None,
-                company: String::new(),
-                sort_first: String::new(),
-                sort_last: String::new(),
-                name_key: String::new(),
-                name_text: " ".to_owned(),
-                search_text: " ".to_owned(),
-                emails: Vec::new(),
-                email_count: 0,
-            }
-        }
+        ReadCard::Unreadable(_) => return unreadable_row(),
     };
     let name = display_name(&card);
     let given = &card.name.given;

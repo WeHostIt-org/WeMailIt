@@ -133,7 +133,7 @@ shown as plain text.
   over 1 MiB or 16 million pixels.
 - Contacts with sample data and for single sign-on sessions.
 - Call and New Event in the contact sidebar of the mail window.
-- Calendars.
+- Calendars here (they have a window of their own: see [Calendar](calendar.md)).
 
 Nothing here has met a real Mailcow (SOGo) server yet: discovery and sync were tested
 against a fake server shaped like SOGo.

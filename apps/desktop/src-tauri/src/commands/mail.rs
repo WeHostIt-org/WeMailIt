@@ -94,6 +94,12 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_contacts_complete",
     "mail_contacts_senders",
     "mail_contacts_forget_recent",
+    "mail_calendars",
+    "mail_calendar_sync",
+    "mail_calendar_sync_status",
+    "mail_calendar_set_shown",
+    "mail_calendar_events",
+    "mail_calendar_event",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -158,6 +164,8 @@ struct State {
     contacts: Window,
     contacts_complete: Window,
     contacts_sync: Window,
+    calendar: Window,
+    calendar_sync: Window,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -407,6 +415,17 @@ impl MailHost {
         self.hit(|s| &mut s.contacts_sync, |p| p.contacts_sync)
     }
 
+    /// Counts one calendar read or show/hide (every calendar command but
+    /// starting a sync), before anything is looked at.
+    pub(super) fn hit_calendar(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.calendar, |p| p.calendar)
+    }
+
+    /// Counts one calendar sync started, before anything is looked at.
+    pub(super) fn hit_calendar_sync(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.calendar_sync, |p| p.calendar_sync)
+    }
+
     /// One of the mail action slots (as `mail_set_flags` and `mail_move`).
     pub(super) fn action_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Action)
@@ -641,6 +660,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_apply_filter" => to_json(super::filters::apply_filter(host, args).await),
         name if super::contacts::CONTACTS_COMMANDS.contains(&name) => {
             super::contacts::dispatch(host, name, args).await
+        }
+        name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
+            super::calendar::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }
@@ -1154,19 +1176,33 @@ impl BackgroundHost for DesktopSync {
         // mail schedule or the saved password.
         if attempt == Attempt::Synced {
             if let Some(after) = host.inner.sync_slots.begin_background_after(&(), account) {
-                match after
-                    .until_give_way(mail.sync_contacts_in_background(account))
-                    .await
-                {
-                    Some(Err(e)) => tracing::warn!(
-                        account = account.0,
-                        code = e.code.as_str(),
-                        "background contacts sync failed"
-                    ),
+                // Contacts, then calendars (once asked for), one after the
+                // other in the same slot.
+                let work = async {
+                    let contacts = mail.sync_contacts_in_background(account).await;
+                    let calendars = mail.sync_calendars_in_background(account).await;
+                    (contacts, calendars)
+                };
+                match after.until_give_way(work).await {
+                    Some((contacts, calendars)) => {
+                        if let Err(e) = contacts {
+                            tracing::warn!(
+                                account = account.0,
+                                code = e.code.as_str(),
+                                "background contacts sync failed"
+                            );
+                        }
+                        if let Err(e) = calendars {
+                            tracing::warn!(
+                                account = account.0,
+                                code = e.code.as_str(),
+                                "background calendar sync failed"
+                            );
+                        }
+                    }
                     None => {
                         tracing::debug!(account = account.0, "background contacts sync gave way");
                     }
-                    Some(Ok(_)) => {}
                 }
             }
         }

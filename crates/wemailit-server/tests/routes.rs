@@ -136,6 +136,14 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/contacts/complete"),
     ("POST", "/mail/contacts/senders"),
     ("POST", "/mail/contacts/recent/forget"),
+    // Calendars, round one (read-only calendars from the range index): the
+    // only write is show/hide, kept by WeMailIt and never sent to the server.
+    ("GET", "/mail/calendars"),
+    ("POST", "/mail/accounts/{accountId}/calendars/sync"),
+    ("GET", "/mail/accounts/{accountId}/calendars/sync"),
+    ("POST", "/mail/calendars/{calendarId}/shown"),
+    ("GET", "/mail/calendars/events"),
+    ("GET", "/mail/calendars/events/{eventId}"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second
@@ -265,7 +273,8 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
     // lookup): exactly the mail reads the mail window makes again by itself
     // after a sync by itself, the Contacts window's reads while a contacts
-    // sync runs, and the sender check of a list loaded again.
+    // sync runs, the sender check of a list loaded again, and the Calendar
+    // window's reads while a calendar sync runs or after one by itself.
     let when_asked: Vec<(String, String, Access)> = table
         .iter()
         .filter(|r| r.passive_when_asked)
@@ -280,6 +289,10 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/accounts/{accountId}/contacts/sync"),
         ("GET", "/mail/contacts/{contactId}"),
         ("POST", "/mail/contacts/senders"),
+        ("GET", "/mail/calendars"),
+        ("GET", "/mail/accounts/{accountId}/calendars/sync"),
+        ("GET", "/mail/calendars/events"),
+        ("GET", "/mail/calendars/events/{eventId}"),
     ]
     .iter()
     .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), Access::Mail))

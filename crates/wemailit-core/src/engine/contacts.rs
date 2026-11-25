@@ -210,7 +210,7 @@ impl Scope {
     }
 
     /// The owner's turn for contacts syncs (one at a time per owner).
-    fn contacts_turn(&self) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) fn contacts_turn(&self) -> Arc<tokio::sync::Mutex<()>> {
         let mut turns = self
             .inner()
             .contacts_turns

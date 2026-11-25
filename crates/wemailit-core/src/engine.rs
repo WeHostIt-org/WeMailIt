@@ -54,15 +54,16 @@ use crate::mime::{
     extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
 };
 mod actions;
+mod calendar;
 mod contacts;
 mod dav;
 
 use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
-    Conversation, ConversationId, ConversationPage, DavCollectionId, DavItemId, EmailAddress,
-    FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome,
-    HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging,
-    RecordedSyncOutcome, SearchPage, SearchQuery, SendReport, SentCopy, SyncOutcome,
+    CalendarEventId, Conversation, ConversationId, ConversationPage, DavCollectionId, DavItemId,
+    EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
+    HtmlOutcome, HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, MoveTarget,
+    Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport, SentCopy, SyncOutcome,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -1176,8 +1177,22 @@ impl fmt::Debug for Db {
     }
 }
 
-fn poisoned<T>(_: T) -> Error {
-    Error::Internal("store lock poisoned".into())
+/// The store's writer after a panic poisoned its lock: what the store
+/// relies on still holds, so it is used again instead of failing every
+/// later operation. Every write runs in a transaction that is rolled back
+/// when its guard is dropped during the unwind (one left open is rolled
+/// back here); statements are atomic; the deadline and interrupt guards
+/// reset on drop; nothing else lives in [`Store`] between calls.
+fn recover_writer(lock: &Mutex<Option<Store>>) -> std::sync::MutexGuard<'_, Option<Store>> {
+    lock.lock().unwrap_or_else(|poisoned| {
+        tracing::warn!("the store was in use when an operation panicked; it is used again");
+        lock.clear_poison();
+        let mut guard = poisoned.into_inner();
+        if let Some(store) = guard.as_mut() {
+            store.roll_back_open_transaction();
+        }
+        guard
+    })
 }
 
 /// A random start for an engine's change markers (`Inner::changes_base`),
@@ -1208,7 +1223,7 @@ impl Db {
     }
 
     fn open_now(&self) -> Result<()> {
-        let mut guard = self.store.lock().map_err(poisoned)?;
+        let mut guard = recover_writer(&self.store);
         if guard.is_none() {
             *guard = Some(self.open_store()?);
         }
@@ -1244,7 +1259,7 @@ impl Db {
     {
         let db = self.clone();
         blocking(move || {
-            let mut guard = db.store.lock().map_err(poisoned)?;
+            let mut guard = recover_writer(&db.store);
             if guard.is_none() {
                 *guard = Some(db.open_store()?);
             }
@@ -1275,14 +1290,24 @@ impl Db {
             .await
             .map_err(|_| Error::Internal("reader pool closed".into()))?;
         blocking(move || {
-            let reused = readers.idle.lock().map_err(poisoned)?.pop();
+            // The idle list only holds connections between reads: a panic
+            // while it was locked leaves it whole.
+            let reused = readers
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop();
             let store = match reused {
                 Some(store) => store,
                 None => Store::open_reader(&readers.path)?,
             };
             let result = store.read(f);
             // At most MAX_READERS exist (the permits), so the idle list is bounded.
-            readers.idle.lock().map_err(poisoned)?.push(store);
+            readers
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(store);
             drop(permit);
             result
         })
@@ -1529,6 +1554,14 @@ struct Inner {
     /// One contacts sync per owner at a time: several accounts sync one
     /// after another, never at once ([`crate::contacts`]).
     contacts_turns: Mutex<HashMap<OwnerId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Calendar syncs, running or ended, per owner and account
+    /// ([`crate::calendar`]). They take the owner's contacts turn.
+    calendar_runs: Mutex<HashMap<(OwnerId, AccountId), calendar::CalendarRun>>,
+    /// Events queries running, per owner
+    /// ([`crate::calendar::RANGES_PER_OWNER`] each) and in all
+    /// ([`crate::calendar::RANGES_ENGINE_WIDE`]).
+    range_turns: Mutex<HashMap<OwnerId, Arc<Semaphore>>>,
+    range_slots: Arc<Semaphore>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -2076,6 +2109,9 @@ impl Engine {
                 dav_busy: Mutex::new(HashMap::new()),
                 contacts_runs: Mutex::new(HashMap::new()),
                 contacts_turns: Mutex::new(HashMap::new()),
+                calendar_runs: Mutex::new(HashMap::new()),
+                range_turns: Mutex::new(HashMap::new()),
+                range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
                 connector,
                 smtp,
                 sieve,
@@ -3661,6 +3697,7 @@ impl Scope {
         self.inner().html_cache.forget_owner(&self.owner);
         self.inner().kept_loads.forget_owner(&self.owner);
         self.forget_contacts_run(id);
+        self.forget_calendar_run(id);
         tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
     }
@@ -5657,6 +5694,76 @@ owner_operations! {
     /// the answer, not an error.
     SyncContactsInBackground => fn sync_contacts_in_background(account: AccountId) -> crate::contacts::ContactsBackground;
 
+    /// The calendars (event calendars only, hidden ones too) of every
+    /// account the handle sees, on each account's current mail host, with
+    /// each account's calendar sync, and whether the person has asked for
+    /// calendars once ([`crate::calendar`]). Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    Calendars => fn calendars() -> crate::calendar::CalendarList;
+
+    /// Starts a calendar sync of `account` (finding its calendars on its
+    /// mail host, then syncing each; read-only), or joins the one running,
+    /// and waits for it at most `wait`. Remembers that the person asked
+    /// for calendars, so background sync looks for them from then on.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails. How the sync ended is in
+    /// the state, not an error.
+    SyncCalendars => fn sync_calendars(account: AccountId, wait: Duration) -> crate::calendar::CalendarSync;
+
+    /// The calendar sync of `account` and its events stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarSyncOf => fn calendar_sync(account: AccountId) -> crate::calendar::CalendarSync;
+
+    /// Shows or hides a calendar in WeMailIt (never sent to the server).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's, a task-only or a
+    /// missing calendar, [`ErrorCode::Internal`] if the store fails.
+    SetCalendarShown => fn set_calendar_shown(calendar: DavCollectionId, shown: bool) -> crate::calendar::Calendar;
+
+    /// The occurrences of events of the shown calendars in a range, from
+    /// the index (no stored item is read, no server asked), within the
+    /// caps of [`crate::calendar`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a range that is empty or longer
+    /// than [`crate::calendar::MAX_RANGE_SECONDS`] or an unknown zone,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarEvents => fn calendar_events(query: crate::calendar::EventQuery) -> crate::calendar::EventRange;
+
+    /// One event (a series or a changed occurrence) with its details, from
+    /// the index.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing event,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarEvent => fn calendar_event(event: CalendarEventId) -> crate::calendar::EventDetails;
+
+    /// The calendar sync of `account` for background sync, after its mail
+    /// and contacts syncs in the same slot: only once the person asked for
+    /// calendars, and when due (the contacts waits: 15 minutes after a
+    /// sync, an hour after anything else). Never while another calendar or
+    /// contacts sync of the owner runs.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    SyncCalendarsInBackground => fn sync_calendars_in_background(account: AccountId) -> crate::calendar::CalendarBackground;
+
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
     /// Returns as soon as the SMTP server has accepted the message: the
@@ -5782,6 +5889,28 @@ owner_operations! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An operation that panics while it holds the writer (here with a
+    /// transaction left open) does not stop every later one: the lock is
+    /// taken back and the half-done work rolled back.
+    #[tokio::test]
+    async fn the_store_is_used_again_after_a_panic_holding_it() {
+        let db = Db::new(StoreLocation::InMemory);
+        db.call(|_| Ok(())).await.unwrap();
+        let failed = db
+            .call(|s| -> Result<()> {
+                s.begin_and_leave_open_for_tests()?;
+                panic!("a fault while writing");
+            })
+            .await;
+        assert!(failed.is_err());
+        assert!(db.store.is_poisoned());
+        let (idle, half_done) = db.call(|s| s.idle_and_half_done_for_tests()).await.unwrap();
+        assert!(idle, "the open transaction was rolled back");
+        assert!(!half_done, "its work is undone");
+        assert!(!db.store.is_poisoned());
+        db.call(|s| s.store_id()).await.unwrap();
+    }
 
     /// Apply To Mail Already Here: one run per owner, and at most
     /// `SCANS_ENGINE_WIDE` in the engine; each refusal is busy, and a claim

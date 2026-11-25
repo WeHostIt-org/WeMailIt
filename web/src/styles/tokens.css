@@ -312,6 +312,33 @@
   --skel-w-name: 28%;
   --skel-w-sum: 62%;
 
+  /* Calendar (design/mockups/calendar.html, "Calendar (new)") */
+  --cal-pane-w: 236px;
+  --details-w: 320px;
+  --hour-h: 44px;
+  --hour-touch-h: 56px;
+  --time-gutter-w: 56px;
+  --allday-row-h: 22px;
+  --mini-cell: 28px;
+  --month-cell-min-h: 96px;
+  --agenda-day-w: 140px;
+  --agenda-time-w: 104px;
+  --phone-time-w: 64px;
+  --color-cal-now: var(--color-brand);
+  /* The six calendar colours: the tag pairs, and a violet of their own. */
+  --cal-1-bg: var(--tag-cyan-bg);
+  --cal-1-fg: var(--tag-cyan-fg);
+  --cal-2-bg: var(--tag-green-bg);
+  --cal-2-fg: var(--tag-green-fg);
+  --cal-3-bg: var(--tag-blue-bg);
+  --cal-3-fg: var(--tag-blue-fg);
+  --cal-4-bg: var(--tag-amber-bg);
+  --cal-4-fg: var(--tag-amber-fg);
+  --cal-5-bg: var(--tag-pink-bg);
+  --cal-5-fg: var(--tag-pink-fg);
+  --cal-6-bg: #eee8f7;
+  --cal-6-fg: #5b3d99;
+
   color-scheme: light;
 }
 
@@ -368,6 +395,8 @@
     --tag-pink-fg: #ff9bdf;
     --avatar-6-bg: #20262c;
     --avatar-6-fg: #c3ccd5;
+    --cal-6-bg: #2a2140;
+    --cal-6-fg: #cdb8ff;
 
     --color-scrim: rgba(0, 0, 0, 0.55);
 
@@ -422,6 +451,8 @@
   --tag-pink-fg: #ff9bdf;
   --avatar-6-bg: #20262c;
   --avatar-6-fg: #c3ccd5;
+  --cal-6-bg: #2a2140;
+  --cal-6-fg: #cdb8ff;
 
   --color-scrim: rgba(0, 0, 0, 0.55);
 

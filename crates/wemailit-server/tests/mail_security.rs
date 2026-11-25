@@ -80,6 +80,8 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         // These servers have no contacts service: the first id a contact
         // would get (tests/contacts.rs covers real contacts of others).
         ("contactId", "1".to_owned()),
+        ("calendarId", "1".to_owned()),
+        ("eventId", "1".to_owned()),
     ])
 }
 
@@ -193,6 +195,8 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "idempotencyKey",
         "index",
         "contactId",
+        "calendarId",
+        "eventId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))

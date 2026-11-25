@@ -116,6 +116,8 @@ struct Ids {
     address_book: DavCollectionId,
     /// A stored contact (in `address_book`).
     contact: crate::model::DavItemId,
+    /// A stored event (in `dav_collection`).
+    event: crate::model::CalendarEventId,
 }
 
 /// Runs `op` through `handle` with `ids`, returning every outcome that must be
@@ -136,6 +138,8 @@ async fn attempt(
         Operation::Accounts
         | Operation::AddAccount
         | Operation::AddressBooks
+        | Operation::Calendars
+        | Operation::CalendarEvents
         | Operation::CompleteAddresses
         | Operation::CheckSenders
         | Operation::ForgetRecent => Vec::new(),
@@ -347,6 +351,20 @@ async fn attempt(
                 .map(drop),
         ],
         Operation::Contact => vec![handle.contact(ids.contact).await.map(drop)],
+        Operation::SyncCalendars => vec![handle
+            .sync_calendars(ids.account, Duration::from_millis(10))
+            .await
+            .map(drop)],
+        Operation::CalendarSyncOf => vec![handle.calendar_sync(ids.account).await.map(drop)],
+        Operation::SyncCalendarsInBackground => vec![handle
+            .sync_calendars_in_background(ids.account)
+            .await
+            .map(drop)],
+        Operation::SetCalendarShown => vec![handle
+            .set_calendar_shown(ids.dav_collection, false)
+            .await
+            .map(drop)],
+        Operation::CalendarEvent => vec![handle.calendar_event(ids.event).await.map(drop)],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)
@@ -433,7 +451,16 @@ async fn attempt(
 
 /// Stores one calendar for `account` of `owner` (as a discovery on the
 /// fakes' host would), returning its id.
-async fn seed_calendar(engine: &Engine, owner: &OwnerId, account: AccountId) -> DavCollectionId {
+/// An event of Alice's that nobody else may see (in [`seed_calendar`]).
+const SECRET_EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:secret\r\nDTSTART:20250106T100000Z\r\nDTEND:20250106T110000Z\r\nSUMMARY:Secret Board Meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Stores one calendar for `account` of `owner` with one event (the Secret
+/// Board Meeting, 6 January 2025 10:00 UTC), returning their ids.
+async fn seed_calendar_event(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+) -> (DavCollectionId, crate::model::CalendarEventId) {
     let owner = owner.clone();
     engine
         .db_for_tests()
@@ -442,19 +469,60 @@ async fn seed_calendar(engine: &Engine, owner: &OwnerId, account: AccountId) -> 
                 "/dav/cal/home/",
                 "/dav/cal/home/work/",
             );
-            s.replace_dav_collections(
+            let calendar = s
+                .replace_dav_collections(
+                    &owner,
+                    account,
+                    crate::dav::DavKind::Calendar,
+                    "127.0.0.1",
+                    &[found],
+                )?
+                .unwrap()[0]
+                .id;
+            let limits = EngineLimits::default();
+            let caps = crate::store::DavCaps::new(
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_account,
+                    bytes: limits.max_dav_bytes_per_account,
+                },
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_owner,
+                    bytes: limits.max_dav_bytes_per_owner,
+                },
+            );
+            s.store_dav_items(
                 &owner,
                 account,
-                crate::dav::DavKind::Calendar,
+                calendar,
                 "127.0.0.1",
-                &[found],
-            )
+                &[crate::store::NewItem {
+                    href: "/dav/cal/home/work/secret.ics",
+                    key: "/dav/cal/home/work/secret.ics",
+                    etag: None,
+                    raw: SECRET_EVENT,
+                    index: &crate::store::ItemIndex::of(
+                        crate::dav::DavKind::Calendar,
+                        SECRET_EVENT,
+                    ),
+                }],
+                caps,
+            )?;
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let event = s
+                .calendar_range(&owner, &visible, i64::MIN / 2, i64::MAX / 2, 10, 1 << 20)?
+                .rows[0]
+                .id;
+            Ok((calendar, event))
         })
         .await
         .unwrap()
-        .unwrap()[0]
-        .id
 }
+
+const CAROL_CARD: &[u8] =
+    b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Carol Secret\r\nEMAIL:carol@example.net\r\nEND:VCARD\r\n";
 
 /// Stores one address book for `account` of `owner` with one contact
 /// (Carol, carol@example.net), returning their ids.
@@ -471,13 +539,15 @@ async fn seed_contact(
                 "/dav/card/home/",
                 "/dav/card/home/personal/",
             );
-            let book = s.replace_dav_collections(
-                &owner,
-                account,
-                crate::dav::DavKind::Contacts,
-                "127.0.0.1",
-                &[found],
-            )?.unwrap()[0]
+            let book = s
+                .replace_dav_collections(
+                    &owner,
+                    account,
+                    crate::dav::DavKind::Contacts,
+                    "127.0.0.1",
+                    &[found],
+                )?
+                .unwrap()[0]
                 .id;
             let limits = EngineLimits::default();
             let caps = crate::store::DavCaps::new(
@@ -499,7 +569,8 @@ async fn seed_contact(
                     href: "/dav/card/home/personal/carol.vcf",
                     key: "/dav/card/home/personal/carol.vcf",
                     etag: None,
-                    raw: b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Carol Secret\r\nEMAIL:carol@example.net\r\nEND:VCARD\r\n",
+                    raw: CAROL_CARD,
+                    index: &crate::store::ItemIndex::of(crate::dav::DavKind::Contacts, CAROL_CARD),
                 }],
                 caps,
             )?;
@@ -602,15 +673,17 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     // One body is cached.
     alice.handle.fetch_body(messages[0]).await.unwrap();
     let (address_book, contact) = seed_contact(&engine, &alice_id(), alice.account.id).await;
+    let (calendar, event) = seed_calendar_event(&engine, &alice_id(), alice.account.id).await;
     let foreign = Ids {
         account: alice.account.id,
         folder: inbox.id,
         conversation,
         cached: messages[0],
         message: messages[1],
-        dav_collection: seed_calendar(&engine, &alice_id(), alice.account.id).await,
+        dav_collection: calendar,
         address_book,
         contact,
+        event,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -621,6 +694,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         dav_collection: DavCollectionId(9_000),
         address_book: DavCollectionId(9_001),
         contact: crate::model::DavItemId(9_000),
+        event: crate::model::CalendarEventId(9_000),
     };
 
     let snapshot = |u: &User| {
@@ -708,6 +782,34 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         .unwrap();
     assert!(senders[0].saved.is_none() && senders[0].name_clash.is_none());
     assert_eq!(bob.handle.forget_recent(None).await.unwrap(), 0);
+
+    // Nothing of Alice's calendars reaches Bob: no calendar, no event in any
+    // range; and Alice sees her own.
+    let bob_calendars = bob.handle.calendars().await.unwrap();
+    assert!(
+        bob_calendars
+            .accounts
+            .iter()
+            .all(|a| a.calendars.is_empty()),
+        "{bob_calendars:?}"
+    );
+    let range = |time_zone: &str| crate::calendar::EventQuery {
+        from: 1_735_689_600, // 2025-01-01
+        to: 1_735_689_600 + 31 * 86_400,
+        time_zone: time_zone.to_owned(),
+    };
+    assert_eq!(
+        bob.handle
+            .calendar_events(range("UTC"))
+            .await
+            .unwrap()
+            .occurrences
+            .len(),
+        0
+    );
+    let alice_range = alice.handle.calendar_events(range("UTC")).await.unwrap();
+    assert_eq!(alice_range.occurrences.len(), 1);
+    assert_eq!(alice_range.occurrences[0].summary, "Secret Board Meeting");
     let alice_senders = alice
         .handle
         .check_senders(vec![crate::contacts::SenderQuery {
@@ -777,6 +879,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
 /// other servers — not even cached bodies — exactly as if they did not exist, and
 /// cannot add an account at another server.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
 async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     let engine = engine(EngineLimits::default());
     // Two accounts of the same owner, at different IMAP servers.
@@ -809,15 +912,17 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     }
     other.handle.fetch_body(messages[0]).await.unwrap();
     let (address_book, contact) = seed_contact(&engine, &alice_id(), other.account.id).await;
+    let (calendar, event) = seed_calendar_event(&engine, &alice_id(), other.account.id).await;
     let hidden = Ids {
         account: other.account.id,
         folder: inbox.id,
         conversation: page.items[0].id,
         cached: messages[0],
         message: messages[1],
-        dav_collection: seed_calendar(&engine, &alice_id(), other.account.id).await,
+        dav_collection: calendar,
         address_book,
         contact,
+        event,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -828,6 +933,7 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         dav_collection: DavCollectionId(9_000),
         address_book: DavCollectionId(9_001),
         contact: crate::model::DavItemId(9_000),
+        event: crate::model::CalendarEventId(9_000),
     };
 
     let restricted = engine
